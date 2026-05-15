@@ -6,7 +6,6 @@ use std::net::{IpAddr, SocketAddr};
 use std::ops::{Deref, DerefMut};
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::path::{Path, PathBuf};
-#[cfg(feature = "fw_cfg")]
 use std::str::FromStr;
 use std::sync::Arc;
 use std::{fmt, fs, io, result};
@@ -254,6 +253,37 @@ pub struct PciSegmentConfig {
     pub mmio64_aperture_weight: u32,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub enum MemoryZoneSnapshotPolicy {
+    /// Prevent the memory zone from being snapshotted
+    Skip,
+    /// Automatically decide whether to include the memory zone in snapshots
+    #[default]
+    Auto,
+}
+
+#[derive(Debug, Error)]
+pub enum ParseMemoryZoneSnapshotPolicyError {
+    #[error("Invalid memory zone snapshot policy: {0}")]
+    InvalidValue(String),
+}
+
+impl FromStr for MemoryZoneSnapshotPolicy {
+    type Err = ParseMemoryZoneSnapshotPolicyError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        if s.eq_ignore_ascii_case("skip") {
+            return Ok(MemoryZoneSnapshotPolicy::Skip);
+        }
+        if s.eq_ignore_ascii_case("auto") {
+            return Ok(MemoryZoneSnapshotPolicy::Auto);
+        }
+        Err(ParseMemoryZoneSnapshotPolicyError::InvalidValue(
+            s.to_owned(),
+        ))
+    }
+}
+
 #[serde_with::skip_serializing_none]
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct MemoryZoneConfig {
@@ -279,6 +309,8 @@ pub struct MemoryZoneConfig {
     pub reserve: Option<bool>,
     #[serde(default)]
     pub mergeable: bool,
+    #[serde(default)]
+    pub snapshot_policy: MemoryZoneSnapshotPolicy,
 }
 
 impl ApplyLandlock for MemoryZoneConfig {
