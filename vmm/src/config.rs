@@ -1269,7 +1269,7 @@ impl MemoryZoneConfig {
         host_numa_node=<node_id>,\
         id=<zone_identifier>,hotplug_size=<hotpluggable_memory_size>,\
         hotplugged_size=<hotplugged_memory_size>,\
-        prefault=on|off,reserve=on|off\"";
+        prefault=on|off,reserve=on|off,snapshot_policy=auto|skip\"";
 
     fn parse(memory_zone: &str, mergeable: bool /* global */) -> Result<Self> {
         let mut parser = OptionParser::new();
@@ -1285,7 +1285,8 @@ impl MemoryZoneConfig {
             .add("hotplugged_size")
             .add("prefault")
             .add("reserve")
-            .add("mergeable");
+            .add("mergeable")
+            .add("snapshot_policy");
         parser.parse(memory_zone).map_err(Error::ParseMemoryZone)?;
 
         let id = parser.get("id").ok_or(Error::ParseMemoryZoneIdMissing)?;
@@ -1336,6 +1337,11 @@ impl MemoryZoneConfig {
             .unwrap_or(Toggle(mergeable))
             .0;
 
+        let snapshot_policy = parser
+            .convert::<MemoryZoneSnapshotPolicy>("snapshot_policy")
+            .map_err(Error::ParseMemoryZone)?
+            .unwrap_or_default();
+
         Ok(MemoryZoneConfig {
             id,
             size,
@@ -1349,6 +1355,7 @@ impl MemoryZoneConfig {
             prefault,
             reserve,
             mergeable,
+            snapshot_policy,
         })
     }
 }
@@ -4900,6 +4907,50 @@ pub(crate) mod tests {
                 ..Default::default()
             }
         );
+        // snapshot_policy=skip
+        assert_eq!(
+            MemoryConfig::parse("size=0", vec!["id=mem0,size=1G,snapshot_policy=skip"])?,
+            MemoryConfig {
+                size: 0,
+                zones: Box::new([MemoryZoneConfig {
+                    id: "mem0".to_string(),
+                    size: 1 << 30,
+                    snapshot_policy: MemoryZoneSnapshotPolicy::Skip,
+                    ..Default::default()
+                }]),
+                ..Default::default()
+            }
+        );
+        // snapshot_policy=auto
+        assert_eq!(
+            MemoryConfig::parse("size=0", vec!["id=mem0,size=1G,snapshot_policy=auto"])?,
+            MemoryConfig {
+                size: 0,
+                zones: Box::new([MemoryZoneConfig {
+                    id: "mem0".to_string(),
+                    size: 1 << 30,
+                    snapshot_policy: MemoryZoneSnapshotPolicy::Auto,
+                    ..Default::default()
+                }]),
+                ..Default::default()
+            }
+        );
+        // default snapshot_policy is Auto when omitted
+        assert_eq!(
+            MemoryConfig::parse("size=0", vec!["id=mem0,size=1G"])?,
+            MemoryConfig {
+                size: 0,
+                zones: Box::new([MemoryZoneConfig {
+                    id: "mem0".to_string(),
+                    size: 1 << 30,
+                    snapshot_policy: MemoryZoneSnapshotPolicy::Auto,
+                    ..Default::default()
+                }]),
+                ..Default::default()
+            }
+        );
+        // invalid snapshot_policy
+        MemoryConfig::parse("size=0", vec!["id=mem0,size=1G,snapshot_policy=invalid"]).unwrap_err();
         // reserve=on on a zone
         assert_eq!(
             MemoryConfig::parse("size=0", vec!["id=mem0,size=1G,reserve=on"])?,

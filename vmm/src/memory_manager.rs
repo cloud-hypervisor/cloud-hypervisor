@@ -63,7 +63,7 @@ use crate::sparse::{clone_file_range, next_data_extent, write_region_sparse};
 use crate::uffd::{
     self, FileUffdMemorySource, SocketUffdMemorySource, Uffd, UffdHole, UffdMemorySource, UffdRange,
 };
-use crate::vm_config::{HotplugMethod, MemoryConfig, MemoryZoneConfig};
+use crate::vm_config::{HotplugMethod, MemoryConfig, MemoryZoneConfig, MemoryZoneSnapshotPolicy};
 use crate::{GuestMemory, GuestRegion, MEMORY_MANAGER_SNAPSHOT_ID, prefault, userfaultfd};
 
 struct UffdWorker {
@@ -338,10 +338,17 @@ pub struct MemoryZone {
     hugepages: bool,
     backing_page_size: u64,
     mergeable: bool,
+    snapshot_policy: MemoryZoneSnapshotPolicy,
 }
 
 impl MemoryZone {
-    fn new(shared: bool, hugepages: bool, backing_page_size: u64, mergeable: bool) -> Self {
+    fn new(
+        shared: bool,
+        hugepages: bool,
+        backing_page_size: u64,
+        mergeable: bool,
+        snapshot_policy: MemoryZoneSnapshotPolicy,
+    ) -> Self {
         Self {
             regions: Vec::new(),
             virtio_mem_zone: None,
@@ -349,6 +356,7 @@ impl MemoryZone {
             hugepages,
             backing_page_size,
             mergeable,
+            snapshot_policy,
         }
     }
 
@@ -928,7 +936,8 @@ pub enum MemoryRangePolicy {
     /// Send every region in full.
     Full,
     /// Send every region in full, except those already persisted through a
-    /// shared, hardlinked backing file.
+    /// shared, hardlinked backing file or configured with
+    /// `MemoryZoneSnapshotPolicy::Skip`.
     SkipPersisted,
     /// Send only the populated ranges of each region, skipping holes.
     Sparse,
@@ -978,7 +987,13 @@ impl MemoryManager {
         // Add zone id to the list of memory zones.
         memory_zones.insert(
             zone.id.clone(),
-            MemoryZone::new(zone.shared, zone.hugepages, zone_align_size, zone.mergeable),
+            MemoryZone::new(
+                zone.shared,
+                zone.hugepages,
+                zone_align_size,
+                zone.mergeable,
+                zone.snapshot_policy,
+            ),
         );
 
         for ram_region in ram_regions.iter() {
@@ -1086,6 +1101,7 @@ impl MemoryManager {
                             zone.hugepages,
                             zone_align_size,
                             zone.mergeable,
+                            zone.snapshot_policy,
                         ),
                     );
                 }
@@ -1181,6 +1197,7 @@ impl MemoryManager {
                     zone_config.hugepages,
                     zone_page_size,
                     zone_config.mergeable,
+                    zone_config.snapshot_policy,
                 ),
             );
         }
@@ -2337,6 +2354,7 @@ impl MemoryManager {
                 prefault: config.prefault,
                 reserve: config.reserve,
                 mergeable: config.mergeable,
+                snapshot_policy: MemoryZoneSnapshotPolicy::Auto,
             }]);
 
             Ok((config.size, zones, allow_mem_hotplug))
@@ -3394,9 +3412,23 @@ impl MemoryManager {
         &self,
         mode: MemoryRangePolicy,
     ) -> result::Result<MemoryRangeTable, MigratableError> {
+        Self::memory_range_table_from_zones(&self.memory_zones, mode)
+    }
+
+    fn memory_range_table_from_zones(
+        memory_zones: &MemoryZones,
+        mode: MemoryRangePolicy,
+    ) -> result::Result<MemoryRangeTable, MigratableError> {
         let mut table = MemoryRangeTable::default();
 
-        for memory_zone in self.memory_zones.values() {
+        for memory_zone in memory_zones.values() {
+            if matches!(mode, MemoryRangePolicy::SkipPersisted)
+                && memory_zone.snapshot_policy == MemoryZoneSnapshotPolicy::Skip
+            {
+                // Skip generating ranges for memory zones excluded from snapshots
+                continue;
+            }
+
             if let Some(virtio_mem_zone) = memory_zone.virtio_mem_zone() {
                 table.extend(virtio_mem_zone.plugged_ranges());
             }
@@ -4846,5 +4878,66 @@ mod tests {
         json.as_object_mut().unwrap().remove("snapshot_mode");
         let old: MemoryManagerSnapshotData = serde_json::from_value(json).unwrap();
         assert_eq!(old.snapshot_mode, SnapshotMode::Full);
+    }
+
+    #[test]
+    fn memory_range_table_respects_snapshot_policy() {
+        let page = get_page_size();
+        let make_region = |gpa: u64| {
+            let region = MmapRegion::build(
+                None,
+                page as usize,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+            )
+            .unwrap();
+            Arc::new(
+                vm_memory::GuestRegionMmap::new(region, GuestAddress(gpa))
+                    .unwrap()
+                    .into(),
+            )
+        };
+
+        let mut auto_zone =
+            MemoryZone::new(false, false, page, false, MemoryZoneSnapshotPolicy::Auto);
+        auto_zone.regions.push(make_region(0));
+
+        let mut skip_zone =
+            MemoryZone::new(false, false, page, false, MemoryZoneSnapshotPolicy::Skip);
+        skip_zone.regions.push(make_region(page));
+
+        let mut zones = MemoryZones::new();
+        zones.insert("auto".to_string(), auto_zone);
+        zones.insert("skip".to_string(), skip_zone);
+
+        // Snapshots (SkipPersisted) omit zones with MemoryZoneSnapshotPolicy::Skip
+        let snapshot_table =
+            MemoryManager::memory_range_table_from_zones(&zones, MemoryRangePolicy::SkipPersisted)
+                .unwrap();
+        assert_eq!(
+            snapshot_table.ranges(),
+            &[MemoryRange {
+                gpa: 0,
+                length: page
+            }]
+        );
+
+        // Full (coredump, postcopy) and Sparse (precopy) include all zones
+        for mode in [MemoryRangePolicy::Full, MemoryRangePolicy::Sparse] {
+            let table = MemoryManager::memory_range_table_from_zones(&zones, mode).unwrap();
+            assert_eq!(
+                table.ranges(),
+                &[
+                    MemoryRange {
+                        gpa: 0,
+                        length: page
+                    },
+                    MemoryRange {
+                        gpa: page,
+                        length: page
+                    },
+                ]
+            );
+        }
     }
 }

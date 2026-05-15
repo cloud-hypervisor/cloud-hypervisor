@@ -386,6 +386,24 @@ _Example_
 --memory-zone id=mem0,size=1G,mergeable=on
 ```
 
+### `snapshot_policy`
+
+Controls whether the memory zone's contents are included during snapshot
+operations (`auto` or `skip`). With `auto` (the default), Cloud Hypervisor
+automatically skips zones backed by shared, linked (non-unlinked) files on a
+filesystem and includes all other zones. Setting `snapshot_policy=skip`
+unconditionally omits the zone from the snapshot memory file, which is useful
+for memory zones backed by external or ephemeral memfds. On restore, a skipped
+zone is recreated from its configured backing file/memfd (or left zeroed if
+anonymous) without reading from the snapshot memory file.
+
+_Example_
+
+```
+--memory size=0
+--memory-zone id=mem0,size=1G,snapshot_policy=skip
+```
+
 ## NUMA settings
 
 `NumaConfig` or what is known as `--numa` from the CLI perspective has been

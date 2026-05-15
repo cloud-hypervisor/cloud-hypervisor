@@ -1160,6 +1160,13 @@ components:
         reserve:
           type: boolean
           description: Defaults to the value of hugepages.
+        snapshot_policy:
+          type: string
+          enum: ["Auto", "Skip"]
+          default: "Auto"
+          description: >-
+            Controls whether this memory zone is included in snapshots. Set to
+            "Skip" to omit the zone's contents from snapshot memory files.
 
     MemoryConfig:
       required:
