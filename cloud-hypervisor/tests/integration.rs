@@ -102,6 +102,12 @@ mod common_parallel {
     }
 
     #[test]
+    #[cfg(target_arch = "aarch64")]
+    fn test_cpu_topology_1_11_2() {
+        test_cpu_topology(1, 11, 2, false);
+    }
+
+    #[test]
     #[cfg(target_arch = "x86_64")]
     #[cfg(not(feature = "mshv"))]
     fn test_cpu_physical_bits() {
