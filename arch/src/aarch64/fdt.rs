@@ -329,7 +329,7 @@ fn create_cpu_nodes(
 
         // Create device tree nodes with regard of above mapping.
         for package_idx in 0..packages {
-            let package_name = format!("socket{package_idx:x}");
+            let package_name = format!("socket{package_idx}");
             let package_node = fdt.begin_node(&package_name)?;
 
             // Cluster is the container of cores, and it is mandatory in the CPU topology.
@@ -337,11 +337,11 @@ fn create_cpu_nodes(
             let cluster_node = fdt.begin_node("cluster0")?;
 
             for core_idx in 0..cores_per_package {
-                let core_name = format!("core{core_idx:x}");
+                let core_name = format!("core{core_idx}");
                 let core_node = fdt.begin_node(&core_name)?;
 
                 for thread_idx in 0..threads_per_core {
-                    let thread_name = format!("thread{thread_idx:x}");
+                    let thread_name = format!("thread{thread_idx}");
                     let thread_node = fdt.begin_node(&thread_name)?;
                     let cpu_idx = threads_per_core * cores_per_package * package_idx
                         + threads_per_core * core_idx
