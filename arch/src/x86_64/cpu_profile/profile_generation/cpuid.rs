@@ -362,6 +362,32 @@ const CPUID_DEFINITIONS: &[(CpuidParameters, &[ValueDefinition])] = &[
             },
         ],
     ),
+    (
+        CpuidParameters {
+            leaf: 0x4,
+            sub_leaf: 0..=u32::MAX,
+            register: CpuidReg::EBX,
+        },
+        &[ValueDefinition {
+            name: "cache: linesize, num_partitions, ways",
+            bits_range: 0..=31,
+            policy: ProfilePolicy::Inherit,
+            vendors: &[CpuVendor::Intel],
+        }],
+    ),
+    (
+        CpuidParameters {
+            leaf: 0x4,
+            sub_leaf: 0..=u32::MAX,
+            register: CpuidReg::ECX,
+        },
+        &[ValueDefinition {
+            name: "cache_nsets",
+            bits_range: 0..=31,
+            policy: ProfilePolicy::Inherit,
+            vendors: &[CpuVendor::Intel],
+        }],
+    ),
 ];
 
 #[cfg(test)]
