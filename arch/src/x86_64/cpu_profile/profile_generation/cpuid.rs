@@ -3,6 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 
+use std::ops::RangeInclusive;
+
 use hypervisor::CpuVendor;
 
 use super::AMD_AND_INTEL;
@@ -11,6 +13,17 @@ use crate::x86_64::cpu_profile::cpuid_adjustments::CpuidParameters;
 use crate::x86_64::cpu_profile::profile_generation::ProfilePolicy;
 
 type ValueDefinition = super::ValueDefinition<u32>;
+
+impl ValueDefinition {
+    const fn reserved(bits_range: RangeInclusive<u8>) -> Self {
+        Self {
+            name: Self::RESERVED_TAG,
+            bits_range,
+            policy: ProfilePolicy::Static(0),
+            vendors: AMD_AND_INTEL,
+        }
+    }
+}
 
 const CPUID_DEFINITIONS: &[(CpuidParameters, &[ValueDefinition])] = &[
     (
@@ -158,12 +171,7 @@ const CPUID_DEFINITIONS: &[(CpuidParameters, &[ValueDefinition])] = &[
                 policy: ProfilePolicy::Static(0),
                 vendors: &[CpuVendor::Intel],
             },
-            ValueDefinition {
-                name: "reserved",
-                bits_range: 16..=16,
-                policy: ProfilePolicy::Inherit,
-                vendors: AMD_AND_INTEL,
-            },
+            ValueDefinition::reserved(16..=16),
             ValueDefinition {
                 name: "pcid, dca",
                 bits_range: 17..=18,
@@ -221,6 +229,86 @@ const CPUID_DEFINITIONS: &[(CpuidParameters, &[ValueDefinition])] = &[
                 policy: ProfilePolicy::Passthrough,
                 vendors: AMD_AND_INTEL,
             },
+        ],
+    ),
+    (
+        CpuidParameters {
+            leaf: 0x1,
+            sub_leaf: 0..=0,
+            register: CpuidReg::EDX,
+        },
+        &[
+            ValueDefinition {
+                name: "fpu, vme, de, pse, tsc, msr, pae, mce, cx8",
+                bits_range: 0..=8,
+                policy: ProfilePolicy::Inherit,
+                vendors: AMD_AND_INTEL,
+            },
+            // Mutable value reflecting IA32_APIC_BASE[11]
+            ValueDefinition {
+                name: "apic",
+                bits_range: 9..=9,
+                policy: ProfilePolicy::Passthrough,
+                vendors: AMD_AND_INTEL,
+            },
+            ValueDefinition::reserved(10..=10),
+            ValueDefinition {
+                name: "sep, mtrr, pge, mca, cmov, pat, pse36",
+                bits_range: 11..=17,
+                policy: ProfilePolicy::Inherit,
+                vendors: AMD_AND_INTEL,
+            },
+            ValueDefinition {
+                name: "psn",
+                bits_range: 18..=18,
+                policy: ProfilePolicy::Static(0),
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition {
+                name: "clfsh",
+                bits_range: 19..=19,
+                policy: ProfilePolicy::Inherit,
+                vendors: AMD_AND_INTEL,
+            },
+            ValueDefinition::reserved(20..=20),
+            ValueDefinition {
+                name: "ds, acpi",
+                bits_range: 21..=22,
+                policy: ProfilePolicy::Static(0),
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition {
+                name: "mmx, fxsr, sse, sse2",
+                bits_range: 23..=26,
+                policy: ProfilePolicy::Inherit,
+                vendors: AMD_AND_INTEL,
+            },
+            ValueDefinition {
+                name: "self-snoop",
+                bits_range: 27..=27,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::Intel],
+            },
+            // Set by Cloud Hypervisor
+            ValueDefinition {
+                name: "htt",
+                bits_range: 28..=28,
+                policy: ProfilePolicy::Passthrough,
+                vendors: AMD_AND_INTEL,
+            },
+            ValueDefinition {
+                name: "tm",
+                bits_range: 29..=29,
+                policy: ProfilePolicy::Static(0),
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition {
+                name: "pbe",
+                bits_range: 31..=31,
+                policy: ProfilePolicy::Static(0),
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition::reserved(30..=30),
         ],
     ),
 ];

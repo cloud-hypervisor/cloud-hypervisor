@@ -33,3 +33,7 @@ pub struct ValueDefinition<T> {
     // The CPU vendors that have documented this value.
     pub vendors: &'static [CpuVendor],
 }
+
+impl<T> ValueDefinition<T> {
+    const RESERVED_TAG: &str = "reserved";
+}
