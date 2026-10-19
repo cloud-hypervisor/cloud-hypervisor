@@ -1,3 +1,5 @@
+use hypervisor::CpuVendor;
+
 use super::AMD_AND_INTEL;
 use crate::x86_64::CpuidReg;
 use crate::x86_64::cpu_profile::cpuid_adjustments::CpuidParameters;
@@ -88,6 +90,129 @@ const CPUID_DEFINITIONS: &[(CpuidParameters, &[ValueDefinition])] = &[
             ValueDefinition {
                 name: "local_apic_id",
                 bits_range: 24..=31,
+                policy: ProfilePolicy::Passthrough,
+                vendors: AMD_AND_INTEL,
+            },
+        ],
+    ),
+    (
+        CpuidParameters {
+            leaf: 0x1,
+            sub_leaf: 0..=0,
+            register: CpuidReg::ECX,
+        },
+        &[
+            ValueDefinition {
+                name: "sse3, pclmulqdq",
+                bits_range: 0..=1,
+                policy: ProfilePolicy::Inherit,
+                vendors: AMD_AND_INTEL,
+            },
+            ValueDefinition {
+                name: "dtes64, monitor, ds_cpl",
+                bits_range: 2..=4,
+                policy: ProfilePolicy::Static(0),
+                vendors: &[CpuVendor::Intel],
+            },
+            // Must exist on the host for the VM to boot.
+            // Cloud Hypervisor decides whether to set this at
+            // runtime depending on the user provided config.
+            ValueDefinition {
+                name: "vmx",
+                bits_range: 5..=5,
+                policy: ProfilePolicy::Passthrough,
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition {
+                name: "smx, est, tm2,",
+                bits_range: 6..=8,
+                policy: ProfilePolicy::Static(0),
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition {
+                name: "ssse3",
+                bits_range: 9..=9,
+                policy: ProfilePolicy::Inherit,
+                vendors: AMD_AND_INTEL,
+            },
+            ValueDefinition {
+                name: "cnxt_id, sdbg",
+                bits_range: 10..=11,
+                policy: ProfilePolicy::Static(0),
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition {
+                name: "fma, cmpxchg16b",
+                bits_range: 12..=13,
+                policy: ProfilePolicy::Inherit,
+                vendors: AMD_AND_INTEL,
+            },
+            ValueDefinition {
+                name: "xtpr, pdcm",
+                bits_range: 14..=15,
+                policy: ProfilePolicy::Static(0),
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition {
+                name: "reserved",
+                bits_range: 16..=16,
+                policy: ProfilePolicy::Inherit,
+                vendors: AMD_AND_INTEL,
+            },
+            ValueDefinition {
+                name: "pcid, dca",
+                bits_range: 17..=18,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition {
+                name: "sse4_1, sse4_2",
+                bits_range: 19..=20,
+                policy: ProfilePolicy::Inherit,
+                vendors: AMD_AND_INTEL,
+            },
+            // Set by Cloud hypervisor
+            ValueDefinition {
+                name: "x2apic",
+                bits_range: 21..=21,
+                policy: ProfilePolicy::Passthrough,
+                vendors: AMD_AND_INTEL,
+            },
+            ValueDefinition {
+                name: "movbe, popcnt",
+                bits_range: 22..=23,
+                policy: ProfilePolicy::Inherit,
+                vendors: AMD_AND_INTEL,
+            },
+            // Set by Cloud hypervisor
+            ValueDefinition {
+                name: "tsc_deadline_timer",
+                bits_range: 24..=24,
+                policy: ProfilePolicy::Passthrough,
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition {
+                name: "aes, xsave",
+                bits_range: 25..=26,
+                policy: ProfilePolicy::Inherit,
+                vendors: AMD_AND_INTEL,
+            },
+            ValueDefinition {
+                name: "osxsave",
+                bits_range: 27..=27,
+                policy: ProfilePolicy::Passthrough,
+                vendors: AMD_AND_INTEL,
+            },
+            ValueDefinition {
+                name: "avx, f16c, rdrand",
+                bits_range: 28..=30,
+                policy: ProfilePolicy::Inherit,
+                vendors: AMD_AND_INTEL,
+            },
+            // Set by Cloud Hypervisor
+            ValueDefinition {
+                name: "guest_status",
+                bits_range: 31..=31,
                 policy: ProfilePolicy::Passthrough,
                 vendors: AMD_AND_INTEL,
             },
