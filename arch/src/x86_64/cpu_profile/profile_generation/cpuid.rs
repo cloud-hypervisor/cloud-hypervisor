@@ -332,6 +332,36 @@ const CPUID_DEFINITIONS: &[(CpuidParameters, &[ValueDefinition])] = &[
             vendors: &[CpuVendor::Intel],
         }],
     ),
+    (
+        CpuidParameters {
+            leaf: 0x4,
+            sub_leaf: 0..=u32::MAX,
+            register: CpuidReg::EAX,
+        },
+        &[
+            ValueDefinition {
+                name: "cache: type, level, self_init and fully_associative",
+                bits_range: 0..=9,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition::reserved(10..=13),
+            // Finaly result may be modified by Cloud Hypervisor
+            ValueDefinition {
+                name: "num_threads_sharing",
+                bits_range: 14..=25,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::Intel],
+            },
+            // This is always set by cloud hypervisor
+            ValueDefinition {
+                name: "num_cores_on_die",
+                bits_range: 26..=31,
+                policy: ProfilePolicy::Passthrough,
+                vendors: &[CpuVendor::Intel],
+            },
+        ],
+    ),
 ];
 
 #[cfg(test)]
