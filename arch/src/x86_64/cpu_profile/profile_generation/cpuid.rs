@@ -822,6 +822,91 @@ const CPUID_DEFINITIONS: &[(CpuidParameters, &[ValueDefinition])] = &[
             },
         ],
     ),
+    (
+        CpuidParameters {
+            leaf: 0x7,
+            sub_leaf: 1..=1,
+            register: CpuidReg::EAX,
+        },
+        &[
+            ValueDefinition {
+                name: "sha512, sm3, sm4",
+                bits_range: 0..=2,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition::reserved(3..=3),
+            ValueDefinition {
+                name: "avx_vnni, avx512_bf16",
+                bits_range: 4..=5,
+                policy: ProfilePolicy::Inherit,
+                vendors: AMD_AND_INTEL,
+            },
+            ValueDefinition {
+                name: "lass, cmpccxadd",
+                bits_range: 6..=7,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition {
+                name: "arch_perf_mon_ext",
+                bits_range: 8..=8,
+                policy: ProfilePolicy::Static(0),
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition::reserved(9..=9),
+            ValueDefinition {
+                name: "fzrm, fsrs, fsrc",
+                bits_range: 10..=12,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition::reserved(13..=16),
+            ValueDefinition {
+                name: "fred, lkgs",
+                bits_range: 17..=18,
+                policy: ProfilePolicy::Inherit,
+                vendors: AMD_AND_INTEL,
+            },
+            ValueDefinition {
+                name: "wrmsrns",
+                bits_range: 19..=19,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition {
+                name: "nmi_src",
+                bits_range: 20..=20,
+                policy: ProfilePolicy::Static(0),
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition {
+                name: "amx_fp16",
+                bits_range: 21..=21,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition {
+                name: "avx_ifma",
+                bits_range: 23..=23,
+                policy: ProfilePolicy::Inherit,
+                vendors: AMD_AND_INTEL,
+            },
+            ValueDefinition {
+                name: "lam, rd_wr_msrlist",
+                bits_range: 26..=27,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition::reserved(28..=29),
+            ValueDefinition {
+                name: "invd_disable_post_bios_done, movrs",
+                bits_range: 30..=31,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::Intel],
+            },
+        ],
+    ),
 ];
 
 #[cfg(test)]
