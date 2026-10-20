@@ -423,6 +423,110 @@ const CPUID_DEFINITIONS: &[(CpuidParameters, &[ValueDefinition])] = &[
             vendors: AMD_AND_INTEL,
         }],
     ),
+    (
+        CpuidParameters {
+            leaf: 0x7,
+            sub_leaf: 0..=0,
+            register: CpuidReg::EBX,
+        },
+        &[
+            ValueDefinition {
+                name: "fsgsbase, tsc_adjust",
+                bits_range: 0..=1,
+                policy: ProfilePolicy::Inherit,
+                vendors: AMD_AND_INTEL,
+            },
+            // SGX is deprecated so we disable it unconditionally for all CPU profiles
+            ValueDefinition {
+                name: "sgx",
+                bits_range: 2..=2,
+                policy: ProfilePolicy::Static(0),
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition {
+                name: "bmi1",
+                bits_range: 3..=3,
+                policy: ProfilePolicy::Inherit,
+                vendors: AMD_AND_INTEL,
+            },
+            // TSX related which is riddled with CVEs.
+            ValueDefinition {
+                name: "hle",
+                bits_range: 4..=4,
+                policy: ProfilePolicy::Static(0),
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition {
+                name: "avx2",
+                bits_range: 5..=5,
+                policy: ProfilePolicy::Inherit,
+                vendors: AMD_AND_INTEL,
+            },
+            ValueDefinition {
+                name: "fdp_excptn_only",
+                bits_range: 6..=6,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition {
+                name: "smep, bmi2, erms, invpcid",
+                bits_range: 7..=10,
+                policy: ProfilePolicy::Inherit,
+                vendors: AMD_AND_INTEL,
+            },
+            // This is TSX related which is deprecated.
+            ValueDefinition {
+                name: "rtm",
+                bits_range: 11..=11,
+                policy: ProfilePolicy::Static(0),
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition {
+                name: "zero_fcs_fds",
+                bits_range: 13..=13,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::Intel],
+            },
+            // This is deprecated.
+            ValueDefinition {
+                name: "mpx",
+                bits_range: 14..=14,
+                policy: ProfilePolicy::Static(0),
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition {
+                name: "avx512f, avx512dq, rdseed, adx, smap, avx512ifma",
+                bits_range: 16..=21,
+                policy: ProfilePolicy::Inherit,
+                vendors: AMD_AND_INTEL,
+            },
+            ValueDefinition::reserved(22..=22),
+            ValueDefinition {
+                name: "clflushopt, clwb",
+                bits_range: 23..=24,
+                policy: ProfilePolicy::Inherit,
+                vendors: AMD_AND_INTEL,
+            },
+            ValueDefinition {
+                name: "avx512pf",
+                bits_range: 26..=26,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition {
+                name: "avx512er",
+                bits_range: 27..=27,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition {
+                name: "avx512cd, sha, avx512bw, avx512vl",
+                bits_range: 28..=31,
+                policy: ProfilePolicy::Inherit,
+                vendors: AMD_AND_INTEL,
+            },
+        ],
+    ),
 ];
 
 #[cfg(test)]
