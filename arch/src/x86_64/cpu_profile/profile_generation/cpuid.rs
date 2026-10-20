@@ -987,6 +987,22 @@ const CPUID_DEFINITIONS: &[(CpuidParameters, &[ValueDefinition])] = &[
             ValueDefinition::reserved(22..=31),
         ],
     ),
+    (
+        CpuidParameters {
+            leaf: 0x7,
+            sub_leaf: 2..=2,
+            register: CpuidReg::EDX,
+        },
+        &[
+            ValueDefinition {
+                name: "intel_psfd, ipred_ctrl, rrsba_ctrl, ddpd_u, bhi_ctrl, mcdt_no",
+                bits_range: 0..=5,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition::reserved(6..=31),
+        ],
+    ),
 ];
 
 #[cfg(test)]
