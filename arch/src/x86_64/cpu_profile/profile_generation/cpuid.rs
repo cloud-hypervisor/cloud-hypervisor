@@ -1139,6 +1139,28 @@ const CPUID_DEFINITIONS: &[(CpuidParameters, &[ValueDefinition])] = &[
         },
         &[ValueDefinition::reserved(0..=31)],
     ),
+    (
+        CpuidParameters {
+            leaf: 0xd,
+            sub_leaf: 1..=1,
+            register: CpuidReg::EAX,
+        },
+        &[
+            ValueDefinition {
+                name: "xsaveopt, xsavec, xgetbv, xsaves",
+                bits_range: 0..=3,
+                policy: ProfilePolicy::Inherit,
+                vendors: AMD_AND_INTEL,
+            },
+            ValueDefinition {
+                name: "xfd",
+                bits_range: 4..=4,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition::reserved(5..=31),
+        ],
+    ),
 ];
 
 #[cfg(test)]
