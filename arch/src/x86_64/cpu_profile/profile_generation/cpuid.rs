@@ -1058,6 +1058,52 @@ const CPUID_DEFINITIONS: &[(CpuidParameters, &[ValueDefinition])] = &[
             vendors: AMD_AND_INTEL,
         }],
     ),
+    (
+        CpuidParameters {
+            leaf: 0xd,
+            sub_leaf: 0..=0,
+            register: CpuidReg::EAX,
+        },
+        &[
+            ValueDefinition {
+                name: "xcr0: x87, sse, avx",
+                bits_range: 0..=2,
+                policy: ProfilePolicy::Inherit,
+                vendors: AMD_AND_INTEL,
+            },
+            ValueDefinition {
+                name: "mpx_state",
+                bits_range: 3..=4,
+                policy: ProfilePolicy::Static(0),
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition {
+                name: "xcr0: avx512_opmask, avx512_zmm_hi256, avx512_hi16_zmm",
+                bits_range: 5..=7,
+                policy: ProfilePolicy::Inherit,
+                vendors: AMD_AND_INTEL,
+            },
+            ValueDefinition {
+                name: "xcr0_pkru",
+                bits_range: 9..=9,
+                policy: ProfilePolicy::Inherit,
+                vendors: AMD_AND_INTEL,
+            },
+            ValueDefinition {
+                name: "xcr0: tileconfig, tiledata",
+                bits_range: 17..=18,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition {
+                name: "xcr0_apx",
+                bits_range: 19..=19,
+                policy: ProfilePolicy::Inherit,
+                vendors: AMD_AND_INTEL,
+            },
+            ValueDefinition::reserved(20..=31),
+        ],
+    ),
 ];
 
 #[cfg(test)]
