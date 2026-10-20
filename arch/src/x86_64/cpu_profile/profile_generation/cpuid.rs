@@ -1174,6 +1174,22 @@ const CPUID_DEFINITIONS: &[(CpuidParameters, &[ValueDefinition])] = &[
             vendors: AMD_AND_INTEL,
         }],
     ),
+    (
+        CpuidParameters {
+            leaf: 0xd,
+            sub_leaf: 1..=1,
+            register: CpuidReg::ECX,
+        },
+        &[
+            ValueDefinition {
+                name: "xss: cet_u, cet_p",
+                bits_range: 11..=12,
+                policy: ProfilePolicy::Inherit,
+                vendors: AMD_AND_INTEL,
+            },
+            ValueDefinition::reserved(19..=31),
+        ],
+    ),
 ];
 
 #[cfg(test)]
