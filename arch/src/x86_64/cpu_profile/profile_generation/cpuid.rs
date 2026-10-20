@@ -998,6 +998,66 @@ const CPUID_DEFINITIONS: &[(CpuidParameters, &[ValueDefinition])] = &[
             ValueDefinition::reserved(6..=31),
         ],
     ),
+    // Leaf 0xb must be set by CHV itself (and do all necessary checks)
+    (
+        CpuidParameters {
+            leaf: 0xb,
+            sub_leaf: 0..=u32::MAX,
+            register: CpuidReg::EAX,
+        },
+        &[ValueDefinition {
+            name: "x2apic_id_shift",
+            bits_range: 0..=4,
+            policy: ProfilePolicy::Passthrough,
+            vendors: AMD_AND_INTEL,
+        }],
+    ),
+    (
+        CpuidParameters {
+            leaf: 0xb,
+            sub_leaf: 0..=u32::MAX,
+            register: CpuidReg::EBX,
+        },
+        &[
+            ValueDefinition {
+                name: "domain_lcpus_count",
+                bits_range: 0..=15,
+                policy: ProfilePolicy::Passthrough,
+                vendors: AMD_AND_INTEL,
+            },
+            ValueDefinition::reserved(16..=31),
+        ],
+    ),
+    (
+        CpuidParameters {
+            leaf: 0xb,
+            sub_leaf: 0..=u32::MAX,
+            register: CpuidReg::ECX,
+        },
+        &[
+            ValueDefinition {
+                name: "domain_nr, domain_type",
+                bits_range: 0..=15,
+                policy: ProfilePolicy::Passthrough,
+                vendors: AMD_AND_INTEL,
+            },
+            ValueDefinition::reserved(16..=31),
+        ],
+    ),
+    // Set by Cloud Hypervisor
+    (
+        CpuidParameters {
+            leaf: 0xb,
+            sub_leaf: 0..=u32::MAX,
+            register: CpuidReg::EDX,
+        },
+        &[ValueDefinition {
+            name: "x2apic_id",
+            bits_range: 0..=31,
+            policy: ProfilePolicy::Passthrough,
+            vendors: AMD_AND_INTEL,
+        }],
+    ),
 ];
 
 #[cfg(test)]
