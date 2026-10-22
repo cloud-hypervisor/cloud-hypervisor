@@ -1203,6 +1203,30 @@ const CPUID_DEFINITIONS: &[(CpuidParameters, &[ValueDefinition])] = &[
         },
         &[ValueDefinition::reserved(0..=31)],
     ),
+    (
+        CpuidParameters {
+            leaf: 0x1d,
+            sub_leaf: 0..=0,
+            register: CpuidReg::EBX,
+        },
+        &[ValueDefinition::reserved(0..=31)],
+    ),
+    (
+        CpuidParameters {
+            leaf: 0x1d,
+            sub_leaf: 0..=0,
+            register: CpuidReg::ECX,
+        },
+        &[ValueDefinition::reserved(0..=31)],
+    ),
+    (
+        CpuidParameters {
+            leaf: 0x1d,
+            sub_leaf: 0..=0,
+            register: CpuidReg::EDX,
+        },
+        &[ValueDefinition::reserved(0..=31)],
+    ),
 ];
 
 fn state_component_sub_leaves() -> Vec<(CpuidParameters, &'static [ValueDefinition])> {
