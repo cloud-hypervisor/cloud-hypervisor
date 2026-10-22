@@ -1387,6 +1387,58 @@ const CPUID_DEFINITIONS: &[(CpuidParameters, &[ValueDefinition])] = &[
             vendors: &[CpuVendor::Intel],
         }],
     ),
+    (
+        CpuidParameters {
+            leaf: 0x24,
+            sub_leaf: 0..=0,
+            register: CpuidReg::EAX,
+        },
+        &[ValueDefinition {
+            name: "converged_vector_isa_max_sub_leaves",
+            bits_range: 0..=31,
+            policy: ProfilePolicy::Inherit,
+            vendors: AMD_AND_INTEL,
+        }],
+    ),
+    (
+        CpuidParameters {
+            leaf: 0x24,
+            sub_leaf: 0..=0,
+            register: CpuidReg::EBX,
+        },
+        &[
+            ValueDefinition {
+                name: "avx_10_version",
+                bits_range: 0..=7,
+                policy: ProfilePolicy::Inherit,
+                vendors: AMD_AND_INTEL,
+            },
+            ValueDefinition::reserved(8..=15),
+            ValueDefinition {
+                name: "avx_10_lengths",
+                bits_range: 16..=18,
+                policy: ProfilePolicy::Inherit,
+                vendors: AMD_AND_INTEL,
+            },
+            ValueDefinition::reserved(19..=31),
+        ],
+    ),
+    (
+        CpuidParameters {
+            leaf: 0x24,
+            sub_leaf: 0..=0,
+            register: CpuidReg::ECX,
+        },
+        &[ValueDefinition::reserved(0..=31)],
+    ),
+    (
+        CpuidParameters {
+            leaf: 0x24,
+            sub_leaf: 0..=0,
+            register: CpuidReg::EDX,
+        },
+        &[ValueDefinition::reserved(0..=31)],
+    ),
 ];
 
 fn state_component_sub_leaves() -> Vec<(CpuidParameters, &'static [ValueDefinition])> {
