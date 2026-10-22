@@ -1434,6 +1434,94 @@ const CPUID_DEFINITIONS: &[(CpuidParameters, &[ValueDefinition])] = &[
         },
         &[ValueDefinition::reserved(0..=31)],
     ),
+    (
+        CpuidParameters {
+            leaf: 0x4000_0000,
+            sub_leaf: 0..=0,
+            register: CpuidReg::EBX,
+        },
+        &[ValueDefinition {
+            name: "hypervisor_string_ebx",
+            bits_range: 0..=31,
+            policy: ProfilePolicy::Inherit,
+            vendors: AMD_AND_INTEL,
+        }],
+    ),
+    (
+        CpuidParameters {
+            leaf: 0x4000_0000,
+            sub_leaf: 0..=0,
+            register: CpuidReg::ECX,
+        },
+        &[ValueDefinition {
+            name: "hypervisor_string_ecx",
+            bits_range: 0..=31,
+            policy: ProfilePolicy::Inherit,
+            vendors: AMD_AND_INTEL,
+        }],
+    ),
+    (
+        CpuidParameters {
+            leaf: 0x4000_0000,
+            sub_leaf: 0..=0,
+            register: CpuidReg::EDX,
+        },
+        &[ValueDefinition {
+            name: "hypervisor_string_edx",
+            bits_range: 0..=31,
+            policy: ProfilePolicy::Inherit,
+            vendors: AMD_AND_INTEL,
+        }],
+    ),
+    (
+        CpuidParameters {
+            leaf: 0x4000_0001,
+            sub_leaf: 0..=0,
+            register: CpuidReg::EAX,
+        },
+        &[
+            ValueDefinition {
+                name: "kvm: clocksource, nop_io_delay, mmu_op, clocksource2, async_pf,
+                steal_time, pv_eoi, pv_unhalt, ",
+                bits_range: 0..=7,
+                policy: ProfilePolicy::Inherit,
+                vendors: AMD_AND_INTEL,
+            },
+            ValueDefinition::reserved(8..=8),
+            ValueDefinition {
+                name: "kvm: pv_tlb_flush, async_pf_vmexit, pv_send_ipi, poll_control,
+                pv_sched_yield, async_pf_int, msi_ext_dest_id, hc_map_pga_range,
+                migration_control",
+                bits_range: 9..=17,
+                policy: ProfilePolicy::Inherit,
+                vendors: AMD_AND_INTEL,
+            },
+            ValueDefinition::reserved(18..=23),
+            ValueDefinition {
+                name: "kvm_feature_clocksource_stable_bit",
+                bits_range: 24..=24,
+                policy: ProfilePolicy::Inherit,
+                vendors: AMD_AND_INTEL,
+            },
+            ValueDefinition::reserved(25..=31),
+        ],
+    ),
+    (
+        CpuidParameters {
+            leaf: 0x4000_0001,
+            sub_leaf: 0..=0,
+            register: CpuidReg::EDX,
+        },
+        &[
+            ValueDefinition {
+                name: "kvm_hints_realtime",
+                bits_range: 0..=0,
+                policy: ProfilePolicy::Inherit,
+                vendors: AMD_AND_INTEL,
+            },
+            ValueDefinition::reserved(1..=31),
+        ],
+    ),
 ];
 
 fn state_compnent_sub_leaves() -> Vec<(CpuidParameters, &'static [ValueDefinition])> {
