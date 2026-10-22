@@ -1272,6 +1272,38 @@ const CPUID_DEFINITIONS: &[(CpuidParameters, &[ValueDefinition])] = &[
         },
         &[ValueDefinition::reserved(0..=31)],
     ),
+    (
+        CpuidParameters {
+            leaf: 0x1e,
+            sub_leaf: 0..=0,
+            register: CpuidReg::EBX,
+        },
+        &[
+            ValueDefinition {
+                name: "tmul_maxk, tmul_maxn",
+                bits_range: 0..=23,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition::reserved(24..=31),
+        ],
+    ),
+    (
+        CpuidParameters {
+            leaf: 0x1e,
+            sub_leaf: 0..=0,
+            register: CpuidReg::ECX,
+        },
+        &[ValueDefinition::reserved(0..=31)],
+    ),
+    (
+        CpuidParameters {
+            leaf: 0x1e,
+            sub_leaf: 0..=0,
+            register: CpuidReg::EDX,
+        },
+        &[ValueDefinition::reserved(0..=31)],
+    ),
 ];
 
 fn state_compnent_sub_leaves() -> Vec<(CpuidParameters, &'static [ValueDefinition])> {
