@@ -1527,6 +1527,45 @@ const CPUID_DEFINITIONS: &[(CpuidParameters, &[ValueDefinition])] = &[
             ValueDefinition::reserved(1..=31),
         ],
     ),
+    (
+        CpuidParameters {
+            leaf: 0x8000_0000,
+            sub_leaf: 0..=0,
+            register: CpuidReg::EBX,
+        },
+        &[ValueDefinition {
+            name: "cpu_vendorid_0",
+            bits_range: 0..=31,
+            policy: ProfilePolicy::Inherit,
+            vendors: &[CpuVendor::AMD],
+        }],
+    ),
+    (
+        CpuidParameters {
+            leaf: 0x8000_0000,
+            sub_leaf: 0..=0,
+            register: CpuidReg::ECX,
+        },
+        &[ValueDefinition {
+            name: "cpu_vendorid_2",
+            bits_range: 0..=31,
+            policy: ProfilePolicy::Inherit,
+            vendors: &[CpuVendor::AMD],
+        }],
+    ),
+    (
+        CpuidParameters {
+            leaf: 0x8000_0000,
+            sub_leaf: 0..=0,
+            register: CpuidReg::EDX,
+        },
+        &[ValueDefinition {
+            name: "cpu_vendorid_1",
+            bits_range: 0..=31,
+            policy: ProfilePolicy::Inherit,
+            vendors: &[CpuVendor::AMD],
+        }],
+    ),
 ];
 
 fn state_component_sub_leaves() -> Vec<(CpuidParameters, &'static [ValueDefinition])> {
