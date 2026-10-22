@@ -1320,6 +1320,68 @@ const CPUID_DEFINITIONS: &[(CpuidParameters, &[ValueDefinition])] = &[
             ValueDefinition::reserved(9..=31),
         ],
     ),
+    // The values in leaf 0x1f must be set by CHV itself.
+    (
+        CpuidParameters {
+            leaf: 0x1f,
+            sub_leaf: 0..=u32::MAX,
+            register: CpuidReg::EAX,
+        },
+        &[
+            ValueDefinition {
+                name: "x2apic_id_shift",
+                bits_range: 0..=4,
+                policy: ProfilePolicy::Passthrough,
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition::reserved(5..=31),
+        ],
+    ),
+    (
+        CpuidParameters {
+            leaf: 0x1f,
+            sub_leaf: 0..=u32::MAX,
+            register: CpuidReg::EBX,
+        },
+        &[
+            ValueDefinition {
+                name: "domain_lcpus_count",
+                bits_range: 0..=15,
+                policy: ProfilePolicy::Passthrough,
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition::reserved(16..=31),
+        ],
+    ),
+    (
+        CpuidParameters {
+            leaf: 0x1f,
+            sub_leaf: 0..=u32::MAX,
+            register: CpuidReg::ECX,
+        },
+        &[
+            ValueDefinition {
+                name: "domain_level, domain_type",
+                bits_range: 0..=15,
+                policy: ProfilePolicy::Passthrough,
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition::reserved(16..=31),
+        ],
+    ),
+    (
+        CpuidParameters {
+            leaf: 0x1f,
+            sub_leaf: 0..=u32::MAX,
+            register: CpuidReg::EDX,
+        },
+        &[ValueDefinition {
+            name: "x2apic_id",
+            bits_range: 0..=31,
+            policy: ProfilePolicy::Passthrough,
+            vendors: &[CpuVendor::Intel],
+        }],
+    ),
 ];
 
 fn state_compnent_sub_leaves() -> Vec<(CpuidParameters, &'static [ValueDefinition])> {
