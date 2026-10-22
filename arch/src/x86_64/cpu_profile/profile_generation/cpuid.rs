@@ -1304,6 +1304,22 @@ const CPUID_DEFINITIONS: &[(CpuidParameters, &[ValueDefinition])] = &[
         },
         &[ValueDefinition::reserved(0..=31)],
     ),
+    (
+        CpuidParameters {
+            leaf: 0x1e,
+            sub_leaf: 1..=1,
+            register: CpuidReg::EAX,
+        },
+        &[
+            ValueDefinition {
+                name: "amx: int8, bf16, complex, fp16, fp8, transpose, tf32, avx512, movrs",
+                bits_range: 0..=8,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition::reserved(9..=31),
+        ],
+    ),
 ];
 
 fn state_compnent_sub_leaves() -> Vec<(CpuidParameters, &'static [ValueDefinition])> {
