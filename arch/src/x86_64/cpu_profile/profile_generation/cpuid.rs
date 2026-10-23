@@ -1680,6 +1680,62 @@ const CPUID_DEFINITIONS: &[(CpuidParameters, &[ValueDefinition])] = &[
             ValueDefinition::reserved(29..=31),
         ],
     ),
+    (
+        CpuidParameters {
+            leaf: 0x80000001,
+            sub_leaf: 0..=0,
+            register: CpuidReg::EDX,
+        },
+        &[
+            ValueDefinition {
+                name: "fpu, vme, de, pse, tsc, msr, pae, mce, cx8",
+                bits_range: 0..=8,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::AMD],
+            },
+            // Mutable value reflecting IA32_APIC_BASE[11]
+            ValueDefinition {
+                name: "apic",
+                bits_range: 9..=9,
+                policy: ProfilePolicy::Passthrough,
+                vendors: &[CpuVendor::AMD],
+            },
+            ValueDefinition::reserved(10..=10),
+            ValueDefinition {
+                name: "syscall",
+                bits_range: 11..=11,
+                policy: ProfilePolicy::Inherit,
+                vendors: AMD_AND_INTEL,
+            },
+            ValueDefinition {
+                name: "mtrr, pge, mca, cmov, pat, pse36",
+                bits_range: 12..=17,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::AMD],
+            },
+            ValueDefinition::reserved(18..=19),
+            ValueDefinition {
+                name: "nx",
+                bits_range: 20..=20,
+                policy: ProfilePolicy::Inherit,
+                vendors: AMD_AND_INTEL,
+            },
+            ValueDefinition::reserved(21..=21),
+            ValueDefinition {
+                name: "mmxext, mmx, fxsr, ffxsr, pdpe1gb, rdtscp",
+                bits_range: 22..=27,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::AMD],
+            },
+            ValueDefinition::reserved(28..=28),
+            ValueDefinition {
+                name: "lm, 32nowext, 3dnow",
+                bits_range: 29..=31,
+                policy: ProfilePolicy::Inherit,
+                vendors: AMD_AND_INTEL,
+            },
+        ],
+    ),
 ];
 
 fn state_compnent_sub_leaves() -> Vec<(CpuidParameters, &'static [ValueDefinition])> {
