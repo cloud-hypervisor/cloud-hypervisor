@@ -1574,6 +1574,112 @@ const CPUID_DEFINITIONS: &[(CpuidParameters, &[ValueDefinition])] = &[
             vendors: AMD_AND_INTEL,
         }],
     ),
+    (
+        CpuidParameters {
+            leaf: 0x80000001,
+            sub_leaf: 0..=0,
+            register: CpuidReg::ECX,
+        },
+        &[
+            ValueDefinition {
+                name: "lahf_lm",
+                bits_range: 0..=0,
+                policy: ProfilePolicy::Inherit,
+                vendors: AMD_AND_INTEL,
+            },
+            // Set by CH at runtime depending on topology setup
+            ValueDefinition {
+                name: "cmp_legacy",
+                bits_range: 1..=1,
+                policy: ProfilePolicy::Passthrough,
+                vendors: &[CpuVendor::AMD],
+            },
+            // Must be supported in order to launch CH on AMD processors.
+            // The guest should see this depending on runtime config.
+            ValueDefinition {
+                name: "svm",
+                bits_range: 2..=2,
+                policy: ProfilePolicy::Passthrough,
+                vendors: &[CpuVendor::AMD],
+            },
+            ValueDefinition {
+                name: "cr8_legacy",
+                bits_range: 4..=4,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::AMD],
+            },
+            ValueDefinition {
+                name: "lzcnt",
+                bits_range: 5..=5,
+                policy: ProfilePolicy::Inherit,
+                vendors: AMD_AND_INTEL,
+            },
+            ValueDefinition {
+                name: "sse4a, mis_align_sse,",
+                bits_range: 6..=7,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::AMD],
+            },
+            ValueDefinition {
+                name: "prefetchw",
+                bits_range: 8..=8,
+                policy: ProfilePolicy::Inherit,
+                vendors: AMD_AND_INTEL,
+            },
+            ValueDefinition {
+                name: "osvw",
+                bits_range: 9..=9,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::AMD],
+            },
+            ValueDefinition {
+                name: "ibs",
+                bits_range: 10..=10,
+                policy: ProfilePolicy::Static(0),
+                vendors: &[CpuVendor::AMD],
+            },
+            ValueDefinition {
+                name: "xop",
+                bits_range: 11..=11,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::AMD],
+            },
+            ValueDefinition::reserved(12..=14),
+            ValueDefinition {
+                name: "lwp",
+                bits_range: 15..=15,
+                policy: ProfilePolicy::Static(0),
+                vendors: &[CpuVendor::AMD],
+            },
+            ValueDefinition {
+                name: "fma4",
+                bits_range: 16..=16,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::AMD],
+            },
+            ValueDefinition::reserved(17..=20),
+            ValueDefinition {
+                name: "tbm, topology_extensions",
+                bits_range: 21..=22,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::AMD],
+            },
+            ValueDefinition {
+                name: "perf_ctr_ext: core, nb",
+                bits_range: 23..=24,
+                policy: ProfilePolicy::Static(0),
+                vendors: &[CpuVendor::AMD],
+            },
+            ValueDefinition::reserved(25..=25),
+            ValueDefinition {
+                name: "data_bkpt_ext, perf_tsc, perf_ctr_ext_llc",
+                bits_range: 26..=28,
+                policy: ProfilePolicy::Static(0),
+                vendors: &[CpuVendor::AMD],
+            },
+            ValueDefinition::reserved(29..=31),
+        ],
+    ),
 ];
 
 fn state_compnent_sub_leaves() -> Vec<(CpuidParameters, &'static [ValueDefinition])> {
