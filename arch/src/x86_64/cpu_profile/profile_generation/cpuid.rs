@@ -1,11 +1,13 @@
 use std::ops::RangeInclusive;
 
 use hypervisor::CpuVendor;
+use hypervisor::arch::x86::CpuIdEntry;
 
 use super::AMD_AND_INTEL;
 use crate::x86_64::CpuidReg;
-use crate::x86_64::Error::CpuProfileCpuidIncompatibility;
-use crate::x86_64::cpu_profile::cpuid_adjustments::CpuidParameters;
+use crate::x86_64::cpu_profile::cpuid_adjustments::{
+    CpuidOutputRegisterAdjustments, CpuidParameters, CpuidProfileData,
+};
 use crate::x86_64::cpu_profile::profile_generation::ProfilePolicy;
 
 type ValueDefinition = super::ValueDefinition<u32>;
@@ -2406,10 +2408,245 @@ fn state_compnent_sub_leaves() -> Vec<(CpuidParameters, &'static [ValueDefinitio
     out
 }
 
+const MAX_LEAF_PARAMS: [CpuidParameters; 3] = [
+    // max std leaf
+    CpuidParameters {
+        leaf: 0,
+        sub_leaf: 0..=0,
+        register: CpuidReg::EAX,
+    },
+    // max kvm specific leaf
+    CpuidParameters {
+        leaf: 0x4000_0000,
+        sub_leaf: 0..=0,
+        register: CpuidReg::EAX,
+    },
+    // max ext leaf
+    CpuidParameters {
+        leaf: 0x8000_0000,
+        sub_leaf: 0..=0,
+        register: CpuidReg::EAX,
+    },
+];
+
+const MAX_SUB_LEAF_PARAMS: [CpuidParameters; 3] = [
+    // MAX extended feature flags sub-leaf
+    CpuidParameters {
+        leaf: 0x7,
+        sub_leaf: 0..=0,
+        register: CpuidReg::EAX,
+    },
+    // MAX PALETTE SUBLEAF
+    CpuidParameters {
+        leaf: 0x1d,
+        sub_leaf: 0..=0,
+        register: CpuidReg::EAX,
+    },
+    // MAX TMUL information subleaf
+    CpuidParameters {
+        leaf: 0x1e,
+        sub_leaf: 0..=0,
+        register: CpuidReg::EAX,
+    },
+];
+
+pub(super) fn generate_cpuid_profile_data_with(
+    supported_cpuid: Vec<CpuIdEntry>,
+    vendor: CpuVendor,
+    profile_name: &str,
+) -> CpuidProfileData {
+    let mut adjustments: Vec<(CpuidParameters, CpuidOutputRegisterAdjustments)> = Vec::new();
+
+    for (parameter, value_definitions) in
+        CPUID_DEFINITIONS.iter().chain(&state_compnent_sub_leaves())
+    {
+        let leaf = parameter.leaf;
+        let register = parameter.register;
+
+        let mask = ValueDefinition::mask(value_definitions, vendor);
+
+        for supported_cpuid_entry in &supported_cpuid {
+            let index = supported_cpuid_entry.index;
+
+            if supported_cpuid_entry.function == parameter.leaf
+                && parameter.sub_leaf.contains(&index)
+            {
+                let register_value = match register {
+                    CpuidReg::EAX => supported_cpuid_entry.eax,
+                    CpuidReg::EBX => supported_cpuid_entry.ebx,
+                    CpuidReg::ECX => supported_cpuid_entry.ecx,
+                    CpuidReg::EDX => supported_cpuid_entry.edx,
+                };
+
+                let replacements = ValueDefinition::replacements(
+                    value_definitions,
+                    register_value,
+                    vendor,
+                    &format!("CPUID {:#x}, {:#x}, {:#?}", leaf, index, register),
+                );
+                adjustments.push((
+                    CpuidParameters {
+                        leaf,
+                        sub_leaf: index..=index,
+                        register,
+                    },
+                    CpuidOutputRegisterAdjustments {
+                        replacements,
+                        mask: mask.unwrap_or(0),
+                    },
+                ));
+            }
+        }
+    }
+
+    insert_max_leaf_adjustments(&supported_cpuid, vendor, &mut adjustments);
+    insert_max_subleaf_adjustments(&supported_cpuid, vendor, &mut adjustments);
+
+    insert_brand_string_adjustments(profile_name, &mut adjustments);
+
+    CpuidProfileData {
+        adjustments: sort_adjustments(adjustments),
+    }
+}
+
+fn sort_adjustments(
+    mut adjustments: Vec<(CpuidParameters, CpuidOutputRegisterAdjustments)>,
+) -> Vec<(CpuidParameters, CpuidOutputRegisterAdjustments)> {
+    adjustments.sort_by(|(p1, _), (p2, _)| {
+        p1.leaf
+            .cmp(&p2.leaf)
+            .then(p1.sub_leaf.start().cmp(&p2.sub_leaf.start()))
+            .then_with(|| {
+                let reg_to_num = |register: CpuidReg| match register {
+                    CpuidReg::EAX => 0,
+                    CpuidReg::EBX => 1,
+                    CpuidReg::ECX => 2,
+                    CpuidReg::EDX => 3,
+                };
+                reg_to_num(p1.register).cmp(&reg_to_num(p2.register))
+            })
+    });
+    adjustments
+}
+
+fn insert_max_leaf_adjustments(
+    cpuid: &[CpuIdEntry],
+    vendor: CpuVendor,
+    adjustments: &mut Vec<(CpuidParameters, CpuidOutputRegisterAdjustments)>,
+) {
+    for param in MAX_LEAF_PARAMS {
+        let leaf = param.leaf;
+
+        let potential_max = cpuid
+            .iter()
+            .find_map(|entry| (entry.function == leaf && entry.index == 0).then_some(entry.eax))
+            .unwrap_or(leaf);
+
+        let max = CPUID_DEFINITIONS
+            .iter()
+            .filter_map(|(param, defs)| {
+                (defs.iter().any(|def| def.vendors.contains(&vendor))
+                    && (leaf..=potential_max).contains(&param.leaf))
+                .then_some(param.leaf)
+            })
+            .max()
+            .unwrap_or(leaf);
+
+        adjustments.push((
+            param,
+            CpuidOutputRegisterAdjustments {
+                mask: 0,
+                replacements: max,
+            },
+        ));
+    }
+}
+
+fn insert_max_subleaf_adjustments(
+    cpuid: &[CpuIdEntry],
+    vendor: CpuVendor,
+    adjustments: &mut Vec<(CpuidParameters, CpuidOutputRegisterAdjustments)>,
+) {
+    for param in MAX_SUB_LEAF_PARAMS {
+        let leaf = param.leaf;
+
+        let potential_max = cpuid
+            .iter()
+            .find_map(|entry| (entry.function == leaf && entry.index == 0).then_some(entry.eax))
+            .unwrap_or(leaf);
+
+        let max = CPUID_DEFINITIONS
+            .iter()
+            .filter_map(|(param, defs)| {
+                (defs.iter().any(|def| def.vendors.contains(&vendor))
+                    && (param.leaf == leaf && *param.sub_leaf.end() <= potential_max))
+                    .then_some(*param.sub_leaf.end())
+            })
+            .max()
+            .unwrap_or(0);
+
+        adjustments.push((
+            param,
+            CpuidOutputRegisterAdjustments {
+                mask: 0,
+                replacements: max,
+            },
+        ));
+    }
+}
+
+fn insert_brand_string_adjustments(
+    profile_name: &str,
+    adjustments: &mut Vec<(CpuidParameters, CpuidOutputRegisterAdjustments)>,
+) {
+    const BRAND_STR_LEAF_RANGE: RangeInclusive<u32> = 0x8000_0002..=0x8000_0004;
+    const MAX_PROFILE_NAME_BYTES: usize = 4 * 4 * 3;
+    let registers = [CpuidReg::EAX, CpuidReg::EBX, CpuidReg::ECX, CpuidReg::EDX];
+    let name_bytes_padded: [u8; MAX_PROFILE_NAME_BYTES] =
+        std::array::from_fn(|i| *profile_name.as_bytes().get(i).unwrap_or(&0));
+    let iter = name_bytes_padded
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .copied()
+        .map(u32::from_le_bytes);
+
+    for (param, replacements) in BRAND_STR_LEAF_RANGE
+        .flat_map(|leaf| {
+            registers.into_iter().map(move |register| CpuidParameters {
+                leaf,
+                sub_leaf: 0..=0,
+                register,
+            })
+        })
+        .zip(iter)
+    {
+        let insert_position = adjustments
+            .iter()
+            .position(|(p, _)| p.leaf > param.leaf)
+            .unwrap_or(adjustments.len());
+
+        adjustments.insert(
+            insert_position,
+            (
+                param,
+                CpuidOutputRegisterAdjustments {
+                    replacements,
+                    mask: 0,
+                },
+            ),
+        );
+    }
+}
+
 #[cfg(test)]
 mod unit_tests {
 
     use super::CPUID_DEFINITIONS;
+    use crate::x86_64::CpuidReg;
+    use crate::x86_64::cpu_profile::profile_generation::cpuid::{
+        MAX_LEAF_PARAMS, MAX_SUB_LEAF_PARAMS,
+    };
 
     #[test]
     fn no_duplicate_parameters_defined() {
@@ -2445,6 +2682,40 @@ mod unit_tests {
                 *count = count.checked_add(1).unwrap();
             }
             assert!(position_counts.iter().all(|count| *count <= 1));
+        }
+    }
+
+    #[test]
+    fn max_leaf_params_assumptions() {
+        // All are in EAX, at sub-leaf (ECX) = 0 and not in CPUID_DEFINITIONS
+        for param in MAX_LEAF_PARAMS {
+            assert_eq!(param.register, CpuidReg::EAX);
+            assert_eq!(*param.sub_leaf.end(), 0);
+
+            CPUID_DEFINITIONS.iter().all(|(p, _)| {
+                if p.leaf == param.leaf && p.register == param.register {
+                    0 < *p.sub_leaf.start()
+                } else {
+                    true
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn max_sub_leaf_params_assumptions() {
+        // All are in EAX, at sub-leaf (ECX) = 0 and not in CPUID_DEFINITIONS
+        for param in MAX_SUB_LEAF_PARAMS {
+            assert_eq!(param.register, CpuidReg::EAX);
+            assert_eq!(*param.sub_leaf.end(), 0);
+
+            CPUID_DEFINITIONS.iter().all(|(p, _)| {
+                if p.leaf == param.leaf && p.register == param.register {
+                    0 < *p.sub_leaf.start()
+                } else {
+                    true
+                }
+            });
         }
     }
 }
