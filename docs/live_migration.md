@@ -310,7 +310,6 @@ following parameters. Unless marked otherwise, they apply to
   - vDPA devices
   - vfio-user devices
   - memory prefault (`prefault=on`)
-  - multiple connections (`connections` greater than `1`)
 - `preserve_source <on|off>`: \
   Keep the source VM in a paused state after migration completes. This is only
   supported with `memory_mode=memfds` and defaults to `off`.
