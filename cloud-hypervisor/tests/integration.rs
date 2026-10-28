@@ -11207,6 +11207,7 @@ mod common_parallel {
             "size=0",
             &["id=mem0,size=512M,hugepages=on,hugepage_size=2M,reserve=on"],
             480_000,
+            None,
         );
     }
 
@@ -12188,13 +12189,34 @@ mod common_parallel {
     #[test]
     #[cfg(not(feature = "mshv"))]
     fn test_snapshot_restore_uffd() {
-        snapshot_restore_common::_test_snapshot_restore_uffd("size=2G", &[], 1_920_000);
+        snapshot_restore_common::_test_snapshot_restore_uffd(
+            "size=2G",
+            &[],
+            1_920_000,
+            Some(NonZeroU32::new(1).unwrap()),
+        );
+    }
+
+    #[test]
+    #[cfg(not(feature = "mshv"))]
+    fn test_snapshot_restore_uffd_with_two_handlers() {
+        snapshot_restore_common::_test_snapshot_restore_uffd(
+            "size=512M",
+            &[],
+            480_000,
+            Some(NonZeroU32::new(2).unwrap()),
+        );
     }
 
     #[test]
     #[cfg(not(feature = "mshv"))]
     fn test_snapshot_restore_uffd_shared_memory() {
-        snapshot_restore_common::_test_snapshot_restore_uffd("size=512M,shared=on", &[], 480_000);
+        snapshot_restore_common::_test_snapshot_restore_uffd(
+            "size=512M,shared=on",
+            &[],
+            480_000,
+            None,
+        );
     }
 
     #[test]
@@ -12712,6 +12734,8 @@ mod ivshmem {
 
 mod snapshot_restore_common {
     use std::fs::{read_to_string, remove_dir_all};
+    #[cfg(not(feature = "mshv"))]
+    use std::num::NonZeroU32;
     use std::process::Command;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -13197,6 +13221,7 @@ mod snapshot_restore_common {
         memory_config: &str,
         memory_zone_config: &[&str],
         min_total_memory_kib: u32,
+        num_ondemand_handlers: Option<NonZeroU32>,
     ) {
         let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
         let guest = Guest::new(Box::new(disk_config));
@@ -13259,16 +13284,23 @@ mod snapshot_restore_common {
             String::from(guest.tmp_dir.as_path().join("snapshot2").to_str().unwrap());
         fs::create_dir(&snapshot_dir2).unwrap();
 
+        let mut handlers_config = String::new();
+        let mut expected_pagefault_handlers = 1;
+        if let Some(num_ondemand_handlers) = num_ondemand_handlers {
+            handlers_config = format!(",num_ondemand_handlers={num_ondemand_handlers}");
+            expected_pagefault_handlers = num_ondemand_handlers.get();
+        }
+        let restore_config = format!(
+            "source_url=file://{snapshot_dir},memory_restore_mode=ondemand{handlers_config}"
+        );
+
         let mut child = GuestCommand::new(&guest)
             .args(["--api-socket", &api_socket_restored])
             .args([
                 "--event-monitor",
                 format!("path={event_path_restored}").as_str(),
             ])
-            .args([
-                "--restore",
-                format!("source_url=file://{snapshot_dir},memory_restore_mode=ondemand").as_str(),
-            ])
+            .args(["--restore", restore_config.as_str()])
             .capture_output()
             .spawn()
             .unwrap();
@@ -13368,6 +13400,51 @@ mod snapshot_restore_common {
             assert!(guest.get_total_memory().unwrap_or_default() > min_total_memory_kib);
 
             guest.check_devices_common(Some(&socket), Some(&console_text), None);
+        });
+
+        kill_child(&mut child);
+        let output = child.wait_with_output().unwrap();
+        handle_child_output(r, &output);
+
+        Command::new("rm")
+            .arg("-f")
+            .arg(socket.as_str())
+            .output()
+            .unwrap();
+
+        let api_socket_restored3 = format!("{}.4", temp_api_path(&guest.tmp_dir));
+        let event_path_restored3 = format!("{}.4", temp_event_monitor_path(&guest.tmp_dir));
+
+        // Without background fetch, every handler is still running while the VM stays paused.
+        let restore_config = format!(
+            "source_url=file://{snapshot_dir},\
+             memory_restore_mode=ondemand_no_background_fetch_pages{handlers_config}"
+        );
+        let mut child = GuestCommand::new(&guest)
+            .args(["--api-socket", &api_socket_restored3])
+            .args([
+                "--event-monitor",
+                format!("path={event_path_restored3}").as_str(),
+            ])
+            .args(["--restore", restore_config.as_str()])
+            .capture_output()
+            .spawn()
+            .unwrap();
+
+        let r = panic::catch_unwind(|| {
+            assert!(wait_for_latest_events_exact_str(
+                Duration::from_secs(30),
+                &["restored"],
+                &event_path_restored3
+            ));
+            assert_eq!(
+                fs::read_dir(format!("/proc/{}/task", child.id()))
+                    .unwrap()
+                    .filter_map(|task| fs::read_to_string(task.unwrap().path().join("comm")).ok())
+                    .filter(|name| name.starts_with("uffd-handler-"))
+                    .count(),
+                expected_pagefault_handlers as usize,
+            );
         });
 
         kill_child(&mut child);
