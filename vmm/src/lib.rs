@@ -649,9 +649,15 @@ pub struct VmMigrationConfig {
     /// behavior (e.g., serving page faults for postcopy).
     #[serde(default)]
     memory_mode: MigrationMode,
+    #[serde(default = "VmMigrationConfig::default_postcopy_connections")]
+    postcopy_connections: NonZeroU32,
 }
 
 impl VmMigrationConfig {
+    fn default_postcopy_connections() -> NonZeroU32 {
+        NonZeroU32::new(1).unwrap()
+    }
+
     pub fn memory_manager_data(&self) -> &MemoryManagerSnapshotData {
         &self.memory_manager_data
     }
@@ -798,6 +804,7 @@ struct ReceiveMigrationConfiguredData {
     memory_mode: MigrationMode,
     /// Enable the background thread for faulting all remaining pages.
     background_fetch_pages: bool,
+    postcopy_connections: NonZeroU32,
 }
 
 /// The receiver's state machine behind the migration protocol.
@@ -1066,7 +1073,7 @@ impl Vmm {
              memory_files: HashMap<u32, File>|
              -> result::Result<ReceiveMigrationConfiguredData, MigratableError> {
                 let shared_backing = !memory_files.is_empty();
-                let (memory_manager, memory_mode) =
+                let (memory_manager, memory_mode, postcopy_connections) =
                     self.vm_receive_config(req, socket, memory_files, receive_data_migration)?;
                 let guest_memory = memory_manager.lock().unwrap().guest_memory();
                 // Create the additional-connection receiver even in the single-connection case.
@@ -1091,6 +1098,7 @@ impl Vmm {
                     fault_rx,
                     memory_mode,
                     background_fetch_pages: receive_data_migration.background_fetch_pages,
+                    postcopy_connections,
                 })
             };
 
@@ -1280,22 +1288,27 @@ impl Vmm {
         // Serve faults before restore so accesses during restore resolve on demand.
         if matches!(config_data.memory_mode, MigrationMode::Postcopy) {
             let shared_backing = config_data.shared_backing;
-            let fault_stream = config_data
-                .fault_rx
-                .recv_timeout(FAULT_CONNECTION_ACCEPT_TIMEOUT)
-                .map_err(|e| {
-                    config_data.connections.cleanup().ok();
-                    MigratableError::MigrateReceive(anyhow!(
-                        "Timed out waiting for postcopy fault connection: {e}"
-                    ))
-                })?;
+            let deadline = Instant::now() + FAULT_CONNECTION_ACCEPT_TIMEOUT;
+            let mut fault_streams = Vec::new();
+            for _ in 0..config_data.postcopy_connections.get() {
+                let fault_stream = config_data
+                    .fault_rx
+                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    .map_err(|e| {
+                        config_data.connections.cleanup().ok();
+                        MigratableError::MigrateReceive(anyhow!(
+                            "Timed out waiting for postcopy fault connection: {e}"
+                        ))
+                    })?;
+                fault_streams.push(fault_stream);
+            }
             let mut mm = config_data.memory_manager.lock().unwrap();
             let saved_regions = mm.memory_range_table(MemoryRangePolicy::Full)?;
             mm.start_postcopy_serving(
                 &saved_regions,
                 shared_backing,
                 config_data.background_fetch_pages,
-                vec![fault_stream],
+                fault_streams,
                 &self.exit_evt,
             )
             .inspect_err(|_| {
@@ -1327,7 +1340,7 @@ impl Vmm {
         socket: &mut T,
         existing_memory_files: HashMap<u32, File>,
         receive_data_migration: &mut VmReceiveMigrationData,
-    ) -> result::Result<(Arc<Mutex<MemoryManager>>, MigrationMode), MigratableError>
+    ) -> result::Result<(Arc<Mutex<MemoryManager>>, MigrationMode, NonZeroU32), MigratableError>
     where
         T: Read,
     {
@@ -1358,6 +1371,13 @@ impl Vmm {
         }
 
         let mode = vm_migration_config.memory_mode();
+        let postcopy_connections = vm_migration_config.postcopy_connections;
+        if postcopy_connections.get() > transport::MAX_MIGRATION_CONNECTIONS {
+            return Err(MigratableError::MigrateReceive(anyhow!(
+                "Postcopy fault connections must not exceed {}",
+                transport::MAX_MIGRATION_CONNECTIONS
+            )));
+        }
 
         // Eager prefault populates memory before UFFD is registered, so those
         // pages never fault and are never served. Reject postcopy+prefault
@@ -1446,7 +1466,7 @@ impl Vmm {
         .context("Error creating MemoryManager from snapshot")
         .map_err(MigratableError::MigrateReceive)?;
 
-        Ok((memory_manager, mode))
+        Ok((memory_manager, mode, postcopy_connections))
     }
 
     /// Receives the final VM state (devices, vCPUs) and restores the VM.
@@ -1815,6 +1835,7 @@ impl Vmm {
             common_cpuid,
             memory_manager_data: vm.memory_manager_data(),
             memory_mode,
+            postcopy_connections: VmMigrationConfig::default_postcopy_connections(),
         };
         transport::send_config(&mut socket, &vm_migration_config)?;
 
