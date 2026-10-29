@@ -305,6 +305,7 @@ impl Smmuv3Iommufd {
             interrupts,
             Arc::clone(&backend) as Arc<dyn PhysicalIommu>,
             None,
+            None,
         );
         device.initialize().map_err(Error::DeviceInit)?;
         let device = Arc::new(Mutex::new(device));

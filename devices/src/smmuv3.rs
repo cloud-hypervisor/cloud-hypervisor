@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use std::result;
 use std::sync::{Arc, Barrier};
 
+use anyhow::anyhow;
 use log::{debug, warn};
 use serde::{Deserialize, Serialize};
 use thiserror::Error as ThisError;
@@ -16,7 +17,13 @@ use vm_memory::{Bytes, GuestAddress, GuestAddressSpace, GuestMemoryError};
 use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
 
 use crate::iommu::{Error as IommuError, HwInfo, Invalidation, PhysicalIommu, TableEntry};
+use crate::tegra241_cmdqv::{TEGRA241_CMDQV_MMIO_SIZE, Tegra241Cmdqv};
 use crate::{read_le_u32, read_le_u64, write_le_u32, write_le_u64};
+
+// Cloud Hypervisor places a Tegra241 CMDQV's registers right after its
+// SMMUv3's; the guest finds them through the CMDQV's ACPI _CRS.
+pub(crate) const SMMU_V3_CMDQV_OFFSET: u64 = SMMU_V3_MMIO_SIZE;
+pub const SMMU_V3_CMDQV_MMIO_SIZE: u64 = SMMU_V3_CMDQV_OFFSET + TEGRA241_CMDQV_MMIO_SIZE;
 
 // All constants below are based on the reference specification that
 // can be found at https://developer.arm.com/documentation/ihi0070/latest/
@@ -423,6 +430,8 @@ pub struct Smmuv3 {
     mem: GuestMemory,
     interrupts: Smmuv3Interrupts,
     backend: Arc<dyn PhysicalIommu>,
+
+    cmdqv: Option<Tegra241Cmdqv>,
 }
 
 impl Smmuv3 {
@@ -432,6 +441,7 @@ impl Smmuv3 {
         interrupts: Smmuv3Interrupts,
         backend: Arc<dyn PhysicalIommu>,
         state: Option<Smmuv3State>,
+        cmdqv: Option<Tegra241Cmdqv>,
     ) -> Self {
         let restored = state.is_some();
         let state = state.unwrap_or(Smmuv3State {
@@ -470,6 +480,7 @@ impl Smmuv3 {
             mem,
             interrupts,
             backend,
+            cmdqv,
         }
     }
 
@@ -965,6 +976,13 @@ impl Smmuv3 {
 
 impl BusDevice for Smmuv3 {
     fn read(&mut self, _base: u64, offset: u64, data: &mut [u8]) {
+        if let Some(cmdqv) = self.cmdqv.as_ref()
+            && offset >= SMMU_V3_CMDQV_OFFSET
+        {
+            cmdqv.read(offset - SMMU_V3_CMDQV_OFFSET, data);
+            return;
+        }
+
         match self.read_reg(offset, data.len()) {
             Ok(val) if data.len() == 8 => write_le_u64(data, val),
             Ok(val) => write_le_u32(data, val as u32),
@@ -973,6 +991,13 @@ impl BusDevice for Smmuv3 {
     }
 
     fn write(&mut self, _base: u64, offset: u64, data: &[u8]) -> Option<Arc<Barrier>> {
+        if let Some(cmdqv) = self.cmdqv.as_mut()
+            && offset >= SMMU_V3_CMDQV_OFFSET
+        {
+            cmdqv.write(offset - SMMU_V3_CMDQV_OFFSET, data, self.backend.as_ref());
+            return None;
+        }
+
         let val = match data.len() {
             8 => read_le_u64(data),
             4 => read_le_u32(data) as u64,
@@ -995,6 +1020,13 @@ impl Snapshottable for Smmuv3 {
     }
 
     fn snapshot(&mut self) -> result::Result<Snapshot, MigratableError> {
+        // The CMDQV's command queues are owned by the host.
+        if self.cmdqv.is_some() {
+            return Err(MigratableError::Snapshot(anyhow!(
+                "SMMUv3 with a Tegra241 CMDQV does not support snapshot"
+            )));
+        }
+
         Snapshot::new_from_state(&self.state())
     }
 }
@@ -1003,10 +1035,8 @@ impl Transportable for Smmuv3 {}
 impl Migratable for Smmuv3 {}
 
 #[cfg(test)]
-mod tests {
-    use std::sync::Mutex;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::{assert_matches, io};
+pub(crate) mod test_util {
+    use std::io;
 
     use vm_allocator::GuestMemory;
     use vm_device::interrupt::{InterruptIndex, InterruptSourceConfig};
@@ -1015,7 +1045,7 @@ mod tests {
     use super::*;
     use crate::iommu::Error as IommuError;
 
-    struct NoopInterrupts;
+    pub(crate) struct NoopInterrupts;
 
     impl InterruptSourceGroup for NoopInterrupts {
         fn trigger(&self, _index: InterruptIndex) -> io::Result<()> {
@@ -1041,7 +1071,7 @@ mod tests {
         }
     }
 
-    struct NoopBackend;
+    pub(crate) struct NoopBackend;
 
     impl PhysicalIommu for NoopBackend {
         fn hw_info(&self) -> Result<HwInfo, IommuError> {
@@ -1072,6 +1102,48 @@ mod tests {
         }
     }
 
+    pub(crate) fn smmuv3_with_cmdqv(
+        backend: Arc<dyn PhysicalIommu>,
+        cmdqv_interrupt: Arc<dyn InterruptSourceGroup>,
+        max_queue_size: u64,
+    ) -> Smmuv3 {
+        let mem = GuestMemory::from_ranges(&[(GuestAddress(0), 0x1_0000)]).unwrap();
+        let group = || Arc::new(NoopInterrupts) as Arc<dyn InterruptSourceGroup>;
+
+        Smmuv3::new(
+            "smmuv3".to_string(),
+            mem,
+            Smmuv3Interrupts {
+                event: group(),
+                gerror: group(),
+                sync: group(),
+            },
+            backend,
+            None,
+            // 2 VCMDQs, 16 SIDs
+            Some(Tegra241Cmdqv::new(cmdqv_interrupt, 1, 4, max_queue_size)),
+        )
+    }
+
+    pub(crate) fn read_u32(smmuv3: &mut Smmuv3, offset: u64) -> u32 {
+        let mut data = [0u8; 4];
+        smmuv3.read(0, offset, &mut data);
+        read_le_u32(&data)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::{assert_matches, io};
+
+    use vm_allocator::GuestMemory;
+
+    use super::test_util::{NoopBackend, NoopInterrupts, read_u32, smmuv3_with_cmdqv};
+    use super::*;
+    use crate::iommu::Error as IommuError;
+
     fn test_smmuv3() -> Smmuv3 {
         let mem = GuestMemory::from_ranges(&[(GuestAddress(0), 0x1_0000)]).unwrap();
         let group = || Arc::new(NoopInterrupts) as Arc<dyn InterruptSourceGroup>;
@@ -1086,7 +1158,57 @@ mod tests {
             },
             Arc::new(NoopBackend),
             None,
+            None,
         )
+    }
+
+    #[test]
+    fn test_cmdqv_registers_follow_the_smmuv3s() {
+        // CMDQV CONFIG, PARAM and STATUS
+        const CONFIG: u64 = SMMU_V3_CMDQV_OFFSET;
+        const PARAM: u64 = SMMU_V3_CMDQV_OFFSET + 0x4;
+        const STATUS: u64 = SMMU_V3_CMDQV_OFFSET + 0x8;
+        let mut smmuv3 =
+            smmuv3_with_cmdqv(Arc::new(NoopBackend), Arc::new(NoopInterrupts), 0x1_0000);
+        // Version 1, 2 VCMDQs, 16 SIDs
+        assert_eq!(read_u32(&mut smmuv3, PARAM), 0x4011);
+        assert_eq!(read_u32(&mut smmuv3, IDR0), smmuv3.idr0);
+
+        // Disabling the CMDQV clears its STATUS, not the SMMUv3's CR0.
+        smmuv3.write(0, CONFIG, &[0; 4]);
+        assert_eq!(read_u32(&mut smmuv3, STATUS), 0);
+        smmuv3.write_reg(CR0, u64::from(CR0_CMDQEN), 4).unwrap();
+        smmuv3.write(0, CONFIG, &[1, 0, 0, 0]);
+        assert_eq!(read_u32(&mut smmuv3, CR0), CR0_CMDQEN);
+    }
+
+    #[test]
+    fn test_cmdqv_dispatch_at_the_range_edges() {
+        let read_u64 = |smmuv3: &mut Smmuv3, offset| {
+            let mut data = [0u8; 8];
+            smmuv3.read(0, offset, &mut data);
+            read_le_u64(&data)
+        };
+        let mut smmuv3 =
+            smmuv3_with_cmdqv(Arc::new(NoopBackend), Arc::new(NoopInterrupts), 0x1_0000);
+
+        // The last SMMUv3 doubleword is not a register.
+        assert_eq!(read_u64(&mut smmuv3, SMMU_V3_CMDQV_OFFSET - 8), 0);
+        // CMDQV CONFIG (enabled) and PARAM
+        assert_eq!(
+            read_u64(&mut smmuv3, SMMU_V3_CMDQV_OFFSET),
+            0x4011_0000_0001
+        );
+        // Page1 of a VCMDQ the guest does not have
+        assert_eq!(read_u64(&mut smmuv3, SMMU_V3_CMDQV_MMIO_SIZE - 8), 0);
+    }
+
+    #[test]
+    fn test_snapshot_is_refused_with_a_cmdqv() {
+        test_smmuv3().snapshot().unwrap();
+        let mut smmuv3 =
+            smmuv3_with_cmdqv(Arc::new(NoopBackend), Arc::new(NoopInterrupts), 0x1_0000);
+        assert_matches!(smmuv3.snapshot().err(), Some(MigratableError::Snapshot(_)));
     }
 
     struct FailingBackend {
@@ -1189,6 +1311,7 @@ mod tests {
             },
             Arc::clone(backend) as Arc<dyn PhysicalIommu>,
             None,
+            None,
         )
     }
 
@@ -1219,6 +1342,7 @@ mod tests {
             Arc::new(FailingBackend {
                 failing: Arc::clone(failing),
             }),
+            None,
             None,
         );
 

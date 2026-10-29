@@ -14,7 +14,7 @@ use crate::{read_le_u32, write_le_u32};
 
 // Five 64 KiB pages: config (global and VINTF0), VCMDQ page0 and page1,
 // then VINTF0's LVCMDQ page0 and page1, which alias the VCMDQ pages.
-const TEGRA241_CMDQV_MMIO_SIZE: u64 = 0x5_0000;
+pub(crate) const TEGRA241_CMDQV_MMIO_SIZE: u64 = 0x5_0000;
 const VCMDQ_PAGE1: u64 = 0x2_0000;
 const VI_VCMDQ_PAGE0: u64 = 0x3_0000;
 const VI_VCMDQ_PAGE1: u64 = 0x4_0000;
