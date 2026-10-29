@@ -3,13 +3,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::collections::BTreeMap;
+use std::fs::File;
 use std::io;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, BorrowedFd};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
 use iommufd_bindings::iommufd::{
-    iommu_hw_info, iommu_hw_info_arm_smmuv3, iommu_hwpt_arm_smmuv3,
+    iommu_hw_info, iommu_hw_info_arm_smmuv3, iommu_hw_info_tegra241_cmdqv, iommu_hwpt_arm_smmuv3,
     iommu_veventq_flag_IOMMU_VEVENTQ_FLAG_LOST_EVENTS, iommu_viommu_arm_smmuv3_invalidate,
     iommufd_hw_capabilities_IOMMU_HW_CAP_PCI_ATS_NOT_SUPPORTED,
     iommufd_hw_capabilities_IOMMU_HW_CAP_PCI_PASID_EXEC,
@@ -23,7 +24,8 @@ use iommufd_ioctls::{
 use log::{error, warn};
 use pci::{PasidCap, PciBdf};
 use thiserror::Error;
-use vm_allocator::GuestMemory;
+use vm_allocator::{GuestMemory, GuestRegion, GuestRegionError, MemorySlotAllocator};
+use vm_memory::{FileOffset, GuestAddress};
 use vmm_sys_util::epoll::{ControlOperation, Epoll, EpollEvent, EventSet};
 use vmm_sys_util::eventfd::{EFD_NONBLOCK, EventFd};
 
@@ -31,7 +33,10 @@ use crate::iommu::{
     Error as IommuError, HwInfo, HwQueueGuard, Invalidation, PhysicalIommu, Smmuv3AcpiInfo,
     TableEntry,
 };
-use crate::smmuv3::{Error as Smmuv3Error, EventRecord, IDR0_COHACC, Smmuv3, Smmuv3Interrupts};
+use crate::smmuv3::{
+    Error as Smmuv3Error, EventRecord, IDR0_COHACC, SMMU_V3_CMDQV_OFFSET, Smmuv3, Smmuv3Interrupts,
+};
+use crate::tegra241_cmdqv::{CMDQV_VER_1, HostCmdqvInfo, Tegra241Cmdqv, VINTF0_LVCMDQ_PAGE0};
 
 const VEVENTQ_DEPTH: u32 = 64;
 
@@ -78,8 +83,14 @@ pub enum Error {
     SpawnFaultForwarder(#[source] io::Error),
     #[error("Failed to initialize the emulated SMMUv3 from host information")]
     DeviceInit(#[source] Smmuv3Error),
+    #[error("Failed to duplicate the iommufd")]
+    DupIommufd(#[source] io::Error),
     #[error("Failed to allocate a hardware queue")]
     AllocateHwQueue(#[source] IommufdError),
+    #[error("Unsupported Tegra241 CMDQV version {0}")]
+    UnsupportedCmdqvVersion(u8),
+    #[error("Failed to map the VINTF page")]
+    MapVintfPage(#[source] GuestRegionError),
 }
 
 impl From<Error> for IommuError {
@@ -287,10 +298,12 @@ pub struct Smmuv3Iommufd {
     backend: Arc<IommufdIommu>,
     acpi_info: Smmuv3AcpiInfo,
     _fault_forwarder: FaultForwarder,
+    vintf_page: Option<GuestRegion>,
 }
 
 #[cfg(target_arch = "aarch64")]
 impl Smmuv3Iommufd {
+    #[expect(clippy::too_many_arguments)]
     pub fn new(
         id: String,
         mem: GuestMemory,
@@ -299,6 +312,8 @@ impl Smmuv3Iommufd {
         viommu: Arc<IommufdVIommu>,
         dev_id: u32,
         host_page_size: u64,
+        vm: Arc<dyn hypervisor::Vm>,
+        memory_slot_allocator: Arc<MemorySlotAllocator>,
     ) -> Result<Self, Error> {
         let backend = Arc::new(IommufdIommu::new(viommu, dev_id)?);
         let host_info = match backend.hw_info_data {
@@ -312,13 +327,37 @@ impl Smmuv3Iommufd {
             ats_supported: backend.ats_supported,
             ..acpi_info
         };
+        let (cmdqv, vintf_page) = match (backend.viommu.data(), interrupts.cmdqv_error.clone()) {
+            (
+                IommufdViommuData::Tegra241Cmdqv {
+                    mmap_offset,
+                    mmap_length,
+                },
+                Some(error_interrupt),
+            ) => (
+                Some(Tegra241Cmdqv::new(
+                    Arc::clone(&backend) as Arc<dyn PhysicalIommu>,
+                    error_interrupt,
+                    Self::host_cmdqv_info(&backend.viommu, dev_id)?,
+                )),
+                Some(Self::map_vintf_page(
+                    &backend.viommu,
+                    mmap_offset,
+                    mmap_length,
+                    acpi_info.base + SMMU_V3_CMDQV_OFFSET + VINTF0_LVCMDQ_PAGE0,
+                    vm,
+                    memory_slot_allocator,
+                )?),
+            ),
+            _ => (None, None),
+        };
         let mut device = Smmuv3::new(
             id,
             mem,
             interrupts,
             Arc::clone(&backend) as Arc<dyn PhysicalIommu>,
             None,
-            None,
+            cmdqv,
         );
         device
             .initialize(host_page_size)
@@ -332,7 +371,57 @@ impl Smmuv3Iommufd {
             backend,
             acpi_info,
             _fault_forwarder: fault_forwarder,
+            vintf_page,
         })
+    }
+
+    fn host_cmdqv_info(viommu: &IommufdVIommu, dev_id: u32) -> Result<HostCmdqvInfo, Error> {
+        let mut hw_info_data =
+            IommufdHwInfoData::Tegra241Cmdqv(iommu_hw_info_tegra241_cmdqv::default());
+        viommu
+            .iommufd()
+            .device_hw_info(dev_id, &mut hw_info_data)
+            .map_err(Error::QueryHwInfo)?;
+
+        let IommufdHwInfoData::Tegra241Cmdqv(hw_info) = hw_info_data else {
+            return Err(Error::UnexpectedHwInfoType);
+        };
+        if u32::from(hw_info.version) != CMDQV_VER_1 {
+            return Err(Error::UnsupportedCmdqvVersion(hw_info.version));
+        }
+
+        Ok(HostCmdqvInfo {
+            num_vcmdqs_log2: hw_info.log2vcmdqs,
+            num_sids_log2: hw_info.log2vsids,
+        })
+    }
+
+    fn map_vintf_page(
+        viommu: &IommufdVIommu,
+        offset: u64,
+        len: u64,
+        addr: u64,
+        vm: Arc<dyn hypervisor::Vm>,
+        memory_slot_allocator: Arc<MemorySlotAllocator>,
+    ) -> Result<GuestRegion, Error> {
+        // SAFETY: the vIOMMU keeps the iommufd open.
+        let fd = unsafe { BorrowedFd::borrow_raw(viommu.iommufd().as_raw_fd()) }
+            .try_clone_to_owned()
+            .map_err(Error::DupIommufd)?;
+
+        let region = GuestRegion::from_file(
+            FileOffset::new(File::from(fd), offset),
+            len as usize,
+            len as usize,
+            GuestAddress(addr),
+            libc::PROT_READ | libc::PROT_WRITE,
+            vm,
+            memory_slot_allocator,
+        )
+        .map_err(Error::MapVintfPage)?;
+        region.register().map_err(Error::MapVintfPage)?;
+
+        Ok(region)
     }
 
     /// Stream ID of a device encoded similarly to the ITS Device ID in the
@@ -355,6 +444,13 @@ impl Smmuv3Iommufd {
             attached_bdfs: self.backend.attached_bdfs(),
             ..self.acpi_info.clone()
         }
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+impl Drop for Smmuv3Iommufd {
+    fn drop(&mut self) {
+        self.vintf_page.take();
     }
 }
 
