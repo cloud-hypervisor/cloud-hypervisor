@@ -14,6 +14,7 @@ use crate::smmuv3::Error;
 // Five 64 KiB pages: config (global and VINTF0), the global VCMDQ page0 and
 // page1, then VINTF0's LVCMDQ page0 and page1.
 pub(crate) const TEGRA241_CMDQV_MMIO_SIZE: u64 = 0x5_0000;
+pub(crate) const VINTF0_LVCMDQ_PAGE0: u64 = 0x3_0000;
 const VINTF0_LVCMDQ_PAGE1: u64 = 0x4_0000;
 
 // Global config page registers
@@ -54,7 +55,7 @@ const VCMDQ_CONS_INDX_BASE: u64 = 0x08;
 const VCMDQ_CONS_INDX_BASE_HI: u64 = 0x0c;
 
 const CMDQV_EN: u32 = 1 << 0;
-const CMDQV_VER_1: u32 = 1;
+pub(crate) const CMDQV_VER_1: u32 = 1;
 const CMDQV_NUM_VCMDQ_LOG2_SHIFT: u32 = 4;
 const CMDQV_NUM_SID_PER_VM_LOG2_SHIFT: u32 = 12;
 const CMDQV_ENABLED: u32 = 1 << 0;

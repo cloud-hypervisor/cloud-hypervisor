@@ -364,6 +364,7 @@ pub struct Smmuv3Interrupts {
     pub event: Arc<dyn InterruptSourceGroup>,
     pub gerror: Arc<dyn InterruptSourceGroup>,
     pub sync: Arc<dyn InterruptSourceGroup>,
+    pub cmdqv_error: Option<Arc<dyn InterruptSourceGroup>>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -1133,7 +1134,7 @@ mod tests {
         let group = || Arc::new(NoopInterrupts) as Arc<dyn InterruptSourceGroup>;
         let cmdqv = Tegra241Cmdqv::new(
             Arc::new(NoopBackend),
-            cmdqv_error,
+            Arc::clone(&cmdqv_error),
             // 2 VCMDQs, 16 SIDs
             HostCmdqvInfo {
                 num_vcmdqs_log2: 1,
@@ -1148,6 +1149,7 @@ mod tests {
                 event: group(),
                 gerror: group(),
                 sync: group(),
+                cmdqv_error: Some(cmdqv_error),
             },
             Arc::new(NoopBackend),
             None,
@@ -1172,6 +1174,7 @@ mod tests {
                 event: group(),
                 gerror: group(),
                 sync: group(),
+                cmdqv_error: None,
             },
             Arc::new(NoopBackend),
             None,
@@ -1296,6 +1299,7 @@ mod tests {
                 event: group(),
                 gerror: group(),
                 sync: group(),
+                cmdqv_error: None,
             },
             Arc::clone(backend) as Arc<dyn PhysicalIommu>,
             None,
@@ -1326,6 +1330,7 @@ mod tests {
                 event: group(),
                 gerror: group(),
                 sync: group(),
+                cmdqv_error: None,
             },
             Arc::new(FailingBackend {
                 failing: Arc::clone(failing),

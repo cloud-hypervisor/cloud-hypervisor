@@ -4393,6 +4393,7 @@ impl DeviceManager {
                     irq: sync_irq as InterruptIndex,
                 })
                 .map_err(DeviceManagerError::CreateInterruptGroup)?,
+            cmdqv_error: None,
         };
 
         let smmuv3_addr = self
@@ -4403,11 +4404,12 @@ impl DeviceManager {
             .allocate_platform_mmio_addresses(None, SMMU_V3_MMIO_SIZE, Some(SMMU_V3_MMIO_PAGE_SIZE))
             .ok_or(DeviceManagerError::AllocateMmioAddress)?;
 
-        let (guest_memory, host_page_size) = {
+        let (guest_memory, host_page_size, memory_slot_allocator) = {
             let memory_manager = self.memory_manager.lock().unwrap();
             (
                 memory_manager.guest_memory(),
                 memory_manager.min_backing_page_size(),
+                Arc::clone(memory_manager.memory_slot_allocator()),
             )
         };
 
@@ -4427,6 +4429,8 @@ impl DeviceManager {
             viommu,
             dev_id,
             host_page_size,
+            Arc::clone(&self.address_manager.vm),
+            memory_slot_allocator,
         )
         .map_err(DeviceManagerError::Smmuv3)?;
         let smmuv3_device = Arc::clone(smmu.device());
