@@ -335,3 +335,18 @@ SVA.
 The command queue size (IDR1.CMDQS) is bounded by the host SMMUv3's and by the
 smallest page size backing guest memory. Without hugepages, one 4 KiB page
 holds 256 commands.
+
+### Tegra241 CMDQV
+
+On NVIDIA Grace, `iommu=smmuv3_cmdqv` also gives the emulated SMMUv3 a Tegra241
+CMDQV. The guest then issues invalidations through hardware queues without
+exiting to the VMM. This needs `CONFIG_TEGRA241_CMDQV` in the guest and in a
+host running Linux 6.17 or later. It cannot be mixed with `iommu=smmuv3` in a
+VM, as the configuration does not tell which devices share a host SMMUv3.
+Adding the device fails if the host cannot provide the CMDQV. The requirements
+and limitations of `iommu=smmuv3` apply to it as well. Snapshot, and with it
+live migration, fails, as the host owns the hardware queues.
+
+The guest sizes these queues from IDR1.CMDQS, which keeps each one contiguous
+in host physical memory. The host CMDQV gives a VM a fixed number of StreamIDs
+per host SMMUv3 (16 on Grace), which bounds the devices behind each one.
