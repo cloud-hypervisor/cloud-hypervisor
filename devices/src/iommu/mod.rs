@@ -8,10 +8,17 @@ pub mod iommufd;
 use std::io;
 
 #[cfg(target_arch = "aarch64")]
+use acpi_tables::{Aml, AmlSink, aml};
+#[cfg(target_arch = "aarch64")]
 use pci::PciBdf;
 use thiserror::Error;
 #[cfg(target_arch = "aarch64")]
 use vm_device::interrupt::{InterruptRemapping, MsiIrqSourceConfig};
+
+#[cfg(target_arch = "aarch64")]
+use crate::smmuv3::SMMU_V3_CMDQV_OFFSET;
+#[cfg(target_arch = "aarch64")]
+use crate::tegra241_cmdqv::TEGRA241_CMDQV_MMIO_SIZE;
 
 #[derive(Debug, Error)]
 pub enum Error {
@@ -74,6 +81,40 @@ pub struct Smmuv3AcpiInfo {
     pub coherent: bool,
     pub ats_supported: bool,
     pub attached_bdfs: Vec<PciBdf>,
+    pub cmdqv_gsiv: Option<u32>,
+}
+
+#[cfg(target_arch = "aarch64")]
+impl Smmuv3AcpiInfo {
+    pub fn cmdqv_to_aml_bytes(&self, iort_node_id: u32, sink: &mut dyn AmlSink) {
+        let Some(gsiv) = self.cmdqv_gsiv else {
+            return;
+        };
+        let base = self.base + SMMU_V3_CMDQV_OFFSET;
+
+        aml::Device::new(
+            format!("_SB_.CV{iort_node_id:02X}").as_str().into(),
+            vec![
+                &aml::Name::new("_HID".into(), &"NVDA200C"),
+                &aml::Name::new("_UID".into(), &iort_node_id),
+                &aml::Name::new("_CCA".into(), &aml::ONE),
+                &aml::Name::new(
+                    "_CRS".into(),
+                    &aml::ResourceTemplate::new(vec![
+                        &aml::AddressSpace::new_memory(
+                            aml::AddressSpaceCacheable::NotCacheable,
+                            true,
+                            base,
+                            base + TEGRA241_CMDQV_MMIO_SIZE - 1,
+                            None,
+                        ),
+                        &aml::Interrupt::new(true, true, false, false, gsiv),
+                    ]),
+                ),
+            ],
+        )
+        .to_aml_bytes(sink);
+    }
 }
 
 #[derive(Clone, Debug)]
