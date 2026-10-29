@@ -8,10 +8,17 @@ pub mod iommufd;
 use std::io;
 
 #[cfg(target_arch = "aarch64")]
+use acpi_tables::{Aml, AmlSink, aml};
+#[cfg(target_arch = "aarch64")]
 use pci::PciBdf;
 use thiserror::Error;
 #[cfg(target_arch = "aarch64")]
 use vm_device::interrupt::{InterruptRemapping, MsiIrqSourceConfig};
+
+#[cfg(target_arch = "aarch64")]
+use crate::smmuv3::SMMU_V3_CMDQV_OFFSET;
+#[cfg(target_arch = "aarch64")]
+use crate::tegra241_cmdqv::TEGRA241_CMDQV_MMIO_SIZE;
 
 #[derive(Debug, Error)]
 pub enum Error {
@@ -76,6 +83,45 @@ pub struct Smmuv3AcpiInfo {
     pub ats_supported: bool,
     pub attached_bdfs: Vec<PciBdf>,
     pub iort_node_id: u32,
+    /// GSI of a Tegra241 CMDQV extending the SMMUv3, if any
+    pub cmdqv_gsiv: Option<u32>,
+}
+
+// The SMMUv3 itself is in the IORT; its CMDQV is a DSDT device.
+#[cfg(target_arch = "aarch64")]
+impl Aml for Smmuv3AcpiInfo {
+    fn to_aml_bytes(&self, sink: &mut dyn AmlSink) {
+        let Some(gsiv) = self.cmdqv_gsiv else {
+            return;
+        };
+        let base = self.base + SMMU_V3_CMDQV_OFFSET;
+
+        aml::Device::new(
+            // A name segment has four characters; the node identifiers are
+            // SMMUv3 indices, one per host SMMUv3, so they stay below 256.
+            format!("_SB_.CV{:02X}", self.iort_node_id).as_str().into(),
+            vec![
+                &aml::Name::new("_HID".into(), &"NVDA200C"),
+                // Linux pairs the CMDQV with the SMMUv3 whose IORT identifier is _UID.
+                &aml::Name::new("_UID".into(), &self.iort_node_id),
+                &aml::Name::new("_CCA".into(), &aml::ONE),
+                &aml::Name::new(
+                    "_CRS".into(),
+                    &aml::ResourceTemplate::new(vec![
+                        &aml::AddressSpace::new_memory(
+                            aml::AddressSpaceCacheable::NotCacheable,
+                            true,
+                            base,
+                            base + TEGRA241_CMDQV_MMIO_SIZE - 1,
+                            None,
+                        ),
+                        &aml::Interrupt::new(true, true, false, false, gsiv),
+                    ]),
+                ),
+            ],
+        )
+        .to_aml_bytes(sink);
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -97,5 +143,32 @@ impl InterruptRemapping for Smmuv3MsiRemapping {
             low_addr: self.doorbell as u32,
             ..cfg
         })
+    }
+}
+
+#[cfg(all(test, target_arch = "aarch64"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_cmdqv_aml_pairs_it_with_the_iort_node() {
+        let mut info = Smmuv3AcpiInfo {
+            base: 0x8_0000_0000,
+            iort_node_id: 3,
+            ..Default::default()
+        };
+        let mut bytes = Vec::new();
+        info.to_aml_bytes(&mut bytes);
+        assert!(bytes.is_empty());
+
+        info.cmdqv_gsiv = Some(40);
+        info.to_aml_bytes(&mut bytes);
+        let mut uid = Vec::new();
+        aml::Name::new("_UID".into(), &3u32).to_aml_bytes(&mut uid);
+        assert!(bytes.windows(8).any(|w| w == b"NVDA200C"));
+        assert!(bytes.windows(uid.len()).any(|w| w == uid));
+        // The CMDQV registers follow the SMMUv3's.
+        let base = (0x8_0000_0000 + SMMU_V3_CMDQV_OFFSET).to_le_bytes();
+        assert!(bytes.windows(8).any(|w| w == base));
     }
 }

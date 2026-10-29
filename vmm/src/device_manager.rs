@@ -6429,6 +6429,11 @@ impl Aml for DeviceManager {
             vmgenid_device.lock().unwrap().to_aml_bytes(sink);
         }
 
+        #[cfg(target_arch = "aarch64")]
+        for (smmu, _) in self.smmuv3s.values() {
+            smmu.acpi_info().to_aml_bytes(sink);
+        }
+
         self.ged_notification_device
             .as_ref()
             .unwrap()
