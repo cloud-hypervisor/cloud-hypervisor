@@ -318,6 +318,7 @@ impl Smmuv3Iommufd {
             interrupts,
             Arc::clone(&backend) as Arc<dyn PhysicalIommu>,
             None,
+            None,
         );
         device
             .initialize(host_page_size)
