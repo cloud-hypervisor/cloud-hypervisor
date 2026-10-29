@@ -104,7 +104,9 @@ const IDR1_SIDSIZE: u32 = 16;
 const IDR1_SIDSIZE_MASK: u32 = 0x3f;
 const IDR1_SSIDSIZE_SHIFT: u32 = 6;
 const IDR1_SSIDSIZE_MASK: u32 = 0x1f << IDR1_SSIDSIZE_SHIFT;
-const IDR1_CMDQS: u32 = Q_MAX_LOG2SIZE << 21;
+const IDR1_CMDQS_SHIFT: u32 = 21;
+const IDR1_CMDQS_MASK: u32 = 0x1f << IDR1_CMDQS_SHIFT;
+const IDR1_CMDQS: u32 = Q_MAX_LOG2SIZE << IDR1_CMDQS_SHIFT;
 const IDR1_EVENTQS: u32 = Q_MAX_LOG2SIZE << 16;
 // Emulation model supported features
 //   SIDSIZE: StreamIDs are 16 bits.
@@ -528,7 +530,19 @@ impl Smmuv3 {
             return Err(Error::BackendHwInfoMismatch);
         };
 
-        self.set_host_id_regs(&idr, ats_supported)
+        self.set_host_id_regs(&idr, ats_supported)?;
+
+        // A guest sizes its VCMDQs from CMDQS, and the host takes none larger
+        // than its own CMDQS and the backing of guest memory allow.
+        if let Some(max_queue_size) = self.cmdqv.as_ref().map(Tegra241Cmdqv::max_queue_size) {
+            let backing = (max_queue_size / CMDQ_ENTRY_SIZE)
+                .checked_ilog2()
+                .unwrap_or(0);
+            let host = (idr[1] & IDR1_CMDQS_MASK) >> IDR1_CMDQS_SHIFT;
+            self.clamp_cmdqs(host.min(backing));
+        }
+
+        Ok(())
     }
 
     fn set_host_id_regs(&mut self, idr: &[u32; 6], ats_supported: bool) -> Result<(), Error> {
@@ -551,6 +565,11 @@ impl Smmuv3 {
         self.idr5 = oas | granules;
 
         Ok(())
+    }
+
+    fn clamp_cmdqs(&mut self, log2size: u32) {
+        let log2size = ((self.idr1 & IDR1_CMDQS_MASK) >> IDR1_CMDQS_SHIFT).min(log2size);
+        self.idr1 = (self.idr1 & !IDR1_CMDQS_MASK) | (log2size << IDR1_CMDQS_SHIFT);
     }
 
     fn read_reg(&self, offset: u64, len: usize) -> Result<u64, Error> {
@@ -1534,6 +1553,49 @@ mod tests {
         backend.idr.lock().unwrap()[1] = 0;
         smmuv3.initialize().unwrap();
         assert_eq!(smmuv3.idr1 & IDR1_SSIDSIZE_MASK, 0);
+    }
+
+    #[test]
+    fn test_clamp_cmdqs_only_lowers_cmdqs() {
+        let mut smmuv3 = test_smmuv3();
+        let others = smmuv3.idr1 & !IDR1_CMDQS_MASK;
+
+        smmuv3.clamp_cmdqs(12);
+        assert_eq!((smmuv3.idr1 & IDR1_CMDQS_MASK) >> IDR1_CMDQS_SHIFT, 12);
+        assert_eq!(smmuv3.idr1 & !IDR1_CMDQS_MASK, others);
+
+        smmuv3.clamp_cmdqs(25);
+        assert_eq!((smmuv3.idr1 & IDR1_CMDQS_MASK) >> IDR1_CMDQS_SHIFT, 12);
+    }
+
+    #[test]
+    fn test_cmdqv_bounds_cmdqs_by_the_host_and_the_backing() {
+        let cmdqs = |smmuv3: &Smmuv3| (smmuv3.idr1 & IDR1_CMDQS_MASK) >> IDR1_CMDQS_SHIFT;
+        let mut idr = [0u32; 6];
+        idr[1] = 8 << IDR1_CMDQS_SHIFT;
+        idr[5] = IDR5_OAS_48BIT | IDR5_GRAN64K;
+        let backend = HostInfoBackend::new(idr, false);
+
+        let mut smmuv3 = smmuv3_with_cmdqv(
+            Arc::clone(&backend) as Arc<dyn PhysicalIommu>,
+            Arc::new(NoopInterrupts),
+            1 << 20,
+        );
+        smmuv3.initialize().unwrap();
+        assert_eq!(cmdqs(&smmuv3), 8);
+
+        backend.idr.lock().unwrap()[1] = 19 << IDR1_CMDQS_SHIFT;
+        let mut smmuv3 = smmuv3_with_cmdqv(
+            Arc::clone(&backend) as Arc<dyn PhysicalIommu>,
+            Arc::new(NoopInterrupts),
+            0x1_0000,
+        );
+        smmuv3.initialize().unwrap();
+        assert_eq!(cmdqs(&smmuv3), 12);
+
+        let mut smmuv3 = smmuv3_with_host_info(&backend);
+        smmuv3.initialize().unwrap();
+        assert_eq!(smmuv3.idr1 & IDR1_CMDQS_MASK, IDR1_CMDQS);
     }
 
     #[test]
