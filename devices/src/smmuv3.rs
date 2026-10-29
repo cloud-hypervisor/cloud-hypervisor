@@ -17,7 +17,9 @@ use vm_memory::{Bytes, GuestAddress, GuestAddressSpace, GuestMemoryError};
 use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
 
 use crate::iommu::{Error as IommuError, HwInfo, Invalidation, PhysicalIommu, TableEntry};
-use crate::tegra241_cmdqv::{Tegra241Cmdqv, VINTF0_LVCMDQ_ERR_MAP_ENTRIES};
+use crate::tegra241_cmdqv::{
+    TEGRA241_CMDQV_MMIO_SIZE, Tegra241Cmdqv, VINTF0_LVCMDQ_ERR_MAP_ENTRIES,
+};
 use crate::{read_le_u32, read_le_u64, write_le_u32, write_le_u64};
 
 // All constants below are based on the reference specification that
@@ -26,6 +28,7 @@ pub const SMMU_V3_MMIO_SIZE: u64 = 0x2_0000;
 // Registers are exposed through two 64KiB pages.
 pub const SMMU_V3_MMIO_PAGE_SIZE: u64 = 0x1_0000;
 pub(crate) const SMMU_V3_CMDQV_OFFSET: u64 = SMMU_V3_MMIO_SIZE;
+pub const SMMU_V3_WITH_CMDQV_MMIO_SIZE: u64 = SMMU_V3_CMDQV_OFFSET + TEGRA241_CMDQV_MMIO_SIZE;
 
 const CMDQ_ENTRY_SIZE: u64 = 16;
 

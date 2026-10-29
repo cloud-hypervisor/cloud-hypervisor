@@ -80,7 +80,9 @@ use devices::legacy::{
 #[cfg(feature = "pvmemcontrol")]
 use devices::pvmemcontrol;
 #[cfg(all(target_arch = "aarch64", feature = "kvm"))]
-use devices::smmuv3::{SMMU_V3_MMIO_PAGE_SIZE, SMMU_V3_MMIO_SIZE, Smmuv3Interrupts};
+use devices::smmuv3::{
+    SMMU_V3_MMIO_PAGE_SIZE, SMMU_V3_MMIO_SIZE, SMMU_V3_WITH_CMDQV_MMIO_SIZE, Smmuv3Interrupts,
+};
 #[cfg(not(target_arch = "riscv64"))]
 use devices::tpm;
 use devices::{AcpiNotificationFlags, acpi, interrupt_controller, legacy, pvpanic};
@@ -4351,12 +4353,13 @@ impl DeviceManager {
         key: &str,
         vfio_context: &Arc<VfioContext>,
         dev_id: u32,
+        cmdqv: bool,
     ) -> DeviceManagerResult<&Smmuv3Iommufd> {
         let vfio_iommufd = (Arc::clone(&vfio_context.ops) as Arc<dyn Any + Send + Sync>)
             .downcast::<VfioIommufd>()
             .map_err(|_| DeviceManagerError::ExpectedIommufdBackend)?;
         let viommu = Arc::new(
-            IommufdVIommu::new(Arc::clone(vfio_iommufd.ioas()), dev_id, false)
+            IommufdVIommu::new(Arc::clone(vfio_iommufd.ioas()), dev_id, cmdqv)
                 .map_err(DeviceManagerError::IommufdCreate)?,
         );
 
@@ -4368,12 +4371,13 @@ impl DeviceManager {
         let index = self.smmuv3s.len();
         let smmuv3_id = format!("{SMMUV3_DEVICE_NAME}_{index}");
 
-        let (event_irq, gerror_irq, sync_irq) = {
+        let (event_irq, gerror_irq, sync_irq, cmdqv_irq) = {
             let mut allocator = self.address_manager.allocator.lock().unwrap();
             (
                 allocator.allocate_irq().unwrap(),
                 allocator.allocate_irq().unwrap(),
                 allocator.allocate_irq().unwrap(),
+                cmdqv.then(|| allocator.allocate_irq()).transpose()?,
             )
         };
 
@@ -4393,15 +4397,27 @@ impl DeviceManager {
                     irq: sync_irq as InterruptIndex,
                 })
                 .map_err(DeviceManagerError::CreateInterruptGroup)?,
-            cmdqv_error: None,
+            cmdqv_error: cmdqv_irq
+                .map(|irq| {
+                    interrupt_manager.create_group(LegacyIrqGroupConfig {
+                        irq: irq as InterruptIndex,
+                    })
+                })
+                .transpose()
+                .map_err(DeviceManagerError::CreateInterruptGroup)?,
         };
 
+        let mmio_size = if cmdqv {
+            SMMU_V3_WITH_CMDQV_MMIO_SIZE
+        } else {
+            SMMU_V3_MMIO_SIZE
+        };
         let smmuv3_addr = self
             .address_manager
             .allocator
             .lock()
             .unwrap()
-            .allocate_platform_mmio_addresses(None, SMMU_V3_MMIO_SIZE, Some(SMMU_V3_MMIO_PAGE_SIZE))
+            .allocate_platform_mmio_addresses(None, mmio_size, Some(SMMU_V3_MMIO_PAGE_SIZE))
             .ok_or(DeviceManagerError::AllocateMmioAddress)?;
 
         let (guest_memory, host_page_size, memory_slot_allocator) = {
@@ -4418,6 +4434,7 @@ impl DeviceManager {
             event_gsiv: event_irq,
             gerror_gsiv: gerror_irq,
             sync_gsiv: sync_irq,
+            cmdqv_gsiv: cmdqv_irq,
             ..Default::default()
         };
 
@@ -4440,7 +4457,7 @@ impl DeviceManager {
             .insert(
                 Arc::clone(&smmuv3_device) as Arc<dyn BusDeviceSync>,
                 smmuv3_addr.0,
-                SMMU_V3_MMIO_SIZE,
+                mmio_size,
             )
             .map_err(DeviceManagerError::BusError)?;
 
@@ -4528,7 +4545,12 @@ impl DeviceManager {
             .ok_or(DeviceManagerError::IommufdDevIdMissing)?;
         let smmuv3 = match self.smmuv3s.get(&key) {
             Some((smmuv3, _)) => smmuv3,
-            None => self.add_smmuv3(&key, vfio_context, dev_id)?,
+            None => self.add_smmuv3(
+                &key,
+                vfio_context,
+                dev_id,
+                device_cfg.pci_common.iommu == IommuType::Smmuv3Cmdqv,
+            )?,
         };
         let viommu = Arc::clone(smmuv3.backend());
         let endpoint = Arc::clone(device) as Arc<dyn AttachHwpt>;
@@ -4570,7 +4592,7 @@ impl DeviceManager {
 
         let mut needs_dma_mapping = false;
 
-        let smmuv3_attached = device_cfg.pci_common.iommu == IommuType::Smmuv3;
+        let smmuv3_attached = device_cfg.pci_common.iommu.is_smmuv3();
 
         // Here we create a new VfioOps for two reasons:
         // 1) This is the first VFIO device, meaning we need a new VfioOps
