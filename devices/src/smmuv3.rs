@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use std::result;
 use std::sync::{Arc, Barrier};
 
+use anyhow::anyhow;
 use log::{debug, warn};
 use serde::{Deserialize, Serialize};
 use thiserror::Error as ThisError;
@@ -16,6 +17,7 @@ use vm_memory::{Bytes, GuestAddress, GuestAddressSpace, GuestMemoryError};
 use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
 
 use crate::iommu::{Error as IommuError, HwInfo, Invalidation, PhysicalIommu, TableEntry};
+use crate::tegra241_cmdqv::Tegra241Cmdqv;
 use crate::{read_le_u32, read_le_u64, write_le_u32, write_le_u64};
 
 // All constants below are based on the reference specification that
@@ -23,6 +25,7 @@ use crate::{read_le_u32, read_le_u64, write_le_u32, write_le_u64};
 pub const SMMU_V3_MMIO_SIZE: u64 = 0x2_0000;
 // Registers are exposed through two 64KiB pages.
 pub const SMMU_V3_MMIO_PAGE_SIZE: u64 = 0x1_0000;
+pub(crate) const SMMU_V3_CMDQV_OFFSET: u64 = SMMU_V3_MMIO_SIZE;
 
 const CMDQ_ENTRY_SIZE: u64 = 16;
 
@@ -425,6 +428,8 @@ pub struct Smmuv3 {
     mem: GuestMemory,
     interrupts: Smmuv3Interrupts,
     backend: Arc<dyn PhysicalIommu>,
+
+    cmdqv: Option<Tegra241Cmdqv>,
 }
 
 impl Smmuv3 {
@@ -434,6 +439,7 @@ impl Smmuv3 {
         interrupts: Smmuv3Interrupts,
         backend: Arc<dyn PhysicalIommu>,
         state: Option<Smmuv3State>,
+        cmdqv: Option<Tegra241Cmdqv>,
     ) -> Self {
         let restored = state.is_some();
         let state = state.unwrap_or(Smmuv3State {
@@ -472,6 +478,7 @@ impl Smmuv3 {
             mem,
             interrupts,
             backend,
+            cmdqv,
         }
     }
 
@@ -530,6 +537,12 @@ impl Smmuv3 {
             .min(host_log2size)
             .min(page_log2size);
         self.idr1 = (self.idr1 & !IDR1_CMDQS_MASK) | (max_log2size << IDR1_CMDQS_SHIFT);
+
+        // A guest sizes its VCMDQs from CMDQS too.
+        let max_queue_size = CMDQ_ENTRY_SIZE << self.max_cmdq_log2size();
+        if let Some(cmdqv) = self.cmdqv.as_mut() {
+            cmdqv.set_max_queue_size(max_queue_size);
+        }
 
         Ok(())
     }
@@ -983,7 +996,15 @@ impl Smmuv3 {
 
 impl BusDevice for Smmuv3 {
     fn read(&mut self, _base: u64, offset: u64, data: &mut [u8]) {
-        match self.read_reg(offset, data.len()) {
+        let result = if let Some(cmdqv) = self.cmdqv.as_ref()
+            && offset >= SMMU_V3_CMDQV_OFFSET
+        {
+            cmdqv.read_reg(offset - SMMU_V3_CMDQV_OFFSET, data.len())
+        } else {
+            self.read_reg(offset, data.len())
+        };
+
+        match result {
             Ok(val) if data.len() == 8 => write_le_u64(data, val),
             Ok(val) => write_le_u32(data, val as u32),
             Err(e) => debug!("SMMUv3 read at {offset:#x}: {e}"),
@@ -997,7 +1018,15 @@ impl BusDevice for Smmuv3 {
             _ => 0,
         };
 
-        if let Err(e) = self.write_reg(offset, val, data.len()) {
+        let result = if let Some(cmdqv) = self.cmdqv.as_mut()
+            && offset >= SMMU_V3_CMDQV_OFFSET
+        {
+            cmdqv.write_reg(offset - SMMU_V3_CMDQV_OFFSET, val, data.len())
+        } else {
+            self.write_reg(offset, val, data.len())
+        };
+
+        if let Err(e) = result {
             debug!("SMMUv3 write at {offset:#x}: {e}");
         }
 
@@ -1013,6 +1042,12 @@ impl Snapshottable for Smmuv3 {
     }
 
     fn snapshot(&mut self) -> result::Result<Snapshot, MigratableError> {
+        if self.cmdqv.is_some() {
+            return Err(MigratableError::Snapshot(anyhow!(
+                "SMMUv3 with a Tegra241 CMDQV does not support snapshot"
+            )));
+        }
+
         Snapshot::new_from_state(&self.state())
     }
 }
@@ -1032,6 +1067,7 @@ mod tests {
 
     use super::*;
     use crate::iommu::Error as IommuError;
+    use crate::tegra241_cmdqv::HostCmdqvInfo;
 
     const UNBOUNDED_QUEUE_SIZE: u64 = CMDQ_ENTRY_SIZE << Q_MAX_LOG2SIZE;
 
@@ -1092,6 +1128,39 @@ mod tests {
         }
     }
 
+    fn smmuv3_with_cmdqv(cmdqv_error: Arc<dyn InterruptSourceGroup>) -> Smmuv3 {
+        let mem = GuestMemory::from_ranges(&[(GuestAddress(0), 0x1_0000)]).unwrap();
+        let group = || Arc::new(NoopInterrupts) as Arc<dyn InterruptSourceGroup>;
+        let cmdqv = Tegra241Cmdqv::new(
+            Arc::new(NoopBackend),
+            cmdqv_error,
+            // 2 VCMDQs, 16 SIDs
+            HostCmdqvInfo {
+                num_vcmdqs_log2: 1,
+                num_sids_log2: 4,
+            },
+        );
+
+        Smmuv3::new(
+            "smmuv3".to_string(),
+            mem,
+            Smmuv3Interrupts {
+                event: group(),
+                gerror: group(),
+                sync: group(),
+            },
+            Arc::new(NoopBackend),
+            None,
+            Some(cmdqv),
+        )
+    }
+
+    fn read_u32(smmuv3: &mut Smmuv3, offset: u64) -> u32 {
+        let mut data = [0u8; 4];
+        smmuv3.read(0, offset, &mut data);
+        read_le_u32(&data)
+    }
+
     fn test_smmuv3() -> Smmuv3 {
         let mem = GuestMemory::from_ranges(&[(GuestAddress(0), 0x1_0000)]).unwrap();
         let group = || Arc::new(NoopInterrupts) as Arc<dyn InterruptSourceGroup>;
@@ -1106,7 +1175,28 @@ mod tests {
             },
             Arc::new(NoopBackend),
             None,
+            None,
         )
+    }
+
+    #[test]
+    fn test_cmdqv_registers_follow_the_smmuv3s() {
+        // CMDQV CONFIG, PARAM and STATUS
+        const CONFIG: u64 = SMMU_V3_CMDQV_OFFSET;
+        const PARAM: u64 = SMMU_V3_CMDQV_OFFSET + 0x4;
+        const STATUS: u64 = SMMU_V3_CMDQV_OFFSET + 0x8;
+        let mut smmuv3 = smmuv3_with_cmdqv(Arc::new(NoopInterrupts));
+        // Enabled, version 1, 2 VCMDQs, 16 SIDs
+        assert_eq!(read_u32(&mut smmuv3, CONFIG), 1);
+        assert_eq!(read_u32(&mut smmuv3, PARAM), 0x4011);
+        assert_eq!(read_u32(&mut smmuv3, IDR0), smmuv3.idr0);
+
+        // Disabling the CMDQV clears its STATUS, not the SMMUv3's CR0.
+        smmuv3.write(0, CONFIG, &[0; 4]);
+        assert_eq!(read_u32(&mut smmuv3, STATUS), 0);
+        smmuv3.write_reg(CR0, u64::from(CR0_CMDQEN), 4).unwrap();
+        smmuv3.write(0, CONFIG, &[1, 0, 0, 0]);
+        assert_eq!(read_u32(&mut smmuv3, CR0), CR0_CMDQEN);
     }
 
     struct FailingBackend {
@@ -1209,6 +1299,7 @@ mod tests {
             },
             Arc::clone(backend) as Arc<dyn PhysicalIommu>,
             None,
+            None,
         )
     }
 
@@ -1239,6 +1330,7 @@ mod tests {
             Arc::new(FailingBackend {
                 failing: Arc::clone(failing),
             }),
+            None,
             None,
         );
 
