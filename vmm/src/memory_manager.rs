@@ -3251,6 +3251,11 @@ impl MemoryManager {
         &self.memory_zones
     }
 
+    /// The smallest page backing guest RAM, within which it is host-physically contiguous.
+    pub fn min_backing_page_size(&self) -> u64 {
+        smallest_backing_page_size(&self.memory_zones)
+    }
+
     pub fn memory_zones_mut(&mut self) -> &mut MemoryZones {
         &mut self.memory_zones
     }
@@ -4201,8 +4206,34 @@ fn do_mmap_cow_saved_regions<M: GuestMemoryBackend<R = GuestRegion>>(
     Ok(())
 }
 
+fn smallest_backing_page_size(zones: &MemoryZones) -> u64 {
+    zones
+        .values()
+        .map(|zone| zone.backing_page_size)
+        .min()
+        .unwrap_or_else(get_page_size)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn smallest_backing_page_size_takes_the_smallest_zone() {
+        let zone = |backing_page_size| {
+            MemoryZone::new(
+                false,
+                backing_page_size > get_page_size(),
+                backing_page_size,
+                false,
+            )
+        };
+        let mut zones = MemoryZones::new();
+        assert_eq!(smallest_backing_page_size(&zones), get_page_size());
+
+        zones.insert("huge".to_string(), zone(512 << 20));
+        zones.insert("small".to_string(), zone(64 << 10));
+        assert_eq!(smallest_backing_page_size(&zones), 64 << 10);
+    }
+
     #[cfg(target_arch = "aarch64")]
     #[test]
     fn snapshot_without_platform_device_area_size_restores_legacy() {
