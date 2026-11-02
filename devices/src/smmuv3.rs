@@ -867,7 +867,13 @@ impl Smmuv3 {
             .map_err(|e| Error::BackendStream(sid, e));
         }
 
-        match self.fetch_ste(sid)? {
+        let ste = self.fetch_ste(sid).inspect_err(|_| {
+            if let Err(err) = self.backend.set_blocking(sid) {
+                warn!("SMMUv3 failed to block SID {sid:#x}: {err}");
+            }
+        })?;
+
+        match ste {
             Some(SteConfig {
                 config: STE_CONFIG_BYPASS,
                 ..
@@ -884,11 +890,15 @@ impl Smmuv3 {
     }
 
     fn configure_all_streams(&mut self) -> Result<(), Error> {
+        let mut result = Ok(());
         for sid in self.stream_ids.clone() {
-            self.configure_stream(sid)?;
+            let r = self.configure_stream(sid);
+            if result.is_ok() {
+                result = r;
+            }
         }
 
-        Ok(())
+        result
     }
 
     fn dispatch_command(&mut self, cmd: &Command) -> Result<(), Error> {
@@ -1709,5 +1719,78 @@ mod tests {
 
         smmuv3.write_reg(CMDQ_BASE, 0xffff_0000_1111, 8).unwrap();
         assert_eq!(smmuv3.read_reg(CMDQ_BASE, 8).unwrap(), 0xffff_0000_1111);
+    }
+
+    #[derive(Default)]
+    struct BlockingRecorder {
+        blocked: Mutex<Vec<u32>>,
+    }
+
+    impl PhysicalIommu for BlockingRecorder {
+        fn hw_info(&self) -> Result<HwInfo, IommuError> {
+            Ok(HwInfo::Smmuv3 {
+                idr: [0; 6],
+                ats_supported: false,
+            })
+        }
+
+        fn install_table_entry(
+            &self,
+            _device_id: u32,
+            _entry: TableEntry,
+        ) -> Result<(), IommuError> {
+            Ok(())
+        }
+
+        fn set_passthrough(&self, _device_id: u32) -> Result<(), IommuError> {
+            Ok(())
+        }
+
+        fn set_blocking(&self, device_id: u32) -> Result<(), IommuError> {
+            self.blocked.lock().unwrap().push(device_id);
+            Ok(())
+        }
+
+        fn invalidate(&self, _invalidation: Invalidation) -> Result<(), IommuError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn test_unfetchable_ste_blocks_the_stream() {
+        let backend = Arc::new(BlockingRecorder::default());
+        let mem = GuestMemory::from_ranges(&[(GuestAddress(0), 0x1_0000)]).unwrap();
+        let group = || Arc::new(NoopInterrupts) as Arc<dyn InterruptSourceGroup>;
+        let mut smmuv3 = Smmuv3::new(
+            "smmuv3".to_string(),
+            mem,
+            Smmuv3Interrupts {
+                event: group(),
+                gerror: group(),
+                sync: group(),
+                cmdqv_error: None,
+            },
+            Arc::clone(&backend) as Arc<dyn PhysicalIommu>,
+            None,
+            None,
+        );
+        smmuv3.write_reg(STRTAB_BASE, 0x10_0000, 8).unwrap();
+        smmuv3.write_reg(STRTAB_BASE_CFG, 4, 4).unwrap();
+        smmuv3.write_reg(CR0, u64::from(CR0_SMMUEN), 4).unwrap();
+
+        assert!(matches!(
+            smmuv3.handle_cfgi_ste(1),
+            Err(Error::SteFetch(1, _))
+        ));
+        assert_eq!(*backend.blocked.lock().unwrap(), [1]);
+
+        smmuv3.stream_ids.insert(2);
+        smmuv3.write_reg(CR0, 0, 4).unwrap();
+        backend.blocked.lock().unwrap().clear();
+        assert!(matches!(
+            smmuv3.write_reg(CR0, u64::from(CR0_SMMUEN), 4),
+            Err(Error::SteFetch(1, _))
+        ));
+        assert_eq!(*backend.blocked.lock().unwrap(), [1, 2]);
     }
 }
