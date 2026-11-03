@@ -36,7 +36,8 @@ const STATUS_REG: usize = 1;
 const STATUS_REG_CAPABILITIES_USED_MASK: u32 = 0x0010_0000;
 const STATUS_REG_W1C_MASK: u32 = 0xf900_0000;
 const BAR0_REG: usize = 4;
-const ROM_BAR_REG: usize = 12;
+const DEVICE_ROM_BAR_REG: usize = 12;
+const BRIDGE_ROM_BAR_REG: usize = 14;
 const ROM_BAR_IDX: usize = 6;
 const BAR_IO_ADDR_MASK: u32 = 0xffff_fffc;
 const BAR_MEM_ADDR_MASK: u32 = 0xffff_fff0;
@@ -45,6 +46,38 @@ const ROM_BAR_ENABLE_MASK: u32 = 0x0000_0001;
 const MSI_CAPABILITY_REGISTER_MASK: u32 = 0x0071_0000;
 const MSIX_CAPABILITY_REGISTER_MASK: u32 = 0xc000_0000;
 const NUM_BAR_REGS: usize = 6;
+// Type 1 PCI-to-PCI bridge header registers and masks (PCIe Base Spec §7.5.1.3).
+const NUM_BRIDGE_BAR_REGS: usize = 2;
+const BRIDGE_BUS_NUMBER_REG: usize = 6;
+const BRIDGE_IO_BASE_LIMIT_REG: usize = 7;
+const BRIDGE_MEMORY_BASE_LIMIT_REG: usize = 8;
+const BRIDGE_PREFETCH_MEMORY_BASE_LIMIT_REG: usize = 9;
+const BRIDGE_PREFETCH_BASE_UPPER32_REG: usize = 10;
+const BRIDGE_PREFETCH_LIMIT_UPPER32_REG: usize = 11;
+const BRIDGE_CONTROL_REG: usize = 15;
+// Primary [7:0], Secondary [15:8], and Subordinate [23:16] bus numbers are RW;
+// Secondary Latency Timer [31:24] is hardwired 0 in PCIe.
+const BRIDGE_BUS_NUMBER_WRITABLE_MASK: u32 = 0x00ff_ffff;
+// Disabled 16-bit I/O window (I/O Base 0xf0 > I/O Limit 0x00) so guests do not
+// interpret reset-zero 0x0000 as an active [io 0x0000-0x0fff] bridge window.
+// Low capability nibbles [3:0] and [11:8] stay RO 0 (16-bit I/O addressing),
+// upper I/O base/limit (reg 12) stays RO 0, and Secondary Status [31:16] is RO.
+const BRIDGE_IO_DISABLED: u32 = 0x0000_00f0;
+const BRIDGE_IO_WRITABLE_MASK: u32 = 0x0000_f0f0;
+// Disabled memory window (Memory Base 0xfff0 > Memory Limit 0x0000) so guests
+// do not interpret reset-zero 0x0000_0000 as an active [mem 0x00000000-0x000fffff]
+// bridge window. Upper 12 bits of Base [15:4] and Limit [31:20] are RW.
+const BRIDGE_MEM_DISABLED: u32 = 0x0000_fff0;
+const BRIDGE_MEM_WRITABLE_MASK: u32 = 0xfff0_fff0;
+// Read-only capability nibbles (0x1 in bits [3:0] and [19:16]) advertising
+// 64-bit prefetchable memory window addressing (using regs 10..=11).
+const BRIDGE_PREFETCH_64BIT_CAP_MASK: u32 = 0x0001_0001;
+// Interrupt Line [7:0] RW, Interrupt Pin [15:8] RO 0, and PCIe Bridge Control
+// [31:16] RW bits: Parity Error Response (bit 0), SERR# Enable (bit 1),
+// ISA Enable (bit 2), VGA Enable (bit 3), VGA 16-bit Decode (bit 4), and
+// Secondary Bus Reset (bit 6). PCI-only Master Abort Mode (bit 5), Fast B2B /
+// Discard Timer bits [11:7], and reserved bits [15:12] are hardwired 0 in PCIe.
+const BRIDGE_CONTROL_WRITABLE_MASK: u32 = 0x005f_00ff;
 const CAPABILITY_LIST_HEAD_OFFSET: usize = 0x34;
 const FIRST_CAPABILITY_OFFSET: usize = 0x40;
 const CAPABILITY_MAX_OFFSET: usize = 192;
@@ -71,10 +104,26 @@ const PASID_CAP_MAX_WIDTH: u8 = 20;
 pub const PCI_CONFIGURATION_ID: &str = "pci_configuration";
 
 /// Represents the types of PCI headers allowed in the configuration registers.
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum PciHeaderType {
     Device,
     Bridge,
+}
+
+impl PciHeaderType {
+    fn num_bar_regs(self) -> usize {
+        match self {
+            PciHeaderType::Device => NUM_BAR_REGS,
+            PciHeaderType::Bridge => NUM_BRIDGE_BAR_REGS,
+        }
+    }
+
+    fn rom_bar_reg(self) -> usize {
+        match self {
+            PciHeaderType::Device => DEVICE_ROM_BAR_REG,
+            PciHeaderType::Bridge => BRIDGE_ROM_BAR_REG,
+        }
+    }
 }
 
 /// Classes of PCI nodes.
@@ -528,6 +577,7 @@ pub struct PciConfiguration {
     registers: [u32; NUM_CONFIGURATION_REGISTERS],
     writable_bits: [u32; NUM_CONFIGURATION_REGISTERS], // writable bits for each register.
     bars: [PciBar; NUM_BAR_REGS],
+    header_type: PciHeaderType,
     rom_bar_size: u32,
     rom_bar_used: bool,
     // Contains the byte offset and size of the last capability.
@@ -607,10 +657,10 @@ pub enum Error {
     BarInUse(usize),
     #[error("64-bit BAR {0} already used (requires two regs)")]
     BarInUse64(usize),
-    #[error("BAR {0} invalid, max {max}", max = NUM_BAR_REGS - 1)]
-    BarInvalid(usize),
-    #[error("64-bit BAR {0} invalid, requires two regs, max {max}", max = NUM_BAR_REGS - 1)]
-    BarInvalid64(usize),
+    #[error("BAR {0} invalid, max {1}")]
+    BarInvalid(usize, usize),
+    #[error("64-bit BAR {0} invalid, requires two regs, max {1}")]
+    BarInvalid64(usize, usize),
     #[error("BAR {bar} size {size:#x} is not a power of two")]
     BarSizeInvalid { bar: usize, size: u64 },
     #[error("Empty capabilities are invalid")]
@@ -625,7 +675,7 @@ pub enum Error {
     RomBarAddressInvalid { addr: u64, size: u64 },
     #[error("ROM BAR {0} already used")]
     RomBarInUse(usize),
-    #[error("ROM BAR {0} invalid, max {max}", max = NUM_BAR_REGS - 1)]
+    #[error("ROM BAR {0} invalid, expected {ROM_BAR_IDX}")]
     RomBarInvalid(usize),
     #[error("ROM BAR size {0:#x} is not a power of two")]
     RomBarSizeInvalid(u64),
@@ -662,13 +712,14 @@ impl PciConfiguration {
                 Vec::from(state.writable_bits).try_into().unwrap();
             let bars: [PciBar; NUM_BAR_REGS] = state.bars.try_into().unwrap();
             // Legacy snapshots may leave bits below the BAR size writable.
-            for (bar_idx, bar) in bars.iter().enumerate() {
+            for (bar_idx, bar) in bars[..header_type.num_bar_regs()].iter().enumerate() {
                 if bar.used {
                     writable_bits[BAR0_REG + bar_idx] &= bar.size;
                 }
             }
             if state.rom_bar_used {
-                writable_bits[ROM_BAR_REG] &= state.rom_bar_size | ROM_BAR_ENABLE_MASK;
+                writable_bits[header_type.rom_bar_reg()] &=
+                    state.rom_bar_size | ROM_BAR_ENABLE_MASK;
             }
             (
                 registers,
@@ -697,15 +748,25 @@ impl PciConfiguration {
             match header_type {
                 PciHeaderType::Device => {
                     registers[3] = 0x0000_0000; // Header type 0 (device)
+                    registers[11] =
+                        (u32::from(subsystem_id) << 16) | u32::from(subsystem_vendor_id);
                     writable_bits[15] = 0x0000_00ff; // Interrupt line (r/w)
                 }
                 PciHeaderType::Bridge => {
                     registers[3] = 0x0001_0000; // Header type 1 (bridge)
-                    writable_bits[9] = 0xfff0_fff0; // Memory base and limit
-                    writable_bits[15] = 0xffff_00ff; // Bridge control (r/w), interrupt line (r/w)
+                    writable_bits[BRIDGE_BUS_NUMBER_REG] = BRIDGE_BUS_NUMBER_WRITABLE_MASK;
+                    registers[BRIDGE_IO_BASE_LIMIT_REG] = BRIDGE_IO_DISABLED;
+                    writable_bits[BRIDGE_IO_BASE_LIMIT_REG] = BRIDGE_IO_WRITABLE_MASK;
+                    registers[BRIDGE_MEMORY_BASE_LIMIT_REG] = BRIDGE_MEM_DISABLED;
+                    writable_bits[BRIDGE_MEMORY_BASE_LIMIT_REG] = BRIDGE_MEM_WRITABLE_MASK;
+                    registers[BRIDGE_PREFETCH_MEMORY_BASE_LIMIT_REG] =
+                        BRIDGE_MEM_DISABLED | BRIDGE_PREFETCH_64BIT_CAP_MASK;
+                    writable_bits[BRIDGE_PREFETCH_MEMORY_BASE_LIMIT_REG] = BRIDGE_MEM_WRITABLE_MASK;
+                    writable_bits[BRIDGE_PREFETCH_BASE_UPPER32_REG] = 0xffff_ffff;
+                    writable_bits[BRIDGE_PREFETCH_LIMIT_UPPER32_REG] = 0xffff_ffff;
+                    writable_bits[BRIDGE_CONTROL_REG] = BRIDGE_CONTROL_WRITABLE_MASK;
                 }
             }
-            registers[11] = (u32::from(subsystem_id) << 16) | u32::from(subsystem_vendor_id);
 
             (
                 registers,
@@ -722,6 +783,7 @@ impl PciConfiguration {
             registers,
             writable_bits,
             bars,
+            header_type,
             rom_bar_size,
             rom_bar_used,
             last_capability,
@@ -730,9 +792,17 @@ impl PciConfiguration {
         }
     }
 
+    fn num_bar_regs(&self) -> usize {
+        self.header_type.num_bar_regs()
+    }
+
+    fn rom_bar_reg(&self) -> usize {
+        self.header_type.rom_bar_reg()
+    }
+
     fn state(&self) -> PciConfigurationState {
         let mut bars = self.bars.to_vec();
-        for (bar_idx, bar) in bars.iter_mut().enumerate() {
+        for (bar_idx, bar) in bars[..self.num_bar_regs()].iter_mut().enumerate() {
             if bar.used {
                 bar.addr = self.registers[BAR0_REG + bar_idx];
             }
@@ -742,7 +812,7 @@ impl PciConfiguration {
             writable_bits: (&self.writable_bits).into(),
             bars,
             rom_bar_addr: if self.rom_bar_used {
-                self.registers[ROM_BAR_REG]
+                self.registers[self.rom_bar_reg()]
             } else {
                 0
             },
@@ -829,9 +899,10 @@ impl PciConfiguration {
     pub fn add_pci_bar(&mut self, config: &PciBarConfiguration) -> Result<()> {
         let bar_idx = config.idx;
         let reg_idx = BAR0_REG + bar_idx;
+        let num_bar_regs = self.num_bar_regs();
 
-        if bar_idx >= NUM_BAR_REGS {
-            return Err(Error::BarInvalid(bar_idx));
+        if bar_idx >= num_bar_regs {
+            return Err(Error::BarInvalid(bar_idx, num_bar_regs - 1));
         }
 
         if self.bars[bar_idx].used {
@@ -870,8 +941,8 @@ impl PciConfiguration {
                     encode_32_bits_bar_size(config.size as u32).ok_or(Error::Encode32BarSize)?;
             }
             PciBarRegionType::Memory64BitRegion => {
-                if bar_idx + 1 >= NUM_BAR_REGS {
-                    return Err(Error::BarInvalid64(bar_idx));
+                if bar_idx + 1 >= num_bar_regs {
+                    return Err(Error::BarInvalid64(bar_idx, num_bar_regs - 1));
                 }
 
                 if self.bars[bar_idx + 1].used {
@@ -911,7 +982,7 @@ impl PciConfiguration {
     /// Adds rom expansion BAR.
     pub fn add_pci_rom_bar(&mut self, config: &PciBarConfiguration, active: u32) -> Result<()> {
         let bar_idx = config.idx;
-        let reg_idx = ROM_BAR_REG;
+        let reg_idx = self.rom_bar_reg();
 
         if self.rom_bar_used {
             return Err(Error::RomBarInUse(bar_idx));
@@ -963,21 +1034,23 @@ impl PciConfiguration {
             if !self.rom_bar_used {
                 return None;
             }
-            let rom_enable_writable = self.writable_bits[ROM_BAR_REG] & ROM_BAR_ENABLE_MASK != 0;
+            let rom_bar_reg = self.rom_bar_reg();
+            let rom_enable_writable = self.writable_bits[rom_bar_reg] & ROM_BAR_ENABLE_MASK != 0;
             if command & COMMAND_REG_MEMORY_SPACE_MASK == 0
-                || (rom_enable_writable && self.registers[ROM_BAR_REG] & ROM_BAR_ENABLE_MASK == 0)
+                || (rom_enable_writable && self.registers[rom_bar_reg] & ROM_BAR_ENABLE_MASK == 0)
             {
                 return Some(UNASSIGNED_BAR_ADDRESS);
             }
-            let mask = self.writable_bits[ROM_BAR_REG] & ROM_BAR_ADDR_MASK;
-            let address = self.registers[ROM_BAR_REG] & mask;
+            let mask = self.writable_bits[rom_bar_reg] & ROM_BAR_ADDR_MASK;
+            let address = self.registers[rom_bar_reg] & mask;
             if address == mask {
                 return Some(UNASSIGNED_BAR_ADDRESS);
             }
             return Some(u64::from(address));
         }
 
-        let region_type = self.bars.get(bar_idx)?.r#type?;
+        let bars = &self.bars[..self.num_bar_regs()];
+        let region_type = bars.get(bar_idx)?.r#type?;
         if command & region_type.command_decode_mask() == 0 {
             return Some(UNASSIGNED_BAR_ADDRESS);
         }
@@ -986,6 +1059,7 @@ impl PciConfiguration {
         let mask_lo = self.writable_bits[reg_idx];
         let lo = self.registers[reg_idx] & mask_lo;
         if region_type == PciBarRegionType::Memory64BitRegion {
+            bars.get(bar_idx + 1)?;
             let mask_hi = self.writable_bits[reg_idx + 1];
             let hi = self.registers[reg_idx + 1] & mask_hi;
             if lo == mask_lo && hi == mask_hi {
@@ -1392,9 +1466,9 @@ mod tests {
         assert_eq!(cfg.read_reg(BAR0_REG + 3), 0xa);
         assert_eq!(cfg.bar_address(2), Some(0xa_0000_0000));
 
-        cfg.write_config_register(ROM_BAR_REG, 0, &0xf000_8001u32.to_le_bytes());
+        cfg.write_config_register(DEVICE_ROM_BAR_REG, 0, &0xf000_8001u32.to_le_bytes());
         assert_eq!(cfg.bar_address(ROM_BAR_IDX), Some(0xf000_0000));
-        assert_eq!(cfg.read_reg(ROM_BAR_REG), 0xf000_0001);
+        assert_eq!(cfg.read_reg(DEVICE_ROM_BAR_REG), 0xf000_0001);
     }
 
     #[test]
@@ -1450,7 +1524,10 @@ mod tests {
             PciBarRegionType::Memory32BitRegion,
             PciBarPrefetchable::NotPrefetchable,
         );
-        assert_matches!(cfg.add_pci_bar(&bar), Err(Error::BarInvalid(NUM_BAR_REGS)));
+        assert_matches!(
+            cfg.add_pci_bar(&bar),
+            Err(Error::BarInvalid(NUM_BAR_REGS, 5))
+        );
     }
 
     #[test]
@@ -1516,28 +1593,31 @@ mod tests {
         assert_eq!(cfg.bar_address(ROM_BAR_IDX), Some(0xf000_0000));
 
         // Relocating with the ROM enable bit set updates the decoded address.
-        cfg.write_config_register(ROM_BAR_REG, 0, &0xf100_0001u32.to_le_bytes());
-        assert_eq!(cfg.read_reg(ROM_BAR_REG), 0xf100_0001);
+        cfg.write_config_register(DEVICE_ROM_BAR_REG, 0, &0xf100_0001u32.to_le_bytes());
+        assert_eq!(cfg.read_reg(DEVICE_ROM_BAR_REG), 0xf100_0001);
         assert_eq!(cfg.bar_address(ROM_BAR_IDX), Some(0xf100_0000));
 
         // Clearing bit 0 disables ROM decoding even while memory space is enabled.
-        cfg.write_config_register(ROM_BAR_REG, 0, &0xf100_0000u32.to_le_bytes());
-        assert_eq!(cfg.read_reg(ROM_BAR_REG), 0xf100_0000);
+        cfg.write_config_register(DEVICE_ROM_BAR_REG, 0, &0xf100_0000u32.to_le_bytes());
+        assert_eq!(cfg.read_reg(DEVICE_ROM_BAR_REG), 0xf100_0000);
         assert_eq!(cfg.bar_address(ROM_BAR_IDX), Some(UNASSIGNED_BAR_ADDRESS));
 
         // Probing size with bit 0 set still reports unassigned.
-        cfg.write_config_register(ROM_BAR_REG, 0, &0xffff_f801u32.to_le_bytes());
+        cfg.write_config_register(DEVICE_ROM_BAR_REG, 0, &0xffff_f801u32.to_le_bytes());
         assert_eq!(cfg.bar_address(ROM_BAR_IDX), Some(UNASSIGNED_BAR_ADDRESS));
 
         // Re-enabling bit 0 restores the decoded address.
-        cfg.write_config_register(ROM_BAR_REG, 0, &0xf100_0001u32.to_le_bytes());
+        cfg.write_config_register(DEVICE_ROM_BAR_REG, 0, &0xf100_0001u32.to_le_bytes());
         assert_eq!(cfg.bar_address(ROM_BAR_IDX), Some(0xf100_0000));
 
         // Legacy snapshots saved with bit 0 read-only keep decoding intact.
-        cfg.write_config_register(ROM_BAR_REG, 0, &0xf100_0000u32.to_le_bytes());
-        cfg.writable_bits[ROM_BAR_REG] &= !ROM_BAR_ENABLE_MASK;
+        cfg.write_config_register(DEVICE_ROM_BAR_REG, 0, &0xf100_0000u32.to_le_bytes());
+        cfg.writable_bits[DEVICE_ROM_BAR_REG] &= !ROM_BAR_ENABLE_MASK;
         let restored = reloc_config(Some(cfg.state()));
-        assert_eq!(restored.writable_bits[ROM_BAR_REG] & ROM_BAR_ENABLE_MASK, 0);
+        assert_eq!(
+            restored.writable_bits[DEVICE_ROM_BAR_REG] & ROM_BAR_ENABLE_MASK,
+            0
+        );
         assert_eq!(restored.bar_address(ROM_BAR_IDX), Some(0xf100_0000));
     }
 
@@ -1749,5 +1829,158 @@ mod tests {
         );
         cfg.write_config_register(STATUS_REG, 0, &0xffff_0000u32.to_le_bytes());
         assert_eq!(cfg.read_reg(STATUS_REG), STATUS_REG_CAPABILITIES_USED_MASK);
+    }
+
+    fn bridge_config(state: Option<PciConfigurationState>) -> PciConfiguration {
+        PciConfiguration::new(
+            0x1b36,
+            0x000c,
+            0x0,
+            PciClassCode::BridgeDevice,
+            &PciBridgeSubclass::PciToPciBridge,
+            None,
+            PciHeaderType::Bridge,
+            0xABCD,
+            0x2468,
+            None,
+            state,
+        )
+    }
+
+    #[test]
+    fn type1_bridge_header_layout_and_writable_masks() {
+        let mut cfg = bridge_config(None);
+
+        // Header type 1 (0x01 at bits 23:16).
+        assert_eq!(cfg.read_reg(3), 0x0001_0000);
+        // Type 1 reg 11 (0x2c) is Prefetchable Limit Upper 32 Bits, not Subsystem ID.
+        assert_eq!(cfg.read_reg(BRIDGE_PREFETCH_LIMIT_UPPER32_REG), 0);
+        // Memory and 64-bit prefetchable memory windows default to disabled (base > limit),
+        // with the 64-bit capability nibbles preserved on the prefetchable window.
+        assert_eq!(
+            cfg.read_reg(BRIDGE_MEMORY_BASE_LIMIT_REG),
+            BRIDGE_MEM_DISABLED
+        );
+        assert_eq!(
+            cfg.read_reg(BRIDGE_PREFETCH_MEMORY_BASE_LIMIT_REG),
+            BRIDGE_MEM_DISABLED | BRIDGE_PREFETCH_64BIT_CAP_MASK
+        );
+
+        // Bus numbers (Primary, Secondary, Subordinate) are writable; Secondary Latency is RO 0.
+        cfg.write_reg(BRIDGE_BUS_NUMBER_REG, 0xff05_0201);
+        assert_eq!(cfg.read_reg(BRIDGE_BUS_NUMBER_REG), 0x0005_0201);
+
+        // I/O window register (0x1c) defaults to disabled (base 0xf0 > limit 0x00)
+        // with writable 16-bit base/limit nibbles (0x0000_f0f0); upper 16-bit I/O
+        // register (0x30) stays hardwired 0.
+        assert_eq!(cfg.read_reg(BRIDGE_IO_BASE_LIMIT_REG), BRIDGE_IO_DISABLED);
+        cfg.write_reg(BRIDGE_IO_BASE_LIMIT_REG, 0xffff_ffff);
+        cfg.write_reg(12, 0xffff_ffff);
+        assert_eq!(
+            cfg.read_reg(BRIDGE_IO_BASE_LIMIT_REG),
+            BRIDGE_IO_WRITABLE_MASK
+        );
+        assert_eq!(cfg.read_reg(12), 0);
+
+        // Probing Memory Base/Limit and Prefetchable Base/Limit with 0xffff_ffff (as Linux's
+        // pci_bridge_check_ranges() does) must update the window registers and never report BARs.
+        cfg.write_reg(COMMAND_REG, COMMAND_REG_MEMORY_SPACE_MASK);
+        cfg.write_config_register(
+            BRIDGE_MEMORY_BASE_LIMIT_REG,
+            0,
+            &0xffff_ffffu32.to_le_bytes(),
+        );
+        assert_eq!(cfg.read_reg(BRIDGE_MEMORY_BASE_LIMIT_REG), 0xfff0_fff0);
+
+        cfg.write_config_register(
+            BRIDGE_PREFETCH_MEMORY_BASE_LIMIT_REG,
+            0,
+            &0xffff_ffffu32.to_le_bytes(),
+        );
+        assert_eq!(
+            cfg.read_reg(BRIDGE_PREFETCH_MEMORY_BASE_LIMIT_REG),
+            0xfff1_fff1
+        );
+        for bar_idx in NUM_BRIDGE_BAR_REGS..NUM_BAR_REGS {
+            assert_eq!(cfg.bar_address(bar_idx), None);
+        }
+
+        cfg.write_reg(BRIDGE_PREFETCH_BASE_UPPER32_REG, 0x0000_0010);
+        cfg.write_reg(BRIDGE_PREFETCH_LIMIT_UPPER32_REG, 0x0000_002f);
+        assert_eq!(cfg.read_reg(BRIDGE_PREFETCH_BASE_UPPER32_REG), 0x0000_0010);
+        assert_eq!(cfg.read_reg(BRIDGE_PREFETCH_LIMIT_UPPER32_REG), 0x0000_002f);
+
+        // Bridge Control (incl. Secondary Bus Reset 0x0040) and Interrupt Line are writable,
+        // while Interrupt Pin and reserved Bridge Control bits remain 0.
+        cfg.write_reg(BRIDGE_CONTROL_REG, 0xffff_ff0a);
+        assert_eq!(cfg.read_reg(BRIDGE_CONTROL_REG), 0x005f_000a);
+    }
+
+    #[test]
+    fn type1_bridge_bar_and_rom_bounds() {
+        let mut cfg = bridge_config(None);
+
+        // BAR2 is out of range on a Type 1 bridge (only BAR0 and BAR1 exist).
+        let invalid_bar2 = PciBarConfiguration::new(
+            2,
+            0x1000,
+            PciBarRegionType::Memory32BitRegion,
+            PciBarPrefetchable::NotPrefetchable,
+        );
+        assert_matches!(cfg.add_pci_bar(&invalid_bar2), Err(Error::BarInvalid(2, 1)));
+
+        // A 64-bit BAR at index 1 overflows BAR1.
+        let invalid_bar1_64 = PciBarConfiguration::new(
+            1,
+            0x1000,
+            PciBarRegionType::Memory64BitRegion,
+            PciBarPrefetchable::Prefetchable,
+        );
+        assert_matches!(
+            cfg.add_pci_bar(&invalid_bar1_64),
+            Err(Error::BarInvalid64(1, 1))
+        );
+
+        // A 64-bit BAR at index 0 fits in BAR0..BAR1.
+        let valid_bar0_64 = PciBarConfiguration::new(
+            0,
+            0x1000,
+            PciBarRegionType::Memory64BitRegion,
+            PciBarPrefetchable::Prefetchable,
+        )
+        .set_address(0x4_0000_0000);
+        cfg.add_pci_bar(&valid_bar0_64).unwrap();
+        assert_eq!(cfg.bar_address(0), Some(UNASSIGNED_BAR_ADDRESS));
+
+        // Type 1 Expansion ROM BAR lives at reg 14 (0x38), leaving reg 12 (0x30) untouched.
+        let rom_bar = PciBarConfiguration::new(
+            ROM_BAR_IDX,
+            RELOC_BAR_SIZE,
+            PciBarRegionType::Memory32BitRegion,
+            PciBarPrefetchable::NotPrefetchable,
+        )
+        .set_address(0xf000_0000);
+        cfg.add_pci_rom_bar(&rom_bar, 1).unwrap();
+        assert_eq!(cfg.read_reg(DEVICE_ROM_BAR_REG), 0);
+        assert_eq!(cfg.read_reg(BRIDGE_ROM_BAR_REG), 0xf000_0001);
+
+        cfg.write_reg(COMMAND_REG, COMMAND_REG_MEMORY_SPACE_MASK);
+        assert_eq!(cfg.bar_address(0), Some(0x4_0000_0000));
+        assert_eq!(cfg.bar_address(1), None);
+        assert_eq!(cfg.bar_address(2), None);
+        assert_eq!(cfg.bar_address(ROM_BAR_IDX), Some(0xf000_0000));
+
+        cfg.write_config_register(BRIDGE_ROM_BAR_REG, 0, &0xf100_0001u32.to_le_bytes());
+        assert_eq!(cfg.read_reg(DEVICE_ROM_BAR_REG), 0);
+        assert_eq!(cfg.read_reg(BRIDGE_ROM_BAR_REG), 0xf100_0001);
+        assert_eq!(cfg.bar_address(ROM_BAR_IDX), Some(0xf100_0000));
+
+        let restored = bridge_config(Some(cfg.state()));
+        assert_eq!(restored.bar_address(0), Some(0x4_0000_0000));
+        assert_eq!(restored.bar_address(ROM_BAR_IDX), Some(0xf100_0000));
+
+        cfg.write_config_register(BRIDGE_ROM_BAR_REG, 0, &0xf100_0000u32.to_le_bytes());
+        assert_eq!(cfg.read_reg(BRIDGE_ROM_BAR_REG), 0xf100_0000);
+        assert_eq!(cfg.bar_address(ROM_BAR_IDX), Some(UNASSIGNED_BAR_ADDRESS));
     }
 }
