@@ -287,8 +287,16 @@ const MPOL_BIND: u32 = 2;
 const MPOL_MF_STRICT: u32 = 1;
 const MPOL_MF_MOVE: u32 = 1 << 1;
 
-// Reserve 1 MiB for platform MMIO devices (e.g. ACPI control devices)
-const PLATFORM_DEVICE_AREA_SIZE: u64 = 1 << 20;
+// Reserve 1 GiB for platform MMIO devices (e.g. ACPI control devices) and
+// the emulated SMMUv3s with their Tegra241 CMDQVs, aligned on its size.
+const PLATFORM_DEVICE_AREA_SIZE: u64 = 1 << 30;
+
+// Older releases had an unaligned 1 MiB area at the top.
+const LEGACY_PLATFORM_DEVICE_AREA_SIZE: u64 = 1 << 20;
+
+fn legacy_platform_device_area_size() -> u64 {
+    LEGACY_PLATFORM_DEVICE_AREA_SIZE
+}
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct HotPlugState {
@@ -465,6 +473,7 @@ pub struct MemoryManager {
     memory_slot_allocator: Arc<MemorySlotAllocator>,
     start_of_device_area: GuestAddress,
     end_of_device_area: GuestAddress,
+    platform_device_area_size: u64,
     end_of_ram_area: GuestAddress,
     pub vm: Arc<dyn hypervisor::Vm>,
     hotplug_slots: Vec<HotPlugState>,
@@ -2441,8 +2450,14 @@ impl MemoryManager {
             (((mmio_address_space_size) >> 16) << 16),
             mmio_address_space_size
         );
-        let start_of_platform_device_area =
-            GuestAddress(mmio_address_space_size - PLATFORM_DEVICE_AREA_SIZE);
+        let platform_device_area_size =
+            restore_data.map_or(PLATFORM_DEVICE_AREA_SIZE, |d| d.platform_device_area_size);
+        let mut start_of_platform_device_area = mmio_address_space_size - platform_device_area_size;
+        if platform_device_area_size != LEGACY_PLATFORM_DEVICE_AREA_SIZE {
+            start_of_platform_device_area =
+                align_down(start_of_platform_device_area, platform_device_area_size);
+        }
+        let start_of_platform_device_area = GuestAddress(start_of_platform_device_area);
         let end_of_device_area = start_of_platform_device_area.unchecked_sub(1);
 
         let (ram_size, zones, allow_mem_hotplug) =
@@ -2637,7 +2652,7 @@ impl MemoryManager {
                 GuestAddress(0),
                 1 << 16,
                 start_of_platform_device_area,
-                PLATFORM_DEVICE_AREA_SIZE,
+                platform_device_area_size,
                 #[cfg(target_arch = "x86_64")]
                 &[GsiApic::new(
                     X86_64_IRQ_BASE,
@@ -2676,6 +2691,7 @@ impl MemoryManager {
             memory_slot_allocator,
             start_of_device_area,
             end_of_device_area,
+            platform_device_area_size,
             end_of_ram_area,
             vm,
             hotplug_slots,
@@ -3491,6 +3507,7 @@ impl MemoryManager {
             selected_slot: self.selected_slot,
             next_hotplug_slot: self.next_hotplug_slot,
             snapshot_mode: SnapshotMode::Full,
+            platform_device_area_size: self.platform_device_area_size,
         }
     }
 
@@ -3997,6 +4014,9 @@ pub struct MemoryManagerSnapshotData {
     next_hotplug_slot: usize,
     #[serde(default)]
     snapshot_mode: SnapshotMode,
+    // Missing in snapshots from releases with the 1 MiB area
+    #[serde(default = "legacy_platform_device_area_size")]
+    platform_device_area_size: u64,
 }
 
 impl MemoryManager {
@@ -4846,6 +4866,7 @@ mod tests {
             selected_slot: 0,
             next_hotplug_slot: 0,
             snapshot_mode: SnapshotMode::Delta,
+            platform_device_area_size: PLATFORM_DEVICE_AREA_SIZE,
         };
         let mut json = serde_json::to_value(&data).unwrap();
         assert_eq!(json["snapshot_mode"], "Delta");
