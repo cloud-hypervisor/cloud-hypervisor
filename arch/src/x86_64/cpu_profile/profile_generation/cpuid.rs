@@ -1819,6 +1819,19 @@ const CPUID_DEFINITIONS: &[(CpuidParameters, &[ValueDefinition])] = &[
             vendors: &[CpuVendor::AMD],
         }],
     ),
+    (
+        CpuidParameters {
+            leaf: 0x80000006,
+            sub_leaf: 0..=0,
+            register: CpuidReg::ECX,
+        },
+        &[ValueDefinition {
+            name: "l2: line_size, lines_per_tag, assoc, size",
+            bits_range: 0..=31,
+            policy: ProfilePolicy::Inherit,
+            vendors: AMD_AND_INTEL,
+        }],
+    ),
 ];
 
 fn state_component_sub_leaves() -> Vec<(CpuidParameters, &'static [ValueDefinition])> {
