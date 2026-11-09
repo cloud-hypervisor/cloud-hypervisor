@@ -1827,6 +1827,28 @@ const CPUID_DEFINITIONS: &[(CpuidParameters, &[ValueDefinition])] = &[
             vendors: AMD_AND_INTEL,
         }],
     ),
+    (
+        CpuidParameters {
+            leaf: 0x80000006,
+            sub_leaf: 0..=0,
+            register: CpuidReg::EDX,
+        },
+        &[
+            ValueDefinition {
+                name: "l3: line_size, lines_per_tag, assoc",
+                bits_range: 0..=15,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::AMD],
+            },
+            ValueDefinition::reserved(16..=17),
+            ValueDefinition {
+                name: "l3_size",
+                bits_range: 18..=31,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::AMD],
+            },
+        ],
+    ),
 ];
 
 fn state_compnent_sub_leaves() -> Vec<(CpuidParameters, &'static [ValueDefinition])> {
