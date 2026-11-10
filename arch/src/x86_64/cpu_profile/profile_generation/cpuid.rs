@@ -1892,6 +1892,80 @@ const CPUID_DEFINITIONS: &[(CpuidParameters, &[ValueDefinition])] = &[
             ValueDefinition::reserved(24..=31),
         ],
     ),
+    (
+        CpuidParameters {
+            leaf: 0x80000008,
+            sub_leaf: 0..=0,
+            register: CpuidReg::EBX,
+        },
+        &[
+            ValueDefinition {
+                name: "clzero",
+                bits_range: 0..=0,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::AMD],
+            },
+            ValueDefinition {
+                name: "inst_ret_cnt_msr",
+                bits_range: 1..=1,
+                policy: ProfilePolicy::Static(0),
+                vendors: &[CpuVendor::AMD],
+            },
+            ValueDefinition {
+                name: "rstr_fp_err_ptrs",
+                bits_range: 2..=2,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::AMD],
+            },
+            ValueDefinition {
+                name: "invlpgb, rdpru",
+                bits_range: 3..=4,
+                policy: ProfilePolicy::Static(0),
+                vendors: &[CpuVendor::AMD],
+            },
+            ValueDefinition::reserved(5..=8),
+            ValueDefinition {
+                name: "wbnoinvd",
+                bits_range: 9..=9,
+                policy: ProfilePolicy::Inherit,
+                vendors: AMD_AND_INTEL,
+            },
+            ValueDefinition::reserved(10..=11),
+            ValueDefinition {
+                name: "ibpb",
+                bits_range: 12..=12,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::AMD],
+            },
+            ValueDefinition::reserved(13..=13),
+            ValueDefinition {
+                name: "ibrs, stibp, ibrs_always_on, stibp_always_on, ibrs_pref, ibrs_same_mode, efer_lmsle_unsupported",
+                bits_range: 14..=20,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::AMD],
+            },
+            ValueDefinition::reserved(21..=23),
+            ValueDefinition {
+                name: "ssbd, ssbd_virt_spec_ctrl, ssbd_not_required",
+                bits_range: 24..=26,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::AMD],
+            },
+            ValueDefinition {
+                name: "cppc",
+                bits_range: 27..=27,
+                policy: ProfilePolicy::Static(0),
+                vendors: &[CpuVendor::AMD],
+            },
+            ValueDefinition {
+                name: "psfd, btc_no, ibpb_ret",
+                bits_range: 28..=30,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::AMD],
+            },
+            ValueDefinition::reserved(31..=31),
+        ],
+    ),
 ];
 
 fn state_compnent_sub_leaves() -> Vec<(CpuidParameters, &'static [ValueDefinition])> {
