@@ -1966,6 +1966,31 @@ const CPUID_DEFINITIONS: &[(CpuidParameters, &[ValueDefinition])] = &[
             ValueDefinition::reserved(31..=31),
         ],
     ),
+    // These are all set by Cloud Hypervisor according to
+    // runtime configuration
+    (
+        CpuidParameters {
+            leaf: 0x80000008,
+            sub_leaf: 0..=0,
+            register: CpuidReg::ECX,
+        },
+        &[
+            ValueDefinition {
+                name: "nc",
+                bits_range: 0..=7,
+                policy: ProfilePolicy::Passthrough,
+                vendors: &[CpuVendor::AMD],
+            },
+            ValueDefinition::reserved(8..=11),
+            ValueDefinition {
+                name: "apic_id_size, perf_tsc_size",
+                bits_range: 12..=17,
+                policy: ProfilePolicy::Passthrough,
+                vendors: &[CpuVendor::AMD],
+            },
+            ValueDefinition::reserved(18..=31),
+        ],
+    ),
 ];
 
 fn state_compnent_sub_leaves() -> Vec<(CpuidParameters, &'static [ValueDefinition])> {
