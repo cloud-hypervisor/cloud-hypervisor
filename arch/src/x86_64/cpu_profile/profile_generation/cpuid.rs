@@ -1991,6 +1991,92 @@ const CPUID_DEFINITIONS: &[(CpuidParameters, &[ValueDefinition])] = &[
             ValueDefinition::reserved(18..=31),
         ],
     ),
+    (
+        CpuidParameters {
+            leaf: 0x8000000a,
+            sub_leaf: 0..=0,
+            register: CpuidReg::EAX,
+        },
+        &[
+            ValueDefinition {
+                name: "svm_rev",
+                bits_range: 0..=7,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::AMD],
+            },
+            ValueDefinition::reserved(8..=31),
+        ],
+    ),
+    (
+        CpuidParameters {
+            leaf: 0x8000000a,
+            sub_leaf: 0..=0,
+            register: CpuidReg::EBX,
+        },
+        &[ValueDefinition {
+            name: "nasid",
+            bits_range: 0..=31,
+            policy: ProfilePolicy::Inherit,
+            vendors: &[CpuVendor::AMD],
+        }],
+    ),
+    (
+        CpuidParameters {
+            leaf: 0x8000000a,
+            sub_leaf: 0..=0,
+            register: CpuidReg::EDX,
+        },
+        &[
+            ValueDefinition {
+                name: "np, lbr_virt, nrips, tsc_rate_msr, vmcb_clean, flush_by_asid",
+                bits_range: 0..=6,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::AMD],
+            },
+            ValueDefinition {
+                name: "decode_assists, pmc_virt",
+                bits_range: 7..=8,
+                policy: ProfilePolicy::Static(0),
+                vendors: &[CpuVendor::AMD],
+            },
+            ValueDefinition::reserved(9..=9),
+            ValueDefinition {
+                name: "pause_filter",
+                bits_range: 10..=10,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::AMD],
+            },
+            ValueDefinition::reserved(11..=11),
+            ValueDefinition {
+                name: "pause_filter_threshold",
+                bits_range: 12..=12,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::AMD],
+            },
+            ValueDefinition::reserved(13..=14),
+            ValueDefinition {
+                name: "vmsave_virt, vgif, gmet",
+                bits_range: 15..=17,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::AMD],
+            },
+            ValueDefinition::reserved(18..=24),
+            ValueDefinition {
+                name: "vnmi",
+                bits_range: 25..=25,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::AMD],
+            },
+            ValueDefinition::reserved(26..=27),
+            ValueDefinition {
+                name: "nested_virt_vmcb_addr_chk",
+                bits_range: 28..=28,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::AMD],
+            },
+            ValueDefinition::reserved(29..=31),
+        ],
+    ),
 ];
 
 fn state_compnent_sub_leaves() -> Vec<(CpuidParameters, &'static [ValueDefinition])> {
