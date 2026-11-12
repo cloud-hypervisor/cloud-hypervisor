@@ -2124,6 +2124,32 @@ const CPUID_DEFINITIONS: &[(CpuidParameters, &[ValueDefinition])] = &[
             ValueDefinition::reserved(3..=31),
         ],
     ),
+    (
+        CpuidParameters {
+            leaf: 0x8000_001d,
+            sub_leaf: 0..=u32::MAX,
+            register: CpuidReg::EAX,
+        },
+        &[
+            ValueDefinition {
+                name: "cache: type, level, self_init, fully_assoc",
+                bits_range: 0..=9,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::AMD],
+            },
+            ValueDefinition::reserved(10..=13),
+            // Note that runtime CPU topology also
+            // influences what is ultimately displayed
+            // to the guest.
+            ValueDefinition {
+                name: "num_sharing_cache",
+                bits_range: 14..=25,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::AMD],
+            },
+            ValueDefinition::reserved(26..=31),
+        ],
+    ),
 ];
 
 fn state_component_sub_leaves() -> Vec<(CpuidParameters, &'static [ValueDefinition])> {
