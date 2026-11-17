@@ -2238,6 +2238,64 @@ const CPUID_DEFINITIONS: &[(CpuidParameters, &[ValueDefinition])] = &[
             ValueDefinition::reserved(11..=31),
         ],
     ),
+    (
+        CpuidParameters {
+            leaf: 0x8000_0021,
+            sub_leaf: 0..=0,
+            register: CpuidReg::EAX,
+        },
+        &[
+            ValueDefinition {
+                name: "no_nested_data_bp, fs_gs_base_write_not_serializing, lfence_always_serializing",
+                bits_range: 0..=2,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::AMD],
+            },
+            ValueDefinition::reserved(3..=4),
+            ValueDefinition {
+                name: "verw_clear, null_select_clears_base",
+                bits_range: 5..=6,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::AMD],
+            },
+            ValueDefinition::reserved(7..=7),
+            ValueDefinition {
+                name: "automatic_ibrs, no_smm_ctl_msr",
+                bits_range: 8..=9,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::AMD],
+            },
+            ValueDefinition::reserved(10..=16),
+            ValueDefinition {
+                name: "cpuid_user_dis",
+                bits_range: 17..=17,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::AMD],
+            },
+            ValueDefinition::reserved(18..=19),
+            ValueDefinition {
+                name: "prefetchi",
+                bits_range: 20..=20,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::AMD],
+            },
+            ValueDefinition::reserved(21..=22),
+            ValueDefinition {
+                name: "avx512_bmm, eraps",
+                bits_range: 23..=24,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::AMD],
+            },
+            ValueDefinition::reserved(25..=26),
+            ValueDefinition {
+                name: "sbpb, ibpb_brtype, srso_no, srso_user_kernel_no",
+                bits_range: 27..=30,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::AMD],
+            },
+            ValueDefinition::reserved(31..=31),
+        ],
+    ),
 ];
 
 fn state_compnent_sub_leaves() -> Vec<(CpuidParameters, &'static [ValueDefinition])> {
