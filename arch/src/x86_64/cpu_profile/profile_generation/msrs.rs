@@ -20,6 +20,7 @@ impl ValueDefinition {
 }
 
 const MSR_AMD64_DE_CFG: u32 = 0xc0011029;
+const MSR_IA32_ARCH_CAPABILITIES: u32 = 0x10a;
 
 pub static FEATURE_MSR_DEFINITIONS: &[(u32, &[ValueDefinition])] = &[
     (
@@ -42,5 +43,103 @@ pub static FEATURE_MSR_DEFINITIONS: &[(u32, &[ValueDefinition])] = &[
             policy: ProfilePolicy::Inherit,
             vendors: AMD_AND_INTEL,
         }],
+    ),
+    (
+        MSR_IA32_ARCH_CAPABILITIES,
+        &[
+            ValueDefinition {
+                name: "rdcl_no, ibrs_all, rsba, skip_l1dfl_vmentry, ssb_no, mds_no, if_pschange_mc_no",
+                bits_range: 0..=6,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition {
+                name: "tsx_ctrl",
+                bits_range: 7..=7,
+                policy: ProfilePolicy::Static(0),
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition {
+                name: "taa_no",
+                bits_range: 8..=8,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition {
+                name: "mcu_ctrl, misc_package_ctls, energy_filtering_ctl, doitm",
+                bits_range: 9..=11,
+                policy: ProfilePolicy::Static(0),
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition::reserved(12..=12),
+            ValueDefinition {
+                name: "sbdr_ssdp_no, fbsdp_no, psdp_no",
+                bits_range: 13..=15,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition {
+                name: "mcu_enumeration",
+                bits_range: 16..=16,
+                policy: ProfilePolicy::Static(0),
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition {
+                name: "fb_clear",
+                bits_range: 17..=17,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition {
+                name: "fb_clear_ctrl",
+                bits_range: 18..=18,
+                policy: ProfilePolicy::Static(0),
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition {
+                name: "rrsba, bhi_no",
+                bits_range: 19..=20,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition {
+                name: "xapic_disable_status, mcu_extended_service, overclocking_status",
+                bits_range: 21..=23,
+                policy: ProfilePolicy::Static(0),
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition {
+                name: "pbrsb_no, gds_ctrl, gds_no, rfds_no, rfds_clear",
+                bits_range: 24..=28,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition {
+                name: "ign_umonitor_support, mon_umon_mitg_support",
+                bits_range: 30..=30,
+                policy: ProfilePolicy::Static(0),
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition::reserved(31..=31),
+            ValueDefinition {
+                name: "pbopt_support",
+                bits_range: 32..=32,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition::reserved(33..=61),
+            ValueDefinition {
+                name: "its_no",
+                bits_range: 62..=62,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition {
+                name: "msr_virtual_enumeration",
+                bits_range: 63..=63,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::Intel],
+            },
+        ],
     ),
 ];
