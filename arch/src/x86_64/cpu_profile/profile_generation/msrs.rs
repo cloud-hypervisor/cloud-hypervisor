@@ -7,7 +7,7 @@ use std::ops::RangeInclusive;
 
 use hypervisor::CpuVendor;
 use hypervisor::arch::x86::msr_index::{
-    MSR_IA32_UCODE_REV, MSR_IA32_VMX_BASIC, MSR_IA32_VMX_TRUE_ENTRY_CTLS,
+    MSR_IA32_UCODE_REV, MSR_IA32_VMX_BASIC, MSR_IA32_VMX_MISC, MSR_IA32_VMX_TRUE_ENTRY_CTLS,
     MSR_IA32_VMX_TRUE_EXIT_CTLS, MSR_IA32_VMX_TRUE_PINBASED_CTLS, MSR_IA32_VMX_TRUE_PROCBASED_CTLS,
 };
 
@@ -738,6 +738,50 @@ pub static FEATURE_MSR_DEFINITIONS: &[(u32, &[ValueDefinition])] = &[
             ValueDefinition {
                 name: "allowed_one_26_31",
                 bits_range: 58..=63,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::Intel],
+            },
+        ],
+    ),
+    (
+        MSR_IA32_VMX_MISC,
+        &[
+            ValueDefinition {
+                name: "vmx_preemption_tsc_rel, ia32_efer.lma_store, hlt_state, shutdown_state, wait_for_sipi",
+                bits_range: 0..=8,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition::reserved(9..=13),
+            ValueDefinition {
+                name: "intel_pt",
+                bits_range: 14..=14,
+                policy: ProfilePolicy::Static(0),
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition::reserved(15..=15),
+            ValueDefinition {
+                name: "vmx_num_cr3",
+                bits_range: 16..=24,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition {
+                name: "max_msr_store_lists",
+                bits_range: 25..=27,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition::reserved(28..=28),
+            ValueDefinition {
+                name: "vm_write_exit_fields, vm_entry_injection",
+                bits_range: 29..=30,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition {
+                name: "MSEG_REV_ID",
+                bits_range: 32..=63,
                 policy: ProfilePolicy::Inherit,
                 vendors: &[CpuVendor::Intel],
             },
