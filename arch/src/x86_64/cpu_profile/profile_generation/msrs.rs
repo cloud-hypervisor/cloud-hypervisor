@@ -7,9 +7,9 @@ use std::ops::RangeInclusive;
 
 use hypervisor::CpuVendor;
 use hypervisor::arch::x86::msr_index::{
-    MSR_IA32_UCODE_REV, MSR_IA32_VMX_BASIC, MSR_IA32_VMX_CR0_FIXED0, MSR_IA32_VMX_MISC,
-    MSR_IA32_VMX_TRUE_ENTRY_CTLS, MSR_IA32_VMX_TRUE_EXIT_CTLS, MSR_IA32_VMX_TRUE_PINBASED_CTLS,
-    MSR_IA32_VMX_TRUE_PROCBASED_CTLS,
+    MSR_IA32_UCODE_REV, MSR_IA32_VMX_BASIC, MSR_IA32_VMX_CR0_FIXED0, MSR_IA32_VMX_CR4_FIXED0,
+    MSR_IA32_VMX_MISC, MSR_IA32_VMX_TRUE_ENTRY_CTLS, MSR_IA32_VMX_TRUE_EXIT_CTLS,
+    MSR_IA32_VMX_TRUE_PINBASED_CTLS, MSR_IA32_VMX_TRUE_PROCBASED_CTLS,
 };
 
 use super::ProfilePolicy;
@@ -796,5 +796,82 @@ pub static FEATURE_MSR_DEFINITIONS: &[(u32, &[ValueDefinition])] = &[
             policy: ProfilePolicy::Inherit,
             vendors: &[CpuVendor::Intel],
         }],
+    ),
+    (
+        MSR_IA32_VMX_CR4_FIXED0,
+        &[
+            ValueDefinition {
+                name: "cr4: vme, pvi, tsd, de, pse, pae, mce, pge",
+                bits_range: 0..=7,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition {
+                name: "cr4.pce",
+                bits_range: 8..=8,
+                policy: ProfilePolicy::Static(0),
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition {
+                name: "cr4: osfxsr, osxmmexcpt, umip, la57, vmxe",
+                bits_range: 9..=13,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition {
+                name: "cr4.smxe",
+                bits_range: 14..=14,
+                policy: ProfilePolicy::Static(0),
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition {
+                name: "cr4: reserved_15, fsgsbase, pcide, osxsave",
+                bits_range: 15..=18,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition {
+                name: "cr4.kl",
+                bits_range: 19..=19,
+                policy: ProfilePolicy::Static(0),
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition {
+                name: "cr4: smep, smap, pke, cet",
+                bits_range: 20..=23,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition {
+                name: "cr4: pks, uintr",
+                bits_range: 24..=25,
+                policy: ProfilePolicy::Static(0),
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition {
+                name: "cr4.reserved_26",
+                bits_range: 26..=26,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition {
+                name: "cr4.lass",
+                bits_range: 27..=27,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition {
+                name: "cr4.lam_sup",
+                bits_range: 28..=28,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition {
+                name: "ia32_vmx_cr4_fixed0",
+                bits_range: 29..=63,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::Intel],
+            },
+        ],
     ),
 ];
