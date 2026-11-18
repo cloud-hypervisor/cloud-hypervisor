@@ -3,9 +3,9 @@ use std::ops::RangeInclusive;
 use hypervisor::CpuVendor;
 use hypervisor::arch::x86::msr_index::{
     MSR_IA32_UCODE_REV, MSR_IA32_VMX_BASIC, MSR_IA32_VMX_CR0_FIXED0, MSR_IA32_VMX_CR4_FIXED0,
-    MSR_IA32_VMX_MISC, MSR_IA32_VMX_PROCBASED_CTLS2, MSR_IA32_VMX_TRUE_ENTRY_CTLS,
-    MSR_IA32_VMX_TRUE_EXIT_CTLS, MSR_IA32_VMX_TRUE_PINBASED_CTLS, MSR_IA32_VMX_TRUE_PROCBASED_CTLS,
-    MSR_IA32_VMX_VMCS_ENUM,
+    MSR_IA32_VMX_EPT_VPID_CAP, MSR_IA32_VMX_MISC, MSR_IA32_VMX_PROCBASED_CTLS2,
+    MSR_IA32_VMX_TRUE_ENTRY_CTLS, MSR_IA32_VMX_TRUE_EXIT_CTLS, MSR_IA32_VMX_TRUE_PINBASED_CTLS,
+    MSR_IA32_VMX_TRUE_PROCBASED_CTLS, MSR_IA32_VMX_VMCS_ENUM,
 };
 
 use super::ProfilePolicy;
@@ -926,6 +926,80 @@ pub static FEATURE_MSR_DEFINITIONS: &[(u32, &[ValueDefinition])] = &[
                 policy: ProfilePolicy::Inherit,
                 vendors: &[CpuVendor::Intel],
             },
+        ],
+    ),
+    (
+        MSR_IA32_VMX_EPT_VPID_CAP,
+        &[
+            ValueDefinition {
+                name: "ept_execute_only",
+                bits_range: 0..=0,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition::reserved(1..=5),
+            ValueDefinition {
+                name: "page_walk_length_4, page_walk_length 5, ept_mem_type_uc",
+                bits_range: 6..=8,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition::reserved(9..=13),
+            ValueDefinition {
+                name: "ept_mem_type_wb",
+                bits_range: 14..=14,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition::reserved(15..=15),
+            ValueDefinition {
+                name: "ept_pde_2m, ept_pdpte_1g",
+                bits_range: 16..=17,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition::reserved(18..=19),
+            ValueDefinition {
+                name: "inevpt, flags_ept, vm_exit_violations_info, shadow_stack_ctl",
+                bits_range: 20..=23,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition::reserved(24..=24),
+            ValueDefinition {
+                name: "single_context_invept, all_context_inevpt",
+                bits_range: 25..=26,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition::reserved(27..=31),
+            ValueDefinition {
+                name: "invvpid",
+                bits_range: 32..=32,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition::reserved(33..=39),
+            ValueDefinition {
+                name: "individual_address_invvpid",
+                bits_range: 40..=40,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition {
+                name: "single_context_invvpid, all_context_invvpid, single_context_retaining_globals_invvpid",
+                bits_range: 41..=43,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition::reserved(44..=47),
+            ValueDefinition {
+                name: "max_hlat_prefix",
+                bits_range: 48..=53,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition::reserved(54..=63),
         ],
     ),
 ];
