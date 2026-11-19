@@ -3,6 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 
+pub mod cpuid;
+
 use std::ops::RangeInclusive;
 
 use hypervisor::CpuVendor;
