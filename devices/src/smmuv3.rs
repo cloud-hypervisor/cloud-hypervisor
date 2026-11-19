@@ -72,7 +72,7 @@ const EVENTQ_IRQ_CFG2: u64 = 0x00bc;
 
 // Page 1 registers
 const PAGE1_BASE: u64 = 0x1_0000;
-const EVENTQ_PROD: u64 = PAGE1_BASE + 0x00a8;
+pub(crate) const EVENTQ_PROD: u64 = PAGE1_BASE + 0x00a8;
 const EVENTQ_CONS: u64 = PAGE1_BASE + 0x00ac;
 
 // IDR0 fields
@@ -172,7 +172,7 @@ const CERROR_ABT: u32 = 2;
 
 // Event queue
 const EVENTQ_ENTRY_SIZE: u64 = 32;
-const EVENTQ_PROD_OVFLG: u32 = 1 << 31;
+pub(crate) const EVENTQ_PROD_OVFLG: u32 = 1 << 31;
 const EVENTQ_CONS_OVACKFLG: u32 = 1 << 31;
 const EVENTQ_PROD_WRITE_MASK: u32 = 0x800f_ffff;
 const EVENTQ_CONS_WRITE_MASK: u32 = 0x800f_ffff;
@@ -488,6 +488,13 @@ impl Smmuv3 {
 
     pub fn id(&self) -> &str {
         &self.id
+    }
+
+    pub(crate) fn report_vcmdq_errors(&mut self, lvcmdq_err_map: [u64; 2]) {
+        match &mut self.cmdqv {
+            Some(cmdqv) => cmdqv.report_vcmdq_errors(lvcmdq_err_map),
+            None => warn!("SMMUv3 {}: CMDQV errors without a CMDQV", self.id),
+        }
     }
 
     fn state(&self) -> Smmuv3State {

@@ -36,11 +36,11 @@ const CMDQ_ALLOC_MAP: u64 = 0x0200;
 const CMDQ_ALLOC_MAP_127: u64 = 0x03fc;
 
 // config page VINTF0 block
-const VINTF0_CONFIG: u64 = 0x1000;
+pub(crate) const VINTF0_CONFIG: u64 = 0x1000;
 const VINTF0_STATUS: u64 = 0x1004;
 const VINTF0_SID_MATCH: u64 = 0x1040;
 const VINTF0_SID_REPLACE_15: u64 = 0x10bc;
-const VINTF0_LVCMDQ_ERR_MAP: u64 = 0x10c0;
+pub(crate) const VINTF0_LVCMDQ_ERR_MAP: u64 = 0x10c0;
 const VINTF0_LVCMDQ_ERR_MAP_3: u64 = 0x10cc;
 
 // Per-VCMDQ register stride in page0 and page1
@@ -62,7 +62,7 @@ const CMDQ_ALLOC_MAP_ALLOC: u32 = 1 << 0;
 const CMDQ_ALLOC_MAP_LVCMDQ_SHIFT: u32 = 1;
 // VINTF, LVCMDQ and ALLOC
 const CMDQ_ALLOC_MAP_MASK: u32 = 0x1f_80ff;
-const VINTF_EN: u32 = 1 << 0;
+pub(crate) const VINTF_EN: u32 = 1 << 0;
 const VINTF_HYP_OWN: u32 = 1 << 17;
 const VINTF_STATUS_ENABLE_OK: u32 = 1 << 0;
 const VCMDQ_BASE_ADDR_MASK: u64 = 0x0000_ffff_ffff_ffe0;
