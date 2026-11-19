@@ -17,7 +17,7 @@ use vm_memory::{Bytes, GuestAddress, GuestAddressSpace, GuestMemoryError};
 use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
 
 use crate::iommu::{Error as IommuError, HwInfo, Invalidation, PhysicalIommu, TableEntry};
-use crate::tegra241_cmdqv::Tegra241Cmdqv;
+use crate::tegra241_cmdqv::{Tegra241Cmdqv, VINTF0_LVCMDQ_ERR_MAP_ENTRIES};
 use crate::{read_le_u32, read_le_u64, write_le_u32, write_le_u64};
 
 // All constants below are based on the reference specification that
@@ -365,6 +365,12 @@ pub struct Smmuv3Interrupts {
     pub gerror: Arc<dyn InterruptSourceGroup>,
     pub sync: Arc<dyn InterruptSourceGroup>,
     pub cmdqv_error: Option<Arc<dyn InterruptSourceGroup>>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum HostEvent {
+    Smmuv3(Option<EventRecord>),
+    Tegra241Cmdqv(Option<[u64; VINTF0_LVCMDQ_ERR_MAP_ENTRIES]>),
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -943,8 +949,33 @@ impl Smmuv3 {
         }
     }
 
+    pub(crate) fn report_host_event(&mut self, lost: bool, event: HostEvent) {
+        match event {
+            HostEvent::Smmuv3(record) => {
+                if lost {
+                    self.set_event_overflow();
+                }
+                if let Some(record) = record
+                    && let Err(e) = self.push_event(&record)
+                {
+                    warn!("SMMUv3 failed to push a guest event: {e}");
+                }
+            }
+            HostEvent::Tegra241Cmdqv(lvcmdq_err_map) => {
+                let Some(cmdqv) = &mut self.cmdqv else {
+                    return;
+                };
+                if lost {
+                    cmdqv.report_vcmdq_errors([u64::MAX; VINTF0_LVCMDQ_ERR_MAP_ENTRIES]);
+                } else if let Some(lvcmdq_err_map) = lvcmdq_err_map {
+                    cmdqv.report_vcmdq_errors(lvcmdq_err_map);
+                }
+            }
+        }
+    }
+
     /// Signal an overflow on the EVENTQ
-    pub fn set_event_overflow(&mut self) {
+    fn set_event_overflow(&mut self) {
         let acknowledged = (self.eventq_prod & EVENTQ_PROD_OVFLG != 0)
             == (self.eventq_cons & EVENTQ_CONS_OVACKFLG != 0);
 
@@ -956,7 +987,7 @@ impl Smmuv3 {
     }
 
     /// Push an event to the EVENTQ
-    pub fn push_event(&mut self, record: &EventRecord) -> Result<(), Error> {
+    fn push_event(&mut self, record: &EventRecord) -> Result<(), Error> {
         if self.cr0 & CR0_EVENTQEN == 0 {
             return Err(Error::EventQueueDisabled);
         }
@@ -1200,6 +1231,25 @@ mod tests {
         smmuv3.write_reg(CR0, u64::from(CR0_CMDQEN), 4).unwrap();
         smmuv3.write(0, CONFIG, &[1, 0, 0, 0]);
         assert_eq!(read_u32(&mut smmuv3, CR0), CR0_CMDQEN);
+    }
+
+    #[test]
+    fn test_lost_events_reach_the_queue_that_lost_them() {
+        // CMDQV VINTF0_CONFIG and VINTF0_LVCMDQ_ERR_MAP
+        const VINTF0_CONFIG: u64 = SMMU_V3_CMDQV_OFFSET + 0x1000;
+        const VINTF0_LVCMDQ_ERR_MAP: u64 = SMMU_V3_CMDQV_OFFSET + 0x10c0;
+        let mut smmuv3 = smmuv3_with_cmdqv(Arc::new(NoopInterrupts));
+        smmuv3.write(0, VINTF0_CONFIG, &[1, 0, 0, 0]);
+
+        smmuv3.report_host_event(true, HostEvent::Tegra241Cmdqv(None));
+        assert_eq!(read_u32(&mut smmuv3, VINTF0_LVCMDQ_ERR_MAP), 0b11);
+        assert_eq!(read_u32(&mut smmuv3, EVENTQ_PROD) & EVENTQ_PROD_OVFLG, 0);
+
+        smmuv3.report_host_event(true, HostEvent::Smmuv3(None));
+        assert_eq!(
+            read_u32(&mut smmuv3, EVENTQ_PROD) & EVENTQ_PROD_OVFLG,
+            EVENTQ_PROD_OVFLG
+        );
     }
 
     struct FailingBackend {
