@@ -13,8 +13,8 @@
 
 use std::mem::zeroed;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Barrier, Mutex};
-use std::{hint, io, panic, thread};
+use std::sync::{Arc, Barrier, Mutex, OnceLock};
+use std::{hint, io, panic, result, thread};
 
 #[cfg(feature = "kvm")]
 use hypervisor::HypervisorType;
@@ -41,6 +41,65 @@ fn set_vcpu_affinity(cpuset: &libc::cpu_set_t) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+fn initialize_core_scheduling(
+    vcpu_id: u32,
+    core_scheduling: CoreScheduling,
+    core_scheduling_group_leader: &OnceLock<result::Result<i32, ()>>,
+) -> bool {
+    // Set up core scheduling before seccomp locks down prctl.
+    match core_scheduling {
+        CoreScheduling::Vcpu => {
+            // Each vCPU gets its own unique cookie
+            if let Err(e) = core_scheduling_create() {
+                error!("Failed to enable core scheduling for vCPU {vcpu_id}: {e}");
+                return false;
+            }
+        }
+        CoreScheduling::Vm => {
+            // vCPU 0 creates a cookie and all others share it.
+            // vCPU 0 cannot be removed, so it is still there to
+            // share from when more vCPUs are hotplugged.
+            if vcpu_id == 0 {
+                if let Err(e) = core_scheduling_create() {
+                    error!("Failed to create core scheduling cookie: {e}");
+                    // This will force the loop in the other threads to break out
+                    let _ = core_scheduling_group_leader.set(Err(()));
+                    return false;
+                }
+                // Signal that the cookie is ready by storing real TID
+                // SAFETY: gettid() is always safe to call.
+                let _ = core_scheduling_group_leader.set(Ok(unsafe { libc::gettid() }));
+            } else {
+                // Wait for the leader to finish creating the cookie
+                let leader_tid = loop {
+                    match core_scheduling_group_leader.get() {
+                        None => hint::spin_loop(),
+                        Some(Err(())) => return false,
+                        Some(Ok(tid)) => break *tid,
+                    }
+                };
+                if let Err(e) = core_scheduling_share_from(leader_tid) {
+                    error!(
+                        "Failed to share core scheduling cookie \
+                         to vCPU {vcpu_id}: {e}"
+                    );
+                    return false;
+                }
+            }
+        }
+        CoreScheduling::Off => {}
+    }
+
+    if core_scheduling != CoreScheduling::Off {
+        info!(
+            "vCPU {vcpu_id}: core scheduling cookie = {:#x}",
+            core_scheduling_cookie()
+        );
+    }
+
+    true
 }
 
 impl CpuManager {
@@ -109,56 +168,12 @@ impl CpuManager {
                         return;
                     }
 
-                    // Set up core scheduling before seccomp locks down prctl.
-                    match core_scheduling {
-                        CoreScheduling::Vcpu => {
-                            // Each vCPU gets its own unique cookie
-                            if let Err(e) = core_scheduling_create() {
-                                error!("Failed to enable core scheduling for vCPU {vcpu_id}: {e}");
-                                return;
-                            }
-                        }
-                        CoreScheduling::Vm => {
-                            // vCPU 0 creates a cookie and all others share it.
-                            // vCPU 0 cannot be removed, so it is still there to
-                            // share from when more vCPUs are hotplugged.
-                            if vcpu_id == 0 {
-                                if let Err(e) = core_scheduling_create() {
-                                    error!("Failed to create core scheduling cookie: {e}");
-                                    // This will force the loop in the other threads to break out
-                                    let _ = core_scheduling_group_leader.set(Err(()));
-                                    return;
-                                }
-                                // Signal that the cookie is ready by storing real TID
-                                // SAFETY: gettid() is always safe to call.
-                                let _ =
-                                    core_scheduling_group_leader.set(Ok(unsafe { libc::gettid() }));
-                            } else {
-                                // Wait for the leader to finish creating the cookie
-                                let leader_tid = loop {
-                                    match core_scheduling_group_leader.get() {
-                                        None => hint::spin_loop(),
-                                        Some(Err(())) => return,
-                                        Some(Ok(tid)) => break *tid,
-                                    }
-                                };
-                                if let Err(e) = core_scheduling_share_from(leader_tid) {
-                                    error!(
-                                        "Failed to share core scheduling cookie \
-                                         to vCPU {vcpu_id}: {e}"
-                                    );
-                                    return;
-                                }
-                            }
-                        }
-                        CoreScheduling::Off => {}
-                    }
-
-                    if core_scheduling != CoreScheduling::Off {
-                        info!(
-                            "vCPU {vcpu_id}: core scheduling cookie = {:#x}",
-                            core_scheduling_cookie()
-                        );
+                    if !initialize_core_scheduling(
+                        vcpu_id,
+                        core_scheduling,
+                        &core_scheduling_group_leader,
+                    ) {
+                        return;
                     }
 
                     // Apply seccomp filter for vcpu thread.
