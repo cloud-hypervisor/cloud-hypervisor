@@ -3194,6 +3194,7 @@ impl BusDevice for AcpiCpuHotplugController {
 #[cfg(test)]
 mod tests {
     use std::convert::Infallible;
+    use std::sync::{Arc, Mutex};
     use std::{assert_matches, panic};
 
     use anyhow::anyhow;
@@ -3208,8 +3209,7 @@ mod tests {
 
     use crate::cpu::parallel_map;
 
-    #[test]
-    fn cpu_hotplug_controller_restore() {
+    fn create_test_cpu_manager(config: &super::CpusConfig) -> Arc<Mutex<super::CpuManager>> {
         use hypervisor::HypervisorVmError;
 
         use super::*;
@@ -3256,12 +3256,8 @@ mod tests {
         let vm = hypervisor.create_vm(HypervisorVmConfig::default()).unwrap();
         vm.create_irq_chip().unwrap();
         let event = EventFd::new(libc::EFD_NONBLOCK).unwrap();
-        let cpu_manager = CpuManager::new(
-            &CpusConfig {
-                boot_vcpus: 1,
-                max_vcpus: 3,
-                ..Default::default()
-            },
+        CpuManager::new(
+            config,
             vm,
             event.try_clone().unwrap(),
             event.try_clone().unwrap(),
@@ -3277,7 +3273,136 @@ mod tests {
             #[cfg(feature = "igvm")]
             false,
         )
+        .unwrap()
+    }
+
+    #[test]
+    fn cpu0_cookie_rollback_and_retry() {
+        use std::env::consts;
+
+        use seccompiler::{BpfProgram, SeccompFilter, apply_filter};
+
+        use super::*;
+        use crate::vm_config::CoreScheduling;
+
+        // Keep the inherited seccomp restriction local to this test thread.
+        thread::spawn(|| {
+            let cpu_manager = create_test_cpu_manager(&CpusConfig {
+                boot_vcpus: 1,
+                max_vcpus: 2,
+                core_scheduling: CoreScheduling::Vm,
+                ..Default::default()
+            });
+            let mut cpu_manager = cpu_manager.lock().unwrap();
+            for vcpu in cpu_manager.create_boot_vcpus(None).unwrap() {
+                cpu_manager
+                    .configure_vcpu(&mut vcpu.lock().unwrap(), None)
+                    .unwrap();
+            }
+            let previous = Arc::clone(&cpu_manager.core_scheduling_group_leader);
+            let previous_paused = cpu_manager.vcpus_pause_signalled.load(Ordering::SeqCst);
+            let filter: BpfProgram = SeccompFilter::new(
+                BTreeMap::from([(libc::SYS_seccomp, vec![])]),
+                SeccompAction::Allow,
+                SeccompAction::Errno(libc::EPERM as u32),
+                consts::ARCH.try_into().unwrap(),
+            )
+            .unwrap()
+            .try_into()
+            .unwrap();
+            apply_filter(&filter).unwrap();
+            cpu_manager.seccomp_action = SeccompAction::Trap;
+
+            // Both workers reach seccomp only after vCPU 0 publishes its TID.
+            let error = cpu_manager.start_boot_vcpus(true).unwrap_err();
+            let Error::VcpuStartup { source, .. } = error else {
+                panic!("Unexpected startup error: {error}");
+            };
+            assert_matches!(*source, Error::ApplySeccompFilter(_));
+            assert!(Arc::ptr_eq(
+                &previous,
+                &cpu_manager.core_scheduling_group_leader
+            ));
+            assert!(previous.get().is_none());
+            assert_eq!(
+                cpu_manager.vcpus_pause_signalled.load(Ordering::SeqCst),
+                previous_paused
+            );
+            assert!(
+                cpu_manager
+                    .vcpu_states
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .all(|state| state.handle.is_none())
+            );
+
+            // Retry on the same manager without applying another vCPU filter.
+            cpu_manager.seccomp_action = SeccompAction::Allow;
+            cpu_manager.start_boot_vcpus(true).unwrap();
+            let result = panic::catch_unwind(panic::AssertUnwindSafe(|| {
+                cpu_manager.pause().unwrap();
+                assert!(!Arc::ptr_eq(
+                    &previous,
+                    &cpu_manager.core_scheduling_group_leader
+                ));
+                assert_matches!(cpu_manager.core_scheduling_group_leader.get(), Some(Ok(_)));
+                assert_eq!(cpu_manager.present_vcpus(), 1);
+                let live_cookie = Arc::clone(&cpu_manager.core_scheduling_group_leader);
+                let live_value = *live_cookie.get().unwrap();
+                let boot_thread = cpu_manager.vcpu_states.lock().unwrap()[0]
+                    .handle
+                    .as_ref()
+                    .unwrap()
+                    .thread()
+                    .id();
+                cpu_manager.seccomp_action = SeccompAction::Trap;
+                let error = cpu_manager.resize(2).unwrap_err();
+                let Error::VcpuStartup { source, .. } = error else {
+                    panic!("Unexpected hotplug error: {error}");
+                };
+                assert_matches!(*source, Error::ApplySeccompFilter(_));
+                assert!(Arc::ptr_eq(
+                    &live_cookie,
+                    &cpu_manager.core_scheduling_group_leader
+                ));
+                assert_eq!(live_cookie.get(), Some(&live_value));
+                assert_eq!(cpu_manager.present_vcpus(), 1);
+                assert_eq!(
+                    cpu_manager.vcpu_states.lock().unwrap()[0]
+                        .handle
+                        .as_ref()
+                        .unwrap()
+                        .thread()
+                        .id(),
+                    boot_thread
+                );
+                cpu_manager.seccomp_action = SeccompAction::Allow;
+                assert!(cpu_manager.resize(2).unwrap());
+                cpu_manager.pause().unwrap();
+                assert_eq!(cpu_manager.present_vcpus(), 2);
+                assert!(Arc::ptr_eq(
+                    &live_cookie,
+                    &cpu_manager.core_scheduling_group_leader
+                ));
+                assert_eq!(live_cookie.get(), Some(&live_value));
+            }));
+            cpu_manager.shutdown().unwrap();
+            result.unwrap();
+        })
+        .join()
         .unwrap();
+    }
+
+    #[test]
+    fn cpu_hotplug_controller_restore() {
+        use super::*;
+
+        let cpu_manager = create_test_cpu_manager(&CpusConfig {
+            boot_vcpus: 1,
+            max_vcpus: 3,
+            ..Default::default()
+        });
         let mut cpu_manager = cpu_manager.lock().unwrap();
         {
             let mut vcpus = cpu_manager.vcpu_states.lock().unwrap();
