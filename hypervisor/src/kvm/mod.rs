@@ -1722,11 +1722,11 @@ pub enum GpaRangeValidationError {
     /// The calculated memory range's end address overflows 64 bit.
     #[error("GPA range end overflows 64 bits: GPA: {gpa:#x} Num pages: {num_pages:#x}")]
     RangeEndOverflows { gpa: u64, num_pages: u64 },
-    /// Not all bytes of the range are covered by the memory backend
+    /// The range mixes MMIO memory and guest RAM.
     #[error(
-        "The GPA range is not entirely backed by the backend: GPA: {gpa:#x} Num pages: {num_pages:#x}"
+        "The GPA range mixes MMIO memory and guest RAM: GPA: {gpa:#x} Num pages: {num_pages:#x}"
     )]
-    UncoveredRange { gpa: u64, num_pages: u64 },
+    MmioAndRamMixed { gpa: u64, num_pages: u64 },
     /// The hypervisor doesn't use a supported backend.
     #[error("GPA range verification requires guest_memfd backend")]
     UnsupportedMemoryBackend,
@@ -1756,6 +1756,8 @@ pub struct KvmVcpu {
 
 #[cfg(feature = "sev_snp")]
 impl KvmVcpu {
+    /// Returns the range size in bytes if guest_memfd slots cover it fully. Returns zero if no slot
+    /// overlaps the range. Rejects partial overlap.
     fn validate_gpa_range(&self, gpa: u64, num_pages: u64) -> Result<u64, GpaRangeValidationError> {
         if num_pages == 0 {
             return Err(GpaRangeValidationError::ZeroSizedRange(gpa));
@@ -1780,10 +1782,10 @@ impl KvmVcpu {
                     end.saturating_sub(start)
                 })
                 .sum();
-            if covered == size {
-                Ok(size)
+            if (covered == size) || (covered == 0) {
+                Ok(covered)
             } else {
-                Err(GpaRangeValidationError::UncoveredRange { gpa, num_pages })
+                Err(GpaRangeValidationError::MmioAndRamMixed { gpa, num_pages })
             }
         } else {
             Err(GpaRangeValidationError::UnsupportedMemoryBackend)
@@ -2499,6 +2501,14 @@ impl cpu::Vcpu for KvmVcpu {
                                 // https://docs.kernel.org/virt/kvm/api.html#kvm-set-memory-attributes
                                 0u64
                             };
+                            if size == 0 {
+                                if set_private_attr != 0 {
+                                    return Err(cpu::HypervisorCpuError::RunVcpu(anyhow!(
+                                        "Cannot convert memory outside of guest RAM range to private"
+                                    )));
+                                }
+                                return Ok(cpu::VmExit::Ignore);
+                            }
                             let mem_attributes = kvm_memory_attributes {
                                 address,
                                 size,
@@ -3891,7 +3901,7 @@ mod tests {
             [
                 (0, 0x1000, 0x2000),
                 (1, 0x3000, 0x1000),
-                (2, 0x5000, 0x1000),
+                (2, 0x5000, 0x2000),
             ]
             .into_iter()
             .map(|(id, guest_phys_addr, memory_size)| {
@@ -3927,15 +3937,17 @@ mod tests {
             memory_conversion_handler: Arc::new(OnceLock::new()),
         };
 
+        assert_eq!(vcpu.validate_gpa_range(0x0, 1).unwrap(), 0x0);
         assert_eq!(vcpu.validate_gpa_range(0x1000, 1).unwrap(), 0x1000);
         assert_eq!(vcpu.validate_gpa_range(0x1000, 3).unwrap(), 0x3000);
         assert_eq!(vcpu.validate_gpa_range(0x5000, 1).unwrap(), 0x1000);
+        assert_eq!(vcpu.validate_gpa_range(0x6000, 1).unwrap(), 0x1000);
 
-        for (gpa_input, num_pages_input) in [(0, 1), (0x6000, 1), (0x3000, 2), (0x3000, 3)] {
+        for (gpa_input, num_pages_input) in [(0x6000, 2), (0x3000, 2), (0x3000, 3)] {
             let result = vcpu.validate_gpa_range(gpa_input, num_pages_input);
             assert!(
-                matches!(result, Err(GpaRangeValidationError::UncoveredRange{gpa, num_pages}) if gpa == gpa_input && num_pages == num_pages_input),
-                "Got {result:?}"
+                matches!(result, Err(GpaRangeValidationError::MmioAndRamMixed{gpa, num_pages}) if gpa == gpa_input && num_pages == num_pages_input),
+                "Got {result:?}, GPA {gpa_input:x?}, num_pages: {num_pages_input:x?}"
             );
         }
 
