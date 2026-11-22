@@ -1383,6 +1383,7 @@ mod tests {
                 nested: false,
                 core_scheduling: CoreScheduling::Vm,
                 cgroup: None,
+                cgroup_fd: Default::default(),
                 profile: Default::default(),
                 #[cfg(target_arch = "x86_64")]
                 cpuid_overrides: Vec::new(),
