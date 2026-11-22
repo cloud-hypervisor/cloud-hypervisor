@@ -1908,7 +1908,7 @@ components:
 
     ExternalFdVmTarget:
       type: string
-      enum: [Iommu]
+      enum: [Iommu, CpusCgroup]
 
     RestoredNetConfig:
       type: object
