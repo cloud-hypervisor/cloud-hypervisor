@@ -452,14 +452,19 @@ impl<S: VhostUserFrontendReqHandler> EpollHelperHandler for VhostUserEpollHandle
             }
             BACKEND_REQ_EVENT => {
                 if let Some(backend_req_handler) = self.backend_req_handler.as_mut() {
-                    backend_req_handler
-                        .handle_request()
-                        .map(|_| ())
-                        .map_err(|e| {
-                            EpollHelperError::HandleEvent(anyhow!(
-                                "Failed to handle request from vhost-user backend: {e:?}"
-                            ))
-                        })
+                    match backend_req_handler.handle_request() {
+                        Ok(_) => Ok(()),
+                        Err(VhostUserError::ReqHandlerError(e)) => {
+                            warn!(
+                                "Backend request handler returned error for socket {}: {e}",
+                                self.socket_path
+                            );
+                            Ok(())
+                        }
+                        Err(e) => Err(EpollHelperError::HandleEvent(anyhow!(
+                            "Failed to handle request from vhost-user backend: {e:?}"
+                        ))),
+                    }
                 } else {
                     Ok(())
                 }
