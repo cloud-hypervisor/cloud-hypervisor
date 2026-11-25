@@ -55,6 +55,7 @@ use crate::config::{MemoryRestoreMode, SnapshotMode};
 use crate::coredump::{
     CoredumpMemoryRegion, CoredumpMemoryRegions, DumpState, GuestDebuggableError,
 };
+use crate::guest_memory_delta::write_memory_delta;
 use crate::migration::transport::SocketStream;
 use crate::migration::url_to_path;
 use crate::pagemap::PageMap;
@@ -268,6 +269,8 @@ const VMM_UFFD_ID: &str = "__vmm";
 
 /// Filename used to store guest RAM in snapshot directories.
 pub const SNAPSHOT_FILENAME: &str = "memory-ranges";
+/// Filename used to store the changed guest pages in delta snapshot directories.
+pub const SNAPSHOT_DELTA_FILENAME: &str = "memory-ranges-delta";
 // Unchanged pages allowed between private pages merged into one range
 const PRIVATE_PAGES_MERGE_GAP: u64 = 8;
 
@@ -3929,11 +3932,28 @@ impl Snapshottable for MemoryManager {
 impl Transportable for MemoryManager {
     fn send(
         &self,
-        _snapshot: &Snapshot,
+        snapshot: &Snapshot,
         destination_url: &str,
     ) -> result::Result<(), MigratableError> {
         if self.snapshot_memory_ranges.is_empty() {
             return Ok(());
+        }
+
+        let state: MemoryManagerSnapshotData = snapshot.to_state()?;
+        if state.snapshot_mode == SnapshotMode::Delta {
+            let source = self
+                .cow_source
+                .as_ref()
+                .context("Delta snapshot without a copy-on-write restore source")
+                .map_err(MigratableError::MigrateSend)?;
+            let guest_memory = self.guest_memory.memory();
+            // No merge gap, so a restore keeps the unchanged pages shared
+            let entries = private_guest_ranges(&*guest_memory, source, 0)?
+                .into_iter()
+                .map(|(_, range)| range)
+                .collect();
+            let path = url_to_path(destination_url)?.join(SNAPSHOT_DELTA_FILENAME);
+            return write_memory_delta(&*guest_memory, entries, &path);
         }
 
         let mut memory_file_path = url_to_path(destination_url)?;
@@ -4095,7 +4115,7 @@ impl Migratable for MemoryManager {
 }
 
 // Streams guest memory `[gpa, gpa + length)` into `file` at `file_offset`.
-fn write_guest_range<M: GuestMemoryBackend>(
+pub(crate) fn write_guest_range<M: GuestMemoryBackend>(
     guest_memory: &M,
     file: &mut File,
     file_offset: u64,

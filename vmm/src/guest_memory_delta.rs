@@ -5,10 +5,17 @@
 
 //! Memory delta files, which hold the guest pages that changed since a copy-on-write restore
 
-use std::io::{self, BufReader, Read};
+use std::fs::OpenOptions;
+use std::io::{self, BufReader, Read, Write};
+use std::path::Path;
 
+use anyhow::Context;
 use thiserror::Error;
+use vm_memory::GuestMemoryBackend;
+use vm_migration::MigratableError;
 use vm_migration::protocol::{MemoryRange, MemoryRangeTable};
+
+use crate::memory_manager::write_guest_range;
 
 const MAGIC: [u8; 8] = *b"CH_DELTA";
 // Magic and entry count
@@ -121,6 +128,40 @@ impl GuestMemoryDeltaHeader {
 
         out
     }
+}
+
+/// Writes a memory delta file at `path` with the guest memory of `entries`
+pub(crate) fn write_memory_delta<M: GuestMemoryBackend>(
+    guest_memory: &M,
+    entries: Vec<MemoryRange>,
+    path: &Path,
+) -> Result<(), MigratableError> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .with_context(|| format!("Error creating memory delta file {path:?}"))
+        .map_err(MigratableError::MigrateSend)?;
+    let header = GuestMemoryDeltaHeader::from_memory_ranges(entries);
+    let header_bytes = header.to_bytes();
+    file.write_all(&header_bytes)
+        .context("Error writing memory delta header")
+        .map_err(MigratableError::MigrateSend)?;
+    let mut file_offset = header_bytes.len() as u64;
+    for entry in header.entries() {
+        write_guest_range(
+            guest_memory,
+            &mut file,
+            file_offset,
+            entry.gpa,
+            entry.length,
+        )?;
+        file_offset += entry.length;
+    }
+    file.sync_all()
+        .context("Error syncing memory delta file")
+        .map_err(MigratableError::MigrateSend)?;
+    Ok(())
 }
 
 #[cfg(test)]
