@@ -20,7 +20,7 @@ use std::sync::{Arc, Barrier, Mutex};
 use std::{cmp, ffi, panic, process, result, thread, time};
 
 use acpi_tables::{Aml, aml};
-use anyhow::Context;
+use anyhow::{Context, anyhow};
 use arch::{RegionType, layout};
 #[cfg(target_arch = "x86_64")]
 use devices::ioapic;
@@ -3930,13 +3930,27 @@ pub struct MemoryManagerSnapshotData {
     snapshot_mode: SnapshotMode,
 }
 
-impl Snapshottable for MemoryManager {
-    fn id(&self) -> String {
-        MEMORY_MANAGER_SNAPSHOT_ID.to_string()
-    }
-
-    fn snapshot(&mut self) -> result::Result<Snapshot, MigratableError> {
+impl MemoryManager {
+    /// Takes a snapshot that writes guest memory in `mode`
+    pub fn snapshot_with_mode(
+        &mut self,
+        mode: SnapshotMode,
+    ) -> result::Result<Snapshot, MigratableError> {
         let memory_ranges = self.memory_range_table(MemoryRangePolicy::SkipPersisted)?;
+
+        // A delta needs the copy-on-write restore source and its memory layout
+        if mode == SnapshotMode::Delta {
+            let Some(source) = &self.cow_source else {
+                return Err(MigratableError::Snapshot(anyhow!(
+                    "The VM was not restored with memory_restore_mode=copyonwrite"
+                )));
+            };
+            if memory_ranges != source.ranges {
+                return Err(MigratableError::Snapshot(anyhow!(
+                    "The guest memory layout changed since the restore"
+                )));
+            }
+        }
 
         // Store locally this list of ranges as it will be used through the
         // Transportable::send() implementation. The point is to avoid the
@@ -3949,8 +3963,21 @@ impl Snapshottable for MemoryManager {
         self.snapshot_memory_ranges = memory_ranges;
 
         Ok(Snapshot::from_data(SnapshotData::new_from_state(
-            &self.snapshot_data(),
+            &MemoryManagerSnapshotData {
+                snapshot_mode: mode,
+                ..self.snapshot_data()
+            },
         )?))
+    }
+}
+
+impl Snapshottable for MemoryManager {
+    fn id(&self) -> String {
+        MEMORY_MANAGER_SNAPSHOT_ID.to_string()
+    }
+
+    fn snapshot(&mut self) -> result::Result<Snapshot, MigratableError> {
+        self.snapshot_with_mode(SnapshotMode::Full)
     }
 }
 
