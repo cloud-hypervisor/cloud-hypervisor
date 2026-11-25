@@ -64,6 +64,7 @@ mod common_parallel {
 
     #[test]
     #[cfg(target_arch = "x86_64")]
+    #[ignore = "rust-hypervisor-firmware does not assign PCI BARs"]
     fn test_jammy_hypervisor_fw() {
         let guest = basic_regular_guest!(JAMMY_IMAGE_NAME)
             .with_kernel(fw_path(FwType::RustHypervisorFirmware));
