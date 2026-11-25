@@ -268,6 +268,8 @@ const VMM_UFFD_ID: &str = "__vmm";
 
 /// Filename used to store guest RAM in snapshot directories.
 pub const SNAPSHOT_FILENAME: &str = "memory-ranges";
+// Unchanged pages allowed between private pages merged into one range
+const PRIVATE_PAGES_MERGE_GAP: u64 = 8;
 
 #[cfg(target_arch = "x86_64")]
 const X86_64_IRQ_BASE: u32 = 5;
@@ -4120,7 +4122,7 @@ fn write_private_pages<M: GuestMemoryBackend>(
             .map_err(MigratableError::MigrateSend)?;
         let private_ranges = source
             .pagemap
-            .private_ranges(host_addr as u64, range.length)
+            .private_ranges(host_addr as u64, range.length, PRIVATE_PAGES_MERGE_GAP)
             .context("Error reading the pagemap")
             .map_err(MigratableError::MigrateSend)?;
         for private in private_ranges {
