@@ -217,6 +217,36 @@ Current constraints for `memory_restore_mode=copyonwrite`:
   page-cache sharing is lost for that VM and host memory use grows to the
   eager-copy level. The same applies to `ondemand` restores.
 
+### Delta snapshots
+
+A delta snapshot of a VM restored with `memory_restore_mode=copyonwrite` writes
+only the guest pages that changed since the restore. A VM restored from it
+keeps sharing page cache with the other VMs restored from the same memory file.
+
+```shell
+ch-remote --api-socket=/tmp/cloud-hypervisor.sock snapshot --mode delta file:///home/foo/snapshot
+```
+
+Through the API, set `"mode": "Delta"` in the `vm.snapshot` request.
+
+Before the restore, link the memory file that the VM was restored from into the
+snapshot directory as `memory-ranges`. A hard link or a symbolic link works:
+
+```shell
+ln /home/foo/template/memory-ranges /home/foo/snapshot/memory-ranges
+```
+
+Then restore the snapshot as usual.
+
+Constraints:
+
+- A delta snapshot fails if the VM was not restored with
+  `memory_restore_mode=copyonwrite`, or if its memory layout changed since the
+  restore.
+- Restore a delta snapshot with `memory_restore_mode=copyonwrite` or
+  `memory_restore_mode=copy`. The on-demand modes are rejected.
+- The linked memory file must not change while delta snapshots use it.
+
 ## Restore a VM with new external FDs
 
 For a VM created with FDs explicitly passed to `NetConfig`, replacement FDs
