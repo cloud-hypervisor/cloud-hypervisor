@@ -3091,6 +3091,15 @@ pub enum SnapshotMode {
     Delta,
 }
 
+#[derive(Clone, Deserialize, Serialize, Default, Debug)]
+pub struct VmSnapshotConfig {
+    /// The snapshot destination URL
+    pub destination_url: String,
+    /// The snapshot mode
+    #[serde(default)]
+    pub mode: SnapshotMode,
+}
+
 #[derive(Debug, Error)]
 pub enum MemoryRestoreModeParseError {
     #[error("Invalid value: {0}")]

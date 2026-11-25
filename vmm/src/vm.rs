@@ -81,7 +81,7 @@ use vm_migration::{
 use vmm_sys_util::eventfd::EventFd;
 use vmm_sys_util::sock_ctrl_msg::ScmSocket;
 
-use crate::config::{MemoryRestoreMode, ValidationError};
+use crate::config::{MemoryRestoreMode, ValidationError, VmSnapshotConfig};
 use crate::console_devices::{ConsoleDeviceError, ConsoleInfo};
 #[cfg(all(target_arch = "x86_64", feature = "guest_debug"))]
 use crate::coredump::{
@@ -2957,12 +2957,12 @@ pub struct VmSnapshot {
 }
 
 pub const VM_SNAPSHOT_ID: &str = "vm";
-impl Snapshottable for Vm {
-    fn id(&self) -> String {
-        VM_SNAPSHOT_ID.to_string()
-    }
-
-    fn snapshot(&mut self) -> result::Result<Snapshot, MigratableError> {
+impl Vm {
+    /// Takes a snapshot that writes guest memory in `config.mode`
+    pub fn snapshot_with_config(
+        &mut self,
+        config: &VmSnapshotConfig,
+    ) -> result::Result<Snapshot, MigratableError> {
         event!("vm", "snapshotting");
 
         #[cfg(target_arch = "aarch64")]
@@ -2998,7 +2998,10 @@ impl Snapshottable for Vm {
         vm_snapshot.add_snapshot(id, snapshot);
         let (id, snapshot) = {
             let mut memory_manager = self.memory_manager.lock().unwrap();
-            (memory_manager.id(), memory_manager.snapshot()?)
+            (
+                memory_manager.id(),
+                memory_manager.snapshot_with_mode(config.mode)?,
+            )
         };
         vm_snapshot.add_snapshot(id, snapshot);
         let (id, snapshot) = {
@@ -3009,6 +3012,16 @@ impl Snapshottable for Vm {
 
         event!("vm", "snapshotted");
         Ok(vm_snapshot)
+    }
+}
+
+impl Snapshottable for Vm {
+    fn id(&self) -> String {
+        VM_SNAPSHOT_ID.to_string()
+    }
+
+    fn snapshot(&mut self) -> result::Result<Snapshot, MigratableError> {
+        self.snapshot_with_config(&VmSnapshotConfig::default())
     }
 }
 
