@@ -4,10 +4,12 @@
 //
 
 use std::borrow::Borrow;
+use std::error::Error as StdError;
+use std::iter::successors;
 use std::ops::Deref;
 use std::os::fd::AsFd;
 use std::sync::{Arc, Mutex, Weak};
-use std::{fmt, io, process};
+use std::{fmt, io, mem, process};
 
 use log::{error, info, warn};
 use thiserror::Error;
@@ -29,6 +31,9 @@ pub enum Error {
     /// The region is already registered.
     #[error("Guest region is already registered")]
     AlreadyRegistered,
+    /// The region is not registered.
+    #[error("Guest region is not registered")]
+    NotRegistered,
     /// The region was constructed without a VM.
     #[error("Guest region has no VM")]
     MissingVm,
@@ -266,6 +271,37 @@ impl GuestRegion {
         self.slot
     }
 
+    /// Unregister the region without releasing its slot.
+    pub fn unregister(&self) -> Result<(), Error> {
+        let mut registered = self.registered.lock().unwrap();
+        if !*registered {
+            return Err(Error::NotRegistered);
+        }
+        let vm = self.vm.as_ref().unwrap();
+        let guest_phys_addr = self.region.start_addr().raw_value();
+        let memory_size = self.region.size();
+        let userspace_addr = self.region.as_ptr();
+        // SAFETY: the region keeps its mapping alive until after slot removal.
+        unsafe {
+            vm.remove_user_memory_region(
+                self.slot.unwrap(),
+                guest_phys_addr,
+                memory_size,
+                userspace_addr,
+                false, // Read-only flags are ignored when removing a region.
+            )
+        }
+        .map_err(Error::RemoveRegion)?;
+        *registered = false;
+
+        info!(
+            "Removed userspace mapping: {:#} -> {:#} {:#}",
+            guest_phys_addr, userspace_addr as usize, memory_size
+        );
+
+        Ok(())
+    }
+
     /// Whether registration with the hypervisor has succeeded.
     pub fn is_registered(&self) -> bool {
         *self.registered.lock().unwrap()
@@ -288,35 +324,12 @@ impl GuestRegion {
         if self.region.start_addr() == guest_addr {
             return Ok(());
         }
-        let vm = self.vm.as_ref().unwrap();
-        let slot = self.slot.unwrap();
-        // SAFETY: exclusive access keeps the old region and its mapping alive.
-        unsafe {
-            vm.remove_user_memory_region(
-                slot,
-                self.region.start_addr().raw_value(),
-                self.region.size(),
-                self.region.as_ptr(),
-                false,
-            )
+        self.unregister()?;
+        let old = mem::replace(&mut self.region, region);
+        if let Err(e) = self.register() {
+            self.region = old;
+            return Err(e);
         }
-        .map_err(Error::RemoveRegion)?;
-        *self.registered.get_mut().unwrap() = false;
-        // SAFETY: both guest addresses refer to the same live mapping.
-        unsafe {
-            vm.create_user_memory_region(
-                slot,
-                guest_addr.raw_value(),
-                region.size(),
-                region.as_ptr(),
-                self.readonly,
-                self.log_dirty_pages,
-                self.visibility,
-            )
-        }
-        .map_err(Error::CreateRegion)?;
-        self.region = region;
-        *self.registered.get_mut().unwrap() = true;
         Ok(())
     }
 }
@@ -387,30 +400,17 @@ impl From<GuestRegionMmap<AtomicBitmap>> for GuestRegion {
 
 impl Drop for GuestRegion {
     fn drop(&mut self) {
-        let guest_phys_addr = self.region.start_addr().raw_value();
         let memory_size = self.region.size();
         let userspace_addr = self.region.as_ptr();
-        if *self.registered.get_mut().unwrap() {
-            let vm = self.vm.as_ref().unwrap();
-            let slot = self.slot.unwrap();
-            // SAFETY: the owned region remains mapped until after this destructor returns.
-            if let Err(e) = unsafe {
-                vm.remove_user_memory_region(
-                    slot,
-                    guest_phys_addr,
-                    memory_size,
-                    userspace_addr,
-                    false, // Read-only flags are ignored when removing a region.
-                )
-            } {
-                error!("Error releasing memory region: {e}");
-                process::exit(1);
-            }
-
-            info!(
-                "Removed userspace mapping: {:#} -> {:#} {:#}",
-                guest_phys_addr, userspace_addr as usize, memory_size
-            );
+        if *self.registered.get_mut().unwrap()
+            && let Err(e) = self.unregister()
+        {
+            let err_chain = successors(Some(&e as &dyn StdError), |err| (*err).source())
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(": ");
+            error!("FATAL: Error releasing memory region: {err_chain}");
+            process::exit(1);
         }
         if self.mergeable {
             // SAFETY: the address and size are valid as the region was
