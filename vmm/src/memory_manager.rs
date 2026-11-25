@@ -55,7 +55,7 @@ use crate::config::{MemoryRestoreMode, SnapshotMode};
 use crate::coredump::{
     CoredumpMemoryRegion, CoredumpMemoryRegions, DumpState, GuestDebuggableError,
 };
-use crate::guest_memory_delta::write_memory_delta;
+use crate::guest_memory_delta::{DeltaError, apply_memory_delta, write_memory_delta};
 use crate::migration::transport::SocketStream;
 use crate::migration::url_to_path;
 use crate::pagemap::PageMap;
@@ -648,6 +648,18 @@ pub enum Error {
     /// Error reading from snapshot file
     #[error("Error reading from snapshot file")]
     SnapshotRead(#[source] io::Error),
+
+    /// Invalid memory delta file
+    #[error("Invalid memory delta file")]
+    InvalidSnapshotDeltaFile(#[source] DeltaError),
+
+    /// Delta snapshot with on-demand restore
+    #[error("A delta snapshot cannot be restored with an on-demand memory_restore_mode")]
+    InvalidSnapshotDeltaRestoreMode,
+
+    /// Missing base of a delta snapshot
+    #[error("Delta snapshot has no base: the caller must provide {0:?} before the restore")]
+    MissingSnapshotDeltaBase(PathBuf),
 
     // Error copying snapshot into region
     #[error("Error copying snapshot into region")]
@@ -2653,11 +2665,24 @@ impl MemoryManager {
         #[cfg(feature = "sev_snp")] sev_snp_enabled: bool,
     ) -> Result<Arc<Mutex<MemoryManager>>, Error> {
         if let Some(source_url) = source_url {
-            let mut memory_file_path = url_to_path(source_url).map_err(Error::Restore)?;
-            memory_file_path.push(String::from(SNAPSHOT_FILENAME));
+            let dir = url_to_path(source_url).map_err(Error::Restore)?;
+            let memory_file_path = dir.join(SNAPSHOT_FILENAME);
 
             let mem_snapshot: MemoryManagerSnapshotData =
                 snapshot.to_state().map_err(Error::Restore)?;
+
+            if mem_snapshot.snapshot_mode == SnapshotMode::Delta {
+                if matches!(
+                    memory_restore_mode,
+                    MemoryRestoreMode::OnDemand | MemoryRestoreMode::OnDemandNoBackgroundFetchPages
+                ) {
+                    return Err(Error::InvalidSnapshotDeltaRestoreMode);
+                }
+                // The caller provides the base, a delta snapshot does not write it
+                if !memory_file_path.exists() {
+                    return Err(Error::MissingSnapshotDeltaBase(memory_file_path));
+                }
+            }
 
             let mm = MemoryManager::new(
                 vm,
@@ -2691,6 +2716,14 @@ impl MemoryManager {
                         .lock()
                         .unwrap()
                         .fill_saved_regions(memory_file_path, &mem_snapshot.memory_ranges)?,
+                }
+
+                if mem_snapshot.snapshot_mode == SnapshotMode::Delta {
+                    apply_memory_delta(
+                        &*mm.lock().unwrap().guest_memory.memory(),
+                        &dir.join(SNAPSHOT_DELTA_FILENAME),
+                        &mem_snapshot.memory_ranges,
+                    )?;
                 }
             }
 
@@ -4589,6 +4622,66 @@ mod tests {
             length: 2 * page,
         });
         assert!(!is_restore_cow_compatible(&*gm, &spanning));
+    }
+
+    #[test]
+    fn memory_delta_restores_private_pages_over_the_base() {
+        let page = get_page_size();
+        let mut file = tempfile::tempfile().unwrap();
+        for i in 0..16u8 {
+            file.write_all(&vec![i + 1; page as usize]).unwrap();
+        }
+        let mut ranges = MemoryRangeTable::default();
+        ranges.push(MemoryRange {
+            gpa: 0,
+            length: 16 * page,
+        });
+
+        // The VM that is snapshotted
+        let before = GuestMemory::from_ranges(&[(GuestAddress(0), (16 * page) as usize)])
+            .unwrap()
+            .memory();
+        do_mmap_cow_saved_regions(&*before, &file, &ranges, false).unwrap();
+        let source = CowSource {
+            file,
+            ranges,
+            pagemap: PageMap::open().unwrap(),
+        };
+        before.write_obj::<u8>(0x55, GuestAddress(page)).unwrap();
+        before
+            .write_obj::<u8>(0x77, GuestAddress(12 * page + 9))
+            .unwrap();
+        let entries = private_guest_ranges(&*before, &source, 0)
+            .unwrap()
+            .into_iter()
+            .map(|(_, range)| range)
+            .collect();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(SNAPSHOT_DELTA_FILENAME);
+        write_memory_delta(&*before, entries, &path).unwrap();
+
+        // The VM restored from the base and the delta
+        let after = GuestMemory::from_ranges(&[(GuestAddress(0), (16 * page) as usize)])
+            .unwrap()
+            .memory();
+        do_mmap_cow_saved_regions(&*after, &source.file, &source.ranges, false).unwrap();
+        apply_memory_delta(&*after, &path, &source.ranges).unwrap();
+
+        let mut want = vec![0u8; (16 * page) as usize];
+        before.read_slice(&mut want, GuestAddress(0)).unwrap();
+        let mut got = vec![0u8; (16 * page) as usize];
+        after.read_slice(&mut got, GuestAddress(0)).unwrap();
+        assert!(got == want);
+
+        // Only the delta pages are private, the rest still read from the base
+        let host_addr = after.get_host_address(GuestAddress(0)).unwrap() as u64;
+        assert_eq!(
+            source
+                .pagemap
+                .private_ranges(host_addr, 16 * page, 0)
+                .unwrap(),
+            vec![page..2 * page, 12 * page..13 * page]
+        );
     }
 
     #[test]
