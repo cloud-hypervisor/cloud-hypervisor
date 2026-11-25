@@ -5,17 +5,17 @@
 
 //! Memory delta files, which hold the guest pages that changed since a copy-on-write restore
 
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::io::{self, BufReader, Read, Write};
 use std::path::Path;
 
 use anyhow::Context;
 use thiserror::Error;
-use vm_memory::GuestMemoryBackend;
+use vm_memory::{Bytes, GuestAddress, GuestMemoryBackend};
 use vm_migration::MigratableError;
 use vm_migration::protocol::{MemoryRange, MemoryRangeTable};
 
-use crate::memory_manager::write_guest_range;
+use crate::memory_manager::{Error as MemoryManagerError, write_guest_range};
 
 const MAGIC: [u8; 8] = *b"CH_DELTA";
 // Magic and entry count
@@ -24,7 +24,7 @@ const PREFIX_LEN: u64 = 16;
 const ENTRY_LEN: u64 = 16;
 
 #[derive(Debug, Error)]
-pub(crate) enum DeltaError {
+pub enum DeltaError {
     #[error("Error reading the memory delta header")]
     Read(#[source] io::Error),
     #[error("Not a memory delta file")]
@@ -161,6 +161,40 @@ pub(crate) fn write_memory_delta<M: GuestMemoryBackend>(
     file.sync_all()
         .context("Error syncing memory delta file")
         .map_err(MigratableError::MigrateSend)?;
+    Ok(())
+}
+
+/// Writes the pages of the memory delta file at `path` over restored guest memory
+pub(crate) fn apply_memory_delta<M: GuestMemoryBackend>(
+    guest_memory: &M,
+    path: &Path,
+    layout: &MemoryRangeTable,
+) -> Result<(), MemoryManagerError> {
+    let mut file = File::open(path).map_err(MemoryManagerError::SnapshotOpen)?;
+    let file_len = file
+        .metadata()
+        .map_err(MemoryManagerError::SnapshotOpen)?
+        .len();
+    let header = GuestMemoryDeltaHeader::from_reader(&mut file, file_len, layout)
+        .map_err(MemoryManagerError::InvalidSnapshotDeltaFile)?;
+    for entry in header.entries() {
+        let mut offset = 0;
+        while offset < entry.length {
+            let n = guest_memory
+                .read_volatile_from(
+                    GuestAddress(entry.gpa + offset),
+                    &mut file,
+                    (entry.length - offset) as usize,
+                )
+                .map_err(MemoryManagerError::SnapshotCopy)?;
+            if n == 0 {
+                return Err(MemoryManagerError::SnapshotRead(io::Error::from(
+                    io::ErrorKind::UnexpectedEof,
+                )));
+            }
+            offset += n as u64;
+        }
+    }
     Ok(())
 }
 
