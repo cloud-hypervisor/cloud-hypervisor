@@ -3255,7 +3255,7 @@ mod common_parallel {
             .arg("-d")
             .arg(vfio_path.to_str().unwrap())
             .arg(vfio_disk_path.to_str().unwrap())
-            .arg("2g")
+            .arg("4g")
             .output()
             .unwrap();
         if !output.status.success() {
