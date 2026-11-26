@@ -21,7 +21,6 @@ use pci::{DeviceRelocation, PciBdf, PciBus, PciConfigMmio, PciRoot};
 use pci::{PCI_CONFIG_IO_PORT, PCI_CONFIG_IO_PORT_SIZE, PciConfigIo, PciConfigIoState};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
-use vm_allocator::AddressAllocator;
 use vm_device::BusDeviceSync;
 
 use crate::device_manager::{
@@ -98,8 +97,8 @@ impl PciSegment {
         numa_node: u32,
         address_manager: &Arc<AddressManager>,
         pci_bar_manager: &Arc<PciBarManager>,
-        mem32_allocator: &Mutex<AddressAllocator>,
-        mem64_allocator: &Mutex<AddressAllocator>,
+        mem32_range: RangeInclusive<u64>,
+        mem64_range: RangeInclusive<u64>,
         reserved_ranges: &[Range<u64>],
         pci_irq_slots: &[u8; 32],
         state: Option<PciSegmentState>,
@@ -124,15 +123,8 @@ impl PciSegment {
             )
             .map_err(DeviceManagerError::BusError)?;
 
-        let (start_of_mem32_area, end_of_mem32_area) = {
-            let allocator = mem32_allocator.lock().unwrap();
-            (allocator.base().0, allocator.end().0)
-        };
-
-        let (start_of_mem64_area, end_of_mem64_area) = {
-            let allocator = mem64_allocator.lock().unwrap();
-            (allocator.base().0, allocator.end().0)
-        };
+        let (start_of_mem32_area, end_of_mem32_area) = mem32_range.into_inner();
+        let (start_of_mem64_area, end_of_mem64_area) = mem64_range.into_inner();
         if available_ranges(start_of_mem64_area..=end_of_mem64_area, reserved_ranges).is_empty() {
             return Err(DeviceManagerError::PciSegmentMmioAperture(id));
         }
@@ -176,8 +168,8 @@ impl PciSegment {
     pub(crate) fn new_default_segment(
         address_manager: &Arc<AddressManager>,
         pci_bar_manager: &Arc<PciBarManager>,
-        mem32_allocator: &Mutex<AddressAllocator>,
-        mem64_allocator: &Mutex<AddressAllocator>,
+        mem32_range: RangeInclusive<u64>,
+        mem64_range: RangeInclusive<u64>,
         reserved_ranges: &[Range<u64>],
         pci_irq_slots: &[u8; 32],
         pci_config_io_state: Option<PciConfigIoState>,
@@ -188,8 +180,8 @@ impl PciSegment {
             0,
             address_manager,
             pci_bar_manager,
-            mem32_allocator,
-            mem64_allocator,
+            mem32_range,
+            mem64_range,
             reserved_ranges,
             pci_irq_slots,
             state,
@@ -217,8 +209,8 @@ impl PciSegment {
     pub(crate) fn new_default_segment(
         address_manager: &Arc<AddressManager>,
         pci_bar_manager: &Arc<PciBarManager>,
-        mem32_allocator: &Mutex<AddressAllocator>,
-        mem64_allocator: &Mutex<AddressAllocator>,
+        mem32_range: RangeInclusive<u64>,
+        mem64_range: RangeInclusive<u64>,
         reserved_ranges: &[Range<u64>],
         pci_irq_slots: &[u8; 32],
         state: Option<PciSegmentState>,
@@ -228,8 +220,8 @@ impl PciSegment {
             0,
             address_manager,
             pci_bar_manager,
-            mem32_allocator,
-            mem64_allocator,
+            mem32_range,
+            mem64_range,
             reserved_ranges,
             pci_irq_slots,
             state,
@@ -303,8 +295,8 @@ impl PciSegment {
     fn new_without_address_manager(
         id: u16,
         numa_node: u32,
-        mem32_allocator: &Mutex<AddressAllocator>,
-        mem64_allocator: &Mutex<AddressAllocator>,
+        mem32_range: RangeInclusive<u64>,
+        mem64_range: RangeInclusive<u64>,
         reserved_ranges: &[Range<u64>],
         pci_irq_slots: &[u8; 32],
         device_reloc: &Arc<dyn DeviceRelocation>,
@@ -316,15 +308,8 @@ impl PciSegment {
         let mmio_config_address =
             layout::PCI_MMCONFIG_START.0 + layout::PCI_MMIO_CONFIG_SIZE_PER_SEGMENT * id as u64;
 
-        let (start_of_mem32_area, end_of_mem32_area) = {
-            let allocator = mem32_allocator.lock().unwrap();
-            (allocator.base().0, allocator.end().0)
-        };
-
-        let (start_of_mem64_area, end_of_mem64_area) = {
-            let allocator = mem64_allocator.lock().unwrap();
-            (allocator.base().0, allocator.end().0)
-        };
+        let (start_of_mem32_area, end_of_mem32_area) = mem32_range.into_inner();
+        let (start_of_mem64_area, end_of_mem64_area) = mem64_range.into_inner();
         if available_ranges(start_of_mem64_area..=end_of_mem64_area, reserved_ranges).is_empty() {
             return Err(DeviceManagerError::PciSegmentMmioAperture(id));
         }
@@ -637,8 +622,6 @@ mod tests {
     use std::result::Result;
     use std::{assert_matches, io};
 
-    use vm_memory::GuestAddress;
-
     use super::*;
 
     #[derive(Debug)]
@@ -677,18 +660,14 @@ mod tests {
     }
 
     fn setup_segment(id: u16) -> PciSegment {
-        let guest_addr = 0_u64;
-        let guest_size = 0x1000_usize;
-        let allocator =
-            Mutex::new(AddressAllocator::new(GuestAddress(guest_addr), guest_size as u64).unwrap());
         let mock_device_reloc: Arc<dyn DeviceRelocation> = Arc::new(MockDeviceRelocation {});
         let arr = [0_u8; 32];
 
         PciSegment::new_without_address_manager(
             id,
             0,
-            &allocator,
-            &allocator,
+            0..=0xfff,
+            0..=0xfff,
             &[],
             &arr,
             &mock_device_reloc,
