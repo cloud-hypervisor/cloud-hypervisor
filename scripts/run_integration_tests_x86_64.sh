@@ -111,6 +111,14 @@ cp "$JAMMY_OS_RAW_IMAGE" "$VFIO_DIR"
 cp "$FW" "$VFIO_DIR"
 cp "$VMLINUX_IMAGE" "$VFIO_DIR" || exit 1
 
+# Tests take guest images from /tmp/workloads in preference to the workloads
+# directory. When /tmp is the XFS filesystem set up by dev_cli.sh --ci, their
+# copies of the images there are reflinks rather than full copies in memory.
+if [ "$(stat -f -c %T /tmp)" = xfs ]; then
+    mkdir -p /tmp/workloads
+    cp "$JAMMY_OS_RAW_IMAGE" "$JAMMY_OS_IMAGE" /tmp/workloads || exit 1
+fi
+
 export CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true
 export CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=true
 build_for_tests --features mshv
