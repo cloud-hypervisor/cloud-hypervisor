@@ -393,6 +393,22 @@ const CPUID_DEFINITIONS: &[(CpuidParameters, &[ValueDefinition])] = &[
             vendors: &[CpuVendor::Intel],
         }],
     ),
+    (
+        CpuidParameters {
+            leaf: 0x4,
+            sub_leaf: 0..=u32::MAX,
+            register: CpuidReg::EDX,
+        },
+        &[
+            ValueDefinition {
+                name: "wbinvd_rll_no_guarantee, ll_inclusive, complex_indexing",
+                bits_range: 0..=0,
+                policy: ProfilePolicy::Inherit,
+                vendors: &[CpuVendor::Intel],
+            },
+            ValueDefinition::reserved(3..=31),
+        ],
+    ),
 ];
 
 #[cfg(test)]
