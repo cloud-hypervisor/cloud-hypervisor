@@ -22,7 +22,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, IsTerminal, Seek, SeekFrom, stdout};
 use std::mem::take;
 use std::num::Wrapping;
-use std::ops::Range;
+use std::ops::RangeInclusive;
 #[cfg(feature = "kvm")]
 use std::os::fd::BorrowedFd;
 use std::os::unix::fs::OpenOptionsExt;
@@ -121,8 +121,7 @@ use virtio_devices::{
 };
 use vm_allocator::page_size::get_page_size;
 use vm_allocator::{
-    AddressAllocator, GuestMemoryNotification, GuestRegionError, InterruptAllocError,
-    SystemAllocator,
+    GuestMemoryNotification, GuestRegionError, InterruptAllocError, SystemAllocator,
 };
 use vm_device::dma_mapping::{ExternalDmaMapping, ExternalDmaMappingError};
 use vm_device::interrupt::{
@@ -1236,49 +1235,19 @@ pub struct DeviceManager {
     ivshmem_device: Option<Arc<Mutex<devices::IvshmemDevice>>>,
 }
 
-/// Reserve the given ranges, sorted by start, in a 64-bit PCI segment
-/// allocator.
-fn reserve_ranges(
-    allocator: &mut AddressAllocator,
-    reserved: &[Range<u64>],
-) -> DeviceManagerResult<()> {
-    let (mut start, end) = (allocator.base().0, allocator.end().0);
-    for reserved_range in reserved {
-        if reserved_range.end <= start || reserved_range.start > end {
-            continue;
-        }
-        let reserved_start = reserved_range.start.max(start);
-        let reserved_end = (reserved_range.end - 1).min(end);
-        allocator
-            .allocate(
-                Some(GuestAddress(reserved_start)),
-                reserved_end - reserved_start + 1,
-                None,
-            )
-            .ok_or(DeviceManagerError::AllocateMmioAddress)?;
-        if reserved_range.end > end {
-            return Ok(());
-        }
-        start = reserved_range.end;
-    }
-    Ok(())
-}
-
-/// Create per-PCI-segment MMIO allocators over the range `[start, end]`.
-/// Both `start` and `end` are inclusive addresses.
-fn create_mmio_allocators(
+/// Divide `start..=end` between PCI segments according to their weights.
+fn create_mmio_ranges(
     start: u64,
     end: u64,
     num_pci_segments: u16,
     weights: &[u32],
     alignment: u64,
-) -> DeviceManagerResult<Box<[Arc<Mutex<AddressAllocator>>]>> {
+) -> DeviceManagerResult<Vec<RangeInclusive<u64>>> {
     let total_weight: u32 = weights.iter().sum();
 
-    // Start each PCI segment mmio range on an aligned boundary
     let pci_segment_mmio_size = (end - start + 1) / (alignment * total_weight as u64) * alignment;
 
-    let mut mmio_allocators = vec![];
+    let mut mmio_ranges = vec![];
     let mut i = 0;
     for segment_id in 0..num_pci_segments as u64 {
         let weight = weights[segment_id as usize] as u64;
@@ -1292,15 +1261,17 @@ fn create_mmio_allocators(
         } else {
             pci_segment_mmio_size * weight
         };
-        let allocator = AddressAllocator::new(GuestAddress(mmio_start), mmio_size).ok_or(
-            DeviceManagerError::PciSegmentMmioAperture(segment_id as u16),
-        )?;
-        let allocator = Arc::new(Mutex::new(allocator));
-        mmio_allocators.push(allocator);
+        let mmio_end = mmio_size
+            .checked_sub(1)
+            .and_then(|offset| mmio_start.checked_add(offset))
+            .ok_or(DeviceManagerError::PciSegmentMmioAperture(
+                segment_id as u16,
+            ))?;
+        mmio_ranges.push(mmio_start..=mmio_end);
         i += weight;
     }
 
-    Ok(mmio_allocators.into_boxed_slice())
+    Ok(mmio_ranges)
 }
 
 fn use_64bit_bar_for_virtio_device(
@@ -1364,7 +1335,7 @@ impl DeviceManager {
         let start_of_mmio32_area = layout::MEM_32BIT_DEVICES_START.0;
         let end_of_mmio32_area =
             layout::MEM_32BIT_DEVICES_START.0 + layout::MEM_32BIT_DEVICES_SIZE - 1;
-        let pci_mmio32_allocators = create_mmio_allocators(
+        let pci_mmio32_ranges = create_mmio_ranges(
             start_of_mmio32_area,
             end_of_mmio32_area,
             num_pci_segments,
@@ -1383,7 +1354,7 @@ impl DeviceManager {
             let mm = memory_manager.lock().unwrap();
             (mm.start_of_device_area().0, mm.end_of_device_area().0)
         };
-        let pci_mmio64_allocators = create_mmio_allocators(
+        let pci_mmio64_ranges = create_mmio_ranges(
             start_of_mmio64_area,
             end_of_mmio64_area,
             num_pci_segments,
@@ -1391,11 +1362,7 @@ impl DeviceManager {
             4 << 30,
         )?;
 
-        // Keep BARs off reserved ranges.
         let reserved_ranges = memory_manager.lock().unwrap().reserved_ranges();
-        for allocator in pci_mmio64_allocators.iter() {
-            reserve_ranges(&mut allocator.lock().unwrap(), &reserved_ranges)?;
-        }
 
         let address_manager = Arc::new(AddressManager {
             allocator: memory_manager.lock().unwrap().allocator(),
@@ -1438,8 +1405,8 @@ impl DeviceManager {
         let mut pci_segments = vec![PciSegment::new_default_segment(
             &address_manager,
             &pci_bar_manager,
-            &pci_mmio32_allocators[0],
-            &pci_mmio64_allocators[0],
+            pci_mmio32_ranges[0].clone(),
+            pci_mmio64_ranges[0].clone(),
             &reserved_ranges,
             &pci_irq_slots,
             #[cfg(target_arch = "x86_64")]
@@ -1457,8 +1424,8 @@ impl DeviceManager {
                 numa_node_id_from_pci_segment_id(&numa_nodes, i as u16),
                 &address_manager,
                 &pci_bar_manager,
-                &pci_mmio32_allocators[i],
-                &pci_mmio64_allocators[i],
+                pci_mmio32_ranges[i].clone(),
+                pci_mmio64_ranges[i].clone(),
                 &reserved_ranges,
                 &pci_irq_slots,
                 state
@@ -6850,8 +6817,7 @@ mod tests {
 
     #[test]
     fn restore_preserves_pci_hotplug_flags() {
-        let allocator =
-            Mutex::new(AddressAllocator::new(GuestAddress(0x1000_0000), 0x1000_0000).unwrap());
+        let range = 0x1000_0000..=0x1fff_ffff;
         let address_manager = Arc::new(AddressManager {
             allocator: Arc::new(Mutex::new(
                 SystemAllocator::new(
@@ -6884,8 +6850,8 @@ mod tests {
             0,
             &address_manager,
             &pci_bar_manager,
-            &allocator,
-            &allocator,
+            range.clone(),
+            range.clone(),
             &[],
             &[0; 32],
             None,
@@ -6903,8 +6869,8 @@ mod tests {
         let restored = PciSegment::new_default_segment(
             &address_manager,
             &pci_bar_manager,
-            &allocator,
-            &allocator,
+            range.clone(),
+            range,
             &[],
             &[0; 32],
             #[cfg(target_arch = "x86_64")]
@@ -6914,46 +6880,6 @@ mod tests {
         .unwrap();
         assert_eq!(restored.pci_devices_up, 1 << 2);
         assert_eq!(restored.pci_devices_down, 1 << 3);
-    }
-
-    #[test]
-    fn reserve_ranges_keeps_bars_off_the_ranges() {
-        use vm_allocator::AddressAllocator;
-        use vm_memory::GuestAddress;
-
-        use super::reserve_ranges;
-
-        const GIB: u64 = 1 << 30;
-        let hole = 1012 * GIB..1024 * GIB;
-        let (base, end) = (hole.start, hole.end);
-        let reserved = [hole];
-
-        // Wholly inside the allocator.
-        let mut a = AddressAllocator::new(GuestAddress(8 * GIB), 2040 * GIB).unwrap();
-        reserve_ranges(&mut a, &reserved).unwrap();
-        assert!(a.allocate(Some(GuestAddress(base)), 4096, None).is_none());
-        assert!(
-            a.allocate(Some(GuestAddress(end - 4096)), 4096, None)
-                .is_none()
-        );
-        assert!(a.allocate(Some(GuestAddress(end)), 4096, None).is_some());
-
-        // Straddling the allocator end, only the overlap is reserved.
-        let mut a = AddressAllocator::new(GuestAddress(8 * GIB), 1008 * GIB).unwrap();
-        reserve_ranges(&mut a, &reserved).unwrap();
-        assert!(a.allocate(Some(GuestAddress(base)), 4096, None).is_none());
-        assert!(
-            a.allocate(Some(GuestAddress(base - 4096)), 4096, None)
-                .is_some()
-        );
-
-        // Clear of the allocator, nothing is reserved.
-        let mut a = AddressAllocator::new(GuestAddress(8 * GIB), 8 * GIB).unwrap();
-        reserve_ranges(&mut a, &reserved).unwrap();
-        assert!(
-            a.allocate(Some(GuestAddress(8 * GIB)), 8 * GIB, None)
-                .is_some()
-        );
     }
 
     use super::*;
@@ -6997,59 +6923,20 @@ mod tests {
     }
 
     #[test]
-    fn test_create_mmio_allocators() {
-        let res = create_mmio_allocators(0x100000, 0x3fffff, 1, &[1], 4 << 10).unwrap();
+    fn test_create_mmio_ranges() {
+        let res = create_mmio_ranges(0x100000, 0x3fffff, 1, &[1], 4 << 10).unwrap();
         assert_eq!(res.len(), 1);
-        assert_eq!(
-            res[0].lock().unwrap().base(),
-            vm_memory::GuestAddress(0x100000)
-        );
-        assert_eq!(
-            res[0].lock().unwrap().end(),
-            vm_memory::GuestAddress(0x3fffff)
-        );
+        assert_eq!(res[0], 0x100000..=0x3fffff);
 
-        let res = create_mmio_allocators(0x100000, 0x3fffff, 2, &[1, 1], 4 << 10).unwrap();
-        assert_eq!(res.len(), 2);
-        assert_eq!(
-            res[0].lock().unwrap().base(),
-            vm_memory::GuestAddress(0x100000)
-        );
-        assert_eq!(
-            res[0].lock().unwrap().end(),
-            vm_memory::GuestAddress(0x27ffff)
-        );
-        assert_eq!(
-            res[1].lock().unwrap().base(),
-            vm_memory::GuestAddress(0x280000)
-        );
-        assert_eq!(
-            res[1].lock().unwrap().end(),
-            vm_memory::GuestAddress(0x3fffff)
-        );
+        let res = create_mmio_ranges(0x100000, 0x3fffff, 2, &[1, 1], 4 << 10).unwrap();
+        assert_eq!(res, [0x100000..=0x27ffff, 0x280000..=0x3fffff]);
 
-        let res = create_mmio_allocators(0x100000, 0x3fffff, 2, &[2, 1], 4 << 10).unwrap();
-        assert_eq!(res.len(), 2);
-        assert_eq!(
-            res[0].lock().unwrap().base(),
-            vm_memory::GuestAddress(0x100000)
-        );
-        assert_eq!(
-            res[0].lock().unwrap().end(),
-            vm_memory::GuestAddress(0x2fffff)
-        );
-        assert_eq!(
-            res[1].lock().unwrap().base(),
-            vm_memory::GuestAddress(0x300000)
-        );
-        assert_eq!(
-            res[1].lock().unwrap().end(),
-            vm_memory::GuestAddress(0x3fffff)
-        );
+        let res = create_mmio_ranges(0x100000, 0x3fffff, 2, &[2, 1], 4 << 10).unwrap();
+        assert_eq!(res, [0x100000..=0x2fffff, 0x300000..=0x3fffff]);
 
         // The 3 MiB aperture rounds down to 0 for each of 1024 segments.
         assert_matches!(
-            create_mmio_allocators(0x100000, 0x3fffff, 1024, &[1; 1024], 4 << 10),
+            create_mmio_ranges(0x100000, 0x3fffff, 1024, &[1; 1024], 4 << 10),
             Err(DeviceManagerError::PciSegmentMmioAperture(0))
         );
     }
