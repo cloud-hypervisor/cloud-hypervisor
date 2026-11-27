@@ -44,6 +44,8 @@ use log::debug;
 #[cfg(target_arch = "x86_64")]
 use log::warn;
 use vmm_sys_util::eventfd::EventFd;
+#[cfg(target_arch = "riscv64")]
+use vmm_sys_util::ioctl::ioctl_with_mut_ref;
 
 #[cfg(target_arch = "aarch64")]
 use crate::aarch64::gic::KvmGicV3Its;
@@ -102,6 +104,55 @@ pub mod aarch64;
 // riscv64 dependencies
 #[cfg(target_arch = "riscv64")]
 pub mod riscv64;
+
+#[cfg(target_arch = "riscv64")]
+vmm_sys_util::ioctl_iowr_nr!(
+    KVM_GET_REG_LIST_DYNAMIC,
+    kvm_bindings::KVMIO,
+    0xb0,
+    kvm_bindings::kvm_reg_list
+);
+
+// TODO: Drop this helper once kvm-bindings raises RISCV64_REGS_MAX past 200.
+#[cfg(target_arch = "riscv64")]
+fn get_kvm_reg_list(fd: &VcpuFd, initial_capacity: usize) -> cpu::Result<Vec<u64>> {
+    fn ioctl_reg_list(fd: &VcpuFd, buffer: &mut [u64]) -> cpu::Result<usize> {
+        debug_assert!(buffer.len() >= 2);
+        // SAFETY: kvm_reg_list is a u64 count followed by a flexible u64
+        // array. The slice provides that complete contiguous buffer with u64
+        // alignment. KVM reads the header and writes at most the advertised
+        // capacity into the tail; on E2BIG it only updates the required count.
+        let ret = unsafe {
+            let header = &mut *buffer.as_mut_ptr().cast::<kvm_bindings::kvm_reg_list>();
+            ioctl_with_mut_ref(fd, KVM_GET_REG_LIST_DYNAMIC(), header)
+        };
+        if ret < 0 {
+            let err = kvm_ioctls::Error::last();
+            if err.errno() == libc::E2BIG {
+                // On E2BIG, buffer[0] holds the capacity KVM requires.
+                return Ok(buffer[0] as usize);
+            }
+            return Err(cpu::HypervisorCpuError::GetRegList(err.into()));
+        }
+        // On success, buffer[0] holds the actual number of registers.
+        Ok(buffer[0] as usize)
+    }
+
+    let capacity = initial_capacity.max(1);
+    // buffer[0] holds the kvm_reg_list.n header, followed by the register
+    // IDs, so the buffer needs one extra u64 slot beyond the register count.
+    let mut buffer = vec![capacity as u64];
+    buffer.resize(capacity + 1, 0);
+    let mut num_regs = ioctl_reg_list(fd, &mut buffer)?;
+    if num_regs > capacity {
+        buffer.resize(num_regs + 1, 0);
+        buffer[0] = num_regs as u64;
+        num_regs = ioctl_reg_list(fd, &mut buffer)?;
+    }
+    buffer.truncate(num_regs + 1);
+    buffer.remove(0);
+    Ok(buffer)
+}
 
 #[cfg(target_arch = "x86_64")]
 use kvm_bindings::KVM_X86_DEFAULT_VM;
@@ -365,14 +416,14 @@ impl From<crate::VcpuInit> for kvm_bindings::kvm_vcpu_init {
     }
 }
 
-#[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
+#[cfg(target_arch = "aarch64")]
 impl From<kvm_bindings::RegList> for crate::RegList {
     fn from(s: kvm_bindings::RegList) -> Self {
         crate::RegList::Kvm(s)
     }
 }
 
-#[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
+#[cfg(target_arch = "aarch64")]
 impl From<crate::RegList> for kvm_bindings::RegList {
     fn from(e: crate::RegList) -> Self {
         match e {
@@ -2651,7 +2702,7 @@ impl cpu::Vcpu for KvmVcpu {
         Ok(())
     }
 
-    #[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
+    #[cfg(target_arch = "aarch64")]
     /// Gets a list of the guest registers that are supported for the
     /// KVM_GET_ONE_REG/KVM_SET_ONE_REG calls.
     fn get_reg_list(&self, reg_list: &mut RegList) -> cpu::Result<()> {
@@ -2660,6 +2711,15 @@ impl cpu::Vcpu for KvmVcpu {
             .get_reg_list(&mut kvm_reg_list)
             .map_err(|e: kvm_ioctls::Error| cpu::HypervisorCpuError::GetRegList(e.into()))?;
         *reg_list = kvm_reg_list.into();
+        Ok(())
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    /// Gets a list of the guest registers that are supported for the
+    /// KVM_GET_ONE_REG/KVM_SET_ONE_REG calls.
+    fn get_reg_list(&self, reg_list: &mut RegList) -> cpu::Result<()> {
+        let RegList::Kvm(registers) = reg_list;
+        *registers = get_kvm_reg_list(&self.fd, registers.len())?;
         Ok(())
     }
 
@@ -3038,12 +3098,10 @@ impl cpu::Vcpu for KvmVcpu {
 
         // Get non-core register
         // Call KVM_GET_REG_LIST to get all registers available to the guest.
-        // For RISC-V 64-bit there are around 200 registers.
+        // Start with the historical estimate and grow it if newer kernels
+        // expose more register state.
         let mut sys_regs: Vec<RiscvReg> = Vec::new();
-        let mut reg_list = kvm_bindings::RegList::new(200).unwrap();
-        self.fd
-            .get_reg_list(&mut reg_list)
-            .map_err(|e| cpu::HypervisorCpuError::GetRegList(e.into()))?;
+        let mut reg_list = get_kvm_reg_list(&self.fd, 200)?;
 
         // At this point reg_list should contain:
         // - core registers
@@ -3063,8 +3121,7 @@ impl cpu::Vcpu for KvmVcpu {
 
         // Now, for the rest of the registers left in the previously fetched
         // register list, we are simply calling KVM_GET_ONE_REG.
-        let indices = reg_list.as_slice();
-        for index in indices.iter() {
+        for index in &reg_list {
             let mut data = vec![0_u8; kvm_ioctls::reg_size(*index)];
             self.fd
                 .get_one_reg(*index, &mut data)
@@ -3909,5 +3966,22 @@ mod tests {
 
         vcpu0.set_regs(&core_regs).unwrap();
         assert_eq!(vcpu0.get_regs().unwrap(), core_regs);
+    }
+
+    #[test]
+    #[cfg(target_arch = "riscv64")]
+    fn test_state_with_expanded_reg_list() {
+        use super::*;
+
+        let hypervisor = KvmHypervisor::new().unwrap();
+        let vm = hypervisor.create_vm(HypervisorVmConfig::default()).unwrap();
+        let vcpu = vm.create_vcpu(0, None).unwrap();
+
+        let mut reg_list = RegList::Kvm(Vec::new());
+        vcpu.get_reg_list(&mut reg_list).unwrap();
+        let RegList::Kvm(reg_list) = reg_list;
+        assert!(reg_list.len() > 1);
+
+        let _state = vcpu.state().unwrap();
     }
 }
