@@ -3650,12 +3650,14 @@ pub(crate) fn _test_macvtap(
     let mut child = guest_command.capture_output().spawn().unwrap();
 
     if hotplug {
-        // Wait for the VMM process to listen to the API socket
-        assert!(wait_until(Duration::from_secs(10), || remote_command(
-            &api_socket,
-            "ping",
-            None
-        )));
+        // Wait for the VMM to boot the VM, as a device added before that only
+        // goes into the VM's configuration, without being hotplugged.
+        assert!(wait_until(Duration::from_secs(10), || {
+            let (success, output, _) = remote_command_w_output(&api_socket, "info", None);
+            success
+                && serde_json::from_slice::<serde_json::Value>(&output)
+                    .is_ok_and(|info| info["state"] == "Running")
+        }));
         // Hotplug the virtio-net device
         let (cmd_success, cmd_output, _) =
             remote_command_w_output(&api_socket, "add-net", Some(&net_params));
