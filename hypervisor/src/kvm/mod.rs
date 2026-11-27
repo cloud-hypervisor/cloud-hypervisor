@@ -3289,11 +3289,27 @@ impl cpu::Vcpu for KvmVcpu {
         let state: VcpuKvmState = state.clone().into();
         // Set core registers
         self.set_regs(&state.core_regs.into())?;
-        // Set system registers
+        // Set system registers. Skip values that are already present: several
+        // configuration registers are read-only, and KVM rejects cancelling a
+        // RISC-V timer that is already stopped.
         for reg in &state.non_core_regs {
-            self.fd
-                .set_one_reg(reg.id, &reg.data)
-                .map_err(|e| cpu::HypervisorCpuError::SetSysRegister(e.into()))?;
+            let mut current = vec![0_u8; reg.data.len()];
+            self.fd.get_one_reg(reg.id, &mut current).map_err(|e| {
+                cpu::HypervisorCpuError::GetSysRegister(anyhow!(
+                    "Failed to read register {:#x} before restore: {e}",
+                    reg.id
+                ))
+            })?;
+            if current == reg.data {
+                continue;
+            }
+            self.fd.set_one_reg(reg.id, &reg.data).map_err(|e| {
+                cpu::HypervisorCpuError::SetSysRegister(anyhow!(
+                    "Failed to restore register {:#x} ({} bytes): {e}",
+                    reg.id,
+                    reg.data.len()
+                ))
+            })?;
         }
 
         self.set_mp_state(state.mp_state.into())?;
@@ -3983,5 +3999,44 @@ mod tests {
         assert!(reg_list.len() > 1);
 
         let _state = vcpu.state().unwrap();
+    }
+
+    #[test]
+    #[cfg(target_arch = "riscv64")]
+    fn test_restore_skips_unchanged_registers() {
+        use kvm_bindings::KVM_REG_RISCV_CSR;
+
+        use super::*;
+
+        let hypervisor = KvmHypervisor::new().unwrap();
+        let vm = hypervisor.create_vm(HypervisorVmConfig::default()).unwrap();
+        let vcpu = vm.create_vcpu(0, None).unwrap();
+        let state = vcpu.state().unwrap();
+
+        // A fresh vCPU already has its timer stopped; restoring an unchanged
+        // state must not fail trying to cancel the timer again.
+        let restored_vm = hypervisor.create_vm(HypervisorVmConfig::default()).unwrap();
+        let restored_vcpu = restored_vm.create_vcpu(0, None).unwrap();
+        restored_vcpu.set_state(&state).unwrap();
+
+        // Registers whose values differ must still be written.
+        let sscratch_offset = offset_of!(kvm_bindings::kvm_riscv_csr, sscratch);
+        let sscratch_id = riscv64_reg_id!(KVM_REG_RISCV_CSR, sscratch_offset);
+        let mut kvm_state = VcpuKvmState::from(state);
+        let sscratch = kvm_state
+            .non_core_regs
+            .iter_mut()
+            .find(|reg| reg.id == sscratch_id)
+            .unwrap();
+        sscratch.data.copy_from_slice(&0x1234_u64.to_le_bytes());
+        restored_vcpu.set_state(&CpuState::from(kvm_state)).unwrap();
+
+        let restored_state = VcpuKvmState::from(restored_vcpu.state().unwrap());
+        let restored_sscratch = restored_state
+            .non_core_regs
+            .iter()
+            .find(|reg| reg.id == sscratch_id)
+            .unwrap();
+        assert_eq!(restored_sscratch.data, 0x1234_u64.to_le_bytes());
     }
 }
