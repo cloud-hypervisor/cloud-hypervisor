@@ -6134,8 +6134,19 @@ mod common_parallel {
             println!("RSS {rss} >= 1310720");
             assert!(rss >= 1310720);
 
-            // Stop stress and wait for free-page reporting to shrink RSS again.
-            guest.ssh_command("pkill -x stress").unwrap();
+            // Drop caches and compact guest memory so the pages freed by
+            // stress form blocks large enough for free page reporting (2 MiB).
+            guest
+                .ssh_command(
+                    "pkill -x stress && while pgrep -x stress > /dev/null; do sleep 0.1; done",
+                )
+                .unwrap();
+            guest
+                .ssh_command("sync && echo 3 | sudo tee /proc/sys/vm/drop_caches > /dev/null")
+                .unwrap();
+            guest
+                .ssh_command("echo 1 | sudo tee /proc/sys/vm/compact_memory > /dev/null")
+                .unwrap();
             assert!(wait_until(Duration::from_secs(120), || process_rss_kib(
                 pid
             ) < 1310720));
