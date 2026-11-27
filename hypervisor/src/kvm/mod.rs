@@ -62,7 +62,7 @@ use crate::arm64_core_reg_id;
 use crate::riscv64::aia::KvmAiaImsics;
 #[cfg(target_arch = "riscv64")]
 pub use crate::riscv64::{
-    VcpuKvmState, aia::AiaImsicsState as AiaState, check_required_kvm_extensions,
+    RiscvReg, VcpuKvmState, aia::AiaImsicsState as AiaState, check_required_kvm_extensions,
     is_non_core_register,
 };
 #[cfg(target_arch = "riscv64")]
@@ -3039,7 +3039,7 @@ impl cpu::Vcpu for KvmVcpu {
         // Get non-core register
         // Call KVM_GET_REG_LIST to get all registers available to the guest.
         // For RISC-V 64-bit there are around 200 registers.
-        let mut sys_regs: Vec<kvm_bindings::kvm_one_reg> = Vec::new();
+        let mut sys_regs: Vec<RiscvReg> = Vec::new();
         let mut reg_list = kvm_bindings::RegList::new(200).unwrap();
         self.fd
             .get_reg_list(&mut reg_list)
@@ -3065,14 +3065,11 @@ impl cpu::Vcpu for KvmVcpu {
         // register list, we are simply calling KVM_GET_ONE_REG.
         let indices = reg_list.as_slice();
         for index in indices.iter() {
-            let mut bytes = [0_u8; 8];
+            let mut data = vec![0_u8; kvm_ioctls::reg_size(*index)];
             self.fd
-                .get_one_reg(*index, &mut bytes)
+                .get_one_reg(*index, &mut data)
                 .map_err(|e| cpu::HypervisorCpuError::GetSysRegister(e.into()))?;
-            sys_regs.push(kvm_bindings::kvm_one_reg {
-                id: *index,
-                addr: u64::from_le_bytes(bytes),
-            });
+            sys_regs.push(RiscvReg { id: *index, data });
         }
 
         state.non_core_regs = sys_regs;
@@ -3238,7 +3235,7 @@ impl cpu::Vcpu for KvmVcpu {
         // Set system registers
         for reg in &state.non_core_regs {
             self.fd
-                .set_one_reg(reg.id, &reg.addr.to_le_bytes())
+                .set_one_reg(reg.id, &reg.data)
                 .map_err(|e| cpu::HypervisorCpuError::SetSysRegister(e.into()))?;
         }
 
