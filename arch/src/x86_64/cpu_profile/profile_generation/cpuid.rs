@@ -51,3 +51,46 @@ const CPUID_DEFINITIONS: &[(CpuidParameters, &[ValueDefinition])] = &[
         }],
     ),
 ];
+
+#[cfg(test)]
+mod unit_tests {
+
+    use super::CPUID_DEFINITIONS;
+
+    #[test]
+    fn no_duplicate_parameters_defined() {
+        for (param, _) in CPUID_DEFINITIONS {
+            let matching_parameters = CPUID_DEFINITIONS
+                .iter()
+                .map(|(p, _)| {
+                    if p.leaf == param.leaf
+                        && p.register == param.register
+                        && p.sub_leaf
+                            .clone()
+                            .into_iter()
+                            .any(|idx| param.sub_leaf.contains(&idx))
+                    {
+                        assert_eq!(p, param);
+                        1_u64
+                    } else {
+                        0
+                    }
+                })
+                .fold(0_u64, |acc, next| acc.checked_add(next).unwrap());
+            assert_eq!(matching_parameters, 1);
+        }
+    }
+
+    #[test]
+    fn no_overlapping_bits_per_defined_entry() {
+        for (_, defs) in CPUID_DEFINITIONS {
+            let mut position_counts = [0_u8; 32];
+
+            for bit_pos in defs.iter().flat_map(|def| def.bits_range.clone()) {
+                let count = &mut position_counts[bit_pos as usize];
+                *count = count.checked_add(1).unwrap();
+            }
+            assert!(position_counts.iter().all(|count| *count <= 1));
+        }
+    }
+}
