@@ -296,6 +296,7 @@ impl VirtioDevice for Blk {
             interrupt_cb,
             queues,
             device_status,
+            ..
         } = context;
         self.vu_common
             .virtio_common
