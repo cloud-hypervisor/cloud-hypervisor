@@ -608,6 +608,7 @@ impl VhostUserCommon {
         backend_req_handler: Option<FrontendReqHandler<T>>,
         kill_evt: EventFd,
         pause_evt: EventFd,
+        restoring: bool,
     ) -> result::Result<VhostUserEpollHandler<T>, ActivateError> {
         self.guest_memory = Some(mem.clone());
 
@@ -655,7 +656,11 @@ impl VhostUserCommon {
             .iter()
             .map(|(i, q, e)| (*i, vm_virtio::clone_queue(q), e.try_clone().unwrap()))
             .collect::<Vec<_>>();
-        let vring_bases = self.vring_bases.take();
+        let vring_bases = if restoring {
+            self.vring_bases.take()
+        } else {
+            Some(vec![0; queues.len()])
+        };
         vu.lock()
             .unwrap()
             .setup(
@@ -1122,6 +1127,76 @@ mod tests {
                 backend.join().unwrap();
             }
         }
+    }
+
+    fn activated_vring_base(avail_idx: u16, restoring: bool, saved_bases: Option<Vec<u64>>) -> u32 {
+        use vm_memory::Bytes;
+        use vmm_sys_util::tempfile::TempFile;
+
+        struct BackendReqHandler;
+        impl VhostUserFrontendReqHandler for BackendReqHandler {}
+
+        let backing = TempFile::new().unwrap();
+        let file = backing.as_file().try_clone().unwrap();
+        file.set_len(0x1000).unwrap();
+        let mem = GuestMemory::from_ranges_with_files(&[(
+            GuestAddress(0),
+            0x1000,
+            Some(FileOffset::new(file, 0)),
+        )])
+        .unwrap();
+        let mut queue = Queue::new(8).unwrap();
+        queue
+            .try_set_avail_ring_address(GuestAddress(0x100))
+            .unwrap();
+        queue
+            .try_set_used_ring_address(GuestAddress(0x200))
+            .unwrap();
+        queue.set_ready(true);
+        mem.memory()
+            .write_obj(avail_idx, GuestAddress(0x102))
+            .unwrap();
+        let event = || EventFd::new(libc::EFD_NONBLOCK).unwrap();
+        let queues = [(0, queue, event())];
+
+        let (vu, mut backend) = connect_handle(VhostUserVirtioFeatures::PROTOCOL_FEATURES.bits());
+        let mut common = VhostUserCommon::new(VirtioCommon::new(restoring).unwrap());
+        common.vu = Some(Arc::new(Mutex::new(vu)));
+        common.vring_bases = saved_bases;
+        common
+            .activate::<BackendReqHandler>(
+                mem,
+                &queues,
+                Arc::new(NoopVirtioInterrupt {}),
+                0,
+                None,
+                event(),
+                event(),
+                restoring,
+            )
+            .unwrap();
+
+        for request in [
+            FrontendReq::SET_FEATURES,
+            FrontendReq::SET_MEM_TABLE,
+            FrontendReq::SET_VRING_NUM,
+            FrontendReq::SET_VRING_ADDR,
+        ] {
+            read_request(&mut backend, request);
+        }
+        let base = read_request(&mut backend, FrontendReq::SET_VRING_BASE);
+        u32::from_ne_bytes(base[4..].try_into().unwrap())
+    }
+
+    #[test]
+    fn activation_sets_vring_base_for_fresh_and_restored_queues() {
+        // Fresh activation starts at zero even when the driver already made
+        // buffers available before DRIVER_OK.
+        assert_eq!(activated_vring_base(3, false, None), 0);
+        // Restoring without saved bases falls back to the queue's avail_idx.
+        assert_eq!(activated_vring_base(3, true, None), 3);
+        // Restoring with saved bases uses the saved index.
+        assert_eq!(activated_vring_base(3, true, Some(vec![2])), 2);
     }
 
     #[test]
