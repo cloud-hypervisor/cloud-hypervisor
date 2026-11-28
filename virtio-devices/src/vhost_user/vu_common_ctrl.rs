@@ -38,6 +38,7 @@ use vmm_sys_util::eventfd::EventFd;
 use vmm_sys_util::timerfd::TimerFd;
 
 use super::{Error, PostcopyHandler, PostcopyRegion, Result, VhostUserState};
+use crate::thread_helper::PauseCommon;
 use crate::vhost_user::Inflight;
 use crate::{
     GuestMemory, GuestRegion, MmapRegion, VIRTIO_F_ACCESS_PLATFORM, VIRTIO_F_IN_ORDER,
@@ -536,6 +537,8 @@ impl VhostUserHandle {
         Ok(())
     }
 
+    /// Connect to a backend during initial device setup, failing if it does
+    /// not become ready within `CONNECT_TIMEOUT`.
     pub fn connect(
         server: bool,
         socket_path: &str,
@@ -550,16 +553,21 @@ impl VhostUserHandle {
             num_queues,
             unlink_socket,
             kill_evt,
+            None,
             initialize,
         )
     }
 
+    /// Reconnect to a lost backend from the worker thread, retrying until the
+    /// backend returns or `kill_evt` fires and parking whenever `pause` is
+    /// requested.
     pub(super) fn reconnect(
         server: bool,
         socket_path: &str,
         num_queues: u16,
         unlink_socket: bool,
         kill_evt: &EventFd,
+        pause: &PauseCommon,
         initialize: impl FnMut(&mut Self) -> Result<()>,
     ) -> Result<Self> {
         Self::connect_internal(
@@ -568,16 +576,20 @@ impl VhostUserHandle {
             num_queues,
             unlink_socket,
             kill_evt,
+            Some(pause),
             initialize,
         )
     }
 
+    // `reconnect` is `None` for initial setup (bounded by `CONNECT_TIMEOUT`)
+    // and `Some(pause)` when recovering a lost connection on the worker.
     fn connect_internal(
         server: bool,
         socket_path: &str,
         num_queues: u16,
         unlink_socket: bool,
         kill_evt: &EventFd,
+        reconnect: Option<&PauseCommon>,
         mut initialize: impl FnMut(&mut Self) -> Result<()>,
     ) -> Result<Self> {
         if server {
@@ -704,7 +716,9 @@ impl VhostUserHandle {
                     Err(e) => return Err(e),
                 };
 
-                if start.elapsed() >= CONNECT_TIMEOUT {
+                if let Some(pause) = reconnect {
+                    pause.wait_if_paused();
+                } else if start.elapsed() >= CONNECT_TIMEOUT {
                     if connect_failed {
                         error!(
                             "Timed out waiting for vhost-user connection on socket {socket_path}"
