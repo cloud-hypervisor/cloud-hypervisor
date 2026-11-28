@@ -803,6 +803,7 @@ impl VhostUserCommon {
                 self.socket_path
             )));
         }
+        self.virtio_common.pause()?;
         Ok(())
     }
 
