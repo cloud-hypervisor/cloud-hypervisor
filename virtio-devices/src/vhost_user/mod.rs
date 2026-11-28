@@ -310,6 +310,7 @@ pub struct VhostUserEpollHandler<S: VhostUserFrontendReqHandler> {
     /// Flag set by the worker when the vhost-user backend is no longer reachable.
     pub disconnected: Arc<AtomicBool>,
     pub resume_evt: EventFd,
+    vu_num_queues: u16,
 }
 
 impl<S: VhostUserFrontendReqHandler> VhostUserEpollHandler<S> {
@@ -373,12 +374,10 @@ impl<S: VhostUserFrontendReqHandler> VhostUserEpollHandler<S> {
             .map(|(i, q, e)| (*i, vm_virtio::clone_queue(q), e.try_clone().unwrap()))
             .collect::<Vec<_>>();
 
-        let num_queues = u16::try_from(self.queues.len())
-            .map_err(|_| EpollHelperError::IoError(io::Error::other(Error::BadQueueNum)))?;
         match VhostUserHandle::connect(
             self.server,
             &self.socket_path,
-            num_queues,
+            self.vu_num_queues,
             true,
             &self.kill_evt,
             |vhost_user| {
@@ -695,6 +694,7 @@ impl VhostUserCommon {
             inflight,
             disconnected: Arc::clone(&self.disconnected),
             resume_evt,
+            vu_num_queues: self.vu_num_queues,
         })
     }
 
