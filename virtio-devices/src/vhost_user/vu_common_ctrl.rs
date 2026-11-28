@@ -82,6 +82,7 @@ pub struct VhostUserHandle {
     pub(super) backend_state: Option<Vec<u8>>,
     mapped_regions: Option<BTreeSet<u64>>,
     postcopy_ctx: Option<PostcopyContext>,
+    pub(super) reconnect: bool,
     pub(super) unlink_socket: bool,
 }
 
@@ -626,6 +627,7 @@ impl VhostUserHandle {
                 backend_state: None,
                 mapped_regions: None,
                 postcopy_ctx: None,
+                reconnect: true,
                 unlink_socket: true,
             };
             vhost_user
@@ -686,6 +688,7 @@ impl VhostUserHandle {
                         backend_state: None,
                         mapped_regions: None,
                         postcopy_ctx: None,
+                        reconnect: true,
                         unlink_socket: false,
                     })
                     .map_err(Error::VhostUserConnect);
@@ -1114,6 +1117,7 @@ mod tests {
             backend_state: None,
             mapped_regions: None,
             postcopy_ctx: None,
+            reconnect: true,
             unlink_socket: false,
         }
     }
