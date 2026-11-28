@@ -168,3 +168,14 @@ RUN if [ "$TARGETARCH" = "amd64" ]; then \
     && unzip ethr_linux.zip \
     && cp ethr /usr/local/bin \
     && rm ethr_linux.zip; fi
+
+# hadolint ignore=DL3003
+RUN set -eu; \
+    release_url=https://github.com/mozilla/grcov/releases/latest; \
+    archive="grcov-$(uname -m)-unknown-linux-musl.tar.bz2"; \
+    wget -nv -O /tmp/checksums.sha256 "$release_url/download/checksums.sha256"; \
+    wget -nv -O "/tmp/$archive" "$release_url/download/$archive"; \
+    (cd /tmp && sha256sum -c --ignore-missing checksums.sha256); \
+    tar -xjf "/tmp/$archive" -C /usr/local/bin grcov; \
+    rustup component add llvm-tools-preview; \
+    rm -f /tmp/checksums.sha256 "/tmp/$archive"
