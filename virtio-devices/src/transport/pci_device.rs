@@ -16,10 +16,9 @@ use anyhow::anyhow;
 use libc::EFD_NONBLOCK;
 use log::{debug, error, info, warn};
 use pci::{
-    BarReprogrammingParams, MaybeMutInterruptSourceGroup, MsixCap, MsixConfig, PciBarConfiguration,
-    PciBarRegionType, PciBdf, PciCapability, PciCapabilityId, PciClassCode, PciConfiguration,
-    PciDevice, PciDeviceError, PciHeaderType, PciMassStorageSubclass, PciNetworkControllerSubclass,
-    PciSubclass,
+    BarReprogrammingParams, MsixCap, MsixConfig, PciBarConfiguration, PciBarRegionType, PciBdf,
+    PciCapability, PciCapabilityId, PciClassCode, PciConfiguration, PciDevice, PciDeviceError,
+    PciHeaderType, PciMassStorageSubclass, PciNetworkControllerSubclass, PciSubclass,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -461,26 +460,16 @@ impl VirtioPciDevice {
         // about a virtio config change.
         let msix_num = (locked_device.queue_max_sizes().len() + 1) as u16;
 
-        let interrupt_source_group: MaybeMutInterruptSourceGroup = {
-            let config = MsiIrqGroupConfig {
+        let interrupt_source_group = interrupt_manager
+            .create_group(MsiIrqGroupConfig {
                 base: 0,
                 count: msix_num as InterruptIndex,
-            };
-            (if locked_device.interrupt_source_mutable() {
-                interrupt_manager
-                    .create_group_mut(config)
-                    .map(MaybeMutInterruptSourceGroup::Mutable)
-            } else {
-                interrupt_manager
-                    .create_group(config)
-                    .map(MaybeMutInterruptSourceGroup::Immutable)
             })
             .map_err(|e| {
                 VirtioPciDeviceError::CreateVirtioPciDevice(anyhow!(
                     "Failed creating MSI interrupt group: {e}"
                 ))
-            })?
-        };
+            })?;
         let msix_state =
             vm_migration::state_from_id(snapshot, pci::MSIX_CONFIG_ID).map_err(|e| {
                 VirtioPciDeviceError::CreateVirtioPciDevice(anyhow!(
@@ -489,8 +478,7 @@ impl VirtioPciDevice {
             })?;
 
         let (msix_config, msix_config_clone) = {
-            let interrupt_source_group: MaybeMutInterruptSourceGroup =
-                interrupt_source_group.clone();
+            let interrupt_source_group = Arc::clone(&interrupt_source_group);
             let msix_config = Arc::new(Mutex::new(
                 MsixConfig::new(msix_num, interrupt_source_group, bdf.into(), msix_state).unwrap(),
             ));
@@ -619,7 +607,7 @@ impl VirtioPciDevice {
             Arc::clone(&common_config.config_changed),
             Arc::clone(&interrupt_status),
             Arc::clone(&common_config.msix_queues),
-            interrupt_source_group.clone(),
+            Arc::clone(&interrupt_source_group),
         ));
 
         let mut virtio_pci_device = VirtioPciDevice {
@@ -918,7 +906,7 @@ pub(super) struct VirtioInterruptMsix {
     config_changed: Arc<AtomicBool>,
     interrupt_status: Arc<AtomicUsize>,
     queues_vectors: Arc<Mutex<Vec<u16>>>,
-    interrupt_source_group: MaybeMutInterruptSourceGroup,
+    interrupt_source_group: Arc<dyn InterruptSourceGroup>,
     msix_table_size: usize,
 }
 
@@ -929,7 +917,7 @@ impl VirtioInterruptMsix {
         config_changed: Arc<AtomicBool>,
         interrupt_status: Arc<AtomicUsize>,
         queues_vectors: Arc<Mutex<Vec<u16>>>,
-        interrupt_source_group: MaybeMutInterruptSourceGroup,
+        interrupt_source_group: Arc<dyn InterruptSourceGroup>,
     ) -> Self {
         let msix_table_size = msix_config.lock().unwrap().table_entries.len();
         VirtioInterruptMsix {
@@ -1454,13 +1442,7 @@ mod tests {
             event_fd: EventFd::new(0).unwrap(),
         });
         let msix_config = Arc::new(Mutex::new(
-            MsixConfig::new(
-                num_vectors,
-                MaybeMutInterruptSourceGroup::Immutable(Arc::clone(&isg)),
-                0,
-                None,
-            )
-            .unwrap(),
+            MsixConfig::new(num_vectors, Arc::clone(&isg), 0, None).unwrap(),
         ));
         let config_vector = Arc::new(AtomicU16::new(VIRTQ_MSI_NO_VECTOR));
         let config_changed = Arc::new(AtomicBool::new(false));
@@ -1473,7 +1455,7 @@ mod tests {
             config_changed,
             interrupt_status,
             queues_vectors,
-            MaybeMutInterruptSourceGroup::Immutable(isg),
+            isg,
         )
     }
 

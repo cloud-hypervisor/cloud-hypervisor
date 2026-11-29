@@ -3,17 +3,16 @@
 // SPDX-License-Identifier: Apache-2.0 OR BSD-3-Clause
 //
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::{io, result};
 
 use log::{debug, error};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use vm_device::interrupt::{
-    self, InterruptIndex, InterruptSourceConfig, InterruptSourceGroup, MsiIrqSourceConfig,
+    InterruptIndex, InterruptSourceConfig, InterruptSourceGroup, MsiIrqSourceConfig,
 };
 use vm_migration::{MigratableError, Pausable, Snapshot, Snapshottable};
-use vmm_sys_util::eventfd::EventFd;
 use zerocopy::{FromBytes, Immutable, IntoBytes};
 
 use crate::{PciCapability, PciCapabilityId};
@@ -72,50 +71,11 @@ pub struct MsixConfigState {
     enabled: bool,
 }
 
-#[derive(Clone)]
-pub enum MaybeMutInterruptSourceGroup {
-    Immutable(Arc<dyn InterruptSourceGroup>),
-    Mutable(Arc<Mutex<dyn InterruptSourceGroup>>),
-}
-
-macro_rules! impl_method {
-    ($(
-        fn $i: ident(&self $(,$index:ident : $InterruptIndex:ty)*$(,)?) -> $r: ty;
-    )*) => {
-        $(
-            fn $i(&self $(,$index: $InterruptIndex)*) -> $r {
-                match self {
-                    Self::Immutable(source) => source.$i($($index),*),
-                    Self::Mutable(source) => source.lock().unwrap().$i($($index),*),
-                }
-            }
-        )*
-    };
-}
-
-impl InterruptSourceGroup for MaybeMutInterruptSourceGroup {
-    impl_method! {
-        fn trigger(&self, index: InterruptIndex) -> interrupt::Result<()>;
-
-        fn notifier(&self, index: InterruptIndex) -> io::Result<Option<EventFd>>;
-
-        fn update(
-            &self,
-            index: InterruptIndex,
-            config: InterruptSourceConfig,
-            masked: bool,
-            set_gsi: bool,
-        ) -> interrupt::Result<()>;
-
-        fn set_gsi(&self) -> interrupt::Result<()>;
-    }
-}
-
 pub struct MsixConfig {
     pub table_entries: Vec<MsixTableEntry>,
     pub pba_entries: Vec<u64>,
     pub devid: u32,
-    interrupt_source_group: MaybeMutInterruptSourceGroup,
+    interrupt_source_group: Arc<dyn InterruptSourceGroup>,
     masked: bool,
     enabled: bool,
 }
@@ -123,7 +83,7 @@ pub struct MsixConfig {
 impl MsixConfig {
     pub fn new(
         msix_vectors: u16,
-        interrupt_source_group: MaybeMutInterruptSourceGroup,
+        interrupt_source_group: Arc<dyn InterruptSourceGroup>,
         devid: u32,
         state: Option<MsixConfigState>,
     ) -> result::Result<Self, Error> {
@@ -625,6 +585,8 @@ impl MsixCap {
 
 #[cfg(test)]
 mod tests {
+    use vmm_sys_util::eventfd::EventFd;
+
     use super::*;
 
     struct TestInterruptSourceGroup;
@@ -657,7 +619,7 @@ mod tests {
     fn test_set_pba_bit() {
         let mut config = MsixConfig::new(
             MAX_MSIX_VECTORS_PER_DEVICE,
-            MaybeMutInterruptSourceGroup::Immutable(Arc::new(TestInterruptSourceGroup)),
+            Arc::new(TestInterruptSourceGroup),
             0,
             None,
         )
