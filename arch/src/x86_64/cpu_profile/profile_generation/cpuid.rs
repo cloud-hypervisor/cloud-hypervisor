@@ -1190,6 +1190,14 @@ const CPUID_DEFINITIONS: &[(CpuidParameters, &[ValueDefinition])] = &[
             ValueDefinition::reserved(19..=31),
         ],
     ),
+    (
+        CpuidParameters {
+            leaf: 0xd,
+            sub_leaf: 1..=1,
+            register: CpuidReg::EDX,
+        },
+        &[ValueDefinition::reserved(0..=31)],
+    ),
 ];
 
 #[cfg(test)]
