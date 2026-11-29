@@ -699,6 +699,45 @@ jobs:
           name: ${{ env.COVERAGE_ARTIFACT }}
           path: coverage.info
           if-no-files-found: error
+      - name: Summarize unit test line coverage
+        if: github.event_name == 'pull_request' && matrix.libc == 'gnu'
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          git -c core.quotePath=false ls-files | LC_ALL=C gawk '
+            function format_row(name, hits, lines) {
+              return sprintf("| %s | %d | %d | %s |", name, hits, lines, lines ? sprintf("%.2f%%", 100 * hits / lines) : "N/A")
+            }
+            BEGIN { print "## GNU unit test line coverage\n" }
+            FILENAME == "-" { tracked[$0] = 1; next }
+            /^SF:/ { source = substr($0, 4); found = hit = 0 }
+            /^LF:/ { found = substr($0, 4) + 0 }
+            /^LH:/ { hit = substr($0, 4) + 0 }
+            /^end_of_record$/ && source in tracked {
+              name = source
+              gsub(/&/, "\\&amp;", name)
+              gsub(/</, "\\&lt;", name)
+              gsub(/>/, "\\&gt;", name)
+              gsub(/[|]/, "\\&#124;", name)
+              rows[source] = rows[source] format_row(name, hit, found) "\n"
+              total_found += found
+              total_hit += hit
+              source = ""
+            }
+            END {
+              count = asorti(rows, paths, "@ind_str_asc")
+              if (!count) {
+                print "No coverage data for tracked files in the LCOV report."
+                exit
+              }
+              print "<details>\n<summary>Coverage by file</summary>\n"
+              print "| File | Covered lines | Total lines | Coverage |"
+              print "| --- | ---: | ---: | ---: |"
+              for (row = 1; row <= count; row++) printf "%s", rows[paths[row]]
+              print format_row("**Total**", total_hit, total_found)
+              print "\n</details>"
+            }
+          ' - coverage.info >> "$GITHUB_STEP_SUMMARY"
       - *cancel-run-on-failure
   # PR-only: delay integration testing until the build and quality gates pass.
   integration-x86-64-pr:
