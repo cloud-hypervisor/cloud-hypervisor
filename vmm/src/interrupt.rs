@@ -5,7 +5,6 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::mem::replace;
 use std::sync::{Arc, Mutex};
 
 use devices::interrupt_controller::InterruptController;
@@ -30,7 +29,6 @@ type Result<T> = io::Result<T>;
 struct InterruptRoute {
     gsi: Option<u32>,
     irq_fd: Option<EventFd>,
-    external_notifier: bool,
     registered: bool,
     allocator: Arc<Mutex<SystemAllocator>>,
 }
@@ -40,18 +38,16 @@ impl InterruptRoute {
         InterruptRoute {
             gsi: None,
             irq_fd: None,
-            external_notifier: false,
             registered: false,
             allocator,
         }
     }
 
-    fn allocate_irqfd(&mut self) -> Result<()> {
-        // A notifier cleared by set_notifier(None) must stay disconnected.
-        if self.irq_fd.is_none() && !self.external_notifier {
+    fn allocate_irqfd(&mut self) -> Result<&EventFd> {
+        if self.irq_fd.is_none() {
             self.irq_fd = Some(EventFd::new(libc::EFD_NONBLOCK)?);
         }
-        Ok(())
+        Ok(self.irq_fd.as_ref().expect("just set to Some"))
     }
 
     /// Allocates a GSI, if non was allocated yet.
@@ -81,11 +77,8 @@ impl InterruptRoute {
         };
 
         if !self.registered {
-            self.allocate_irqfd()?;
-            if let Some(ref irq_fd) = self.irq_fd {
-                vm.register_irqfd(irq_fd, gsi)
-                    .map_err(|e| io::Error::other(format!("Failed registering irq_fd: {e}")))?;
-            }
+            vm.register_irqfd(self.allocate_irqfd()?, gsi)
+                .map_err(|e| io::Error::other(format!("Failed registering irq_fd: {e}")))?;
 
             // Update internals to track the irq_fd as "registered".
             self.registered = true;
@@ -115,39 +108,11 @@ impl InterruptRoute {
     }
 
     fn trigger(&mut self) -> Result<()> {
-        self.allocate_irqfd()?;
-        match self.irq_fd {
-            Some(ref fd) => fd.write(1),
-            None => Ok(()),
-        }
+        self.allocate_irqfd()?.write(1)
     }
 
-    fn notifier(&mut self) -> Result<Option<EventFd>> {
-        self.allocate_irqfd()?;
-        self.irq_fd.as_ref().map(EventFd::try_clone).transpose()
-    }
-
-    fn set_notifier(&mut self, eventfd: Option<EventFd>, vm: &dyn hypervisor::Vm) -> Result<()> {
-        self.external_notifier = true;
-        let old_irqfd = replace(&mut self.irq_fd, eventfd);
-        if self.registered {
-            // A registered route must have a GSI allocated, since enable()
-            // only sets registered=true after using a valid GSI.
-            let gsi = self.gsi.expect("registered route has no GSI allocated");
-            if let Some(ref irq_fd) = self.irq_fd {
-                vm.register_irqfd(irq_fd, gsi)
-                    .map_err(|e| io::Error::other(format!("Failed registering irq_fd: {e}")))?;
-            }
-            // If the irqfd cannot be unregistered, what to do?  Spin?
-            // Returning an error isn't helpful as the new irqfd is already registered.
-            if let Some(old_irq_fd) = old_irqfd {
-                match vm.unregister_irqfd(&old_irq_fd, gsi) {
-                    Ok(()) => {}
-                    Err(e) => log::warn!("Failed unregistering old irqfd: {e}"),
-                }
-            }
-        }
-        Ok(())
+    fn notifier(&mut self) -> Result<EventFd> {
+        EventFd::try_clone(self.allocate_irqfd()?)
     }
 }
 
@@ -260,11 +225,10 @@ impl InterruptSourceGroup for MsiInterruptGroup {
     }
 
     fn notifier(&self, index: InterruptIndex) -> Result<Option<EventFd>> {
-        if let Some(route) = self.irq_routes.get(&index) {
-            return route.lock().unwrap().notifier();
-        }
-
-        Ok(None)
+        self.irq_routes
+            .get(&index)
+            .map(|route| route.lock().unwrap().notifier())
+            .transpose()
     }
 
     fn update(
@@ -328,19 +292,6 @@ impl InterruptSourceGroup for MsiInterruptGroup {
     fn set_gsi(&self) -> Result<()> {
         let routes = self.gsi_msi_routes.lock().unwrap();
         self.set_gsi_routes(&routes)
-    }
-
-    fn set_notifier(
-        &mut self,
-        index: InterruptIndex,
-        eventfd: Option<EventFd>,
-        vm: &dyn hypervisor::Vm,
-    ) -> Result<()> {
-        if let Some(route) = self.irq_routes.get(&index) {
-            return route.lock().unwrap().set_notifier(eventfd, vm);
-        }
-
-        Ok(())
     }
 }
 
@@ -528,27 +479,16 @@ mod tests {
             assert!(route.irq_fd.is_none());
             assert!(route.gsi.is_none());
 
-            let notifier = route.notifier().unwrap().unwrap();
+            let notifier = route.notifier().unwrap();
             assert!(route.gsi.is_none());
             route.trigger().unwrap();
             assert_eq!(notifier.read().unwrap(), 1);
-            route.notifier().unwrap().unwrap().write(2).unwrap();
+            route.notifier().unwrap().write(2).unwrap();
             assert_eq!(notifier.read().unwrap(), 2);
 
             let mut route = InterruptRoute::new(make_allocator());
             route.trigger().unwrap();
-            assert_eq!(route.notifier().unwrap().unwrap().read().unwrap(), 1);
-        }
-
-        #[test]
-        fn test_disconnected_external_notifier_stays_disconnected() {
-            let mut route = InterruptRoute::new(make_allocator());
-            // State left by set_notifier(None).
-            route.external_notifier = true;
-            route.allocate_irqfd().unwrap();
-            route.trigger().unwrap();
-            assert!(route.notifier().unwrap().is_none());
-            assert!(route.irq_fd.is_none());
+            assert_eq!(route.notifier().unwrap().read().unwrap(), 1);
         }
 
         #[test]

@@ -111,23 +111,6 @@ impl InterruptSourceGroup for MaybeMutInterruptSourceGroup {
     }
 }
 
-impl MaybeMutInterruptSourceGroup {
-    pub fn set_notifier(
-        &self,
-        index: InterruptIndex,
-        eventfd: Option<EventFd>,
-        vm: &dyn hypervisor::Vm,
-    ) -> io::Result<()> {
-        match self {
-            #[expect(clippy::panic, reason = "device programming error")]
-            Self::Immutable(_) => panic!(
-                "Attempted to set a notifier of an immutable source.  You must mark your device as needing a mutable source by having sets_irqfd() return true."
-            ),
-            Self::Mutable(source) => source.lock().unwrap().set_notifier(index, eventfd, vm),
-        }
-    }
-}
-
 pub struct MsixConfig {
     pub table_entries: Vec<MsixTableEntry>,
     pub pba_entries: Vec<u64>,
