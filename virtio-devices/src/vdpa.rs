@@ -693,15 +693,6 @@ mod tests {
         fn trigger(&self, _: VirtioInterruptType) -> io::Result<()> {
             Ok(())
         }
-
-        fn set_notifier(
-            &self,
-            _: u32,
-            _: Option<EventFd>,
-            _: &dyn hypervisor::Vm,
-        ) -> io::Result<()> {
-            Ok(())
-        }
     }
 
     #[test]

@@ -1136,15 +1136,6 @@ mod tests {
         fn trigger(&self, _int_type: VirtioInterruptType) -> io::Result<()> {
             Ok(())
         }
-
-        fn set_notifier(
-            &self,
-            _int_type: u32,
-            _notifier: Option<EventFd>,
-            _vm: &dyn hypervisor::Vm,
-        ) -> io::Result<()> {
-            Ok(())
-        }
     }
 
     fn create_stats_handler(
@@ -1405,15 +1396,6 @@ mod tests {
             if let VirtioInterruptType::Queue(queue_index) = int_type {
                 self.0.lock().unwrap().send(queue_index).unwrap();
             }
-            Ok(())
-        }
-
-        fn set_notifier(
-            &self,
-            _int_type: u32,
-            _notifier: Option<EventFd>,
-            _vm: &dyn hypervisor::Vm,
-        ) -> io::Result<()> {
             Ok(())
         }
     }

@@ -232,15 +232,6 @@ pub mod tests {
         fn trigger(&self, _int_type: VirtioInterruptType) -> io::Result<()> {
             Ok(())
         }
-
-        fn set_notifier(
-            &self,
-            _interrupt: u32,
-            _eventfd: Option<EventFd>,
-            _vm: &dyn hypervisor::Vm,
-        ) -> io::Result<()> {
-            unimplemented!()
-        }
     }
 
     struct TestVirtioInterrupt {
@@ -254,15 +245,6 @@ pub mod tests {
             } else {
                 Ok(())
             }
-        }
-
-        fn set_notifier(
-            &self,
-            _interrupt: u32,
-            _eventfd: Option<EventFd>,
-            _vm: &dyn hypervisor::Vm,
-        ) -> io::Result<()> {
-            Ok(())
         }
     }
 
