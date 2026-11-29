@@ -1295,15 +1295,6 @@ mod tests {
             }
             Ok(())
         }
-
-        fn set_notifier(
-            &self,
-            _int_type: u32,
-            _notifier: Option<EventFd>,
-            _vm: &dyn hypervisor::Vm,
-        ) -> io::Result<()> {
-            unimplemented!()
-        }
     }
 
     fn test_announcer(dev: &Net) -> Result<Announcer> {

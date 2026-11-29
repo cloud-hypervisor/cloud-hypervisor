@@ -1397,7 +1397,6 @@ mod tests {
     use std::sync::{Mutex, mpsc};
 
     use block::async_io::{AsyncIoCompletion, AsyncIoError, AsyncIoOperation, AsyncIoResult};
-    use hypervisor::Vm;
     use virtio_bindings::virtio_ring::{VRING_DESC_F_NEXT, VRING_DESC_F_WRITE};
     use virtio_queue::desc::split::Descriptor;
     use vm_memory::{GuestAddress, GuestMemoryBackend};
@@ -1410,9 +1409,6 @@ mod tests {
     struct Noop(EventFd);
     impl VirtioInterrupt for Noop {
         fn trigger(&self, _: VirtioInterruptType) -> IoResult<()> {
-            Ok(())
-        }
-        fn set_notifier(&self, _: u32, _: Option<EventFd>, _: &dyn Vm) -> IoResult<()> {
             Ok(())
         }
     }
@@ -1572,9 +1568,6 @@ mod tests {
             if let VirtioInterruptType::Queue(queue_index) = int_type {
                 self.0.lock().unwrap().send(queue_index).unwrap();
             }
-            Ok(())
-        }
-        fn set_notifier(&self, _: u32, _: Option<EventFd>, _: &dyn Vm) -> IoResult<()> {
             Ok(())
         }
     }

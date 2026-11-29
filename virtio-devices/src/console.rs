@@ -954,7 +954,6 @@ mod tests {
     use std::os::fd::OwnedFd;
     use std::os::unix::net::UnixStream;
 
-    use hypervisor::Vm;
     use virtio_bindings::virtio_ring::VRING_DESC_F_WRITE;
     use vm_memory::GuestAddress;
     use vm_virtio::queue::testing::VirtQueue as GuestQ;
@@ -964,9 +963,6 @@ mod tests {
     struct NoopInterrupt;
     impl VirtioInterrupt for NoopInterrupt {
         fn trigger(&self, _: VirtioInterruptType) -> IoResult<()> {
-            Ok(())
-        }
-        fn set_notifier(&self, _: u32, _: Option<EventFd>, _: &dyn Vm) -> IoResult<()> {
             Ok(())
         }
     }

@@ -42,12 +42,6 @@ pub trait VirtioInterrupt: Send + Sync {
     fn notifier(&self, _int_type: VirtioInterruptType) -> io::Result<Option<EventFd>> {
         Ok(None)
     }
-    fn set_notifier(
-        &self,
-        int_type: u32,
-        notifier: Option<EventFd>,
-        vm: &dyn hypervisor::Vm,
-    ) -> io::Result<()>;
 }
 
 #[derive(Clone)]
@@ -511,28 +505,11 @@ mod tests {
             }
             Ok(())
         }
-
-        fn set_notifier(
-            &self,
-            _: u32,
-            _: Option<EventFd>,
-            _: &dyn hypervisor::Vm,
-        ) -> io::Result<()> {
-            Ok(())
-        }
     }
 
     struct NoopInterrupt;
     impl VirtioInterrupt for NoopInterrupt {
         fn trigger(&self, _: VirtioInterruptType) -> io::Result<()> {
-            Ok(())
-        }
-        fn set_notifier(
-            &self,
-            _: u32,
-            _: Option<EventFd>,
-            _: &dyn hypervisor::Vm,
-        ) -> io::Result<()> {
             Ok(())
         }
     }

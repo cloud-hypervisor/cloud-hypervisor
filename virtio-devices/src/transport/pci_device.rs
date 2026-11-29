@@ -990,16 +990,6 @@ impl VirtioInterrupt for VirtioInterruptMsix {
         self.interrupt_source_group
             .notifier(vector as InterruptIndex)
     }
-
-    fn set_notifier(
-        &self,
-        interrupt: u32,
-        eventfd: Option<EventFd>,
-        vm: &dyn hypervisor::Vm,
-    ) -> io::Result<()> {
-        self.interrupt_source_group
-            .set_notifier(interrupt, eventfd, vm)
-    }
 }
 
 impl PciDevice for VirtioPciDevice {
@@ -1609,14 +1599,6 @@ mod tests {
     impl VirtioInterrupt for TestVirtioInterrupt {
         fn trigger(&self, int_type: VirtioInterruptType) -> io::Result<()> {
             self.triggers.lock().unwrap().push(int_type);
-            Ok(())
-        }
-        fn set_notifier(
-            &self,
-            _int_type: u32,
-            _notifier: Option<EventFd>,
-            _vm: &dyn hypervisor::Vm,
-        ) -> io::Result<()> {
             Ok(())
         }
     }
