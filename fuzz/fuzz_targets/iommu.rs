@@ -389,15 +389,6 @@ impl VirtioInterrupt for FuzzVirtioInterrupt {
         }
         Ok(())
     }
-
-    fn set_notifier(
-        &self,
-        _interrupt: u32,
-        _eventfd: Option<EventFd>,
-        _vm: &dyn hypervisor::Vm,
-    ) -> std::io::Result<()> {
-        unimplemented!()
-    }
 }
 
 fn setup_virt_queue() -> Queue {

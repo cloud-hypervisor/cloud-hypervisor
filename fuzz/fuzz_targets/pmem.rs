@@ -454,15 +454,6 @@ impl VirtioInterrupt for HarnessInterrupt {
             Ok(())
         }
     }
-
-    fn set_notifier(
-        &self,
-        _interrupt: u32,
-        _eventfd: Option<EventFd>,
-        _vm: &dyn hypervisor::Vm,
-    ) -> std::io::Result<()> {
-        Ok(())
-    }
 }
 
 #[derive(Debug)]
