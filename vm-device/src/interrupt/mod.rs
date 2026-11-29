@@ -193,17 +193,4 @@ pub trait InterruptSourceGroup: Send + Sync {
 
     /// Set the interrupt group GSI routing table.
     fn set_gsi(&self) -> Result<()>;
-
-    /// Sets the [`EventFd`] used to trigger interrupts.
-    fn set_notifier(
-        &mut self,
-        _index: InterruptIndex,
-        _eventfd: Option<EventFd>,
-        _vm: &dyn hypervisor::Vm,
-    ) -> Result<()> {
-        Err(Error::new(
-            ErrorKind::Unsupported,
-            "setting notifiers not supported",
-        ))
-    }
 }
