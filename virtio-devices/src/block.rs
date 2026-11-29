@@ -213,6 +213,13 @@ impl BlockEpollHandler {
             return Err(ExecuteError::ReadOnly);
         }
 
+        if matches!(request_type, RequestType::Discard)
+            && !has_feature(features, VIRTIO_BLK_F_DISCARD.into())
+        {
+            warn!("Rejecting block request {request_type:?}: VIRTIO_BLK_F_DISCARD not negotiated");
+            return Err(ExecuteError::Unsupported(VIRTIO_BLK_T_DISCARD));
+        }
+
         Ok(())
     }
 
@@ -291,14 +298,11 @@ impl BlockEpollHandler {
                 }
             };
 
-            // For virtio spec compliance
-            // "A device MUST set the status byte to VIRTIO_BLK_S_IOERR for a write request
-            // if the VIRTIO_BLK_F_RO feature if offered, and MUST NOT write any data."
             if let Err(e) = Self::check_request(self.acked_features, &request) {
                 warn!("Request check failed: {request:x?} {e:?}");
                 desc_chain
                     .memory()
-                    .write_obj(VIRTIO_BLK_S_IOERR as u8, status_addr)
+                    .write_obj(e.status(), status_addr)
                     .map_err(Error::RequestStatus)?;
 
                 // If no asynchronous operation has been submitted, we can
@@ -1771,6 +1775,14 @@ mod tests {
         assert_eq!(vq.used.idx.get(), 1);
         let status: u8 = mem.read_obj(GuestAddress(REQ_STATUS_ADDR)).unwrap();
         assert_eq!(status, VIRTIO_BLK_S_IOERR as u8);
+    }
+
+    // DISCARD is only offered with sparse=on, so a DISCARD request must not
+    // reach the backend when the feature was not negotiated.
+    #[test]
+    fn discard_without_negotiated_feature_is_unsupported() {
+        let status = process_one_request(VIRTIO_BLK_T_DISCARD, 0);
+        assert_eq!(status[0], VIRTIO_BLK_S_UNSUPP as u8);
     }
 
     #[test]
