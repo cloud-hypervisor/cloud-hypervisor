@@ -56,7 +56,7 @@ use crate::configuration::{
     PCI_EXT_CAP_ALIGN, PCI_EXT_CAP_NEXT_MASK, PCI_EXT_CAP_NEXT_SHIFT, PCIE_CONFIG_SPACE_SIZE,
 };
 use crate::msi::{Error as MsiError, MSI_CONFIG_ID, MsiConfigState};
-use crate::msix::{Error as MsixError, MaybeMutInterruptSourceGroup, MsixConfigState};
+use crate::msix::{Error as MsixError, MsixConfigState};
 use crate::{
     BarReprogrammingParams, MSIX_CONFIG_ID, MSIX_TABLE_ENTRY_SIZE, MsiCap, MsiConfig, MsixCap,
     MsixConfig, PCI_CONFIGURATION_ID, PciBarConfiguration, PciBarPrefetchable, PciBarRegion,
@@ -1500,7 +1500,7 @@ impl VfioCommon {
 
         let msix_config = MsixConfig::new(
             msix_cap.table_size(),
-            MaybeMutInterruptSourceGroup::Immutable(Arc::clone(&interrupt_source_group)),
+            Arc::clone(&interrupt_source_group),
             bdf.into(),
             state,
         )

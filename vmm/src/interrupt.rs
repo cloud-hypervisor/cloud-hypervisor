@@ -10,7 +10,6 @@ use std::sync::{Arc, Mutex};
 use devices::interrupt_controller::InterruptController;
 use hypervisor::IrqRoutingEntry;
 use vm_allocator::SystemAllocator;
-use vm_device::interrupt;
 use vm_device::interrupt::{
     InterruptIndex, InterruptManager, InterruptRemapping, InterruptSourceConfig,
     InterruptSourceGroup, LegacyIrqGroupConfig, MsiIrqGroupConfig, MsiIrqSourceConfig,
@@ -393,29 +392,6 @@ impl InterruptManager for LegacyUserspaceInterruptManager {
     }
 }
 
-impl MsiInterruptManager {
-    fn create_group_raw(
-        &self,
-        config: <Self as InterruptManager>::GroupConfig,
-    ) -> MsiInterruptGroup {
-        let mut irq_routes: HashMap<InterruptIndex, Mutex<InterruptRoute>> =
-            HashMap::with_capacity(config.count as usize);
-        for i in config.base..config.base + config.count {
-            irq_routes.insert(
-                i,
-                Mutex::new(InterruptRoute::new(Arc::clone(&self.allocator))),
-            );
-        }
-
-        MsiInterruptGroup::new(
-            Arc::clone(&self.vm),
-            Arc::clone(&self.gsi_msi_routes),
-            irq_routes,
-            Arc::clone(&self.interrupt_remapper),
-        )
-    }
-}
-
 impl InterruptManager for MsiInterruptManager {
     type GroupConfig = MsiIrqGroupConfig;
 
@@ -435,14 +411,6 @@ impl InterruptManager for MsiInterruptManager {
             irq_routes,
             Arc::clone(&self.interrupt_remapper),
         )))
-    }
-
-    fn create_group_mut(
-        &self,
-        config: Self::GroupConfig,
-    ) -> interrupt::Result<Arc<Mutex<dyn InterruptSourceGroup>>> {
-        let r = self.create_group_raw(config);
-        Ok(Arc::new(Mutex::new(r)))
     }
 }
 

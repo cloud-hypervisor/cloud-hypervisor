@@ -57,8 +57,8 @@
 //! * The virtual device backend requests the interrupt manager to create an interrupt group
 //!   according to guest configuration information
 
-use std::io::{self, Error, ErrorKind};
-use std::sync::{Arc, Mutex};
+use std::io;
+use std::sync::Arc;
 
 pub use hypervisor::{InterruptSourceConfig, LegacyIrqSourceConfig, MsiIrqSourceConfig};
 use vmm_sys_util::eventfd::EventFd;
@@ -123,30 +123,6 @@ pub trait InterruptManager: Send + Sync {
     /// * base: base Interrupt Source ID to be managed by the group object.
     /// * count: number of Interrupt Sources to be managed by the group object.
     fn create_group(&self, config: Self::GroupConfig) -> Result<Arc<dyn InterruptSourceGroup>>;
-
-    /// Create an [InterruptSourceGroup](trait.InterruptSourceGroup.html) object to manage
-    /// interrupt sources for a virtual device
-    ///
-    /// An [InterruptSourceGroup](trait.InterruptSourceGroup.html) object manages all interrupt
-    /// sources of the same type for a virtual device.
-    ///
-    /// This is the same as [`Self::create_group`], except that the returned
-    /// [`InterruptSourceGroup`] allows setting the irqfd used as notifier via
-    /// [`InterruptSourceGroup::set_notifier`].
-    ///
-    /// # Arguments
-    /// * interrupt_type: type of interrupt source.
-    /// * base: base Interrupt Source ID to be managed by the group object.
-    /// * count: number of Interrupt Sources to be managed by the group object.
-    fn create_group_mut(
-        &self,
-        _config: Self::GroupConfig,
-    ) -> Result<Arc<Mutex<dyn InterruptSourceGroup>>> {
-        Err(Error::new(
-            ErrorKind::Unsupported,
-            "setting notifiers not supported",
-        ))
-    }
 }
 
 pub trait InterruptSourceGroup: Send + Sync {
