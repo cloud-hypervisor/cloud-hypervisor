@@ -2269,7 +2269,7 @@ impl Vm {
         // ensure the device would be created in case of a reboot.
         {
             let mut config = self.config.lock().unwrap();
-            add_to_config(&mut config.disks, disk_cfg);
+            config.disks.push(disk_cfg);
         }
 
         self.device_manager

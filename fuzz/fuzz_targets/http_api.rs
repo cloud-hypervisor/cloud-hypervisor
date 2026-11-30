@@ -172,7 +172,7 @@ impl RequestHandler for StubApiRequestHandler {
                     igvm: None,
                 }),
                 rate_limit_groups: None,
-                disks: None,
+                disks: vec![],
                 net: None,
                 rng: RngConfig {
                     src: PathBuf::from("/dev/urandom"),

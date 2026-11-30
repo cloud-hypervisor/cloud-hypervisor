@@ -20,6 +20,7 @@ use std::fmt;
 use std::fs;
 use std::fs::{File, OpenOptions};
 use std::io::{self, IsTerminal, Seek, SeekFrom, stdout};
+use std::mem::take;
 use std::num::Wrapping;
 use std::ops::Range;
 #[cfg(feature = "kvm")]
@@ -3142,21 +3143,19 @@ impl DeviceManager {
         &mut self,
         snapshot: Option<&Snapshot>,
     ) -> DeviceManagerResult<()> {
-        let mut block_devices = self.config.lock().unwrap().disks.take();
-        if let Some(disk_list_cfg) = &mut block_devices {
-            for disk_cfg in disk_list_cfg.iter_mut() {
-                if snapshot.is_some()
-                    && !self
-                        .device_tree
-                        .lock()
-                        .unwrap()
-                        .has_pci_device(&disk_cfg.pci_common)
-                {
-                    continue;
-                }
-                let device = self.make_virtio_block_device(disk_cfg, false, snapshot)?;
-                self.virtio_devices.push(device);
+        let mut block_devices = take(&mut self.config.lock().unwrap().disks);
+        for disk_cfg in block_devices.iter_mut() {
+            if snapshot.is_some()
+                && !self
+                    .device_tree
+                    .lock()
+                    .unwrap()
+                    .has_pci_device(&disk_cfg.pci_common)
+            {
+                continue;
             }
+            let device = self.make_virtio_block_device(disk_cfg, false, snapshot)?;
+            self.virtio_devices.push(device);
         }
         self.config.lock().unwrap().disks = block_devices;
 

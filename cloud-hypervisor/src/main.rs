@@ -378,7 +378,7 @@ struct Cli {
         num_args = 1..,
         group = "vm-config",
     )]
-    disk: Option<Vec<String>>,
+    disk: Vec<String>,
     #[arg(
         long,
         help = "Path to report events on: path=<path> or fd=<fd>",
@@ -657,10 +657,7 @@ impl<'a> From<&'a Cli> for VmParams<'a> {
                 .rate_limit_group
                 .as_ref()
                 .map(|values| values.iter().map(String::as_str).collect()),
-            disks: cli
-                .disk
-                .as_ref()
-                .map(|values| values.iter().map(String::as_str).collect()),
+            disks: cli.disk.iter().map(String::as_str).collect(),
             net: cli
                 .net
                 .as_ref()
@@ -1452,7 +1449,7 @@ mod tests {
                 fw_cfg_config: None,
             }),
             rate_limit_groups: None,
-            disks: None,
+            disks: vec![],
             net: None,
             rng: RngConfig {
                 src: PathBuf::from("/dev/urandom"),

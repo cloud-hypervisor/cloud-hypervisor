@@ -3095,7 +3095,7 @@ impl RequestHandler for Vmm {
         {
             // Validate the configuration change in a cloned configuration
             let mut config = self.vm_config.as_ref().unwrap().lock().unwrap().clone();
-            add_to_config(&mut config.disks, disk_cfg.clone());
+            config.disks.push(disk_cfg.clone());
             config.validate().map_err(VmError::ConfigValidation)?;
         }
 
@@ -3112,7 +3112,7 @@ impl RequestHandler for Vmm {
             VmOwnership::None => {
                 // Update VmConfig by adding the new device.
                 let mut config = self.vm_config.as_ref().unwrap().lock().unwrap();
-                add_to_config(&mut config.disks, disk_cfg);
+                config.disks.push(disk_cfg);
                 Ok(None)
             }
         }
@@ -3702,7 +3702,7 @@ pub(crate) mod tests {
                 fw_cfg_config: None,
             }),
             rate_limit_groups: None,
-            disks: None,
+            disks: vec![],
             net: None,
             rng: RngConfig {
                 src: PathBuf::from("/dev/urandom"),
@@ -3917,9 +3917,8 @@ pub(crate) mod tests {
         let mut config = create_dummy_vm_config();
         config.cpus.boot_vcpus = 2;
         config.cpus.max_vcpus = 4;
-        config.disks = Some(vec![
-            DiskConfig::parse("path=/path/to_file,image_type=raw,num_queues=2").unwrap(),
-        ]);
+        config.disks =
+            vec![DiskConfig::parse("path=/path/to_file,image_type=raw,num_queues=2").unwrap()];
         config.balloon = Some(BalloonConfig::parse("size=128M").unwrap());
         let _ = vmm.vm_create(config);
         let config = vmm.vm_config.clone().unwrap();
@@ -3996,31 +3995,16 @@ pub(crate) mod tests {
                 .lock()
                 .unwrap()
                 .disks
-                .is_none()
+                .is_empty()
         );
 
         assert!(vmm.vm_add_disk(disk_config.clone()).unwrap().is_none());
         assert_eq!(
-            vmm.vm_config
-                .as_ref()
-                .unwrap()
-                .lock()
-                .unwrap()
-                .disks
-                .clone()
-                .unwrap()
-                .len(),
+            vmm.vm_config.as_ref().unwrap().lock().unwrap().disks.len(),
             1
         );
         assert_eq!(
-            vmm.vm_config
-                .as_ref()
-                .unwrap()
-                .lock()
-                .unwrap()
-                .disks
-                .clone()
-                .unwrap()[0],
+            vmm.vm_config.as_ref().unwrap().lock().unwrap().disks[0],
             disk_config
         );
     }
