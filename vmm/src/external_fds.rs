@@ -310,19 +310,13 @@ pub trait ScmRights {
 
 impl ScmRights for NetConfig {
     fn consume_fds(&mut self, files: Vec<File>) -> Result<(), ScmRightsError> {
-        let fds: Vec<_> = files.into_iter().map(From::from).collect();
-
-        if fds.is_empty() {
-            self.fds = None;
-        } else {
-            self.fds = Some(fds);
-        }
+        self.fds = files.into_iter().map(From::from).collect();
 
         Ok(())
     }
 
     fn take_fds(&mut self) -> Vec<ExternalFd> {
-        self.fds.take().unwrap_or_default()
+        mem::take(&mut self.fds)
     }
 }
 
@@ -540,7 +534,7 @@ impl UpdateFdsComponent for NetConfig {
         to_validate: &mut BTreeSet<Target>,
     ) -> Result<(), UpdateFdsError> {
         let Some(id) = &self.pci_common.id else {
-            if self.fds.is_some() {
+            if !self.fds.is_empty() {
                 return Err(UpdateFdsError::MissingId);
             }
             return Ok(());
@@ -548,22 +542,22 @@ impl UpdateFdsComponent for NetConfig {
 
         let target = Target::Net { id: id.clone() };
 
-        let Some(net_fds) = &self.fds else {
+        if self.fds.is_empty() {
             return if external_fds.entry(&target).is_some() {
                 Err(UpdateFdsError::UnexpectedFds(target))
             } else {
                 Ok(())
             };
-        };
+        }
 
         let Some(received_fds) = external_fds.entry(&target) else {
             return Err(UpdateFdsError::MissingFds(target));
         };
 
-        if net_fds.len() != received_fds.fds().len() {
+        if self.fds.len() != received_fds.fds().len() {
             return Err(UpdateFdsError::FdAmountMismatch {
                 target,
-                expected: net_fds.len(),
+                expected: self.fds.len(),
                 actual: received_fds.fds().len(),
             });
         }
@@ -575,7 +569,7 @@ impl UpdateFdsComponent for NetConfig {
 
     fn update_fds(&mut self, external_fds: &mut ExternalFds) -> Result<(), UpdateFdsError> {
         let Some(id) = self.pci_common.id.as_ref() else {
-            if self.fds.is_some() {
+            if !self.fds.is_empty() {
                 return Err(UpdateFdsError::MissingId);
             }
             return Ok(());
@@ -587,7 +581,7 @@ impl UpdateFdsComponent for NetConfig {
             return Ok(());
         };
 
-        self.fds = Some(received_fds.take_fds());
+        self.fds = received_fds.take_fds();
 
         Ok(())
     }
@@ -1172,7 +1166,7 @@ pub(crate) mod tests {
             vhost_user: false,
             vhost_socket: None,
             vhost_mode: Default::default(),
-            fds: None,
+            fds: vec![],
             rate_limiter_config: None,
             offload_tso: false,
             offload_ufo: false,
@@ -1186,8 +1180,6 @@ pub(crate) mod tests {
             assert_eq!(
                 net_config
                     .fds
-                    .as_ref()
-                    .unwrap()
                     .iter()
                     .map(|fd| fd.as_ref().unwrap().as_raw_fd())
                     .collect::<Vec<_>>(),
@@ -1197,7 +1189,7 @@ pub(crate) mod tests {
         {
             let mut net_config = net_config.clone();
             net_config.consume_fds(vec![]).unwrap();
-            assert_eq!(net_config.fds, None);
+            assert!(net_config.fds.is_empty());
         }
     }
 
@@ -1558,21 +1550,14 @@ pub(crate) mod tests {
                     id: Some("net1".to_owned()),
                     ..Default::default()
                 },
-                fds: Some(vec![ExternalFd::default()]),
+                fds: vec![ExternalFd::default()],
                 ..net_fixture()
             }];
 
             let external_fds = vec![(net_target("net1"), vec![fd1.clone()])].into();
             vm_config.update_fds(external_fds).unwrap();
             assert_eq!(
-                vm_config
-                    .net
-                    .first()
-                    .as_ref()
-                    .unwrap()
-                    .fds
-                    .as_ref()
-                    .unwrap(),
+                vm_config.net.first().as_ref().unwrap().fds,
                 slice::from_ref(&fd1)
             );
         }
@@ -1584,7 +1569,7 @@ pub(crate) mod tests {
                     id: Some("net1".to_owned()),
                     ..Default::default()
                 },
-                fds: Some(vec![ExternalFd::default()]),
+                fds: vec![ExternalFd::default()],
                 ..net_fixture()
             }];
 
@@ -1606,7 +1591,7 @@ pub(crate) mod tests {
                     id: None,
                     ..Default::default()
                 },
-                fds: Some(vec![ExternalFd::default()]),
+                fds: vec![ExternalFd::default()],
                 ..net_fixture()
             }];
 
@@ -1624,7 +1609,7 @@ pub(crate) mod tests {
                     id: Some("net1".to_owned()),
                     ..Default::default()
                 },
-                fds: None,
+                fds: vec![],
                 ..net_fixture()
             }];
 
@@ -1642,7 +1627,7 @@ pub(crate) mod tests {
                     id: Some("net1".to_owned()),
                     ..Default::default()
                 },
-                fds: None,
+                fds: vec![],
                 ..net_fixture()
             }];
 
@@ -1661,7 +1646,7 @@ pub(crate) mod tests {
                     id: Some("net1".to_owned()),
                     ..Default::default()
                 },
-                fds: Some(vec![ExternalFd::default(), ExternalFd::default()]),
+                fds: vec![ExternalFd::default(), ExternalFd::default()],
                 ..net_fixture()
             }];
             let vm_config_expected = vm_config.clone();
@@ -1691,7 +1676,7 @@ pub(crate) mod tests {
                     id: None,
                     ..Default::default()
                 },
-                fds: Some(Default::default()),
+                fds: vec![ExternalFd::default()],
                 ..net_fixture()
             }];
             let vm_config_expected = vm_config.clone();
