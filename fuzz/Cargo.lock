@@ -1210,6 +1210,7 @@ dependencies = [
  "log",
  "virtio-queue",
  "vm-memory",
+ "zerocopy",
 ]
 
 [[package]]

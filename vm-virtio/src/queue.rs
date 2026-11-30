@@ -11,9 +11,27 @@
 pub mod testing {
     use std::marker::PhantomData;
 
-    use virtio_queue::desc::split::VirtqUsedElem;
     use virtio_queue::{Queue, QueueT};
     use vm_memory::{Address, Bytes, GuestAddress, GuestMemoryBackend, GuestUsize};
+    use zerocopy::{FromBytes, Immutable, IntoBytes};
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default, FromBytes, Immutable, IntoBytes)]
+    pub struct VirtqUsedElem {
+        id: u32,
+        len: u32,
+    }
+
+    impl VirtqUsedElem {
+        pub fn id(&self) -> u32 {
+            u32::from_le(self.id)
+        }
+
+        #[allow(clippy::len_without_is_empty)]
+        pub fn len(&self) -> u32 {
+            u32::from_le(self.len)
+        }
+    }
 
     // Represents a location in guest memory which holds a given type.
     pub struct SomeplaceInMemory<'a, T, M> {
@@ -22,10 +40,10 @@ pub mod testing {
         phantom: PhantomData<*const T>,
     }
 
-    // The ByteValued trait is required to use mem.read_obj and write_obj.
+    // Zerocopy traits are required to read and write object bytes.
     impl<'a, T, M: GuestMemoryBackend> SomeplaceInMemory<'a, T, M>
     where
-        T: vm_memory::ByteValued,
+        T: FromBytes + IntoBytes + Immutable + Copy + Send + Sync,
     {
         fn new(location: GuestAddress, mem: &'a M) -> Self {
             SomeplaceInMemory {
@@ -37,12 +55,16 @@ pub mod testing {
 
         // Reads from the actual memory location.
         pub fn get(&self) -> T {
-            self.mem.read_obj(self.location).unwrap()
+            let mut value = T::new_zeroed();
+            self.mem
+                .read_slice(value.as_mut_bytes(), self.location)
+                .unwrap();
+            value
         }
 
         // Writes to the actual memory location.
         pub fn set(&self, val: T) {
-            self.mem.write_obj(val, self.location).unwrap();
+            self.mem.write_slice(val.as_bytes(), self.location).unwrap();
         }
 
         // This function returns a place in memory which holds a value of type U, and starts
@@ -118,7 +140,7 @@ pub mod testing {
 
     impl<'a, T, M: GuestMemoryBackend> VirtqRing<'a, T, M>
     where
-        T: vm_memory::ByteValued,
+        T: FromBytes + IntoBytes + Immutable + Copy + Send + Sync,
     {
         fn new(start: GuestAddress, mem: &'a M, qsize: u16, alignment: GuestUsize) -> Self {
             assert_eq!(start.0 & (alignment - 1), 0);
