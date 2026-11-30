@@ -3660,7 +3660,7 @@ pub(crate) mod tests {
                 core_scheduling: CoreScheduling::default(),
                 profile: CpuProfileConfig::default(),
                 #[cfg(target_arch = "x86_64")]
-                cpuid_overrides: Vec::new(),
+                cpuid_overrides: Box::new([]),
             },
             memory: MemoryConfig {
                 size: 536_870_912,

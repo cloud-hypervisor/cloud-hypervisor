@@ -105,9 +105,9 @@ pub struct CpusConfig {
     #[serde(
         default,
         rename = "x-cpuid-overrides",
-        skip_serializing_if = "Vec::is_empty"
+        skip_serializing_if = "<[_]>::is_empty"
     )]
-    pub cpuid_overrides: Vec<CpuidOverride>,
+    pub cpuid_overrides: Box<[CpuidOverride]>,
 }
 
 pub const DEFAULT_VCPUS: u32 = 1;
@@ -128,7 +128,7 @@ impl Default for CpusConfig {
             core_scheduling: CoreScheduling::default(),
             profile: CpuProfileConfig::default(),
             #[cfg(target_arch = "x86_64")]
-            cpuid_overrides: Vec::new(),
+            cpuid_overrides: Box::new([]),
         }
     }
 }

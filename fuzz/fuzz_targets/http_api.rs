@@ -145,7 +145,7 @@ impl RequestHandler for StubApiRequestHandler {
                     features: CpuFeatures::default(),
                     profile: Default::default(),
                     #[cfg(target_arch = "x86_64")]
-                    cpuid_overrides: Vec::new(),
+                    cpuid_overrides: Box::new([]),
                     nested: true,
                     core_scheduling: CoreScheduling::default(),
                 },
