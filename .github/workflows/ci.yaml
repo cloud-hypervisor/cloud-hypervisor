@@ -9,6 +9,8 @@ on:
   schedule:
     - cron: '0 3 * * *'
 permissions:
+  # To cancel the run when a job fails.
+  actions: write
   contents: read
   pull-requests: read
 concurrency:
@@ -82,6 +84,18 @@ jobs:
           fi
           echo "full=$full" >> "$GITHUB_OUTPUT"
           echo "full=$full"
+      # A failed job cannot be retried on its own in the merge queue, so
+      # cancel the rest of the run to free the runners.
+      - &cancel-run-on-failure
+        name: Cancel the run
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # Cancelling the run marks this job cancelled too, so say why.
+        run: |
+          echo "::error::This job failed, so it cancels the rest of the run."
+          curl -fsS -X POST -H "Authorization: Bearer $GH_TOKEN" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/cancel"
   dco:
     name: dco
     needs: [preflight]
@@ -101,6 +115,7 @@ jobs:
           set -eufo pipefail
           pip3 install -U dco-check
           dco-check -e "49699333+dependabot[bot]@users.noreply.github.com"
+      - *cancel-run-on-failure
   gitlint:
     name: gitlint
     needs: [preflight]
@@ -126,6 +141,7 @@ jobs:
       - name: Lint git commit messages
         run: |
           gitlint --commits "origin/$GITHUB_BASE_REF.."
+      - *cancel-run-on-failure
   lychee:
     name: lychee
     needs: [preflight]
@@ -182,6 +198,7 @@ jobs:
         run: cargo install taplo-cli --locked
       - name: Check formatting
         run: taplo fmt --check
+      - *cancel-run-on-failure
   audit:
     name: audit
     needs: [preflight]
@@ -193,6 +210,7 @@ jobs:
       - uses: actions-rust-lang/audit@72c09e02f132669d52284a3323acdb503cfc1a24 # v1.2.7
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
+      - *cancel-run-on-failure
   shlint:
     name: shlint
     needs: [preflight]
@@ -207,6 +225,7 @@ jobs:
         env:
           SHFMT_OPTS: -i 4 -d
           SHELLCHECK_OPTS: -x --source-path scripts
+      - *cancel-run-on-failure
   hadolint:
     name: hadolint
     needs: [preflight]
@@ -224,6 +243,7 @@ jobs:
           no-fail: false
           verbose: true
           failure-threshold: info
+      - *cancel-run-on-failure
   reuse:
     name: reuse
     needs: [preflight]
@@ -234,6 +254,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: REUSE Compliance Check
         uses: fsfe/reuse-action@676e2d560c9a403aa252096d99fcab3e1132b0f5 # v6.0.0
+      - *cancel-run-on-failure
   formatting:
     name: formatting
     needs: [preflight]
@@ -267,6 +288,7 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Formatting (fuzz) (rustfmt)
         run: cargo fmt --all --manifest-path fuzz/Cargo.toml -- --check
+      - *cancel-run-on-failure
   package-consistency:
     name: package-consistency
     needs: [preflight]
@@ -292,6 +314,7 @@ jobs:
           pushd fuzz
           python3 ../scripts/package-consistency-check.py github.com/rust-vmm
           popd
+      - *cancel-run-on-failure
   fuzz-build:
     name: fuzz-build
     needs: [preflight]
@@ -331,6 +354,7 @@ jobs:
         env:
           RUSTFLAGS: --cfg fuzzing
         run: cargo clippy --locked --bins --manifest-path fuzz/Cargo.toml -- -D warnings
+      - *cancel-run-on-failure
   openapi:
     name: openapi
     needs: [preflight]
@@ -343,6 +367,7 @@ jobs:
       - name: Validate OpenAPI
         run: |
           /usr/local/bin/docker-entrypoint.sh validate -i vmm/src/api/openapi/cloud-hypervisor.yaml
+      - *cancel-run-on-failure
   typos:
     name: typos
     needs: [preflight]
@@ -352,6 +377,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: crate-ci/typos@276087d9a4f06398b3e04825487805e2d7375888 # v1.52.2
+      - *cancel-run-on-failure
   quality:
     name: quality
     needs: [preflight]
@@ -547,6 +573,7 @@ jobs:
           args: --locked --all --all-targets --tests --examples --features "sev_snp,igvm,fw_cfg" -- -D warnings
       - name: Check build did not modify any files
         run: test -z "$(git status --porcelain)"
+      - *cancel-run-on-failure
   build:
     name: build
     needs: [preflight]
@@ -613,6 +640,7 @@ jobs:
         run: cargo build --locked --all --release --target=${{ matrix.target }}
       - name: Check build did not modify any files
         run: test -z "$(git status --porcelain)"
+      - *cancel-run-on-failure
   build-riscv64:
     name: build-riscv64
     needs: [preflight]
@@ -642,6 +670,7 @@ jobs:
         run: cargo build --locked --package cloud-hypervisor --no-default-features --features "kvm" --target riscv64gc-unknown-linux-gnu
       - name: Check build did not modify any files
         run: test -z "$(git status --porcelain)"
+      - *cancel-run-on-failure
   # Run x86 unit tests on GitHub-hosted runners to save self-hosted capacity.
   # aarch64 stays self-hosted because hosted arm64 runners do not provide KVM.
   unit-tests-x86-64:
@@ -665,6 +694,7 @@ jobs:
           test -e /dev/kvm || { echo "::error::/dev/kvm missing on runner"; exit 1; }
       - name: Run unit tests
         run: scripts/dev_cli.sh tests --unit --libc ${{ matrix.libc }}
+      - *cancel-run-on-failure
   # PR-only: delay integration testing until the build and quality gates pass.
   integration-x86-64-pr:
     name: integration-x86-64-pr
@@ -706,6 +736,7 @@ jobs:
       - name: Run integration tests
         timeout-minutes: 60
         run: scripts/dev_cli.sh tests --integration --libc ${{ matrix.libc }}
+      - *cancel-run-on-failure
   # MQ and dev branch pushes start all four matrix entries after preflight, in
   # parallel with the build and quality jobs. The PR job keeps existing gates.
   integration-x86-64-mq:
@@ -812,6 +843,7 @@ jobs:
       - name: Run integration tests (musl)
         timeout-minutes: 60
         run: scripts/dev_cli.sh tests --integration --libc musl
+      - *cancel-run-on-failure
   # integration-vfio:
   #   name: integration-vfio
   #   needs: [preflight]
@@ -886,6 +918,7 @@ jobs:
       - name: Run Windows guest integration tests
         timeout-minutes: 30
         run: scripts/dev_cli.sh tests --integration-windows --libc ${{ matrix.libc }}
+      - *cancel-run-on-failure
   integration-mshv-x86-64:
     name: integration-mshv-x86-64
     needs: [preflight]
@@ -907,6 +940,7 @@ jobs:
       - name: Run integration tests
         timeout-minutes: 45
         run: scripts/dev_cli.sh tests --integration
+      - *cancel-run-on-failure
   # Rate-limiter host is not available
   # integration-rate-limiter:
   #   name: integration-rate-limiter
@@ -948,6 +982,7 @@ jobs:
       - name: Run CVM (SEV-SNP) integration tests
         timeout-minutes: 20
         run: scripts/dev_cli.sh tests --integration-cvm --hypervisor kvm
+      - *cancel-run-on-failure
   virtio-villain:
     name: virtio-villain
     needs: [preflight, dco, quality, build]
