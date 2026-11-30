@@ -858,7 +858,7 @@ impl Vm {
         // MSHV initialization (create interrupt controller and devices)
         #[cfg(feature = "mshv")]
         if is_mshv {
-            Self::init_mshv(
+            Self::create_boot_devices(
                 vm,
                 device_manager,
                 console_info,
@@ -955,28 +955,14 @@ impl Vm {
             None
         };
 
-        // Create interrupt controller and devices for MSHV
-        let dm_snapshot = snapshot_from_id(snapshot, DEVICE_MANAGER_SNAPSHOT_ID);
-        let ic = device_manager
-            .lock()
-            .unwrap()
-            .create_interrupt_controller(dm_snapshot)
-            .map_err(Error::DeviceManager)?;
-
-        #[cfg(target_arch = "aarch64")]
-        vm.init().map_err(Error::InitializeVm)?;
-
-        device_manager
-            .lock()
-            .unwrap()
-            .create_devices(
-                console_info.cloned(),
-                console_resize_pipe.cloned(),
-                Arc::clone(original_termios),
-                ic,
-                dm_snapshot,
-            )
-            .map_err(Error::DeviceManager)?;
+        Self::create_boot_devices(
+            vm,
+            device_manager,
+            console_info,
+            console_resize_pipe,
+            original_termios,
+            snapshot,
+        )?;
 
         #[cfg(feature = "fw_cfg")]
         Self::create_fw_cfg_if_enabled(config, device_manager, snapshot)?;
@@ -984,9 +970,8 @@ impl Vm {
         Ok(load_payload_handle)
     }
 
-    /// Initialize MSHV-specific components.
-    #[cfg(feature = "mshv")]
-    fn init_mshv(
+    #[cfg(any(feature = "mshv", feature = "sev_snp"))]
+    fn create_boot_devices(
         _vm: &Arc<dyn hypervisor::Vm>,
         device_manager: &Arc<Mutex<DeviceManager>>,
         console_info: Option<&ConsoleInfo>,
