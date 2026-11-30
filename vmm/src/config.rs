@@ -2940,10 +2940,11 @@ impl NumaConfig {
                     "guest_numa_id is required for all NUMA nodes".to_string(),
                 ))
             })?;
-        let cpus = parser
+        let cpus: Box<[u32]> = parser
             .convert::<IntegerList>("cpus")
             .map_err(Error::ParseNuma)?
-            .map(|v| v.0.iter().map(|e| *e as u32).collect());
+            .map(|v| v.0.iter().map(|e| *e as u32).collect())
+            .unwrap_or_default();
         let distances = parser
             .convert::<TupleList<u64, u64>>("distances")
             .map_err(Error::ParseNuma)?
@@ -2954,17 +2955,20 @@ impl NumaConfig {
                         distance: *e2 as u8,
                     })
                     .collect()
-            });
+            })
+            .unwrap_or_default();
         let device_id = parser.get("device_id");
         let memory_zones = parser
             .convert::<StringList>("memory_zones")
             .map_err(Error::ParseNuma)?
-            .map(|v| v.0.into_boxed_slice());
+            .map(|v| v.0.into_boxed_slice())
+            .unwrap_or_default();
         let pci_segments = parser
             .convert::<IntegerList>("pci_segments")
             .map_err(Error::ParseNuma)?
-            .map(|v| v.0.iter().map(|e| *e as u16).collect());
-        if device_id.is_some() && (cpus.is_some() || memory_zones.is_some()) {
+            .map(|v| v.0.iter().map(|e| *e as u16).collect())
+            .unwrap_or_default();
+        if device_id.is_some() && (!cpus.is_empty() || !memory_zones.is_empty()) {
             return Err(Error::ParseNuma(OptionParserError::InvalidValue(
                 "device_id in numa config cannot be used with cpus or memory zones".to_string(),
             )));
@@ -2985,50 +2989,18 @@ impl NumaConfig {
 
     /// Validates NumaConfig
     pub fn validate(&self) -> result::Result<(), ValidationError> {
-        match (&self.device_id, &self.cpus, &self.memory_zones) {
-            (Some(device_id), None, None) => {
-                // Valid generic initiator case
-                if device_id.is_empty() {
-                    return Err(ValidationError::InvalidNumaConfig(
-                        "device_id in numa config cannot be empty".to_string(),
-                    ));
-                }
-                Ok(())
+        let has_cpus_or_memory = !self.cpus.is_empty() || !self.memory_zones.is_empty();
+        let error = match &self.device_id {
+            Some(_) if has_cpus_or_memory => {
+                "device_id in numa config is mutually exclusive with cpus and memory_zones"
             }
-            (None, Some(cpus), _) => {
-                // Standard NUMA with cpus
-                if cpus.is_empty() {
-                    return Err(ValidationError::InvalidNumaConfig(
-                        "cpus list in numa config cannot be empty".to_string(),
-                    ));
-                }
-                Ok(())
+            Some(device_id) if device_id.is_empty() => "device_id in numa config cannot be empty",
+            None if !has_cpus_or_memory => {
+                "numa config must specify either device_id or cpus/memory_zones"
             }
-            (None, _, Some(memory_zones)) => {
-                // Standard NUMA with memory_zones (cpus is None here)
-                if memory_zones.is_empty() {
-                    return Err(ValidationError::InvalidNumaConfig(
-                        "memory_zones in numa config cannot be empty".to_string(),
-                    ));
-                }
-                Ok(())
-            }
-            _ => {
-                // Default handles all error cases
-                if self.device_id.is_some() && (self.cpus.is_some() || self.memory_zones.is_some())
-                {
-                    Err(ValidationError::InvalidNumaConfig(
-                        "device_id in numa config is mutually exclusive with cpus and memory_zones"
-                            .to_string(),
-                    ))
-                } else {
-                    Err(ValidationError::InvalidNumaConfig(
-                        "numa config must specify either device_id or cpus/memory_zones"
-                            .to_string(),
-                    ))
-                }
-            }
-        }
+            _ => return Ok(()),
+        };
+        Err(ValidationError::InvalidNumaConfig(error.to_string()))
     }
 }
 
@@ -3912,39 +3884,35 @@ impl VmConfig {
         let mut used_pci_segments = HashMap::new();
         for numa_node in &self.numa {
             numa_node.validate()?;
-            if let Some(memory_zones) = &numa_node.memory_zones {
-                for memory_zone in memory_zones.iter() {
-                    if let Some(previous_node) = used_numa_node_memory_zones.get(memory_zone) {
-                        return Err(ValidationError::MemoryZoneReused(
-                            memory_zone.to_string(),
-                            *previous_node,
-                            numa_node.guest_numa_id,
-                        ));
-                    }
-                    used_numa_node_memory_zones
-                        .insert(memory_zone.to_string(), numa_node.guest_numa_id);
+            for memory_zone in &numa_node.memory_zones {
+                if let Some(previous_node) = used_numa_node_memory_zones.get(memory_zone) {
+                    return Err(ValidationError::MemoryZoneReused(
+                        memory_zone.to_string(),
+                        *previous_node,
+                        numa_node.guest_numa_id,
+                    ));
                 }
+                used_numa_node_memory_zones
+                    .insert(memory_zone.to_string(), numa_node.guest_numa_id);
             }
 
-            if let Some(pci_segments) = &numa_node.pci_segments {
-                for pci_segment in pci_segments.iter() {
-                    if *pci_segment >= num_pci_segments {
-                        return Err(ValidationError::InvalidPciSegment(*pci_segment));
-                    }
-                    if *pci_segment == 0 && numa_node.guest_numa_id != 0 {
-                        return Err(ValidationError::DefaultPciSegmentInvalidNode(
-                            numa_node.guest_numa_id,
-                        ));
-                    }
-                    if let Some(previous_node) = used_pci_segments.get(pci_segment) {
-                        return Err(ValidationError::PciSegmentReused(
-                            *pci_segment,
-                            *previous_node,
-                            numa_node.guest_numa_id,
-                        ));
-                    }
-                    used_pci_segments.insert(*pci_segment, numa_node.guest_numa_id);
+            for pci_segment in &numa_node.pci_segments {
+                if *pci_segment >= num_pci_segments {
+                    return Err(ValidationError::InvalidPciSegment(*pci_segment));
                 }
+                if *pci_segment == 0 && numa_node.guest_numa_id != 0 {
+                    return Err(ValidationError::DefaultPciSegmentInvalidNode(
+                        numa_node.guest_numa_id,
+                    ));
+                }
+                if let Some(previous_node) = used_pci_segments.get(pci_segment) {
+                    return Err(ValidationError::PciSegmentReused(
+                        *pci_segment,
+                        *previous_node,
+                        numa_node.guest_numa_id,
+                    ));
+                }
+                used_pci_segments.insert(*pci_segment, numa_node.guest_numa_id);
             }
         }
 
@@ -6749,28 +6717,28 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
                                 memory_zones=[mem0],pci_segments=[0]";
         let expected_standard = NumaConfig {
             guest_numa_id: 1,
-            cpus: Some(Box::new([2, 3])),
-            distances: Some(Box::new([NumaDistance {
+            cpus: Box::new([2, 3]),
+            distances: Box::new([NumaDistance {
                 destination: 0,
                 distance: 20,
-            }])),
+            }]),
             device_id: None,
-            memory_zones: Some(Box::new(["mem0".to_string()])),
-            pci_segments: Some(Box::new([0])),
+            memory_zones: Box::new(["mem0".to_string()]),
+            pci_segments: Box::new([0]),
         };
         assert_eq!(NumaConfig::parse(standard_input)?, expected_standard);
         // Successful generic initiator config parse
         let gi_input = "guest_numa_id=2,device_id=vfio1,distances=[0@30],pci_segments=[1]";
         let expected_gi = NumaConfig {
             guest_numa_id: 2,
-            cpus: None,
-            distances: Some(Box::new([NumaDistance {
+            cpus: Box::new([]),
+            distances: Box::new([NumaDistance {
                 destination: 0,
                 distance: 30,
-            }])),
+            }]),
             device_id: Some("vfio1".to_string()),
-            memory_zones: None,
-            pci_segments: Some(Box::new([1])),
+            memory_zones: Box::new([]),
+            pci_segments: Box::new([1]),
         };
         assert_eq!(NumaConfig::parse(gi_input)?, expected_gi);
         Ok(())
@@ -6781,14 +6749,14 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         // device_id specified, no cpus/memory_zones
         let config = NumaConfig {
             guest_numa_id: 0,
-            cpus: None,
-            distances: Some(Box::new([NumaDistance {
+            cpus: Box::new([]),
+            distances: Box::new([NumaDistance {
                 destination: 1,
                 distance: 20,
-            }])),
-            memory_zones: None,
+            }]),
+            memory_zones: Box::new([]),
             device_id: Some("vfio0".to_string()),
-            pci_segments: None,
+            pci_segments: Box::new([]),
         };
         config.validate().unwrap();
         assert!(config.is_generic_initiator());
@@ -6799,11 +6767,11 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         // empty device_id
         let config = NumaConfig {
             guest_numa_id: 0,
-            cpus: None,
-            distances: None,
-            memory_zones: None,
+            cpus: Box::new([]),
+            distances: Box::new([]),
+            memory_zones: Box::new([]),
             device_id: Some(String::new()),
-            pci_segments: None,
+            pci_segments: Box::new([]),
         };
         assert!(config.validate().is_err());
     }
@@ -6813,11 +6781,11 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         // device_id and cpus specified
         let config = NumaConfig {
             guest_numa_id: 0,
-            cpus: Some(Box::new([0, 1])),
-            distances: None,
+            cpus: Box::new([0, 1]),
+            distances: Box::new([]),
             device_id: Some("vfio0".to_string()),
-            memory_zones: None,
-            pci_segments: None,
+            memory_zones: Box::new([]),
+            pci_segments: Box::new([]),
         };
         assert!(config.validate().is_err());
     }
@@ -6827,11 +6795,11 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         // device_id and memory zones specified
         let config = NumaConfig {
             guest_numa_id: 0,
-            cpus: None,
-            distances: None,
+            cpus: Box::new([]),
+            distances: Box::new([]),
             device_id: Some("vfio0".to_string()),
-            memory_zones: Some(Box::new(["mem0".to_string()])),
-            pci_segments: None,
+            memory_zones: Box::new(["mem0".to_string()]),
+            pci_segments: Box::new([]),
         };
         assert!(config.validate().is_err());
     }
@@ -6841,14 +6809,14 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         // No device_id
         let config = NumaConfig {
             guest_numa_id: 0,
-            cpus: Some(Box::new([0, 1])),
-            distances: Some(Box::new([NumaDistance {
+            cpus: Box::new([0, 1]),
+            distances: Box::new([NumaDistance {
                 destination: 1,
                 distance: 20,
-            }])),
+            }]),
             device_id: None,
-            memory_zones: Some(Box::new(["mem0".to_string()])),
-            pci_segments: None,
+            memory_zones: Box::new(["mem0".to_string()]),
+            pci_segments: Box::new([]),
         };
         config.validate().unwrap();
     }
@@ -7509,11 +7477,11 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
     fn numa_fixture() -> NumaConfig {
         NumaConfig {
             guest_numa_id: 0,
-            cpus: None,
-            distances: None,
+            cpus: Box::new([]),
+            distances: Box::new([]),
             device_id: None,
-            memory_zones: None,
-            pci_segments: None,
+            memory_zones: Box::new([]),
+            pci_segments: Box::new([]),
         }
     }
 
@@ -8567,14 +8535,14 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         invalid_config.numa = Box::new([
             NumaConfig {
                 guest_numa_id: 0,
-                cpus: Some(Box::new([0])),
-                pci_segments: Some(Box::new([1])),
+                cpus: Box::new([0]),
+                pci_segments: Box::new([1]),
                 ..numa_fixture()
             },
             NumaConfig {
                 guest_numa_id: 1,
-                cpus: Some(Box::new([1])),
-                pci_segments: Some(Box::new([1])),
+                cpus: Box::new([1]),
+                pci_segments: Box::new([1]),
                 ..numa_fixture()
             },
         ]);
@@ -8609,13 +8577,13 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         invalid_config.numa = Box::new([
             NumaConfig {
                 guest_numa_id: 0,
-                cpus: Some(Box::new([0])),
+                cpus: Box::new([0]),
                 ..numa_fixture()
             },
             NumaConfig {
                 guest_numa_id: 1,
-                cpus: Some(Box::new([1])),
-                pci_segments: Some(Box::new([0])),
+                cpus: Box::new([1]),
+                pci_segments: Box::new([0]),
                 ..numa_fixture()
             },
         ]);
@@ -8628,14 +8596,14 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         invalid_config.numa = Box::new([
             NumaConfig {
                 guest_numa_id: 0,
-                cpus: Some(Box::new([0])),
-                pci_segments: Some(Box::new([0])),
+                cpus: Box::new([0]),
+                pci_segments: Box::new([0]),
                 ..numa_fixture()
             },
             NumaConfig {
                 guest_numa_id: 1,
-                cpus: Some(Box::new([1])),
-                pci_segments: Some(Box::new([1])),
+                cpus: Box::new([1]),
+                pci_segments: Box::new([1]),
                 ..numa_fixture()
             },
         ]);

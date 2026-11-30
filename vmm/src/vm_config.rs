@@ -1031,14 +1031,14 @@ pub struct NumaDistance {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct NumaConfig {
     pub guest_numa_id: u32,
-    #[serde(default)]
-    pub cpus: Option<Box<[u32]>>,
-    #[serde(default)]
-    pub distances: Option<Box<[NumaDistance]>>,
-    #[serde(default)]
-    pub memory_zones: Option<Box<[String]>>,
-    #[serde(default)]
-    pub pci_segments: Option<Box<[u16]>>,
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub cpus: Box<[u32]>,
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub distances: Box<[NumaDistance]>,
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub memory_zones: Box<[String]>,
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub pci_segments: Box<[u16]>,
     #[serde(default)]
     pub device_id: Option<String>,
 }
