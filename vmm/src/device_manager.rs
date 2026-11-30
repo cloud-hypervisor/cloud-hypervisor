@@ -3061,14 +3061,11 @@ impl DeviceManager {
                     None
                 };
 
-            let queue_affinity = if let Some(queue_affinity) = disk_cfg.queue_affinity.as_ref() {
-                queue_affinity
-                    .iter()
-                    .map(|a| (a.queue_index, a.host_cpus.clone()))
-                    .collect()
-            } else {
-                BTreeMap::new()
-            };
+            let queue_affinity: BTreeMap<_, _> = disk_cfg
+                .queue_affinity
+                .iter()
+                .map(|a| (a.queue_index, a.host_cpus.clone()))
+                .collect();
 
             let mut virtio_block = virtio_devices::Block::new(
                 id.clone(),

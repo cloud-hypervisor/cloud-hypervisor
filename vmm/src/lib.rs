@@ -3667,7 +3667,7 @@ pub(crate) mod tests {
                 #[cfg(target_arch = "x86_64")]
                 kvm_hint_realtime: false,
                 max_phys_bits: 46,
-                affinity: None,
+                affinity: Box::new([]),
                 features: CpuFeatures::default(),
                 nested: true,
                 core_scheduling: CoreScheduling::default(),

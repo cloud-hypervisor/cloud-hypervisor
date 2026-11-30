@@ -860,7 +860,8 @@ impl CpusConfig {
                         host_cpus: e2.clone().into_boxed_slice(),
                     })
                     .collect()
-            });
+            })
+            .unwrap_or_default();
 
         let profile = parser
             .get("profile")
@@ -1714,7 +1715,8 @@ impl DiskConfig {
                         host_cpus: e2.clone().into_boxed_slice(),
                     })
                     .collect()
-            });
+            })
+            .unwrap_or_default();
 
         let backing_files = parser
             .convert::<Toggle>("backing_files")
@@ -1794,8 +1796,10 @@ impl DiskConfig {
             return Err(ValidationError::BlockQueueSizeTooSmall(self.queue_size));
         }
 
-        if let Some(affinity) = self.queue_affinity.as_ref()
-            && let Some(invalid) = affinity.iter().find(|a| a.queue_index >= self.num_queues)
+        if let Some(invalid) = self
+            .queue_affinity
+            .iter()
+            .find(|a| a.queue_index >= self.num_queues)
         {
             return Err(ValidationError::InvalidQueueAffinity(
                 invalid.queue_index,
@@ -3684,16 +3688,19 @@ impl VmConfig {
         #[cfg(target_arch = "aarch64")]
         validate_gic_layout(self.cpus.max_vcpus)?;
 
-        if let Some(affinity) = &self.cpus.affinity {
-            for affinity in affinity.iter().flat_map(|affinity| &affinity.host_cpus) {
-                let max_affinity = 8 * size_of::<libc::cpu_set_t>();
+        for affinity in self
+            .cpus
+            .affinity
+            .iter()
+            .flat_map(|affinity| &affinity.host_cpus)
+        {
+            let max_affinity = 8 * size_of::<libc::cpu_set_t>();
 
-                if *affinity >= max_affinity {
-                    return Err(ValidationError::CpuAffinityExceedsMax(
-                        *affinity,
-                        max_affinity,
-                    ));
-                }
+            if *affinity >= max_affinity {
+                return Err(ValidationError::CpuAffinityExceedsMax(
+                    *affinity,
+                    max_affinity,
+                ));
             }
         }
 
@@ -4619,7 +4626,7 @@ pub(crate) mod tests {
             CpusConfig {
                 boot_vcpus: 2,
                 max_vcpus: 2,
-                affinity: Some(Box::new([
+                affinity: Box::new([
                     CpuAffinity {
                         vcpu: 0,
                         host_cpus: Box::new([0, 2]),
@@ -4628,7 +4635,7 @@ pub(crate) mod tests {
                         vcpu: 1,
                         host_cpus: Box::new([1, 3]),
                     }
-                ])),
+                ]),
                 ..Default::default()
             },
         );
@@ -5529,7 +5536,7 @@ pub(crate) mod tests {
             rate_limit_group: None,
             rate_limiter_config: None,
             serial: None,
-            queue_affinity: None,
+            queue_affinity: Box::new([]),
             backing_files: false,
             sparse: true,
             image_type: ImageType::Unknown,
@@ -5642,7 +5649,7 @@ pub(crate) mod tests {
         assert_eq!(
             DiskConfig::parse("path=/path/to_file,queue_affinity=[0@[1],1@[2],2@[3,4],3@[5-8]]")?,
             DiskConfig {
-                queue_affinity: Some(Box::new([
+                queue_affinity: Box::new([
                     VirtQueueAffinity {
                         queue_index: 0,
                         host_cpus: Box::new([1]),
@@ -5659,7 +5666,7 @@ pub(crate) mod tests {
                         queue_index: 3,
                         host_cpus: Box::new([5, 6, 7, 8]),
                     }
-                ])),
+                ]),
                 ..disk_fixture()
             }
         );
@@ -7909,10 +7916,10 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         }
 
         let mut invalid_config = valid_config.clone();
-        invalid_config.cpus.affinity = Some(Box::new([CpuAffinity {
+        invalid_config.cpus.affinity = Box::new([CpuAffinity {
             vcpu: 0,
             host_cpus: Box::new([1024]),
-        }]));
+        }]);
         assert_eq!(
             invalid_config.validate(),
             Err(ValidationError::CpuAffinityExceedsMax(1024, 1024))
@@ -7989,10 +7996,10 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         // A queue affinity for a queue the disk does not have is rejected.
         let mut invalid_config = valid_config.clone();
         invalid_config.disks = vec![DiskConfig {
-            queue_affinity: Some(Box::new([VirtQueueAffinity {
+            queue_affinity: Box::new([VirtQueueAffinity {
                 queue_index: 1,
                 host_cpus: Box::new([0]),
-            }])),
+            }]),
             ..raw_disk_fixture()
         }];
         assert_eq!(
