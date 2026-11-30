@@ -6,17 +6,17 @@
 use std::ffi::CString;
 use std::fs::File;
 use std::io::{self, Cursor, Read, Seek, SeekFrom};
+use std::mem::offset_of;
 use std::os::unix::fs::FileExt;
 use std::result;
 use std::sync::{Arc, Mutex, Weak};
 
 use hypervisor::MemoryConversionHandler;
-use linux_loader::bootparam::boot_params;
+use linux_loader::bootparam::{boot_params, setup_header as SetupHeader};
 use log::error;
 use sha2::{Digest, Sha256};
 use uuid::{Uuid, uuid};
 use vm_device::dma_mapping::{ExternalDmaMapping, ExternalDmaMappingError};
-use vm_memory::ByteValued;
 use vmm_sys_util::errno;
 use zerocopy::{Immutable, IntoBytes};
 
@@ -125,12 +125,9 @@ impl MeasuredBootInfo {
         let kernel_start = {
             // Matches QEMU's way of finding the kernel start/setup start
             // https://gitlab.com/qemu-project/qemu/-/blob/master/hw/i386/x86-common.c#L903
-            let bp = boot_params::from_mut_slice(&mut setup_header).unwrap();
-            let setup_sects = if bp.hdr.setup_sects == 0 {
-                4
-            } else {
-                bp.hdr.setup_sects
-            };
+            let setup_sects =
+                setup_header[offset_of!(boot_params, hdr) + offset_of!(SetupHeader, setup_sects)];
+            let setup_sects = if setup_sects == 0 { 4 } else { setup_sects };
             (u64::from(setup_sects) + 1) * 512
         };
         let setup_len = kernel_start as usize;
@@ -400,8 +397,7 @@ mod tests {
         let file_len = cmp::max(setup_len, header_size) + kernel_payload.len();
 
         let mut buf = vec![0u8; file_len];
-        let bp = boot_params::from_mut_slice(&mut buf[..header_size]).unwrap();
-        bp.hdr.setup_sects = setup_sects;
+        buf[offset_of!(boot_params, hdr) + offset_of!(SetupHeader, setup_sects)] = setup_sects;
         buf[setup_len..setup_len + kernel_payload.len()].copy_from_slice(kernel_payload);
 
         make_tempfile(&buf)
@@ -511,8 +507,7 @@ mod tests {
         let file_len = cmp::max(setup_len, header_size) + kernel_payload.len();
 
         let mut buf = vec![0u8; file_len];
-        let bp = boot_params::from_mut_slice(&mut buf[..header_size]).unwrap();
-        bp.hdr.setup_sects = setup_sects;
+        buf[offset_of!(boot_params, hdr) + offset_of!(SetupHeader, setup_sects)] = setup_sects;
         buf[setup_len..setup_len + kernel_payload.len()].copy_from_slice(kernel_payload);
 
         Sha256::digest(&buf).into()
