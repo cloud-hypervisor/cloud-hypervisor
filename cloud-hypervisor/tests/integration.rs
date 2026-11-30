@@ -10267,6 +10267,12 @@ mod common_parallel {
     fn test_live_migration_watchdog() {
         _test_live_migration_watchdog(false, false);
     }
+
+    #[test]
+    #[cfg(not(feature = "mshv"))]
+    fn test_memory_mergeable_on() {
+        test_memory_mergeable(true);
+    }
 }
 
 mod dbus_api {
@@ -12154,12 +12160,6 @@ mod common_sequential {
     use std::net::{IpAddr, Ipv4Addr};
 
     use crate::*;
-
-    #[test]
-    #[cfg(not(feature = "mshv"))]
-    fn test_memory_mergeable_on() {
-        test_memory_mergeable(true);
-    }
 
     #[test]
     #[cfg(not(feature = "mshv"))]
