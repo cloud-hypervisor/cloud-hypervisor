@@ -2455,6 +2455,7 @@ dependencies = [
  "virtio-queue",
  "vm-memory",
  "vmm-sys-util",
+ "zerocopy",
 ]
 
 [[package]]

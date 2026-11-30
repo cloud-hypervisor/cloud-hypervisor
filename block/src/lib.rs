@@ -40,9 +40,10 @@ use serde::{Deserialize, Serialize};
 pub use sparse::{BLKDISCARD, BLKZEROOUT};
 use thiserror::Error;
 use virtio_bindings::virtio_blk::*;
-use vm_memory::{ByteValued, Bytes, GuestAddress, GuestMemoryBackend, GuestMemoryError};
+use vm_memory::{Bytes, GuestAddress, GuestMemoryBackend, GuestMemoryError};
 use vmm_sys_util::fallocate::{FallocateMode, fallocate};
 use vmm_sys_util::{aio, ioctl_io_nr, ioctl_ior_nr};
+use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
 use crate::async_io::AsyncIoError;
 use crate::error::{BlockError, BlockErrorKind, BlockResult, ErrorOp};
@@ -196,7 +197,18 @@ fn sector<M: GuestMemoryBackend>(mem: &M, desc_addr: GuestAddress) -> result::Re
     mem.read_obj(addr).map_err(Error::GuestMemory)
 }
 
-#[derive(Copy, Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(
+    Copy,
+    Clone,
+    Debug,
+    Default,
+    Serialize,
+    Deserialize,
+    FromBytes,
+    Immutable,
+    IntoBytes,
+    KnownLayout,
+)]
 #[repr(C, packed)]
 pub struct VirtioBlockConfig {
     pub capacity: u64,
@@ -219,18 +231,13 @@ pub struct VirtioBlockConfig {
     pub write_zeroes_may_unmap: u8,
     pub unused1: [u8; 3],
 }
-#[derive(Copy, Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Copy, Clone, Debug, Default, Serialize, Deserialize, FromBytes, Immutable, IntoBytes)]
 #[repr(C, packed)]
 pub struct VirtioBlockGeometry {
     pub cylinders: u16,
     pub heads: u8,
     pub sectors: u8,
 }
-
-// SAFETY: data structure only contain a series of integers
-unsafe impl ByteValued for VirtioBlockConfig {}
-// SAFETY: data structure only contain a series of integers
-unsafe impl ByteValued for VirtioBlockGeometry {}
 
 /// Check if aio can be used on the current system.
 pub fn block_aio_is_supported() -> bool {

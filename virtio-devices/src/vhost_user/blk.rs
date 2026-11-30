@@ -15,10 +15,10 @@ use virtio_bindings::virtio_blk::{
     VIRTIO_BLK_F_GEOMETRY, VIRTIO_BLK_F_MQ, VIRTIO_BLK_F_RO, VIRTIO_BLK_F_SEG_MAX,
     VIRTIO_BLK_F_SIZE_MAX, VIRTIO_BLK_F_TOPOLOGY, VIRTIO_BLK_F_WRITE_ZEROES,
 };
-use vm_memory::ByteValued;
 use vm_migration::protocol::MemoryRangeTable;
 use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
 use vmm_sys_util::eventfd::EventFd;
+use zerocopy::{FromBytes, IntoBytes};
 
 use super::super::{ActivateResult, VirtioCommon, VirtioDevice, VirtioDeviceType};
 use super::vu_common_ctrl::{VhostUserConfig, VhostUserHandle};
@@ -45,7 +45,7 @@ fn get_block_config(vu: &mut VhostUserHandle, num_queues: u16) -> Result<VirtioB
         )
         .map_err(Error::VhostUserGetConfig)?;
     let mut config = VirtioBlockConfig::default();
-    if let Some(backend_config) = VirtioBlockConfig::from_slice(config_space.as_slice()) {
+    if let Ok(backend_config) = VirtioBlockConfig::ref_from_bytes(config_space.as_slice()) {
         config = *backend_config;
         config.num_queues = num_queues;
     }
@@ -262,7 +262,7 @@ impl VirtioDevice for Blk {
     }
 
     fn read_config(&self, offset: u64, data: &mut [u8]) {
-        self.read_config_from_slice(self.config.lock().unwrap().as_slice(), offset, data);
+        self.read_config_from_slice(self.config.lock().unwrap().as_bytes(), offset, data);
     }
 
     fn write_config(&mut self, offset: u64, data: &[u8]) {

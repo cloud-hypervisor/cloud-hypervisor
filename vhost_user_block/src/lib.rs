@@ -33,10 +33,11 @@ use virtio_bindings::virtio_blk::*;
 use virtio_bindings::virtio_config::VIRTIO_F_VERSION_1;
 use virtio_bindings::virtio_ring::VIRTIO_RING_F_EVENT_IDX;
 use virtio_queue::QueueT;
-use vm_memory::{ByteValued, Bytes, GuestAddressSpace, GuestMemoryAtomic};
+use vm_memory::{Bytes, GuestAddressSpace, GuestMemoryAtomic};
 use vmm_sys_util::epoll::EventSet;
 use vmm_sys_util::event::{EventConsumer, EventNotifier};
 use vmm_sys_util::eventfd::EventFd;
+use zerocopy::IntoBytes;
 
 type GuestMemoryMmap = vm_memory::GuestMemoryMmap<BitmapMmapRegion>;
 
@@ -147,7 +148,10 @@ impl VhostUserBlkThread {
                         Err(e) => (e.status(), 1),
                     };
 
-                    if let Err(e) = desc_chain.memory().write_obj(status, status_addr) {
+                    if let Err(e) = desc_chain
+                        .memory()
+                        .write_slice(status.as_bytes(), status_addr)
+                    {
                         warn!(
                             "vhost-user-blk: failed to write status to 0x{:x}: {e:?}",
                             status_addr.0
@@ -163,7 +167,7 @@ impl VhostUserBlkThread {
                     if let Some(status_addr) = status_addr
                         && let Err(e) = desc_chain
                             .memory()
-                            .write_obj(VIRTIO_BLK_S_IOERR as u8, status_addr)
+                            .write_slice((VIRTIO_BLK_S_IOERR as u8).as_bytes(), status_addr)
                     {
                         info!(
                             "vhost-user-blk: failed to write status to 0x{:x}: {e:?}",
@@ -429,7 +433,7 @@ impl VhostUserBackendMut for VhostUserBlkBackend {
     fn get_config(&self, offset: u32, size: u32) -> Vec<u8> {
         let subset = self
             .config
-            .as_slice()
+            .as_bytes()
             .get(offset as usize..(offset + size) as usize);
 
         if let Some(subset) = subset {
@@ -441,7 +445,7 @@ impl VhostUserBackendMut for VhostUserBlkBackend {
     }
 
     fn set_config(&mut self, offset: u32, data: &[u8]) -> result::Result<(), io::Error> {
-        let config_slice = self.config.as_mut_slice();
+        let config_slice = self.config.as_mut_bytes();
         let data_len = data.len() as u32;
         let config_len = config_slice.len() as u32;
         let end = offset
