@@ -1184,6 +1184,87 @@ impl MemoryZoneConfig {
         id=<zone_identifier>,hotplug_size=<hotpluggable_memory_size>,\
         hotplugged_size=<hotplugged_memory_size>,\
         prefault=on|off,reserve=on|off\"";
+
+    fn parse(memory_zone: &str, mergeable: bool /* global */) -> Result<Self> {
+        let mut parser = OptionParser::new();
+        parser
+            .add("id")
+            .add("size")
+            .add("file")
+            .add("shared")
+            .add("hugepages")
+            .add("hugepage_size")
+            .add("host_numa_node")
+            .add("hotplug_size")
+            .add("hotplugged_size")
+            .add("prefault")
+            .add("reserve")
+            .add("mergeable");
+        parser.parse(memory_zone).map_err(Error::ParseMemoryZone)?;
+
+        let id = parser.get("id").ok_or(Error::ParseMemoryZoneIdMissing)?;
+        let size = parser
+            .convert::<ByteSized>("size")
+            .map_err(Error::ParseMemoryZone)?
+            .unwrap_or(ByteSized(DEFAULT_MEMORY_MB << 20))
+            .0;
+        let file = parser.get("file").map(PathBuf::from);
+        let shared = parser
+            .convert::<Toggle>("shared")
+            .map_err(Error::ParseMemoryZone)?
+            .unwrap_or(Toggle(false))
+            .0;
+        let hugepages = parser
+            .convert::<Toggle>("hugepages")
+            .map_err(Error::ParseMemoryZone)?
+            .unwrap_or(Toggle(false))
+            .0;
+        let hugepage_size = parser
+            .convert::<ByteSized>("hugepage_size")
+            .map_err(Error::ParseMemoryZone)?
+            .map(|v| v.0);
+
+        let host_numa_node = parser
+            .convert::<u32>("host_numa_node")
+            .map_err(Error::ParseMemoryZone)?;
+        let hotplug_size = parser
+            .convert::<ByteSized>("hotplug_size")
+            .map_err(Error::ParseMemoryZone)?
+            .map(|v| v.0);
+        let hotplugged_size = parser
+            .convert::<ByteSized>("hotplugged_size")
+            .map_err(Error::ParseMemoryZone)?
+            .map(|v| v.0);
+        let prefault = parser
+            .convert::<Toggle>("prefault")
+            .map_err(Error::ParseMemoryZone)?
+            .unwrap_or(Toggle(false))
+            .0;
+        let reserve = parser
+            .convert::<Toggle>("reserve")
+            .map_err(Error::ParseMemoryZone)?
+            .map(|t| t.0);
+        let mergeable = parser
+            .convert::<Toggle>("mergeable")
+            .map_err(Error::ParseMemoryZone)?
+            .unwrap_or(Toggle(mergeable))
+            .0;
+
+        Ok(MemoryZoneConfig {
+            id,
+            size,
+            file,
+            shared,
+            hugepages,
+            hugepage_size,
+            host_numa_node,
+            hotplug_size,
+            hotplugged_size,
+            prefault,
+            reserve,
+            mergeable,
+        })
+    }
 }
 
 impl MemoryConfig {
@@ -1263,87 +1344,10 @@ impl MemoryConfig {
             .unwrap_or(Toggle(true))
             .0;
 
-        let mut zones = Vec::new();
-        for memory_zone in memory_zones {
-            let mut parser = OptionParser::new();
-            parser
-                .add("id")
-                .add("size")
-                .add("file")
-                .add("shared")
-                .add("hugepages")
-                .add("hugepage_size")
-                .add("host_numa_node")
-                .add("hotplug_size")
-                .add("hotplugged_size")
-                .add("prefault")
-                .add("reserve")
-                .add("mergeable");
-            parser.parse(memory_zone).map_err(Error::ParseMemoryZone)?;
-
-            let id = parser.get("id").ok_or(Error::ParseMemoryZoneIdMissing)?;
-            let size = parser
-                .convert::<ByteSized>("size")
-                .map_err(Error::ParseMemoryZone)?
-                .unwrap_or(ByteSized(DEFAULT_MEMORY_MB << 20))
-                .0;
-            let file = parser.get("file").map(PathBuf::from);
-            let shared = parser
-                .convert::<Toggle>("shared")
-                .map_err(Error::ParseMemoryZone)?
-                .unwrap_or(Toggle(false))
-                .0;
-            let hugepages = parser
-                .convert::<Toggle>("hugepages")
-                .map_err(Error::ParseMemoryZone)?
-                .unwrap_or(Toggle(false))
-                .0;
-            let hugepage_size = parser
-                .convert::<ByteSized>("hugepage_size")
-                .map_err(Error::ParseMemoryZone)?
-                .map(|v| v.0);
-
-            let host_numa_node = parser
-                .convert::<u32>("host_numa_node")
-                .map_err(Error::ParseMemoryZone)?;
-            let hotplug_size = parser
-                .convert::<ByteSized>("hotplug_size")
-                .map_err(Error::ParseMemoryZone)?
-                .map(|v| v.0);
-            let hotplugged_size = parser
-                .convert::<ByteSized>("hotplugged_size")
-                .map_err(Error::ParseMemoryZone)?
-                .map(|v| v.0);
-            let prefault = parser
-                .convert::<Toggle>("prefault")
-                .map_err(Error::ParseMemoryZone)?
-                .unwrap_or(Toggle(false))
-                .0;
-            let reserve = parser
-                .convert::<Toggle>("reserve")
-                .map_err(Error::ParseMemoryZone)?
-                .map(|t| t.0);
-            let mergeable = parser
-                .convert::<Toggle>("mergeable")
-                .map_err(Error::ParseMemoryZone)?
-                .unwrap_or(Toggle(mergeable))
-                .0;
-
-            zones.push(MemoryZoneConfig {
-                id,
-                size,
-                file,
-                shared,
-                hugepages,
-                hugepage_size,
-                host_numa_node,
-                hotplug_size,
-                hotplugged_size,
-                prefault,
-                reserve,
-                mergeable,
-            });
-        }
+        let zones = memory_zones
+            .into_iter()
+            .map(|memory_zone| MemoryZoneConfig::parse(memory_zone, mergeable))
+            .collect::<Result<_>>()?;
 
         Ok(MemoryConfig {
             size,
@@ -1356,7 +1360,7 @@ impl MemoryConfig {
             hugepage_size,
             prefault,
             reserve,
-            zones: zones.into_boxed_slice(),
+            zones,
             thp,
         })
     }
