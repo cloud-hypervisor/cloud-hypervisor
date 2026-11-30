@@ -609,7 +609,7 @@ pub struct VmParams<'a> {
     pub kernel: Option<&'a str>,
     pub initramfs: Option<&'a str>,
     pub cmdline: Option<&'a str>,
-    pub rate_limit_groups: Option<Vec<&'a str>>,
+    pub rate_limit_groups: Vec<&'a str>,
     pub disks: Vec<&'a str>,
     pub net: Vec<&'a str>,
     pub rng: &'a str,
@@ -628,12 +628,12 @@ pub struct VmParams<'a> {
     #[cfg(feature = "pvmemcontrol")]
     pub pvmemcontrol: bool,
     pub pvpanic: bool,
-    pub numa: Option<Vec<&'a str>>,
+    pub numa: Vec<&'a str>,
     pub watchdog: bool,
     pub rtc: Option<&'a str>,
     #[cfg(feature = "guest_debug")]
     pub gdb: bool,
-    pub pci_segments: Option<Vec<&'a str>>,
+    pub pci_segments: Vec<&'a str>,
     pub platform: Option<&'a str>,
     pub tpm: Option<&'a str>,
     #[cfg(feature = "igvm")]
@@ -641,7 +641,7 @@ pub struct VmParams<'a> {
     #[cfg(feature = "sev_snp")]
     pub host_data: Option<&'a str>,
     pub landlock_enable: bool,
-    pub landlock_rules: Option<Vec<&'a str>>,
+    pub landlock_rules: Vec<&'a str>,
     #[cfg(feature = "fw_cfg")]
     pub fw_cfg_config: Option<&'a str>,
     #[cfg(feature = "ivshmem")]
@@ -3701,12 +3701,10 @@ impl VmConfig {
             return Err(ValidationError::MemoryZonesMissing);
         }
 
-        if let Some(rate_limit_groups) = &self.rate_limit_groups {
-            for rate_limit_group in rate_limit_groups {
-                rate_limit_group.validate(self)?;
+        for rate_limit_group in &self.rate_limit_groups {
+            rate_limit_group.validate(self)?;
 
-                Self::validate_identifier(&mut id_list, &Some(rate_limit_group.id.clone()))?;
-            }
+            Self::validate_identifier(&mut id_list, &Some(rate_limit_group.id.clone()))?;
         }
 
         for disk in &self.disks {
@@ -3724,17 +3722,13 @@ impl VmConfig {
             {
                 return Err(ValidationError::VhostUserRateLimiterNotSupported);
             }
-            if let Some(rate_limit_group) = &disk.rate_limit_group {
-                if let Some(rate_limit_groups) = &self.rate_limit_groups {
-                    if !rate_limit_groups
-                        .iter()
-                        .any(|cfg| &cfg.id == rate_limit_group)
-                    {
-                        return Err(ValidationError::InvalidRateLimiterGroup);
-                    }
-                } else {
-                    return Err(ValidationError::InvalidRateLimiterGroup);
-                }
+            if let Some(rate_limit_group) = &disk.rate_limit_group
+                && !self
+                    .rate_limit_groups
+                    .iter()
+                    .any(|cfg| &cfg.id == rate_limit_group)
+            {
+                return Err(ValidationError::InvalidRateLimiterGroup);
             }
 
             disk.validate(self)?;
@@ -3926,44 +3920,42 @@ impl VmConfig {
             Some(platform_config) => platform_config.num_pci_segments,
             None => 1,
         };
-        if let Some(numa) = &self.numa {
-            let mut used_numa_node_memory_zones = HashMap::new();
-            let mut used_pci_segments = HashMap::new();
-            for numa_node in numa.iter() {
-                numa_node.validate()?;
-                if let Some(memory_zones) = &numa_node.memory_zones {
-                    for memory_zone in memory_zones.iter() {
-                        if let Some(previous_node) = used_numa_node_memory_zones.get(memory_zone) {
-                            return Err(ValidationError::MemoryZoneReused(
-                                memory_zone.to_string(),
-                                *previous_node,
-                                numa_node.guest_numa_id,
-                            ));
-                        }
-                        used_numa_node_memory_zones
-                            .insert(memory_zone.to_string(), numa_node.guest_numa_id);
+        let mut used_numa_node_memory_zones = HashMap::new();
+        let mut used_pci_segments = HashMap::new();
+        for numa_node in &self.numa {
+            numa_node.validate()?;
+            if let Some(memory_zones) = &numa_node.memory_zones {
+                for memory_zone in memory_zones.iter() {
+                    if let Some(previous_node) = used_numa_node_memory_zones.get(memory_zone) {
+                        return Err(ValidationError::MemoryZoneReused(
+                            memory_zone.to_string(),
+                            *previous_node,
+                            numa_node.guest_numa_id,
+                        ));
                     }
+                    used_numa_node_memory_zones
+                        .insert(memory_zone.to_string(), numa_node.guest_numa_id);
                 }
+            }
 
-                if let Some(pci_segments) = &numa_node.pci_segments {
-                    for pci_segment in pci_segments.iter() {
-                        if *pci_segment >= num_pci_segments {
-                            return Err(ValidationError::InvalidPciSegment(*pci_segment));
-                        }
-                        if *pci_segment == 0 && numa_node.guest_numa_id != 0 {
-                            return Err(ValidationError::DefaultPciSegmentInvalidNode(
-                                numa_node.guest_numa_id,
-                            ));
-                        }
-                        if let Some(previous_node) = used_pci_segments.get(pci_segment) {
-                            return Err(ValidationError::PciSegmentReused(
-                                *pci_segment,
-                                *previous_node,
-                                numa_node.guest_numa_id,
-                            ));
-                        }
-                        used_pci_segments.insert(*pci_segment, numa_node.guest_numa_id);
+            if let Some(pci_segments) = &numa_node.pci_segments {
+                for pci_segment in pci_segments.iter() {
+                    if *pci_segment >= num_pci_segments {
+                        return Err(ValidationError::InvalidPciSegment(*pci_segment));
                     }
+                    if *pci_segment == 0 && numa_node.guest_numa_id != 0 {
+                        return Err(ValidationError::DefaultPciSegmentInvalidNode(
+                            numa_node.guest_numa_id,
+                        ));
+                    }
+                    if let Some(previous_node) = used_pci_segments.get(pci_segment) {
+                        return Err(ValidationError::PciSegmentReused(
+                            *pci_segment,
+                            *previous_node,
+                            numa_node.guest_numa_id,
+                        ));
+                    }
+                    used_pci_segments.insert(*pci_segment, numa_node.guest_numa_id);
                 }
             }
         }
@@ -3975,10 +3967,8 @@ impl VmConfig {
             }
         }
 
-        if let Some(pci_segments) = &self.pci_segments {
-            for pci_segment in pci_segments {
-                pci_segment.validate(self)?;
-            }
+        for pci_segment in &self.pci_segments {
+            pci_segment.validate(self)?;
         }
 
         self.platform.as_ref().map(|p| p.validate()).transpose()?;
@@ -3989,10 +3979,8 @@ impl VmConfig {
             return Err(ValidationError::SevSnpNoViommu);
         }
 
-        if let Some(landlock_rules) = &self.landlock_rules {
-            for landlock_rule in landlock_rules {
-                landlock_rule.validate()?;
-            }
+        for landlock_rule in &self.landlock_rules {
+            landlock_rule.validate()?;
         }
         #[cfg(feature = "ivshmem")]
         if let Some(ivshmem_config) = &self.ivshmem {
@@ -4016,15 +4004,11 @@ impl VmConfig {
                 .chain(vm_params.platform),
         )?;
 
-        let mut rate_limit_groups: Option<Box<[RateLimiterGroupConfig]>> = None;
-        if let Some(rate_limit_group_list) = &vm_params.rate_limit_groups {
-            let mut rate_limit_group_config_list = Vec::new();
-            for item in rate_limit_group_list.iter() {
-                let rate_limit_group_config = RateLimiterGroupConfig::parse(item)?;
-                rate_limit_group_config_list.push(rate_limit_group_config);
-            }
-            rate_limit_groups = Some(rate_limit_group_config_list.into_boxed_slice());
-        }
+        let rate_limit_groups = vm_params
+            .rate_limit_groups
+            .iter()
+            .map(|item| RateLimiterGroupConfig::parse(item))
+            .collect::<Result<_>>()?;
 
         let mut disks = Vec::new();
         for item in &vm_params.disks {
@@ -4110,15 +4094,11 @@ impl VmConfig {
             vsock = Some(vsock_config);
         }
 
-        let mut pci_segments: Option<Box<[PciSegmentConfig]>> = None;
-        if let Some(pci_segment_list) = &vm_params.pci_segments {
-            let mut pci_segment_config_list = Vec::new();
-            for item in pci_segment_list.iter() {
-                let pci_segment_config = PciSegmentConfig::parse(item)?;
-                pci_segment_config_list.push(pci_segment_config);
-            }
-            pci_segments = Some(pci_segment_config_list.into_boxed_slice());
-        }
+        let pci_segments = vm_params
+            .pci_segments
+            .iter()
+            .map(|item| PciSegmentConfig::parse(item))
+            .collect::<Result<_>>()?;
 
         let platform = vm_params
             .platform
@@ -4126,15 +4106,11 @@ impl VmConfig {
             .map(|platform| unsafe { PlatformConfig::parse(platform) })
             .transpose()?;
 
-        let mut numa: Option<Box<[NumaConfig]>> = None;
-        if let Some(numa_list) = &vm_params.numa {
-            let mut numa_config_list = Vec::new();
-            for item in numa_list.iter() {
-                let numa_config = NumaConfig::parse(item)?;
-                numa_config_list.push(numa_config);
-            }
-            numa = Some(numa_config_list.into_boxed_slice());
-        }
+        let numa = vm_params
+            .numa
+            .iter()
+            .map(|item| NumaConfig::parse(item))
+            .collect::<Result<_>>()?;
 
         #[cfg(not(feature = "igvm"))]
         let payload_present = vm_params.kernel.is_some() || vm_params.firmware.is_some();
@@ -4171,16 +4147,11 @@ impl VmConfig {
         #[cfg(feature = "guest_debug")]
         let gdb = vm_params.gdb;
 
-        let mut landlock_rules: Option<Box<[LandlockConfig]>> = None;
-        if let Some(ll_rules) = vm_params.landlock_rules {
-            landlock_rules = Some(
-                ll_rules
-                    .iter()
-                    .map(|rule| LandlockConfig::parse(rule))
-                    .collect::<Result<Vec<LandlockConfig>>>()?
-                    .into_boxed_slice(),
-            );
-        }
+        let landlock_rules = vm_params
+            .landlock_rules
+            .iter()
+            .map(|rule| LandlockConfig::parse(rule))
+            .collect::<Result<_>>()?;
 
         #[cfg(feature = "ivshmem")]
         let mut ivshmem: Option<IvshmemConfig> = None;
@@ -7174,7 +7145,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             cpus: CpusConfig::default(),
             memory: MemoryConfig::default(),
             payload: None,
-            rate_limit_groups: None,
+            rate_limit_groups: Box::new([]),
             disks: vec![],
             rng: RngConfig::default(),
             generic_vhost_user: vec![],
@@ -7193,12 +7164,12 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             pvmemcontrol: None,
             pvpanic: false,
             iommu: false,
-            numa: None,
+            numa: Box::new([]),
             watchdog: false,
             rtc: None,
             #[cfg(feature = "guest_debug")]
             gdb: false,
-            pci_segments: None,
+            pci_segments: Box::new([]),
             platform: None,
             tpm: None,
             net: vec![
@@ -7230,7 +7201,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
                 },
             ],
             landlock_enable: false,
-            landlock_rules: None,
+            landlock_rules: Box::new([]),
             #[cfg(feature = "ivshmem")]
             ivshmem: None,
         };
@@ -7372,7 +7343,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             cpus: CpusConfig::default(),
             memory: MemoryConfig::default(),
             payload: None,
-            rate_limit_groups: None,
+            rate_limit_groups: Box::new([]),
             disks: vec![],
             rng: RngConfig::default(),
             generic_vhost_user: vec![],
@@ -7402,12 +7373,12 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             pvmemcontrol: None,
             pvpanic: false,
             iommu: false,
-            numa: None,
+            numa: Box::new([]),
             watchdog: false,
             rtc: None,
             #[cfg(feature = "guest_debug")]
             gdb: false,
-            pci_segments: None,
+            pci_segments: Box::new([]),
             platform: Some(PlatformConfig {
                 iommufd: true,
                 ..platform_fixture()
@@ -7415,7 +7386,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             tpm: None,
             net: vec![],
             landlock_enable: false,
-            landlock_rules: None,
+            landlock_rules: Box::new([]),
             #[cfg(feature = "ivshmem")]
             ivshmem: None,
         };
@@ -7639,7 +7610,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
                 #[cfg(feature = "fw_cfg")]
                 fw_cfg_config: None,
             }),
-            rate_limit_groups: None,
+            rate_limit_groups: Box::new([]),
             disks: vec![],
             net: vec![],
             rng: RngConfig {
@@ -7667,16 +7638,16 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             pvmemcontrol: None,
             pvpanic: false,
             iommu: false,
-            numa: None,
+            numa: Box::new([]),
             watchdog: false,
             rtc: None,
             #[cfg(feature = "guest_debug")]
             gdb: false,
-            pci_segments: None,
+            pci_segments: Box::new([]),
             platform: None,
             tpm: None,
             landlock_enable: false,
-            landlock_rules: None,
+            landlock_rules: Box::new([]),
             #[cfg(feature = "ivshmem")]
             ivshmem: None,
         };
@@ -8610,7 +8581,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             num_pci_segments: 2,
             ..platform_fixture()
         });
-        invalid_config.numa = Some(Box::new([
+        invalid_config.numa = Box::new([
             NumaConfig {
                 guest_numa_id: 0,
                 cpus: Some(Box::new([0])),
@@ -8623,36 +8594,36 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
                 pci_segments: Some(Box::new([1])),
                 ..numa_fixture()
             },
-        ]));
+        ]);
         assert_eq!(
             invalid_config.validate(),
             Err(ValidationError::PciSegmentReused(1, 0, 1))
         );
 
         let mut invalid_config = valid_config.clone();
-        invalid_config.pci_segments = Some(Box::new([PciSegmentConfig {
+        invalid_config.pci_segments = Box::new([PciSegmentConfig {
             pci_segment: 0,
             mmio32_aperture_weight: 1,
             mmio64_aperture_weight: 0,
-        }]));
+        }]);
         assert_eq!(
             invalid_config.validate(),
             Err(ValidationError::InvalidPciSegmentApertureWeight(0))
         );
 
         let mut invalid_config = valid_config.clone();
-        invalid_config.pci_segments = Some(Box::new([PciSegmentConfig {
+        invalid_config.pci_segments = Box::new([PciSegmentConfig {
             pci_segment: 0,
             mmio32_aperture_weight: 0,
             mmio64_aperture_weight: 1,
-        }]));
+        }]);
         assert_eq!(
             invalid_config.validate(),
             Err(ValidationError::InvalidPciSegmentApertureWeight(0))
         );
 
         let mut invalid_config = valid_config.clone();
-        invalid_config.numa = Some(Box::new([
+        invalid_config.numa = Box::new([
             NumaConfig {
                 guest_numa_id: 0,
                 cpus: Some(Box::new([0])),
@@ -8664,14 +8635,14 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
                 pci_segments: Some(Box::new([0])),
                 ..numa_fixture()
             },
-        ]));
+        ]);
         assert_eq!(
             invalid_config.validate(),
             Err(ValidationError::DefaultPciSegmentInvalidNode(1))
         );
 
         let mut invalid_config = valid_config.clone();
-        invalid_config.numa = Some(Box::new([
+        invalid_config.numa = Box::new([
             NumaConfig {
                 guest_numa_id: 0,
                 cpus: Some(Box::new([0])),
@@ -8684,7 +8655,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
                 pci_segments: Some(Box::new([1])),
                 ..numa_fixture()
             },
-        ]));
+        ]);
         assert_eq!(
             invalid_config.validate(),
             Err(ValidationError::InvalidPciSegment(1))

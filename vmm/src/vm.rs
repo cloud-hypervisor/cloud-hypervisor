@@ -578,8 +578,7 @@ impl Vm {
         info!("Booting VM from config: {config:?}");
 
         // Create NUMA nodes based on NumaConfig.
-        let numa_nodes =
-            Self::create_numa_nodes(config.lock().unwrap().numa.as_deref(), &memory_manager)?;
+        let numa_nodes = Self::create_numa_nodes(&config.lock().unwrap().numa, &memory_manager)?;
 
         // Determine if VIRTIO_F_ACCESS_PLATFORM should be forced (e.g. for SEV-SNP)
         let force_access_platform = Self::should_force_access_platform(&config);
@@ -1246,75 +1245,71 @@ impl Vm {
     }
 
     fn create_numa_nodes(
-        configs: Option<&[NumaConfig]>,
+        configs: &[NumaConfig],
         memory_manager: &Arc<Mutex<MemoryManager>>,
     ) -> Result<NumaNodes> {
         let mm = memory_manager.lock().unwrap();
         let mm_zones = mm.memory_zones();
         let mut numa_nodes = BTreeMap::new();
 
-        if let Some(configs) = &configs {
-            for config in configs.iter() {
-                if numa_nodes.contains_key(&config.guest_numa_id) {
-                    error!("Can't define twice the same NUMA node");
-                    return Err(Error::InvalidNumaConfig);
-                }
-
-                let mut node = NumaNode::default();
-
-                if let Some(memory_zones) = &config.memory_zones {
-                    for memory_zone in memory_zones.iter() {
-                        if let Some(mm_zone) = mm_zones.get(memory_zone) {
-                            node.memory_regions.extend(mm_zone.regions().clone());
-                            if let Some(virtiomem_zone) = mm_zone.virtio_mem_zone() {
-                                node.hotplug_regions
-                                    .push(Arc::clone(virtiomem_zone.region()));
-                            }
-                            node.memory_zones.push(memory_zone.clone());
-                        } else {
-                            error!("Unknown memory zone '{memory_zone}'");
-                            return Err(Error::InvalidNumaConfig);
-                        }
-                    }
-                }
-
-                if let Some(cpus) = &config.cpus {
-                    node.cpus.extend(cpus);
-                }
-
-                if let Some(pci_segments) = &config.pci_segments {
-                    node.pci_segments.extend(pci_segments);
-                }
-
-                if let Some(distances) = &config.distances {
-                    for distance in distances.iter() {
-                        let dest = distance.destination;
-                        let dist = distance.distance;
-
-                        if dest == config.guest_numa_id && dist != 10 {
-                            warn!(
-                                "Ignoring self-distance {dest}@{dist} (must be 10 per ACPI spec)"
-                            );
-                        }
-
-                        if !configs.iter().any(|cfg| cfg.guest_numa_id == dest) {
-                            error!("Unknown destination NUMA node {dest}");
-                            return Err(Error::InvalidNumaConfig);
-                        }
-
-                        if node.distances.contains_key(&dest) {
-                            error!("Destination NUMA node {dest} has been already set");
-                            return Err(Error::InvalidNumaConfig);
-                        }
-
-                        node.distances.insert(dest, dist);
-                    }
-                }
-
-                node.device_id = config.device_id.clone();
-
-                numa_nodes.insert(config.guest_numa_id, node);
+        for config in configs {
+            if numa_nodes.contains_key(&config.guest_numa_id) {
+                error!("Can't define twice the same NUMA node");
+                return Err(Error::InvalidNumaConfig);
             }
+
+            let mut node = NumaNode::default();
+
+            if let Some(memory_zones) = &config.memory_zones {
+                for memory_zone in memory_zones.iter() {
+                    if let Some(mm_zone) = mm_zones.get(memory_zone) {
+                        node.memory_regions.extend(mm_zone.regions().clone());
+                        if let Some(virtiomem_zone) = mm_zone.virtio_mem_zone() {
+                            node.hotplug_regions
+                                .push(Arc::clone(virtiomem_zone.region()));
+                        }
+                        node.memory_zones.push(memory_zone.clone());
+                    } else {
+                        error!("Unknown memory zone '{memory_zone}'");
+                        return Err(Error::InvalidNumaConfig);
+                    }
+                }
+            }
+
+            if let Some(cpus) = &config.cpus {
+                node.cpus.extend(cpus);
+            }
+
+            if let Some(pci_segments) = &config.pci_segments {
+                node.pci_segments.extend(pci_segments);
+            }
+
+            if let Some(distances) = &config.distances {
+                for distance in distances.iter() {
+                    let dest = distance.destination;
+                    let dist = distance.distance;
+
+                    if dest == config.guest_numa_id && dist != 10 {
+                        warn!("Ignoring self-distance {dest}@{dist} (must be 10 per ACPI spec)");
+                    }
+
+                    if !configs.iter().any(|cfg| cfg.guest_numa_id == dest) {
+                        error!("Unknown destination NUMA node {dest}");
+                        return Err(Error::InvalidNumaConfig);
+                    }
+
+                    if node.distances.contains_key(&dest) {
+                        error!("Destination NUMA node {dest} has been already set");
+                        return Err(Error::InvalidNumaConfig);
+                    }
+
+                    node.distances.insert(dest, dist);
+                }
+            }
+
+            node.device_id = config.device_id.clone();
+
+            numa_nodes.insert(config.guest_numa_id, node);
         }
 
         Ok(numa_nodes)

@@ -467,7 +467,7 @@ struct Cli {
         num_args = 1..,
         group = "vm-config",
     )]
-    landlock_rules: Option<Vec<String>>,
+    landlock_rules: Vec<String>,
     #[arg(
         long,
         help = "Log file. Standard error is used if not specified",
@@ -519,14 +519,14 @@ struct Cli {
         num_args = 1..,
         group = "vm-config",
     )]
-    numa: Option<Vec<String>>,
+    numa: Vec<String>,
     #[arg(
         long,
         help = PciSegmentConfig::SYNTAX,
         num_args = 1..,
         group = "vm-config",
     )]
-    pci_segment: Option<Vec<String>>,
+    pci_segment: Vec<String>,
     #[arg(
         long,
         help = PlatformConfig::SYNTAX,
@@ -551,7 +551,7 @@ struct Cli {
         num_args = 1..,
         group = "vm-config",
     )]
-    rate_limit_group: Option<Vec<String>>,
+    rate_limit_group: Vec<String>,
     #[arg(
         long,
         help = RestoreConfig::SYNTAX,
@@ -653,10 +653,7 @@ impl<'a> From<&'a Cli> for VmParams<'a> {
             kernel: cli.kernel.as_deref(),
             initramfs: cli.initramfs.as_deref(),
             cmdline: cli.cmdline.as_deref(),
-            rate_limit_groups: cli
-                .rate_limit_group
-                .as_ref()
-                .map(|values| values.iter().map(String::as_str).collect()),
+            rate_limit_groups: cli.rate_limit_group.iter().map(String::as_str).collect(),
             disks: cli.disk.iter().map(String::as_str).collect(),
             net: cli.net.iter().map(String::as_str).collect(),
             rng: &cli.rng,
@@ -675,18 +672,12 @@ impl<'a> From<&'a Cli> for VmParams<'a> {
             #[cfg(feature = "pvmemcontrol")]
             pvmemcontrol: cli.pvmemcontrol,
             pvpanic: cli.pvpanic,
-            numa: cli
-                .numa
-                .as_ref()
-                .map(|values| values.iter().map(String::as_str).collect()),
+            numa: cli.numa.iter().map(String::as_str).collect(),
             watchdog: cli.watchdog,
             rtc: cli.rtc.as_deref(),
             #[cfg(feature = "guest_debug")]
             gdb: cli.gdb.is_some(),
-            pci_segments: cli
-                .pci_segment
-                .as_ref()
-                .map(|values| values.iter().map(String::as_str).collect()),
+            pci_segments: cli.pci_segment.iter().map(String::as_str).collect(),
             platform: cli.platform.as_deref(),
             tpm: cli.tpm.as_deref(),
             #[cfg(feature = "igvm")]
@@ -694,10 +685,7 @@ impl<'a> From<&'a Cli> for VmParams<'a> {
             #[cfg(feature = "sev_snp")]
             host_data: cli.host_data.as_deref(),
             landlock_enable: cli.landlock,
-            landlock_rules: cli
-                .landlock_rules
-                .as_ref()
-                .map(|values| values.iter().map(String::as_str).collect()),
+            landlock_rules: cli.landlock_rules.iter().map(String::as_str).collect(),
             #[cfg(feature = "fw_cfg")]
             fw_cfg_config: cli.fw_cfg_config.as_deref(),
             #[cfg(feature = "ivshmem")]
@@ -1427,7 +1415,7 @@ mod tests {
                 #[cfg(feature = "fw_cfg")]
                 fw_cfg_config: None,
             }),
-            rate_limit_groups: None,
+            rate_limit_groups: Box::new([]),
             disks: vec![],
             net: vec![],
             rng: RngConfig {
@@ -1455,16 +1443,16 @@ mod tests {
             #[cfg(feature = "pvmemcontrol")]
             pvmemcontrol: None,
             iommu: false,
-            numa: None,
+            numa: Box::new([]),
             watchdog: false,
             rtc: None,
             #[cfg(feature = "guest_debug")]
             gdb: false,
-            pci_segments: None,
+            pci_segments: Box::new([]),
             platform: None,
             tpm: None,
             landlock_enable: false,
-            landlock_rules: None,
+            landlock_rules: Box::new([]),
             #[cfg(feature = "ivshmem")]
             ivshmem: None,
         };

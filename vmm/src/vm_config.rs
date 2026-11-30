@@ -1293,7 +1293,8 @@ pub struct VmConfig {
     #[serde(default)]
     pub memory: MemoryConfig,
     pub payload: Option<PayloadConfig>,
-    pub rate_limit_groups: Option<Box<[RateLimiterGroupConfig]>>,
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub rate_limit_groups: Box<[RateLimiterGroupConfig]>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disks: Vec<DiskConfig>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1328,7 +1329,8 @@ pub struct VmConfig {
     pub pvpanic: bool,
     #[serde(skip)]
     pub iommu: bool,
-    pub numa: Option<Box<[NumaConfig]>>,
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub numa: Box<[NumaConfig]>,
     #[serde(default)]
     pub watchdog: bool,
     #[serde(default)]
@@ -1336,12 +1338,14 @@ pub struct VmConfig {
     #[cfg(feature = "guest_debug")]
     #[serde(default)]
     pub gdb: bool,
-    pub pci_segments: Option<Box<[PciSegmentConfig]>>,
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub pci_segments: Box<[PciSegmentConfig]>,
     pub platform: Option<PlatformConfig>,
     pub tpm: Option<TpmConfig>,
     #[serde(default)]
     pub landlock_enable: bool,
-    pub landlock_rules: Option<Box<[LandlockConfig]>>,
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub landlock_rules: Box<[LandlockConfig]>,
     #[cfg(feature = "ivshmem")]
     pub ivshmem: Option<IvshmemConfig>,
 }
@@ -1429,10 +1433,8 @@ impl VmConfig {
             landlock.add_rule_with_access(Path::new("/dev/net/tun"), "rw")?;
         }
 
-        if let Some(landlock_rules) = &self.landlock_rules {
-            for landlock_rule in landlock_rules.iter() {
-                landlock_rule.apply_landlock(&mut landlock)?;
-            }
+        for landlock_rule in &self.landlock_rules {
+            landlock_rule.apply_landlock(&mut landlock)?;
         }
 
         landlock.restrict_self()?;
