@@ -16,11 +16,12 @@ use seccompiler::SeccompAction;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use virtio_queue::{Queue, QueueT};
-use vm_memory::{Address, ByteValued, Bytes, GuestAddressSpace, guest_memory};
+use vm_memory::{Address, Bytes, GuestAddressSpace, guest_memory};
 use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
 use vm_virtio::AccessPlatform;
 use vm_virtio::checked_descriptor::DescriptorChainExt;
 use vmm_sys_util::eventfd::EventFd;
+use zerocopy::{FromBytes, FromZeros, Immutable, IntoBytes};
 
 use super::{
     ActivateResult, EPOLL_HELPER_EVENT_LAST, EpollHelper, EpollHelperError, EpollHelperHandler,
@@ -59,40 +60,31 @@ const VIRTIO_RTC_SMEAR_UNSPECIFIED: u8 = 0;
 const NUM_CLOCKS: u16 = 1;
 
 /// Request header: 8 bytes
-#[derive(Copy, Clone, Debug, Default)]
+#[derive(Copy, Clone, Debug, Default, FromBytes, Immutable, IntoBytes)]
 #[repr(C)]
 struct VirtioRtcReqHead {
     msg_type: u16,
     reserved: [u8; 6],
 }
 
-// SAFETY: it only has data and has no implicit padding.
-unsafe impl ByteValued for VirtioRtcReqHead {}
-
 /// Response header: 8 bytes
-#[derive(Copy, Clone, Debug, Default)]
+#[derive(Copy, Clone, Debug, Default, FromBytes, Immutable, IntoBytes)]
 #[repr(C)]
 struct VirtioRtcRespHead {
     status: u8,
     reserved: [u8; 7],
 }
 
-// SAFETY: it only has data and has no implicit padding.
-unsafe impl ByteValued for VirtioRtcRespHead {}
-
 /// Request body for READ and CLOCK_CAP (after head): 8 bytes
-#[derive(Copy, Clone, Debug, Default)]
+#[derive(Copy, Clone, Debug, Default, FromBytes, Immutable, IntoBytes)]
 #[repr(C)]
 struct VirtioRtcReqClockBody {
     clock_id: u16,
     reserved: [u8; 6],
 }
 
-// SAFETY: it only has data and has no implicit padding.
-unsafe impl ByteValued for VirtioRtcReqClockBody {}
-
 /// Request body for CROSS_CAP (after head): 8 bytes
-#[derive(Copy, Clone, Debug, Default)]
+#[derive(Copy, Clone, Debug, Default, FromBytes, Immutable, IntoBytes)]
 #[repr(C)]
 struct VirtioRtcReqCrossCapBody {
     clock_id: u16,
@@ -100,11 +92,8 @@ struct VirtioRtcReqCrossCapBody {
     reserved: [u8; 5],
 }
 
-// SAFETY: it only has data and has no implicit padding.
-unsafe impl ByteValued for VirtioRtcReqCrossCapBody {}
-
 /// CFG response: head (8) + num_clocks (2) + reserved (6) = 16 bytes
-#[derive(Copy, Clone, Debug, Default)]
+#[derive(Copy, Clone, Debug, Default, FromBytes, Immutable, IntoBytes)]
 #[repr(C)]
 struct VirtioRtcRespCfg {
     head: VirtioRtcRespHead,
@@ -112,11 +101,8 @@ struct VirtioRtcRespCfg {
     reserved: [u8; 6],
 }
 
-// SAFETY: it only has data and has no implicit padding.
-unsafe impl ByteValued for VirtioRtcRespCfg {}
-
 /// CLOCK_CAP response: head (8) + type (1) + leap_second_smearing (1) + flags (1) + reserved (5) = 16 bytes
-#[derive(Copy, Clone, Debug, Default)]
+#[derive(Copy, Clone, Debug, Default, FromBytes, Immutable, IntoBytes)]
 #[repr(C)]
 struct VirtioRtcRespClockCap {
     head: VirtioRtcRespHead,
@@ -126,31 +112,22 @@ struct VirtioRtcRespClockCap {
     reserved: [u8; 5],
 }
 
-// SAFETY: it only has data and has no implicit padding.
-unsafe impl ByteValued for VirtioRtcRespClockCap {}
-
 /// READ response: head (8) + clock_reading (8) = 16 bytes
-#[derive(Copy, Clone, Debug, Default)]
+#[derive(Copy, Clone, Debug, Default, FromBytes, Immutable, IntoBytes)]
 #[repr(C)]
 struct VirtioRtcRespRead {
     head: VirtioRtcRespHead,
     clock_reading: u64,
 }
 
-// SAFETY: it only has data and has no implicit padding.
-unsafe impl ByteValued for VirtioRtcRespRead {}
-
 /// CROSS_CAP response: head (8) + flags (1) + reserved (7) = 16 bytes
-#[derive(Copy, Clone, Debug, Default)]
+#[derive(Copy, Clone, Debug, Default, FromBytes, Immutable, IntoBytes)]
 #[repr(C)]
 struct VirtioRtcRespCrossCap {
     head: VirtioRtcRespHead,
     flags: u8,
     reserved: [u8; 7],
 }
-
-// SAFETY: it only has data and has no implicit padding.
-unsafe impl ByteValued for VirtioRtcRespCrossCap {}
 
 /// Parsed request from guest.
 enum VirtioRtcRequest {
@@ -243,9 +220,10 @@ impl RtcEpollHandler {
         }
 
         // Read the request header
-        let req_head: VirtioRtcReqHead = desc_chain
+        let mut req_head = VirtioRtcReqHead::new_zeroed();
+        desc_chain
             .memory()
-            .read_obj(req_desc.addr())
+            .read_slice(req_head.as_mut_bytes(), req_desc.addr())
             .map_err(Error::GuestMemoryRead)?;
 
         let body_addr = req_desc
@@ -262,9 +240,10 @@ impl RtcEpollHandler {
                 {
                     VirtioRtcRequest::Invalid
                 } else {
-                    let body: VirtioRtcReqClockBody = desc_chain
+                    let mut body = VirtioRtcReqClockBody::new_zeroed();
+                    desc_chain
                         .memory()
-                        .read_obj(body_addr)
+                        .read_slice(body.as_mut_bytes(), body_addr)
                         .map_err(Error::GuestMemoryRead)?;
                     VirtioRtcRequest::ClockCap {
                         clock_id: body.clock_id,
@@ -277,9 +256,10 @@ impl RtcEpollHandler {
                 {
                     VirtioRtcRequest::Invalid
                 } else {
-                    let body: VirtioRtcReqClockBody = desc_chain
+                    let mut body = VirtioRtcReqClockBody::new_zeroed();
+                    desc_chain
                         .memory()
-                        .read_obj(body_addr)
+                        .read_slice(body.as_mut_bytes(), body_addr)
                         .map_err(Error::GuestMemoryRead)?;
                     VirtioRtcRequest::Read {
                         clock_id: body.clock_id,
@@ -292,9 +272,10 @@ impl RtcEpollHandler {
                 {
                     VirtioRtcRequest::Invalid
                 } else {
-                    let body: VirtioRtcReqCrossCapBody = desc_chain
+                    let mut body = VirtioRtcReqCrossCapBody::new_zeroed();
+                    desc_chain
                         .memory()
-                        .read_obj(body_addr)
+                        .read_slice(body.as_mut_bytes(), body_addr)
                         .map_err(Error::GuestMemoryRead)?;
                     VirtioRtcRequest::CrossCap {
                         clock_id: body.clock_id,
@@ -337,7 +318,7 @@ impl RtcEpollHandler {
                 };
                 desc_chain
                     .memory()
-                    .write_obj(einval, resp_desc.addr())
+                    .write_slice(einval.as_bytes(), resp_desc.addr())
                     .map_err(Error::GuestMemoryWrite)?;
                 return Ok(size_of::<VirtioRtcRespHead>() as u32);
             }
@@ -348,32 +329,32 @@ impl RtcEpollHandler {
             VirtioRtcResponse::Cfg(resp) => {
                 desc_chain
                     .memory()
-                    .write_obj(*resp, resp_desc.addr())
+                    .write_slice((*resp).as_bytes(), resp_desc.addr())
                     .map_err(Error::GuestMemoryWrite)?;
             }
             VirtioRtcResponse::ClockCap(resp) => {
                 desc_chain
                     .memory()
-                    .write_obj(*resp, resp_desc.addr())
+                    .write_slice((*resp).as_bytes(), resp_desc.addr())
                     .map_err(Error::GuestMemoryWrite)?;
             }
             VirtioRtcResponse::Read(resp) => {
                 desc_chain
                     .memory()
-                    .write_obj(*resp, resp_desc.addr())
+                    .write_slice((*resp).as_bytes(), resp_desc.addr())
                     .map_err(Error::GuestMemoryWrite)?;
             }
             VirtioRtcResponse::CrossCap(resp) => {
                 desc_chain
                     .memory()
-                    .write_obj(*resp, resp_desc.addr())
+                    .write_slice((*resp).as_bytes(), resp_desc.addr())
                     .map_err(Error::GuestMemoryWrite)?;
             }
             VirtioRtcResponse::Error(resp) => {
                 warn!("virtio-rtc: responding with error status {}", resp.status);
                 desc_chain
                     .memory()
-                    .write_obj(*resp, resp_desc.addr())
+                    .write_slice((*resp).as_bytes(), resp_desc.addr())
                     .map_err(Error::GuestMemoryWrite)?;
             }
         }
