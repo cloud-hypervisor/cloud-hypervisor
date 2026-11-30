@@ -542,6 +542,42 @@ impl VhostUserHandle {
         num_queues: u16,
         unlink_socket: bool,
         kill_evt: &EventFd,
+        initialize: impl FnMut(&mut Self) -> Result<()>,
+    ) -> Result<Self> {
+        Self::connect_internal(
+            server,
+            socket_path,
+            num_queues,
+            unlink_socket,
+            kill_evt,
+            initialize,
+        )
+    }
+
+    pub(super) fn reconnect(
+        server: bool,
+        socket_path: &str,
+        num_queues: u16,
+        unlink_socket: bool,
+        kill_evt: &EventFd,
+        initialize: impl FnMut(&mut Self) -> Result<()>,
+    ) -> Result<Self> {
+        Self::connect_internal(
+            server,
+            socket_path,
+            num_queues,
+            unlink_socket,
+            kill_evt,
+            initialize,
+        )
+    }
+
+    fn connect_internal(
+        server: bool,
+        socket_path: &str,
+        num_queues: u16,
+        unlink_socket: bool,
+        kill_evt: &EventFd,
         mut initialize: impl FnMut(&mut Self) -> Result<()>,
     ) -> Result<Self> {
         if server {

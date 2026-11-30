@@ -371,7 +371,7 @@ impl<S: VhostUserFrontendReqHandler> VhostUserEpollHandler<S> {
             .map(|(i, q, e)| (*i, vm_virtio::clone_queue(q), e.try_clone().unwrap()))
             .collect::<Vec<_>>();
 
-        match VhostUserHandle::connect(
+        match VhostUserHandle::reconnect(
             self.server,
             &self.socket_path,
             self.vu_num_queues,
