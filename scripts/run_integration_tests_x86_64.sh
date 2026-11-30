@@ -96,13 +96,6 @@ if [ ! -f "$BLK_IMAGE" ]; then
     popd || exit
 fi
 
-SHARED_DIR="$WORKLOADS_DIR/shared_dir"
-if [ ! -d "$SHARED_DIR" ]; then
-    mkdir -p "$SHARED_DIR"
-    echo "foo" >"$SHARED_DIR/file1"
-    echo "bar" >"$SHARED_DIR/file3" || exit 1
-fi
-
 VFIO_DIR="$WORKLOADS_DIR/vfio"
 VFIO_DISK_IMAGE="$WORKLOADS_DIR/vfio.img"
 rm -rf "$VFIO_DIR" "$VFIO_DISK_IMAGE"

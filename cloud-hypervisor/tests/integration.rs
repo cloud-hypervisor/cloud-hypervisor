@@ -12411,10 +12411,9 @@ mod common_sequential {
 
         let api_socket_source = format!("{}.1", temp_api_path(&guest.tmp_dir));
 
-        let mut workload_path = dirs::home_dir().unwrap();
-        workload_path.push("workloads");
-        let mut shared_dir = workload_path;
-        shared_dir.push("shared_dir");
+        let shared_dir = guest.tmp_dir.as_path().join("virtiofs_shared");
+        fs::create_dir(&shared_dir).unwrap();
+        fs::write(shared_dir.join("file1"), "foo\n").unwrap();
 
         let (mut daemon_child, virtiofsd_socket_path) =
             prepare_virtiofsd(&guest.tmp_dir, shared_dir.to_str().unwrap());
@@ -12558,11 +12557,9 @@ mod common_sequential {
         let output = child.wait_with_output().unwrap();
         handle_child_output(r, &output);
 
-        // Clean up virtiofsd and test files
+        // Clean up virtiofsd
         let _ = daemon_child.kill();
         let _ = daemon_child.wait();
-        let _ = fs::remove_file(shared_dir.join("snapshot_test_file"));
-        let _ = fs::remove_file(shared_dir.join("post_restore_file"));
     }
 
     fn _test_live_migration_balloon(upgrade_test: bool, memfds: bool) {

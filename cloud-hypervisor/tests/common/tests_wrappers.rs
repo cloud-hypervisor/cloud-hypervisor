@@ -934,11 +934,10 @@ pub(crate) fn _test_virtio_fs(
     let api_socket = temp_api_path(&guest.tmp_dir);
     let event_path = temp_event_monitor_path(&guest.tmp_dir);
 
-    let mut workload_path = dirs::home_dir().unwrap();
-    workload_path.push("workloads");
-
-    let mut shared_dir = workload_path;
-    shared_dir.push("shared_dir");
+    let shared_dir = guest.tmp_dir.as_path().join("virtiofs_shared");
+    fs::create_dir(&shared_dir).unwrap();
+    fs::write(shared_dir.join("file1"), "foo\n").unwrap();
+    fs::write(shared_dir.join("file3"), "bar\n").unwrap();
 
     let (mut daemon_child, virtiofsd_socket_path) =
         prepare_daemon(&guest.tmp_dir, shared_dir.to_str().unwrap());
