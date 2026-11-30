@@ -3517,6 +3517,8 @@ impl VmConfig {
             return Err(ValidationError::MixedIommuTypes);
         }
 
+        self.platform.as_ref().map(|p| p.validate()).transpose()?;
+
         // Is the payload configuration bootable?
         self.payload
             .as_mut()
@@ -3934,7 +3936,6 @@ impl VmConfig {
             pci_segment.validate(self)?;
         }
 
-        self.platform.as_ref().map(|p| p.validate()).transpose()?;
         self.iommu = self.virtio_iommu_attached();
 
         #[cfg(feature = "sev_snp")]
