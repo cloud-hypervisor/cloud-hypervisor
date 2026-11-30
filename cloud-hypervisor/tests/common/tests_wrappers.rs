@@ -1087,8 +1087,11 @@ pub(crate) fn _test_virtio_fs(
     let (r, hotplug_daemon_child) = if r.is_ok() && hotplug {
         let _ = daemon_child.kill();
         let _ = daemon_child.wait();
-        // Remove the stale socket so wait_for_virtiofsd_socket actually waits
+        // Remove the stale socket so wait_for_virtiofsd_socket actually waits,
+        // and the pid file, which virtiofsd's sandboxed child keeps locked
+        // until it has exited, possibly after the parent waited for above.
         let _ = fs::remove_file(&virtiofsd_socket_path);
+        let _ = fs::remove_file(format!("{virtiofsd_socket_path}.pid"));
 
         let (daemon_child, virtiofsd_socket_path) =
             prepare_daemon(&guest.tmp_dir, shared_dir.to_str().unwrap());
