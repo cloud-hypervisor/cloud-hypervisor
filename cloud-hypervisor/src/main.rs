@@ -418,7 +418,7 @@ struct Cli {
         num_args = 1..,
         group = "vm-config",
     )]
-    generic_vhost_user: Option<Vec<String>>,
+    generic_vhost_user: Vec<String>,
     #[arg(
         long,
         help = "Action when the guest resets",
@@ -668,10 +668,7 @@ impl<'a> From<&'a Cli> for VmParams<'a> {
                 .fs
                 .as_ref()
                 .map(|values| values.iter().map(String::as_str).collect()),
-            generic_vhost_user: cli
-                .generic_vhost_user
-                .as_ref()
-                .map(|values| values.iter().map(String::as_str).collect()),
+            generic_vhost_user: cli.generic_vhost_user.iter().map(String::as_str).collect(),
             pmem: cli
                 .pmem
                 .as_ref()
@@ -1457,7 +1454,7 @@ mod tests {
             },
             balloon: None,
             fs: None,
-            generic_vhost_user: None,
+            generic_vhost_user: vec![],
             pmem: None,
             serial: SerialConfig {
                 output: ConsoleOutput::Null,

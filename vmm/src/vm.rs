@@ -2320,7 +2320,7 @@ impl Vm {
         // ensure the device would be created in case of a reboot.
         {
             let mut config = self.config.lock().unwrap();
-            add_to_config(&mut config.generic_vhost_user, generic_vhost_user_cfg);
+            config.generic_vhost_user.push(generic_vhost_user_cfg);
         }
 
         self.device_manager

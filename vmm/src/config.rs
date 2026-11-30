@@ -623,7 +623,7 @@ pub struct VmParams<'a> {
     pub rng: &'a str,
     pub balloon: Option<&'a str>,
     pub fs: Option<Vec<&'a str>>,
-    pub generic_vhost_user: Option<Vec<&'a str>>,
+    pub generic_vhost_user: Vec<&'a str>,
     pub pmem: Option<Vec<&'a str>>,
     pub serial: &'a str,
     pub console: &'a str,
@@ -3785,15 +3785,13 @@ impl VmConfig {
             }
         }
 
-        if let Some(generic_vhost_user_devices) = &self.generic_vhost_user {
-            if !generic_vhost_user_devices.is_empty() && !self.backed_by_shared_memory() {
-                return Err(ValidationError::VhostUserRequiresSharedMemory);
-            }
-            for generic_vhost_user_device in generic_vhost_user_devices {
-                generic_vhost_user_device.validate(self)?;
+        if !self.generic_vhost_user.is_empty() && !self.backed_by_shared_memory() {
+            return Err(ValidationError::VhostUserRequiresSharedMemory);
+        }
+        for generic_vhost_user_device in &self.generic_vhost_user {
+            generic_vhost_user_device.validate(self)?;
 
-                Self::validate_identifier(&mut id_list, &generic_vhost_user_device.pci_common.id)?;
-            }
+            Self::validate_identifier(&mut id_list, &generic_vhost_user_device.pci_common.id)?;
         }
 
         if let Some(pmems) = &self.pmem {
@@ -4107,13 +4105,9 @@ impl VmConfig {
             fs = Some(fs_config_list);
         }
 
-        let mut generic_vhost_user: Option<Vec<GenericVhostUserConfig>> = None;
-        if let Some(generic_vhost_user_list) = &vm_params.generic_vhost_user {
-            let mut generic_vhost_user_config_list = Vec::new();
-            for item in generic_vhost_user_list.iter() {
-                generic_vhost_user_config_list.push(GenericVhostUserConfig::parse(item)?);
-            }
-            generic_vhost_user = Some(generic_vhost_user_config_list);
+        let mut generic_vhost_user = Vec::new();
+        for item in &vm_params.generic_vhost_user {
+            generic_vhost_user.push(GenericVhostUserConfig::parse(item)?);
         }
 
         let mut pmem: Option<Vec<PmemConfig>> = None;
@@ -4320,11 +4314,10 @@ impl VmConfig {
         }
 
         // Remove if generic vhost-user device
-        if let Some(generic_vhost_user) = self.generic_vhost_user.as_mut() {
-            let len = generic_vhost_user.len();
-            generic_vhost_user.retain(|dev| dev.pci_common.id.as_deref() != Some(id));
-            removed |= generic_vhost_user.len() != len;
-        }
+        let len = self.generic_vhost_user.len();
+        self.generic_vhost_user
+            .retain(|dev| dev.pci_common.id.as_deref() != Some(id));
+        removed |= self.generic_vhost_user.len() != len;
 
         // Remove if net device
         if let Some(net) = self.net.as_mut() {
@@ -7249,7 +7242,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             rate_limit_groups: None,
             disks: vec![],
             rng: RngConfig::default(),
-            generic_vhost_user: None,
+            generic_vhost_user: vec![],
             balloon: None,
             fs: None,
             pmem: None,
@@ -7447,7 +7440,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             rate_limit_groups: None,
             disks: vec![],
             rng: RngConfig::default(),
-            generic_vhost_user: None,
+            generic_vhost_user: vec![],
             balloon: None,
             fs: None,
             pmem: None,
@@ -7724,7 +7717,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             },
             balloon: None,
             fs: None,
-            generic_vhost_user: None,
+            generic_vhost_user: vec![],
             pmem: None,
             serial: SerialConfig {
                 output: ConsoleOutput::Null,
