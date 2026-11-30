@@ -3218,7 +3218,7 @@ impl RequestHandler for Vmm {
         {
             // Validate the configuration change in a cloned configuration
             let mut config = self.vm_config.as_ref().unwrap().lock().unwrap().clone();
-            add_to_config(&mut config.net, net_cfg.clone());
+            config.net.push(net_cfg.clone());
             config.validate().map_err(VmError::ConfigValidation)?;
         }
 
@@ -3235,7 +3235,7 @@ impl RequestHandler for Vmm {
             VmOwnership::None => {
                 // Update VmConfig by adding the new device.
                 let mut config = self.vm_config.as_ref().unwrap().lock().unwrap();
-                add_to_config(&mut config.net, net_cfg);
+                config.net.push(net_cfg);
                 Ok(None)
             }
         }
@@ -3702,7 +3702,7 @@ pub(crate) mod tests {
             }),
             rate_limit_groups: None,
             disks: vec![],
-            net: None,
+            net: vec![],
             rng: RngConfig {
                 src: PathBuf::from("/dev/urandom"),
                 pci_common: PciDeviceCommonConfig::default(),
@@ -4130,31 +4130,13 @@ pub(crate) mod tests {
                 .lock()
                 .unwrap()
                 .net
-                .is_none()
+                .is_empty()
         );
 
         assert!(vmm.vm_add_net(net_config.clone()).unwrap().is_none());
+        assert_eq!(vmm.vm_config.as_ref().unwrap().lock().unwrap().net.len(), 1);
         assert_eq!(
-            vmm.vm_config
-                .as_ref()
-                .unwrap()
-                .lock()
-                .unwrap()
-                .net
-                .clone()
-                .unwrap()
-                .len(),
-            1
-        );
-        assert_eq!(
-            vmm.vm_config
-                .as_ref()
-                .unwrap()
-                .lock()
-                .unwrap()
-                .net
-                .clone()
-                .unwrap()[0],
+            vmm.vm_config.as_ref().unwrap().lock().unwrap().net[0],
             net_config
         );
     }

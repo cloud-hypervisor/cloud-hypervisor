@@ -3327,21 +3327,19 @@ impl DeviceManager {
 
     /// Add virto-net and vhost-user-net devices
     fn make_virtio_net_devices(&mut self, snapshot: Option<&Snapshot>) -> DeviceManagerResult<()> {
-        let mut net_devices = self.config.lock().unwrap().net.take();
-        if let Some(net_list_cfg) = &mut net_devices {
-            for net_cfg in net_list_cfg.iter_mut() {
-                if snapshot.is_some()
-                    && !self
-                        .device_tree
-                        .lock()
-                        .unwrap()
-                        .has_pci_device(&net_cfg.pci_common)
-                {
-                    continue;
-                }
-                let device = self.make_virtio_net_device(net_cfg, snapshot)?;
-                self.virtio_devices.push(device);
+        let mut net_devices = take(&mut self.config.lock().unwrap().net);
+        for net_cfg in net_devices.iter_mut() {
+            if snapshot.is_some()
+                && !self
+                    .device_tree
+                    .lock()
+                    .unwrap()
+                    .has_pci_device(&net_cfg.pci_common)
+            {
+                continue;
             }
+            let device = self.make_virtio_net_device(net_cfg, snapshot)?;
+            self.virtio_devices.push(device);
         }
         self.config.lock().unwrap().net = net_devices;
 

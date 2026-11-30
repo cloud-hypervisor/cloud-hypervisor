@@ -173,7 +173,7 @@ impl RequestHandler for StubApiRequestHandler {
                 }),
                 rate_limit_groups: None,
                 disks: vec![],
-                net: None,
+                net: vec![],
                 rng: RngConfig {
                     src: PathBuf::from("/dev/urandom"),
                     pci_common: PciDeviceCommonConfig::default(),

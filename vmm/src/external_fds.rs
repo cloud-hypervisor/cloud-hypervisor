@@ -468,11 +468,9 @@ impl VmConfig {
             .iter()
             .any(|target| matches!(target, Target::Vfio { .. }));
 
-        self.net.iter().try_for_each(|net_configs| {
-            net_configs
-                .iter()
-                .try_for_each(|net_config| net_config.validate_fds(external_fds, &mut to_validate))
-        })?;
+        self.net
+            .iter()
+            .try_for_each(|net_config| net_config.validate_fds(external_fds, &mut to_validate))?;
 
         self.devices.iter().try_for_each(|device_configs| {
             device_configs.iter().try_for_each(|device_config| {
@@ -508,11 +506,9 @@ impl VmConfig {
         // Validate before updating to avoid TOCTOU issues.
         self.validate_fds(&external_fds)?;
 
-        self.net.iter_mut().try_for_each(|net_configs| {
-            net_configs
-                .iter_mut()
-                .try_for_each(|net_config| net_config.update_fds(&mut external_fds))
-        })?;
+        self.net
+            .iter_mut()
+            .try_for_each(|net_config| net_config.update_fds(&mut external_fds))?;
 
         self.devices.iter_mut().try_for_each(|device_configs| {
             device_configs
@@ -1561,22 +1557,20 @@ pub(crate) mod tests {
 
         {
             let mut vm_config = create_dummy_vm_config();
-            vm_config.net = Some(vec![NetConfig {
+            vm_config.net = vec![NetConfig {
                 pci_common: PciDeviceCommonConfig {
                     id: Some("net1".to_owned()),
                     ..Default::default()
                 },
                 fds: Some(vec![ExternalFd::default()]),
                 ..net_fixture()
-            }]);
+            }];
 
             let external_fds = vec![(net_target("net1"), vec![fd1.clone()])].into();
             vm_config.update_fds(external_fds).unwrap();
             assert_eq!(
                 vm_config
                     .net
-                    .as_ref()
-                    .unwrap()
                     .first()
                     .as_ref()
                     .unwrap()
@@ -1589,14 +1583,14 @@ pub(crate) mod tests {
 
         {
             let mut vm_config = create_dummy_vm_config();
-            vm_config.net = Some(vec![NetConfig {
+            vm_config.net = vec![NetConfig {
                 pci_common: PciDeviceCommonConfig {
                     id: Some("net1".to_owned()),
                     ..Default::default()
                 },
                 fds: Some(vec![ExternalFd::default()]),
                 ..net_fixture()
-            }]);
+            }];
 
             let external_fds = vec![
                 (net_target("net1"), vec![fd1.clone()]),
@@ -1611,14 +1605,14 @@ pub(crate) mod tests {
 
         {
             let mut vm_config = create_dummy_vm_config();
-            vm_config.net = Some(vec![NetConfig {
+            vm_config.net = vec![NetConfig {
                 pci_common: PciDeviceCommonConfig {
                     id: None,
                     ..Default::default()
                 },
                 fds: Some(vec![ExternalFd::default()]),
                 ..net_fixture()
-            }]);
+            }];
 
             let external_fds = vec![(net_target("net1"), vec![fd1.clone()])].into();
             assert_eq!(
@@ -1629,14 +1623,14 @@ pub(crate) mod tests {
 
         {
             let mut vm_config = create_dummy_vm_config();
-            vm_config.net = Some(vec![NetConfig {
+            vm_config.net = vec![NetConfig {
                 pci_common: PciDeviceCommonConfig {
                     id: Some("net1".to_owned()),
                     ..Default::default()
                 },
                 fds: None,
                 ..net_fixture()
-            }]);
+            }];
 
             let external_fds = vec![(net_target("net1"), vec![fd1.clone()])].into();
             assert_eq!(
@@ -1647,14 +1641,14 @@ pub(crate) mod tests {
 
         {
             let mut vm_config = create_dummy_vm_config();
-            vm_config.net = Some(vec![NetConfig {
+            vm_config.net = vec![NetConfig {
                 pci_common: PciDeviceCommonConfig {
                     id: Some("net1".to_owned()),
                     ..Default::default()
                 },
                 fds: None,
                 ..net_fixture()
-            }]);
+            }];
 
             let external_fds = ExternalFds::default();
             let vm_config_expected = vm_config.clone();
@@ -1666,14 +1660,14 @@ pub(crate) mod tests {
 
         {
             let mut vm_config = create_dummy_vm_config();
-            vm_config.net = Some(vec![NetConfig {
+            vm_config.net = vec![NetConfig {
                 pci_common: PciDeviceCommonConfig {
                     id: Some("net1".to_owned()),
                     ..Default::default()
                 },
                 fds: Some(vec![ExternalFd::default(), ExternalFd::default()]),
                 ..net_fixture()
-            }]);
+            }];
             let vm_config_expected = vm_config.clone();
 
             assert_eq!(
@@ -1696,14 +1690,14 @@ pub(crate) mod tests {
 
         {
             let mut vm_config = create_dummy_vm_config();
-            vm_config.net = Some(vec![NetConfig {
+            vm_config.net = vec![NetConfig {
                 pci_common: PciDeviceCommonConfig {
                     id: None,
                     ..Default::default()
                 },
                 fds: Some(Default::default()),
                 ..net_fixture()
-            }]);
+            }];
             let vm_config_expected = vm_config.clone();
 
             assert_eq!(

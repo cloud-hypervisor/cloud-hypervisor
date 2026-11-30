@@ -2368,7 +2368,7 @@ impl Vm {
         // ensure the device would be created in case of a reboot.
         {
             let mut config = self.config.lock().unwrap();
-            add_to_config(&mut config.net, net_cfg);
+            config.net.push(net_cfg);
         }
 
         self.device_manager

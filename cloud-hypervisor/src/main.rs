@@ -504,7 +504,7 @@ struct Cli {
         num_args = 1..,
         group = "vm-config",
     )]
-    net: Option<Vec<String>>,
+    net: Vec<String>,
     #[arg(
         long,
         help = "Do not exit Cloud Hypervisor when the guest shuts down \
@@ -658,10 +658,7 @@ impl<'a> From<&'a Cli> for VmParams<'a> {
                 .as_ref()
                 .map(|values| values.iter().map(String::as_str).collect()),
             disks: cli.disk.iter().map(String::as_str).collect(),
-            net: cli
-                .net
-                .as_ref()
-                .map(|values| values.iter().map(String::as_str).collect()),
+            net: cli.net.iter().map(String::as_str).collect(),
             rng: &cli.rng,
             balloon: cli.balloon.as_deref(),
             fs: cli.fs.iter().map(String::as_str).collect(),
@@ -1435,7 +1432,7 @@ mod tests {
             }),
             rate_limit_groups: None,
             disks: vec![],
-            net: None,
+            net: vec![],
             rng: RngConfig {
                 src: PathBuf::from("/dev/urandom"),
                 pci_common: PciDeviceCommonConfig::default(),
