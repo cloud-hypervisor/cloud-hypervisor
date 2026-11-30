@@ -1278,11 +1278,9 @@ impl DeviceManager {
 
         let mut mmio32_aperture_weights: Vec<u32> =
             iter::repeat_n(DEFAULT_PCI_SEGMENT_APERTURE_WEIGHT, num_pci_segments.into()).collect();
-        if let Some(pci_segments) = &config.lock().unwrap().pci_segments {
-            for pci_segment in pci_segments.iter() {
-                mmio32_aperture_weights[pci_segment.pci_segment as usize] =
-                    pci_segment.mmio32_aperture_weight;
-            }
+        for pci_segment in config.lock().unwrap().pci_segments.iter() {
+            mmio32_aperture_weights[pci_segment.pci_segment as usize] =
+                pci_segment.mmio32_aperture_weight;
         }
 
         let start_of_mmio32_area = layout::MEM_32BIT_DEVICES_START.0;
@@ -1298,11 +1296,9 @@ impl DeviceManager {
 
         let mut mmio64_aperture_weights: Vec<u32> =
             iter::repeat_n(DEFAULT_PCI_SEGMENT_APERTURE_WEIGHT, num_pci_segments.into()).collect();
-        if let Some(pci_segments) = &config.lock().unwrap().pci_segments {
-            for pci_segment in pci_segments.iter() {
-                mmio64_aperture_weights[pci_segment.pci_segment as usize] =
-                    pci_segment.mmio64_aperture_weight;
-            }
+        for pci_segment in config.lock().unwrap().pci_segments.iter() {
+            mmio64_aperture_weights[pci_segment.pci_segment as usize] =
+                pci_segment.mmio64_aperture_weight;
         }
 
         let (start_of_mmio64_area, end_of_mmio64_area) = {
@@ -1421,22 +1417,19 @@ impl DeviceManager {
         }
 
         let mut rate_limit_groups = HashMap::<String, Arc<RateLimiterGroup>>::new();
-        if let Some(rate_limit_groups_cfg) = config.lock().unwrap().rate_limit_groups.as_ref() {
-            for rate_limit_group_cfg in rate_limit_groups_cfg {
-                let rate_limit_cfg = rate_limit_group_cfg.rate_limiter_config;
-                let mut rate_limit_group = RateLimiterGroup::new(
-                    &rate_limit_group_cfg.id,
-                    rate_limit_cfg.bandwidth.and_then(|b| b.token_bucket()),
-                    rate_limit_cfg.ops.and_then(|o| o.token_bucket()),
-                )
-                .map_err(DeviceManagerError::RateLimiterGroupCreate)?;
+        for rate_limit_group_cfg in config.lock().unwrap().rate_limit_groups.iter() {
+            let rate_limit_cfg = rate_limit_group_cfg.rate_limiter_config;
+            let mut rate_limit_group = RateLimiterGroup::new(
+                &rate_limit_group_cfg.id,
+                rate_limit_cfg.bandwidth.and_then(|b| b.token_bucket()),
+                rate_limit_cfg.ops.and_then(|o| o.token_bucket()),
+            )
+            .map_err(DeviceManagerError::RateLimiterGroupCreate)?;
 
-                let exit_evt = exit_evt.try_clone().map_err(DeviceManagerError::EventFd)?;
+            let exit_evt = exit_evt.try_clone().map_err(DeviceManagerError::EventFd)?;
 
-                rate_limit_group.start_thread(exit_evt).unwrap();
-                rate_limit_groups
-                    .insert(rate_limit_group_cfg.id.clone(), Arc::new(rate_limit_group));
-            }
+            rate_limit_group.start_thread(exit_evt).unwrap();
+            rate_limit_groups.insert(rate_limit_group_cfg.id.clone(), Arc::new(rate_limit_group));
         }
 
         #[cfg(all(feature = "kvm", feature = "sev_snp", feature = "fw_cfg"))]

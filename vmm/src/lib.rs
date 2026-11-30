@@ -3701,7 +3701,7 @@ pub(crate) mod tests {
                 #[cfg(feature = "fw_cfg")]
                 fw_cfg_config: None,
             }),
-            rate_limit_groups: None,
+            rate_limit_groups: Box::new([]),
             disks: vec![],
             net: vec![],
             rng: RngConfig {
@@ -3730,16 +3730,16 @@ pub(crate) mod tests {
             pvmemcontrol: None,
             pvpanic: false,
             iommu: false,
-            numa: None,
+            numa: Box::new([]),
             watchdog: false,
             rtc: None,
             #[cfg(feature = "guest_debug")]
             gdb: false,
-            pci_segments: None,
+            pci_segments: Box::new([]),
             platform: None,
             tpm: None,
             landlock_enable: false,
-            landlock_rules: None,
+            landlock_rules: Box::new([]),
             #[cfg(feature = "ivshmem")]
             ivshmem: None,
         })
