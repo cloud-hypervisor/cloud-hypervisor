@@ -2270,7 +2270,7 @@ impl GenericVhostUserConfig {
             pci_common,
             socket: socket.into(),
             device_type,
-            queue_sizes,
+            queue_sizes: queue_sizes.into_boxed_slice(),
         })
     }
 

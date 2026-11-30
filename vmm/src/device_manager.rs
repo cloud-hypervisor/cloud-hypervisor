@@ -3453,7 +3453,7 @@ impl DeviceManager {
                 vhost_user::GenericVhostUser::new(
                     id.clone(),
                     generic_vhost_user_socket,
-                    generic_vhost_user_cfg.queue_sizes.clone(),
+                    generic_vhost_user_cfg.queue_sizes.to_vec(),
                     generic_vhost_user_cfg.device_type,
                     None,
                     self.seccomp_action.clone(),
