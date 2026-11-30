@@ -2271,6 +2271,11 @@ pub fn clh_command(cmd: &str) -> String {
     let target_cmd_path = format!("{target_artifact_dir}/{cmd}");
 
     let full_path = workspace_root.join(&target_cmd_path);
+    assert!(
+        full_path.exists(),
+        "{} is missing: build the workspace before running the tests",
+        full_path.display()
+    );
     String::from(full_path.to_str().unwrap())
 }
 
