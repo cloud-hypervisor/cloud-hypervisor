@@ -29,12 +29,13 @@ use thiserror::Error;
 use virtio_queue::{DescriptorChain, Queue, QueueT};
 use vm_device::dma_mapping::{ExternalDmaMapping, ExternalDmaMappingError};
 use vm_memory::{
-    Address, ByteValued, Bytes, GuestAddress, GuestAddressSpace, GuestMemoryBackend,
-    GuestMemoryError, GuestMemoryRegion,
+    Address, Bytes, GuestAddress, GuestAddressSpace, GuestMemoryBackend, GuestMemoryError,
+    GuestMemoryRegion,
 };
 use vm_migration::protocol::MemoryRangeTable;
 use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
 use vmm_sys_util::eventfd::EventFd;
+use zerocopy::{FromBytes, FromZeros, Immutable, IntoBytes};
 
 use super::{
     ActivateError, ActivateResult, EPOLL_HELPER_EVENT_LAST, EpollHelper, EpollHelperError,
@@ -132,7 +133,7 @@ pub enum Error {
 }
 
 #[repr(C)]
-#[derive(Copy, Clone, Debug, Default)]
+#[derive(Copy, Clone, Debug, Default, FromBytes, Immutable, IntoBytes)]
 struct VirtioMemReq {
     req_type: u16,
     padding: [u16; 3],
@@ -141,22 +142,16 @@ struct VirtioMemReq {
     padding_1: [u16; 3],
 }
 
-// SAFETY: it only has data and has no implicit padding.
-unsafe impl ByteValued for VirtioMemReq {}
-
 #[repr(C)]
-#[derive(Copy, Clone, Debug, Default)]
+#[derive(Copy, Clone, Debug, Default, FromBytes, Immutable, IntoBytes)]
 struct VirtioMemResp {
     resp_type: u16,
     padding: [u16; 3],
     state: u16,
 }
 
-// SAFETY: it only has data and has no implicit padding.
-unsafe impl ByteValued for VirtioMemResp {}
-
 #[repr(C)]
-#[derive(Copy, Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Copy, Clone, Debug, Default, Serialize, Deserialize, FromBytes, Immutable, IntoBytes)]
 pub struct VirtioMemConfig {
     // Block size and alignment. Cannot change.
     block_size: u64,
@@ -177,9 +172,6 @@ pub struct VirtioMemConfig {
     // Requested size. New plug requests cannot exceed it. Can change.
     requested_size: u64,
 }
-
-// SAFETY: it only has data and has no implicit padding.
-unsafe impl ByteValued for VirtioMemConfig {}
 
 impl VirtioMemConfig {
     fn validate(&self) -> result::Result<(), Error> {
@@ -294,9 +286,10 @@ impl Request {
                 desc.addr(),
             )));
         }
-        let req: VirtioMemReq = desc_chain
+        let mut req = VirtioMemReq::new_zeroed();
+        desc_chain
             .memory()
-            .read_obj(desc.addr())
+            .read_slice(req.as_mut_bytes(), desc.addr())
             .map_err(Error::GuestMemory)?;
 
         let status_desc = desc_chain.next().ok_or(Error::DescriptorChainTooShort)?;
@@ -336,7 +329,7 @@ impl Request {
             state,
             ..Default::default()
         };
-        mem.write_obj(resp, self.status_addr)
+        mem.write_slice(resp.as_bytes(), self.status_addr)
             .map_err(Error::GuestMemory)?;
         Ok(size_of::<VirtioMemResp>() as u32)
     }
@@ -950,7 +943,7 @@ impl VirtioDevice for Mem {
     }
 
     fn read_config(&self, offset: u64, data: &mut [u8]) {
-        self.read_config_from_slice(self.config.lock().unwrap().as_slice(), offset, data);
+        self.read_config_from_slice(self.config.lock().unwrap().as_bytes(), offset, data);
     }
 
     fn activate(&mut self, context: ActivationContext) -> ActivateResult {
