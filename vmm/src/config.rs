@@ -618,7 +618,7 @@ pub struct VmParams<'a> {
     pub initramfs: Option<&'a str>,
     pub cmdline: Option<&'a str>,
     pub rate_limit_groups: Option<Vec<&'a str>>,
-    pub disks: Option<Vec<&'a str>>,
+    pub disks: Vec<&'a str>,
     pub net: Option<Vec<&'a str>>,
     pub rng: &'a str,
     pub balloon: Option<&'a str>,
@@ -3529,7 +3529,7 @@ impl VmConfig {
     pub fn virtio_iommu_attached(&self) -> bool {
         let attached = |common: &PciDeviceCommonConfig| common.iommu == IommuType::Virtio;
 
-        self.disks.iter().flatten().any(|d| attached(&d.pci_common))
+        self.disks.iter().any(|d| attached(&d.pci_common))
             || self.net.iter().flatten().any(|n| attached(&n.pci_common))
             || self.pmem.iter().flatten().any(|p| attached(&p.pci_common))
             || self.vdpa.iter().flatten().any(|v| attached(&v.pci_common))
@@ -3724,39 +3724,37 @@ impl VmConfig {
             }
         }
 
-        if let Some(disks) = &self.disks {
-            for disk in disks {
-                if disk.vhost_socket.as_ref().and(disk.path.as_ref()).is_some() {
-                    return Err(ValidationError::DiskSocketAndPath);
-                }
-                if disk.vhost_user && !self.backed_by_shared_memory() {
-                    return Err(ValidationError::VhostUserRequiresSharedMemory);
-                }
-                if disk.vhost_user && disk.vhost_socket.is_none() {
-                    return Err(ValidationError::VhostUserMissingSocket);
-                }
-                if disk.vhost_user
-                    && (disk.rate_limiter_config.is_some() || disk.rate_limit_group.is_some())
-                {
-                    return Err(ValidationError::VhostUserRateLimiterNotSupported);
-                }
-                if let Some(rate_limit_group) = &disk.rate_limit_group {
-                    if let Some(rate_limit_groups) = &self.rate_limit_groups {
-                        if !rate_limit_groups
-                            .iter()
-                            .any(|cfg| &cfg.id == rate_limit_group)
-                        {
-                            return Err(ValidationError::InvalidRateLimiterGroup);
-                        }
-                    } else {
+        for disk in &self.disks {
+            if disk.vhost_socket.as_ref().and(disk.path.as_ref()).is_some() {
+                return Err(ValidationError::DiskSocketAndPath);
+            }
+            if disk.vhost_user && !self.backed_by_shared_memory() {
+                return Err(ValidationError::VhostUserRequiresSharedMemory);
+            }
+            if disk.vhost_user && disk.vhost_socket.is_none() {
+                return Err(ValidationError::VhostUserMissingSocket);
+            }
+            if disk.vhost_user
+                && (disk.rate_limiter_config.is_some() || disk.rate_limit_group.is_some())
+            {
+                return Err(ValidationError::VhostUserRateLimiterNotSupported);
+            }
+            if let Some(rate_limit_group) = &disk.rate_limit_group {
+                if let Some(rate_limit_groups) = &self.rate_limit_groups {
+                    if !rate_limit_groups
+                        .iter()
+                        .any(|cfg| &cfg.id == rate_limit_group)
+                    {
                         return Err(ValidationError::InvalidRateLimiterGroup);
                     }
+                } else {
+                    return Err(ValidationError::InvalidRateLimiterGroup);
                 }
-
-                disk.validate(self)?;
-
-                Self::validate_identifier(&mut id_list, &disk.pci_common.id)?;
             }
+
+            disk.validate(self)?;
+
+            Self::validate_identifier(&mut id_list, &disk.pci_common.id)?;
         }
 
         if let Some(nets) = &self.net {
@@ -4058,14 +4056,10 @@ impl VmConfig {
             rate_limit_groups = Some(rate_limit_group_config_list.into_boxed_slice());
         }
 
-        let mut disks: Option<Vec<DiskConfig>> = None;
-        if let Some(disk_list) = &vm_params.disks {
-            let mut disk_config_list = Vec::new();
-            for item in disk_list.iter() {
-                let disk_config = DiskConfig::parse(item)?;
-                disk_config_list.push(disk_config);
-            }
-            disks = Some(disk_config_list);
+        let mut disks = Vec::new();
+        for item in &vm_params.disks {
+            let disk_config = DiskConfig::parse(item)?;
+            disks.push(disk_config);
         }
 
         #[cfg(feature = "fw_cfg")]
@@ -4313,11 +4307,10 @@ impl VmConfig {
         }
 
         // Remove if disk device
-        if let Some(disks) = self.disks.as_mut() {
-            let len = disks.len();
-            disks.retain(|dev| dev.pci_common.id.as_deref() != Some(id));
-            removed |= disks.len() != len;
-        }
+        let len = self.disks.len();
+        self.disks
+            .retain(|dev| dev.pci_common.id.as_deref() != Some(id));
+        removed |= self.disks.len() != len;
 
         // Remove if fs device
         if let Some(fs) = self.fs.as_mut() {
@@ -7254,7 +7247,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             memory: MemoryConfig::default(),
             payload: None,
             rate_limit_groups: None,
-            disks: None,
+            disks: vec![],
             rng: RngConfig::default(),
             generic_vhost_user: None,
             balloon: None,
@@ -7452,7 +7445,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             memory: MemoryConfig::default(),
             payload: None,
             rate_limit_groups: None,
-            disks: None,
+            disks: vec![],
             rng: RngConfig::default(),
             generic_vhost_user: None,
             balloon: None,
@@ -7723,7 +7716,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
                 fw_cfg_config: None,
             }),
             rate_limit_groups: None,
-            disks: None,
+            disks: vec![],
             net: None,
             rng: RngConfig {
                 src: PathBuf::from("/dev/urandom"),
@@ -7767,10 +7760,10 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         valid_config.validate().unwrap();
 
         let mut invalid_config = valid_config.clone();
-        invalid_config.disks = Some(vec![DiskConfig {
+        invalid_config.disks = vec![DiskConfig {
             image_type: ImageType::Unknown,
             ..raw_disk_fixture()
-        }]);
+        }];
         assert_eq!(
             invalid_config.validate(),
             Err(ValidationError::ImageTypeRequired)
@@ -7802,10 +7795,10 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         }
 
         let mut invalid_config = valid_config.clone();
-        invalid_config.disks = Some(vec![DiskConfig {
+        invalid_config.disks = vec![DiskConfig {
             num_queues: 0,
             ..raw_disk_fixture()
-        }]);
+        }];
         assert_eq!(
             invalid_config.validate(),
             Err(ValidationError::InvalidNumQueues(0))
@@ -8031,11 +8024,11 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         );
 
         let mut invalid_config = valid_config.clone();
-        invalid_config.disks = Some(vec![DiskConfig {
+        invalid_config.disks = vec![DiskConfig {
             vhost_socket: Some("/path/to/sock".to_owned()),
             path: Some(PathBuf::from("/path/to/image")),
             ..raw_disk_fixture()
-        }]);
+        }];
         assert_eq!(
             invalid_config.validate(),
             Err(ValidationError::DiskSocketAndPath)
@@ -8043,23 +8036,23 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
 
         let mut invalid_config = valid_config.clone();
         invalid_config.memory.shared = true;
-        invalid_config.disks = Some(vec![DiskConfig {
+        invalid_config.disks = vec![DiskConfig {
             path: None,
             vhost_user: true,
             ..disk_fixture()
-        }]);
+        }];
         assert_eq!(
             invalid_config.validate(),
             Err(ValidationError::VhostUserMissingSocket)
         );
 
         let mut invalid_config = valid_config.clone();
-        invalid_config.disks = Some(vec![DiskConfig {
+        invalid_config.disks = vec![DiskConfig {
             path: None,
             vhost_user: true,
             vhost_socket: Some("/path/to/sock".to_owned()),
             ..disk_fixture()
-        }]);
+        }];
         assert_eq!(
             invalid_config.validate(),
             Err(ValidationError::VhostUserRequiresSharedMemory)
@@ -8073,12 +8066,12 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         );
 
         let mut still_valid_config = valid_config.clone();
-        still_valid_config.disks = Some(vec![DiskConfig {
+        still_valid_config.disks = vec![DiskConfig {
             path: None,
             vhost_user: true,
             vhost_socket: Some("/path/to/sock".to_owned()),
             ..disk_fixture()
-        }]);
+        }];
         still_valid_config.memory.shared = true;
         still_valid_config.validate().unwrap();
 
@@ -8086,13 +8079,13 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         // provides the virtio config space.
         let mut invalid_config = valid_config.clone();
         invalid_config.memory.shared = true;
-        invalid_config.disks = Some(vec![DiskConfig {
+        invalid_config.disks = vec![DiskConfig {
             path: None,
             vhost_user: true,
             vhost_socket: Some("/path/to/sock".to_owned()),
             guest_block_size: Some(4096),
             ..disk_fixture()
-        }]);
+        }];
         assert_eq!(
             invalid_config.validate(),
             Err(ValidationError::VhostUserGuestBlockSizeNotSupported)
@@ -8100,13 +8093,13 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
 
         // A queue affinity for a queue the disk does not have is rejected.
         let mut invalid_config = valid_config.clone();
-        invalid_config.disks = Some(vec![DiskConfig {
+        invalid_config.disks = vec![DiskConfig {
             queue_affinity: Some(Box::new([VirtQueueAffinity {
                 queue_index: 1,
                 host_cpus: Box::new([0]),
             }])),
             ..raw_disk_fixture()
-        }]);
+        }];
         assert_eq!(
             invalid_config.validate(),
             Err(ValidationError::InvalidQueueAffinity(1, 1))
@@ -8114,10 +8107,10 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
 
         // A block queue size that is not a power of 2 is rejected.
         let mut invalid_config = valid_config.clone();
-        invalid_config.disks = Some(vec![DiskConfig {
+        invalid_config.disks = vec![DiskConfig {
             queue_size: 100,
             ..raw_disk_fixture()
-        }]);
+        }];
         assert_eq!(
             invalid_config.validate(),
             Err(ValidationError::InvalidQueueSize(100))
@@ -8126,10 +8119,10 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         // A power-of-2 block queue size too small for a usable seg_max is
         // rejected with the block-specific error.
         let mut invalid_config = valid_config.clone();
-        invalid_config.disks = Some(vec![DiskConfig {
+        invalid_config.disks = vec![DiskConfig {
             queue_size: MINIMUM_BLOCK_QUEUE_SIZE,
             ..raw_disk_fixture()
-        }]);
+        }];
         assert_eq!(
             invalid_config.validate(),
             Err(ValidationError::BlockQueueSizeTooSmall(
@@ -8139,10 +8132,10 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
 
         // A disk logical block size that is not a power of 2 is rejected.
         let mut invalid_config = valid_config.clone();
-        invalid_config.disks = Some(vec![DiskConfig {
+        invalid_config.disks = vec![DiskConfig {
             guest_block_size: Some(1000),
             ..raw_disk_fixture()
-        }]);
+        }];
         assert_eq!(
             invalid_config.validate(),
             Err(ValidationError::InvalidGuestBlockSize(1000))
@@ -8150,10 +8143,10 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
 
         // A disk logical block size below 512 is rejected.
         let mut invalid_config = valid_config.clone();
-        invalid_config.disks = Some(vec![DiskConfig {
+        invalid_config.disks = vec![DiskConfig {
             guest_block_size: Some(256),
             ..raw_disk_fixture()
-        }]);
+        }];
         assert_eq!(
             invalid_config.validate(),
             Err(ValidationError::InvalidGuestBlockSize(256))
@@ -8161,29 +8154,29 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
 
         // A disk logical block size above the 64KiB limit is rejected.
         let mut invalid_config = valid_config.clone();
-        invalid_config.disks = Some(vec![DiskConfig {
+        invalid_config.disks = vec![DiskConfig {
             guest_block_size: Some(131072),
             ..raw_disk_fixture()
-        }]);
+        }];
         assert_eq!(
             invalid_config.validate(),
             Err(ValidationError::InvalidGuestBlockSize(131072))
         );
 
         let mut still_valid_config = valid_config.clone();
-        still_valid_config.disks = Some(vec![DiskConfig {
+        still_valid_config.disks = vec![DiskConfig {
             guest_block_size: Some(4096),
             ..raw_disk_fixture()
-        }]);
+        }];
         still_valid_config.validate().unwrap();
 
         // The override is backend agnostic and accepted for non raw images.
         let mut still_valid_config = valid_config.clone();
-        still_valid_config.disks = Some(vec![DiskConfig {
+        still_valid_config.disks = vec![DiskConfig {
             image_type: ImageType::Qcow2,
             guest_block_size: Some(4096),
             ..disk_fixture()
-        }]);
+        }];
         still_valid_config.validate().unwrap();
 
         // A net queue size that is not a power of 2 is rejected.
@@ -8230,13 +8223,13 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         // Test vhost_user with rate limiting for disk
         let mut invalid_config = valid_config.clone();
         invalid_config.memory.shared = true;
-        invalid_config.disks = Some(vec![DiskConfig {
+        invalid_config.disks = vec![DiskConfig {
             path: None,
             vhost_user: true,
             vhost_socket: Some("/path/to/sock".to_owned()),
             rate_limiter_config: Some(RateLimiterConfig::default()),
             ..disk_fixture()
-        }]);
+        }];
         assert_eq!(
             invalid_config.validate(),
             Err(ValidationError::VhostUserRateLimiterNotSupported)
@@ -8245,13 +8238,13 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         // Test vhost_user with rate_limit_group for disk
         let mut invalid_config = valid_config.clone();
         invalid_config.memory.shared = true;
-        invalid_config.disks = Some(vec![DiskConfig {
+        invalid_config.disks = vec![DiskConfig {
             path: None,
             vhost_user: true,
             vhost_socket: Some("/path/to/sock".to_owned()),
             rate_limit_group: Some("group0".to_string()),
             ..disk_fixture()
-        }]);
+        }];
         assert_eq!(
             invalid_config.validate(),
             Err(ValidationError::VhostUserRateLimiterNotSupported)
@@ -8472,14 +8465,14 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             iommu_segments: Some(Box::new([1, 2, 3])),
             ..platform_fixture()
         });
-        still_valid_config.disks = Some(vec![DiskConfig {
+        still_valid_config.disks = vec![DiskConfig {
             pci_common: PciDeviceCommonConfig {
                 iommu: IommuType::Virtio,
                 pci_segment: 1,
                 ..Default::default()
             },
             ..raw_disk_fixture()
-        }]);
+        }];
         still_valid_config.validate().unwrap();
 
         let mut still_valid_config = valid_config.clone();
@@ -8549,14 +8542,14 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             iommu_segments: Some(Box::new([1, 2, 3])),
             ..platform_fixture()
         });
-        invalid_config.disks = Some(vec![DiskConfig {
+        invalid_config.disks = vec![DiskConfig {
             pci_common: PciDeviceCommonConfig {
                 iommu: IommuType::Off,
                 pci_segment: 1,
                 ..Default::default()
             },
             ..raw_disk_fixture()
-        }]);
+        }];
         assert_eq!(
             invalid_config.validate(),
             Err(ValidationError::OnIommuSegment(1))
@@ -8774,10 +8767,10 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         );
 
         let mut invalid_config = valid_config.clone();
-        invalid_config.disks = Some(vec![DiskConfig {
+        invalid_config.disks = vec![DiskConfig {
             rate_limit_group: Some("foo".into()),
             ..raw_disk_fixture()
-        }]);
+        }];
         assert_eq!(
             invalid_config.validate(),
             Err(ValidationError::InvalidRateLimiterGroup)
@@ -8785,44 +8778,44 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
 
         // Test serial length validation
         let mut valid_serial_config = valid_config.clone();
-        valid_serial_config.disks = Some(vec![DiskConfig {
+        valid_serial_config.disks = vec![DiskConfig {
             serial: Some("valid_serial".to_string()),
             ..raw_disk_fixture()
-        }]);
+        }];
         valid_serial_config.validate().unwrap();
 
         // Test empty string serial (should be valid)
         let mut empty_serial_config = valid_config.clone();
-        empty_serial_config.disks = Some(vec![DiskConfig {
+        empty_serial_config.disks = vec![DiskConfig {
             serial: Some(String::new()),
             ..raw_disk_fixture()
-        }]);
+        }];
         empty_serial_config.validate().unwrap();
 
         // Test None serial (should be valid)
         let mut none_serial_config = valid_config.clone();
-        none_serial_config.disks = Some(vec![DiskConfig {
+        none_serial_config.disks = vec![DiskConfig {
             serial: None,
             ..raw_disk_fixture()
-        }]);
+        }];
         none_serial_config.validate().unwrap();
 
         // Test maximum length serial (exactly VIRTIO_BLK_ID_BYTES)
         let max_serial = "a".repeat(VIRTIO_BLK_ID_BYTES as usize);
         let mut max_serial_config = valid_config.clone();
-        max_serial_config.disks = Some(vec![DiskConfig {
+        max_serial_config.disks = vec![DiskConfig {
             serial: Some(max_serial),
             ..raw_disk_fixture()
-        }]);
+        }];
         max_serial_config.validate().unwrap();
 
         // Test serial length exceeding VIRTIO_BLK_ID_BYTES
         let long_serial = "a".repeat(VIRTIO_BLK_ID_BYTES as usize + 1);
         let mut invalid_serial_config = valid_config.clone();
-        invalid_serial_config.disks = Some(vec![DiskConfig {
+        invalid_serial_config.disks = vec![DiskConfig {
             serial: Some(long_serial.clone()),
             ..raw_disk_fixture()
-        }]);
+        }];
         assert_eq!(
             invalid_serial_config.validate(),
             Err(ValidationError::InvalidSerialLength(
@@ -9018,10 +9011,10 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             };
 
             let mut invalid_config = sev_snp_config.clone();
-            invalid_config.disks = Some(vec![DiskConfig {
+            invalid_config.disks = vec![DiskConfig {
                 pci_common: iommu_pci_common.clone(),
                 ..raw_disk_fixture()
-            }]);
+            }];
             assert_eq!(
                 invalid_config.validate(),
                 Err(ValidationError::SevSnpNoViommu)
@@ -9082,13 +9075,13 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
 
         // Devices cannot ask for different types of virtual IOMMU.
         let mut invalid_config = valid_config.clone();
-        invalid_config.disks = Some(vec![DiskConfig {
+        invalid_config.disks = vec![DiskConfig {
             pci_common: PciDeviceCommonConfig {
                 iommu: IommuType::Virtio,
                 ..Default::default()
             },
             ..raw_disk_fixture()
-        }]);
+        }];
         assert!(invalid_config.virtio_iommu_attached());
         assert!(!invalid_config.smmuv3_attached());
 
@@ -9105,7 +9098,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             Err(ValidationError::MixedIommuTypes)
         );
 
-        invalid_config.disks = None;
+        invalid_config.disks = vec![];
         assert_ne!(
             invalid_config.validate(),
             Err(ValidationError::MixedIommuTypes)
@@ -9159,23 +9152,23 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
 
         // Valid BDF test
         let mut still_valid_config = valid_config.clone();
-        still_valid_config.disks = Some(vec![DiskConfig {
+        still_valid_config.disks = vec![DiskConfig {
             pci_common: PciDeviceCommonConfig {
                 pci_device_id: Some(8),
                 ..Default::default()
             },
             ..raw_disk_fixture()
-        }]);
+        }];
         still_valid_config.validate().unwrap();
         // Invalid BDF - Same ID as Root device
         let mut invalid_config = valid_config.clone();
-        invalid_config.disks = Some(vec![DiskConfig {
+        invalid_config.disks = vec![DiskConfig {
             pci_common: PciDeviceCommonConfig {
                 pci_device_id: Some(pci::PCI_ROOT_DEVICE_ID),
                 ..Default::default()
             },
             ..raw_disk_fixture()
-        }]);
+        }];
         assert_eq!(
             invalid_config.validate(),
             Err(ValidationError::ReservedPciDeviceId(
@@ -9184,13 +9177,13 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         );
         // Invalid BDF - Out of range
         let mut invalid_config = valid_config.clone();
-        invalid_config.disks = Some(vec![DiskConfig {
+        invalid_config.disks = vec![DiskConfig {
             pci_common: PciDeviceCommonConfig {
                 pci_device_id: Some(pci::NUM_DEVICE_IDS + 1),
                 ..Default::default()
             },
             ..raw_disk_fixture()
-        }]);
+        }];
         assert_eq!(
             invalid_config.validate(),
             Err(ValidationError::InvalidPciDeviceId(pci::NUM_DEVICE_IDS + 1))
@@ -9225,13 +9218,13 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             deflate_on_oom: false,
             free_page_reporting: false,
         });
-        invalid_config.disks = Some(vec![DiskConfig {
+        invalid_config.disks = vec![DiskConfig {
             pci_common: PciDeviceCommonConfig {
                 id: Some("test0".to_string()),
                 ..Default::default()
             },
             ..raw_disk_fixture()
-        }]);
+        }];
         assert_eq!(
             invalid_config.validate(),
             Err(ValidationError::IdentifierNotUnique("test0".to_string()))
@@ -9256,13 +9249,13 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         // Invalid console ID - Duplicate identifier
         let mut invalid_config = valid_config.clone();
         invalid_config.console.pci_common.id = Some("test0".to_string());
-        invalid_config.disks = Some(vec![DiskConfig {
+        invalid_config.disks = vec![DiskConfig {
             pci_common: PciDeviceCommonConfig {
                 id: Some("test0".to_string()),
                 ..Default::default()
             },
             ..raw_disk_fixture()
-        }]);
+        }];
         assert_eq!(
             invalid_config.validate(),
             Err(ValidationError::IdentifierNotUnique("test0".to_string()))

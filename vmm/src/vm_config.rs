@@ -1294,7 +1294,8 @@ pub struct VmConfig {
     pub memory: MemoryConfig,
     pub payload: Option<PayloadConfig>,
     pub rate_limit_groups: Option<Box<[RateLimiterGroupConfig]>>,
-    pub disks: Option<Vec<DiskConfig>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disks: Vec<DiskConfig>,
     pub net: Option<Vec<NetConfig>>,
     #[serde(default)]
     pub rng: RngConfig,
@@ -1358,11 +1359,8 @@ impl VmConfig {
             }
         }
 
-        let disks = &self.disks;
-        if let Some(disks) = disks {
-            for disk in disks.iter() {
-                disk.apply_landlock(&mut landlock)?;
-            }
+        for disk in &self.disks {
+            disk.apply_landlock(&mut landlock)?;
         }
 
         self.rng.apply_landlock(&mut landlock)?;
