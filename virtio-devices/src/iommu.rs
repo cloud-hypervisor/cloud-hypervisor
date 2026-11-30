@@ -19,12 +19,12 @@ use virtio_queue::{DescriptorChain, Queue, QueueT};
 use vm_device::dma_mapping::{ExternalDmaMapping, ExternalDmaMappingError};
 use vm_device::interrupt::{InterruptRemapping, MsiIrqSourceConfig};
 use vm_memory::{
-    Address, ByteValued, Bytes, GuestAddress, GuestAddressSpace, GuestMemoryBackend,
-    GuestMemoryError,
+    Address, Bytes, GuestAddress, GuestAddressSpace, GuestMemoryBackend, GuestMemoryError,
 };
 use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
 use vm_virtio::{AccessPlatform, AccessType};
 use vmm_sys_util::eventfd::EventFd;
+use zerocopy::{FromBytes, FromZeros, Immutable, IntoBytes};
 
 use super::{
     ActivateResult, EPOLL_HELPER_EVENT_LAST, EpollHelper, EpollHelperError, EpollHelperHandler,
@@ -82,21 +82,21 @@ const MAX_MAPPINGS_PER_DOMAIN: usize = 1 << 20;
 // domain map indefinitely with ATTACH-only requests.
 const MAX_DOMAINS: usize = 1 << 16;
 
-#[derive(Copy, Clone, Debug, Default)]
+#[derive(Copy, Clone, Debug, Default, FromBytes, Immutable, IntoBytes)]
 #[repr(C, packed)]
 struct VirtioIommuRange32 {
     start: u32,
     end: u32,
 }
 
-#[derive(Copy, Clone, Debug, Default)]
+#[derive(Copy, Clone, Debug, Default, FromBytes, Immutable, IntoBytes)]
 #[repr(C, packed)]
 struct VirtioIommuRange64 {
     start: u64,
     end: u64,
 }
 
-#[derive(Copy, Clone, Debug, Default)]
+#[derive(Copy, Clone, Debug, Default, FromBytes, Immutable, IntoBytes)]
 #[repr(C, packed)]
 struct VirtioIommuConfig {
     page_size_mask: u64,
@@ -114,7 +114,7 @@ const VIRTIO_IOMMU_T_MAP: u8 = 3;
 const VIRTIO_IOMMU_T_UNMAP: u8 = 4;
 const VIRTIO_IOMMU_T_PROBE: u8 = 5;
 
-#[derive(Copy, Clone, Debug, Default)]
+#[derive(Copy, Clone, Debug, Default, FromBytes, Immutable, IntoBytes)]
 #[repr(C, packed)]
 struct VirtioIommuReqHead {
     type_: u8,
@@ -135,7 +135,7 @@ const VIRTIO_IOMMU_S_NOENT: u8 = 6;
 const VIRTIO_IOMMU_S_FAULT: u8 = 7;
 const VIRTIO_IOMMU_S_NOMEM: u8 = 8;
 
-#[derive(Copy, Clone, Debug, Default)]
+#[derive(Copy, Clone, Debug, Default, FromBytes, Immutable, IntoBytes)]
 #[repr(C, packed)]
 struct VirtioIommuReqTail {
     status: u8,
@@ -143,7 +143,7 @@ struct VirtioIommuReqTail {
 }
 
 /// ATTACH request
-#[derive(Copy, Clone, Debug, Default)]
+#[derive(Copy, Clone, Debug, Default, FromBytes, Immutable, IntoBytes)]
 #[repr(C, packed)]
 struct VirtioIommuReqAttach {
     domain: u32,
@@ -155,7 +155,7 @@ struct VirtioIommuReqAttach {
 const VIRTIO_IOMMU_ATTACH_F_BYPASS: u32 = 1;
 
 /// DETACH request
-#[derive(Copy, Clone, Debug, Default)]
+#[derive(Copy, Clone, Debug, Default, FromBytes, Immutable, IntoBytes)]
 #[repr(C, packed)]
 struct VirtioIommuReqDetach {
     domain: u32,
@@ -171,7 +171,7 @@ const VIRTIO_IOMMU_MAP_F_MASK: u32 =
     VIRTIO_IOMMU_MAP_F_READ | VIRTIO_IOMMU_MAP_F_WRITE | VIRTIO_IOMMU_MAP_F_MMIO;
 
 /// MAP request
-#[derive(Copy, Clone, Debug, Default)]
+#[derive(Copy, Clone, Debug, Default, FromBytes, Immutable, IntoBytes)]
 #[repr(C, packed)]
 struct VirtioIommuReqMap {
     domain: u32,
@@ -182,7 +182,7 @@ struct VirtioIommuReqMap {
 }
 
 /// UNMAP request
-#[derive(Copy, Clone, Debug, Default)]
+#[derive(Copy, Clone, Debug, Default, FromBytes, Immutable, IntoBytes)]
 #[repr(C, packed)]
 struct VirtioIommuReqUnmap {
     domain: u32,
@@ -199,14 +199,14 @@ const VIRTIO_IOMMU_PROBE_T_RESV_MEM: u16 = 1;
 const VIRTIO_IOMMU_PROBE_T_MASK: u16 = 0xfff;
 
 /// PROBE request
-#[derive(Copy, Clone, Debug, Default)]
+#[derive(Copy, Clone, Debug, Default, FromBytes, Immutable, IntoBytes)]
 #[repr(C, packed)]
 struct VirtioIommuReqProbe {
     endpoint: u32,
     _reserved: [u64; 8],
 }
 
-#[derive(Copy, Clone, Debug, Default)]
+#[derive(Copy, Clone, Debug, Default, FromBytes, Immutable, IntoBytes)]
 #[repr(C, packed)]
 struct VirtioIommuProbeProperty {
     type_: u16,
@@ -217,7 +217,7 @@ struct VirtioIommuProbeProperty {
 const VIRTIO_IOMMU_RESV_MEM_T_RESERVED: u8 = 0;
 const VIRTIO_IOMMU_RESV_MEM_T_MSI: u8 = 1;
 
-#[derive(Copy, Clone, Debug, Default)]
+#[derive(Copy, Clone, Debug, Default, FromBytes, Immutable, IntoBytes)]
 #[repr(C, packed)]
 struct VirtioIommuProbeResvMem {
     subtype: u8,
@@ -246,7 +246,7 @@ const VIRTIO_IOMMU_FAULT_R_MAPPING: u32 = 2;
 
 /// Fault reporting through eventq
 #[expect(dead_code)]
-#[derive(Copy, Clone, Debug, Default)]
+#[derive(Copy, Clone, Debug, Default, FromBytes, Immutable, IntoBytes)]
 #[repr(C, packed)]
 struct VirtioIommuFault {
     reason: u8,
@@ -256,33 +256,6 @@ struct VirtioIommuFault {
     reserved2: [u8; 4],
     address: u64,
 }
-
-// SAFETY: data structure only contain integers and have no implicit padding
-unsafe impl ByteValued for VirtioIommuRange32 {}
-// SAFETY: data structure only contain integers and have no implicit padding
-unsafe impl ByteValued for VirtioIommuRange64 {}
-// SAFETY: data structure only contain integers and have no implicit padding
-unsafe impl ByteValued for VirtioIommuConfig {}
-// SAFETY: data structure only contain integers and have no implicit padding
-unsafe impl ByteValued for VirtioIommuReqHead {}
-// SAFETY: data structure only contain integers and have no implicit padding
-unsafe impl ByteValued for VirtioIommuReqTail {}
-// SAFETY: data structure only contain integers and have no implicit padding
-unsafe impl ByteValued for VirtioIommuReqAttach {}
-// SAFETY: data structure only contain integers and have no implicit padding
-unsafe impl ByteValued for VirtioIommuReqDetach {}
-// SAFETY: data structure only contain integers and have no implicit padding
-unsafe impl ByteValued for VirtioIommuReqMap {}
-// SAFETY: data structure only contain integers and have no implicit padding
-unsafe impl ByteValued for VirtioIommuReqUnmap {}
-// SAFETY: data structure only contain integers and have no implicit padding
-unsafe impl ByteValued for VirtioIommuReqProbe {}
-// SAFETY: data structure only contain integers and have no implicit padding
-unsafe impl ByteValued for VirtioIommuProbeProperty {}
-// SAFETY: data structure only contain integers and have no implicit padding
-unsafe impl ByteValued for VirtioIommuProbeResvMem {}
-// SAFETY: data structure only contain integers and have no implicit padding
-unsafe impl ByteValued for VirtioIommuFault {}
 
 #[derive(Error, Debug)]
 enum Error {
@@ -417,9 +390,10 @@ impl Request {
             )));
         }
 
-        let req_head: VirtioIommuReqHead = desc_chain
+        let mut req_head = VirtioIommuReqHead::new_zeroed();
+        desc_chain
             .memory()
-            .read_obj(desc.addr())
+            .read_slice(req_head.as_mut_bytes(), desc.addr())
             .map_err(Error::GuestMemory)?;
         let req_offset = size_of::<VirtioIommuReqHead>();
         let desc_size_left = (desc.len() as usize) - req_offset;
@@ -455,9 +429,10 @@ impl Request {
                         return Err(Error::InvalidAttachRequest);
                     }
 
-                    let req: VirtioIommuReqAttach = desc_chain
+                    let mut req = VirtioIommuReqAttach::new_zeroed();
+                    desc_chain
                         .memory()
-                        .read_obj(req_addr as GuestAddress)
+                        .read_slice(req.as_mut_bytes(), req_addr as GuestAddress)
                         .map_err(Error::GuestMemory)?;
                     debug!("Attach request 0x{req:x?}");
 
@@ -541,9 +516,10 @@ impl Request {
                         return Err(Error::InvalidDetachRequest);
                     }
 
-                    let req: VirtioIommuReqDetach = desc_chain
+                    let mut req = VirtioIommuReqDetach::new_zeroed();
+                    desc_chain
                         .memory()
-                        .read_obj(req_addr as GuestAddress)
+                        .read_slice(req.as_mut_bytes(), req_addr as GuestAddress)
                         .map_err(Error::GuestMemory)?;
                     debug!("Detach request 0x{req:x?}");
 
@@ -564,9 +540,10 @@ impl Request {
                         return Err(Error::InvalidMapRequest);
                     }
 
-                    let req: VirtioIommuReqMap = desc_chain
+                    let mut req = VirtioIommuReqMap::new_zeroed();
+                    desc_chain
                         .memory()
-                        .read_obj(req_addr as GuestAddress)
+                        .read_slice(req.as_mut_bytes(), req_addr as GuestAddress)
                         .map_err(Error::GuestMemory)?;
                     debug!("Map request 0x{req:x?}");
 
@@ -686,9 +663,10 @@ impl Request {
                         return Err(Error::InvalidUnmapRequest);
                     }
 
-                    let req: VirtioIommuReqUnmap = desc_chain
+                    let mut req = VirtioIommuReqUnmap::new_zeroed();
+                    desc_chain
                         .memory()
-                        .read_obj(req_addr as GuestAddress)
+                        .read_slice(req.as_mut_bytes(), req_addr as GuestAddress)
                         .map_err(Error::GuestMemory)?;
                     debug!("Unmap request 0x{req:x?}");
 
@@ -781,9 +759,10 @@ impl Request {
                         return Err(Error::InvalidProbeRequest);
                     }
 
-                    let req: VirtioIommuReqProbe = desc_chain
+                    let mut req = VirtioIommuReqProbe::new_zeroed();
+                    desc_chain
                         .memory()
-                        .read_obj(req_addr as GuestAddress)
+                        .read_slice(req.as_mut_bytes(), req_addr as GuestAddress)
                         .map_err(Error::GuestMemory)?;
                     debug!("Probe request 0x{req:x?}");
 
@@ -791,7 +770,7 @@ impl Request {
                         type_: VIRTIO_IOMMU_PROBE_T_RESV_MEM,
                         length: size_of::<VirtioIommuProbeResvMem>() as u16,
                     };
-                    reply.extend_from_slice(probe_prop.as_slice());
+                    reply.extend_from_slice(probe_prop.as_bytes());
 
                     let resv_mem = VirtioIommuProbeResvMem {
                         subtype: VIRTIO_IOMMU_RESV_MEM_T_MSI,
@@ -799,17 +778,17 @@ impl Request {
                         end: msi_iova_end,
                         ..Default::default()
                     };
-                    reply.extend_from_slice(resv_mem.as_slice());
+                    reply.extend_from_slice(resv_mem.as_bytes());
 
                     for &(start, end) in reserved_regions {
-                        reply.extend_from_slice(probe_prop.as_slice());
+                        reply.extend_from_slice(probe_prop.as_bytes());
                         let resv_mem = VirtioIommuProbeResvMem {
                             subtype: VIRTIO_IOMMU_RESV_MEM_T_RESERVED,
                             start,
                             end,
                             ..Default::default()
                         };
-                        reply.extend_from_slice(resv_mem.as_slice());
+                        reply.extend_from_slice(resv_mem.as_bytes());
                     }
 
                     hdr_len = reply.len() as u32;
@@ -857,7 +836,7 @@ impl Request {
             status,
             ..Default::default()
         };
-        reply.extend_from_slice(tail.as_slice());
+        reply.extend_from_slice(tail.as_bytes());
 
         // Report the full reply length even when the request was rejected so
         // the driver copies back the status.
@@ -1448,7 +1427,7 @@ impl VirtioDevice for Iommu {
     }
 
     fn read_config(&self, offset: u64, data: &mut [u8]) {
-        self.read_config_from_slice(self.config.as_slice(), offset, data);
+        self.read_config_from_slice(self.config.as_bytes(), offset, data);
     }
 
     fn write_config(&mut self, offset: u64, data: &[u8]) {
@@ -1553,10 +1532,11 @@ mod tests {
     use virtio_bindings::virtio_ring::{VRING_DESC_F_NEXT, VRING_DESC_F_WRITE};
     use virtio_queue::QueueT;
     use vm_device::dma_mapping::{ExternalDmaMapping, ExternalDmaMappingError};
-    use vm_memory::{ByteValued, Bytes, GuestAddress, GuestAddressSpace};
+    use vm_memory::{Bytes, GuestAddress, GuestAddressSpace};
     use vm_virtio::AccessType;
     use vm_virtio::queue::testing::VirtQueue;
     use vmm_sys_util::eventfd::{EFD_NONBLOCK, EventFd};
+    use zerocopy::{FromBytes, Immutable, IntoBytes};
 
     use super::{
         Domain, Error, Iommu, IommuMapping, Mapping, Request, VIRTIO_IOMMU_S_DEVERR,
@@ -1741,7 +1721,7 @@ mod tests {
     const TAIL_LEN: usize = size_of::<VirtioIommuReqTail>();
     const INITIAL_STATUS: u8 = 0xa5;
 
-    fn process_request<T: ByteValued>(
+    fn process_request<T: FromBytes + IntoBytes + Immutable + Copy + Send + Sync>(
         type_: u8,
         body: T,
         mapping: &Arc<IommuMapping>,
@@ -1756,13 +1736,14 @@ mod tests {
             type_,
             ..Default::default()
         };
-        mem.write_obj(head, req_addr).unwrap();
-        mem.write_obj(
-            body,
+        mem.write_slice(head.as_bytes(), req_addr).unwrap();
+        mem.write_slice(
+            body.as_bytes(),
             GuestAddress(req_addr.0 + size_of::<VirtioIommuReqHead>() as u64),
         )
         .unwrap();
-        mem.write_obj(INITIAL_STATUS, tail_addr).unwrap();
+        mem.write_slice(INITIAL_STATUS.as_bytes(), tail_addr)
+            .unwrap();
         let req_len = (size_of::<VirtioIommuReqHead>() + size_of::<T>()) as u32;
         vq.dtable[0].set(req_addr.0, req_len, VRING_DESC_F_NEXT as u16, 1);
         vq.dtable[1].set(tail_addr.0, TAIL_LEN as u32, VRING_DESC_F_WRITE as u16, 0);
