@@ -25,6 +25,8 @@ pub(crate) const MAXIMUM_VMM_OVERHEAD_KB: u32 = 10 * 1024;
 // The KVM SEV-SNP build (igvm+sev_snp+fw_cfg) has a larger size, which the
 // runtime checks of the test builds increase further.
 pub(crate) const MAXIMUM_VMM_OVERHEAD_KB_SEV_SNP: u32 = 13 * 1024;
+// The overhead measured under MSHV is larger and varies from run to run.
+pub(crate) const MAXIMUM_VMM_OVERHEAD_KB_MSHV: u32 = 13 * 1024;
 
 // This enum exists to make it more convenient to
 // implement test for both D-Bus and REST APIs.

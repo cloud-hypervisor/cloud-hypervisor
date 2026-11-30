@@ -2897,6 +2897,8 @@ pub(crate) fn _test_memory_overhead(guest: &Guest, guest_memory_size_kb: u32) {
 
     let max_overhead = if on_kvm_sev_snp() {
         MAXIMUM_VMM_OVERHEAD_KB_SEV_SNP
+    } else if cfg!(feature = "mshv") {
+        MAXIMUM_VMM_OVERHEAD_KB_MSHV
     } else {
         MAXIMUM_VMM_OVERHEAD_KB
     };
