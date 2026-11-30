@@ -156,16 +156,16 @@ pub fn default_platformconfig_vfio_p2p_dma() -> bool {
 pub struct PlatformConfig {
     #[serde(default = "default_platformconfig_num_pci_segments")]
     pub num_pci_segments: u16,
-    #[serde(default)]
-    pub iommu_segments: Option<Box<[u16]>>,
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub iommu_segments: Box<[u16]>,
     #[serde(default = "default_platformconfig_iommu_address_width_bits")]
     pub iommu_address_width_bits: u8,
     #[serde(default)]
     pub system_serial_number: Option<String>,
     #[serde(default)]
     pub system_uuid: Option<String>,
-    #[serde(default)]
-    pub oem_strings: Option<Box<[String]>>,
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub oem_strings: Box<[String]>,
     #[serde(default)]
     pub system_manufacturer: Option<String>,
     #[serde(default)]
@@ -227,7 +227,7 @@ impl PlatformConfig {
         let smbios = arch::SmbiosConfig {
             system,
             chassis,
-            oem_strings: self.oem_strings.clone().unwrap_or_default(),
+            oem_strings: self.oem_strings.clone(),
         };
 
         (!smbios.is_empty()).then_some(smbios)

@@ -1870,10 +1870,8 @@ impl DeviceManager {
             iommu_attached_devices.append(&mut vfio_user_iommu_device_ids);
 
             // Add all devices from forced iommu segments
-            if let Some(platform_config) = self.config.lock().unwrap().platform.as_ref()
-                && let Some(iommu_segments) = platform_config.iommu_segments.as_ref()
-            {
-                for segment in iommu_segments {
+            if let Some(platform_config) = self.config.lock().unwrap().platform.as_ref() {
+                for segment in &platform_config.iommu_segments {
                     for device in 0..32 {
                         let bdf = PciBdf::new(*segment, 0, device, 0);
                         if !iommu_attached_devices.contains(&bdf) {
@@ -5907,12 +5905,7 @@ impl DeviceManager {
             .unwrap()
             .platform
             .as_ref()
-            .map(|pc| {
-                pc.iommu_segments
-                    .as_ref()
-                    .map(|v| v.contains(&pci_segment_id))
-                    .unwrap_or_default()
-            })
+            .map(|pc| pc.iommu_segments.contains(&pci_segment_id))
             .unwrap_or_default()
     }
 
