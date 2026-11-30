@@ -20,6 +20,12 @@ filter = 'test(common_sequential::)'
 # i.e. no other test can be running while a sequential test is running.
 threads-required = 'num-test-threads'
 
+[[profile.common_tests.overrides]]
+filter = 'test(watchdog)'
+# Start the watchdog tests first, so that their long fixed waits overlap
+# with the other tests.
+priority = 100
+
 [profile.dbus]
 inherits = "integration"
 default-filter = 'test(dbus_api::)'
