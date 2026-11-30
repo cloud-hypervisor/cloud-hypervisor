@@ -5,7 +5,7 @@
 // found in the LICENSE-BSD-3-Clause file.
 use std::os::raw;
 
-use vm_memory::ByteValued;
+use zerocopy::{FromBytes, Immutable, IntoBytes};
 
 pub(super) const MP_PROCESSOR: raw::c_uint = 0;
 pub(super) const MP_BUS: raw::c_uint = 1;
@@ -18,7 +18,7 @@ pub(super) const MPC_APIC_USABLE: raw::c_uint = 1;
 pub(super) const MP_IRQDIR_DEFAULT: raw::c_uint = 0;
 
 #[repr(C)]
-#[derive(Debug, Default, Copy, Clone)]
+#[derive(Debug, Default, Copy, Clone, FromBytes, Immutable, IntoBytes)]
 pub(super) struct mpf_intel {
     pub signature: [raw::c_uchar; 4usize],
     pub physptr: raw::c_uint,
@@ -33,14 +33,9 @@ pub(super) struct mpf_intel {
 }
 
 const _: () = assert!(size_of::<mpf_intel>() == 16);
-// SAFETY: all members of this struct are plain integers
-// and the sum of their sizes is the size of the struct, so
-// padding and reserved values are not possible as there
-// would be nowhere for them to exist.
-unsafe impl ByteValued for mpf_intel {}
 
 #[repr(C)]
-#[derive(Debug, Default, Copy, Clone)]
+#[derive(Debug, Default, Copy, Clone, FromBytes, Immutable, IntoBytes)]
 pub(super) struct mpc_table {
     pub signature: [raw::c_uchar; 4usize],
     pub length: raw::c_ushort,
@@ -62,14 +57,8 @@ const _: () = {
     assert!(size_of::<raw::c_uchar>() == 1);
 };
 
-// SAFETY: all members of this struct are plain integers
-// and the sum of their sizes is the size of the struct, so
-// padding and reserved values are not possible as there
-// would be nowhere for them to exist.
-unsafe impl ByteValued for mpc_table {}
-
 #[repr(C)]
-#[derive(Debug, Default, Copy, Clone)]
+#[derive(Debug, Default, Copy, Clone, FromBytes, Immutable, IntoBytes)]
 pub(super) struct mpc_cpu {
     pub type_: raw::c_uchar,
     pub apicid: raw::c_uchar,
@@ -81,14 +70,9 @@ pub(super) struct mpc_cpu {
 }
 
 const _: () = assert!(size_of::<mpc_cpu>() == 20);
-// SAFETY: all members of this struct are plain integers
-// and the sum of their sizes is the size of the struct, so
-// padding and reserved values are not possible as there
-// would be nowhere for them to exist.
-unsafe impl ByteValued for mpc_cpu {}
 
 #[repr(C)]
-#[derive(Debug, Default, Copy, Clone)]
+#[derive(Debug, Default, Copy, Clone, FromBytes, Immutable, IntoBytes)]
 pub(super) struct mpc_bus {
     pub type_: raw::c_uchar,
     pub busid: raw::c_uchar,
@@ -96,14 +80,9 @@ pub(super) struct mpc_bus {
 }
 
 const _: () = assert!(size_of::<mpc_bus>() == 8);
-// SAFETY: all members of this struct are plain integers
-// and the sum of their sizes is the size of the struct, so
-// padding and reserved values are not possible as there
-// would be nowhere for them to exist.
-unsafe impl ByteValued for mpc_bus {}
 
 #[repr(C)]
-#[derive(Debug, Default, Copy, Clone)]
+#[derive(Debug, Default, Copy, Clone, FromBytes, Immutable, IntoBytes)]
 pub(super) struct mpc_ioapic {
     pub type_: raw::c_uchar,
     pub apicid: raw::c_uchar,
@@ -113,14 +92,9 @@ pub(super) struct mpc_ioapic {
 }
 
 const _: () = assert!(size_of::<mpc_ioapic>() == 8);
-// SAFETY: all members of this struct are plain integers
-// and the sum of their sizes is the size of the struct, so
-// padding and reserved values are not possible as there
-// would be nowhere for them to exist.
-unsafe impl ByteValued for mpc_ioapic {}
 
 #[repr(C)]
-#[derive(Debug, Default, Copy, Clone)]
+#[derive(Debug, Default, Copy, Clone, FromBytes, Immutable, IntoBytes)]
 pub(super) struct mpc_intsrc {
     pub type_: raw::c_uchar,
     pub irqtype: raw::c_uchar,
@@ -132,18 +106,13 @@ pub(super) struct mpc_intsrc {
 }
 
 const _: () = assert!(size_of::<mpc_intsrc>() == 8);
-// SAFETY: all members of this struct are plain integers
-// and the sum of their sizes is the size of the struct, so
-// padding and reserved values are not possible as there
-// would be nowhere for them to exist.
-unsafe impl ByteValued for mpc_intsrc {}
 
 pub(super) const MP_IRQ_SOURCE_TYPES_MP_INT: raw::c_uint = 0;
 pub(super) const MP_IRQ_SOURCE_TYPES_MP_NMI: raw::c_uint = 1;
 pub(super) const MP_IRQ_SOURCE_TYPES_MP_EXT_INT: raw::c_uint = 3;
 
 #[repr(C)]
-#[derive(Debug, Default, Copy, Clone)]
+#[derive(Debug, Default, Copy, Clone, FromBytes, Immutable, IntoBytes)]
 pub(super) struct mpc_lintsrc {
     pub type_: raw::c_uchar,
     pub irqtype: raw::c_uchar,
@@ -155,14 +124,9 @@ pub(super) struct mpc_lintsrc {
 }
 
 const _: () = assert!(size_of::<mpc_lintsrc>() == 8);
-// SAFETY: all members of this struct are plain integers
-// and the sum of their sizes is the size of the struct, so
-// padding and reserved values are not possible as there
-// would be nowhere for them to exist.
-unsafe impl ByteValued for mpc_lintsrc {}
 
 #[repr(C)]
-#[derive(Debug, Default, Copy, Clone)]
+#[derive(Debug, Default, Copy, Clone, FromBytes, Immutable, IntoBytes)]
 struct mpc_oemtable {
     pub signature: [raw::c_uchar; 4usize],
     pub length: raw::c_ushort,
@@ -172,8 +136,3 @@ struct mpc_oemtable {
 }
 
 const _: () = assert!(size_of::<mpc_oemtable>() == 16);
-// SAFETY: all members of this struct are plain integers
-// and the sum of their sizes is the size of the struct, so
-// padding and reserved values are not possible as there
-// would be nowhere for them to exist.
-unsafe impl ByteValued for mpc_oemtable {}
