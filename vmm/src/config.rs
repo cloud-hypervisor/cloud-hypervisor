@@ -1081,7 +1081,8 @@ impl PlatformConfig {
         let iommu_segments = parser
             .convert::<IntegerList>("iommu_segments")
             .map_err(Error::ParsePlatform)?
-            .map(|v| v.0.iter().map(|e| *e as u16).collect());
+            .map(|v| v.0.iter().map(|e| *e as u16).collect())
+            .unwrap_or_default();
         let iommu_address_width_bits: u8 = parser
             .convert("iommu_address_width")
             .map_err(Error::ParsePlatform)?
@@ -1089,7 +1090,8 @@ impl PlatformConfig {
         let oem_strings = parser
             .convert::<StringList>("oem_strings")
             .map_err(Error::ParsePlatform)?
-            .map(|v| v.0.into_boxed_slice());
+            .map(|v| v.0.into_boxed_slice())
+            .unwrap_or_default();
         let iommufd_fd = parser
             .convert::<RawFd>("iommufd_fd")
             .map_err(Error::ParsePlatform)?
@@ -1153,11 +1155,9 @@ impl PlatformConfig {
             ));
         }
 
-        if let Some(iommu_segments) = &self.iommu_segments {
-            for segment in iommu_segments {
-                if *segment >= self.num_pci_segments {
-                    return Err(ValidationError::InvalidPciSegment(*segment));
-                }
+        for segment in &self.iommu_segments {
+            if *segment >= self.num_pci_segments {
+                return Err(ValidationError::InvalidPciSegment(*segment));
             }
         }
 
@@ -1609,8 +1609,7 @@ impl PciDeviceCommonConfig {
         }
 
         if let Some(platform_config) = vm_config.platform.as_ref()
-            && let Some(iommu_segments) = platform_config.iommu_segments.as_ref()
-            && iommu_segments.contains(&self.pci_segment)
+            && platform_config.iommu_segments.contains(&self.pci_segment)
             && !self.iommu.attached()
         {
             return Err(ValidationError::OnIommuSegment(self.pci_segment));
@@ -3540,7 +3539,7 @@ impl VmConfig {
             || self
                 .platform
                 .as_ref()
-                .is_some_and(|p| p.iommu_segments.is_some())
+                .is_some_and(|p| !p.iommu_segments.is_empty())
     }
 
     // Also enables virtio-iommu if the config needs it
@@ -7508,11 +7507,11 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
     pub(crate) fn platform_fixture() -> PlatformConfig {
         PlatformConfig {
             num_pci_segments: MAX_NUM_PCI_SEGMENTS,
-            iommu_segments: None,
+            iommu_segments: Box::new([]),
             iommu_address_width_bits: MAX_IOMMU_ADDRESS_WIDTH_BITS,
             system_serial_number: None,
             system_uuid: None,
-            oem_strings: None,
+            oem_strings: Box::new([]),
             iommufd: false,
             iommufd_fd: Default::default(),
             vfio_p2p_dma: default_platformconfig_vfio_p2p_dma(),
@@ -8332,17 +8331,14 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
 
         let mut still_valid_config = valid_config.clone();
         still_valid_config.platform = Some(PlatformConfig {
-            iommu_segments: Some(Box::new([1, 2, 3])),
+            iommu_segments: Box::new([1, 2, 3]),
             ..platform_fixture()
         });
         still_valid_config.validate().unwrap();
 
         let mut invalid_config = valid_config.clone();
         invalid_config.platform = Some(PlatformConfig {
-            iommu_segments: Some(Box::new([
-                MAX_NUM_PCI_SEGMENTS + 1,
-                MAX_NUM_PCI_SEGMENTS + 2,
-            ])),
+            iommu_segments: Box::new([MAX_NUM_PCI_SEGMENTS + 1, MAX_NUM_PCI_SEGMENTS + 2]),
             ..platform_fixture()
         });
         assert_eq!(
@@ -8364,7 +8360,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
 
         let mut still_valid_config = valid_config.clone();
         still_valid_config.platform = Some(PlatformConfig {
-            iommu_segments: Some(Box::new([1, 2, 3])),
+            iommu_segments: Box::new([1, 2, 3]),
             ..platform_fixture()
         });
         still_valid_config.disks = vec![DiskConfig {
@@ -8379,7 +8375,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
 
         let mut still_valid_config = valid_config.clone();
         still_valid_config.platform = Some(PlatformConfig {
-            iommu_segments: Some(Box::new([1, 2, 3])),
+            iommu_segments: Box::new([1, 2, 3]),
             ..platform_fixture()
         });
         still_valid_config.net = vec![NetConfig {
@@ -8394,7 +8390,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
 
         let mut still_valid_config = valid_config.clone();
         still_valid_config.platform = Some(PlatformConfig {
-            iommu_segments: Some(Box::new([1, 2, 3])),
+            iommu_segments: Box::new([1, 2, 3]),
             ..platform_fixture()
         });
         still_valid_config.pmem = vec![PmemConfig {
@@ -8409,7 +8405,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
 
         let mut still_valid_config = valid_config.clone();
         still_valid_config.platform = Some(PlatformConfig {
-            iommu_segments: Some(Box::new([1, 2, 3])),
+            iommu_segments: Box::new([1, 2, 3]),
             ..platform_fixture()
         });
         still_valid_config.devices = vec![DeviceConfig {
@@ -8424,7 +8420,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
 
         let mut still_valid_config = valid_config.clone();
         still_valid_config.platform = Some(PlatformConfig {
-            iommu_segments: Some(Box::new([1, 2, 3])),
+            iommu_segments: Box::new([1, 2, 3]),
             ..platform_fixture()
         });
         still_valid_config.vsock = Some(VsockConfig {
@@ -8441,7 +8437,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
 
         let mut invalid_config = valid_config.clone();
         invalid_config.platform = Some(PlatformConfig {
-            iommu_segments: Some(Box::new([1, 2, 3])),
+            iommu_segments: Box::new([1, 2, 3]),
             ..platform_fixture()
         });
         invalid_config.disks = vec![DiskConfig {
@@ -8459,7 +8455,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
 
         let mut invalid_config = valid_config.clone();
         invalid_config.platform = Some(PlatformConfig {
-            iommu_segments: Some(Box::new([1, 2, 3])),
+            iommu_segments: Box::new([1, 2, 3]),
             ..platform_fixture()
         });
         invalid_config.net = vec![NetConfig {
@@ -8478,7 +8474,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         let mut invalid_config = valid_config.clone();
         invalid_config.platform = Some(PlatformConfig {
             num_pci_segments: MAX_NUM_PCI_SEGMENTS,
-            iommu_segments: Some(Box::new([1, 2, 3])),
+            iommu_segments: Box::new([1, 2, 3]),
             ..platform_fixture()
         });
         invalid_config.pmem = vec![PmemConfig {
@@ -8496,7 +8492,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         let mut invalid_config = valid_config.clone();
         invalid_config.platform = Some(PlatformConfig {
             num_pci_segments: MAX_NUM_PCI_SEGMENTS,
-            iommu_segments: Some(Box::new([1, 2, 3])),
+            iommu_segments: Box::new([1, 2, 3]),
             ..platform_fixture()
         });
         invalid_config.devices = vec![DeviceConfig {
@@ -8513,7 +8509,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
 
         let mut invalid_config = valid_config.clone();
         invalid_config.platform = Some(PlatformConfig {
-            iommu_segments: Some(Box::new([1, 2, 3])),
+            iommu_segments: Box::new([1, 2, 3]),
             ..platform_fixture()
         });
         invalid_config.vsock = Some(VsockConfig {
@@ -8533,7 +8529,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         let mut invalid_config = valid_config.clone();
         invalid_config.memory.shared = true;
         invalid_config.platform = Some(PlatformConfig {
-            iommu_segments: Some(Box::new([1, 2, 3])),
+            iommu_segments: Box::new([1, 2, 3]),
             ..platform_fixture()
         });
         invalid_config.user_devices = vec![UserDeviceConfig {
@@ -8550,7 +8546,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
 
         let mut invalid_config = valid_config.clone();
         invalid_config.platform = Some(PlatformConfig {
-            iommu_segments: Some(Box::new([1, 2, 3])),
+            iommu_segments: Box::new([1, 2, 3]),
             ..platform_fixture()
         });
         invalid_config.vdpa = vec![VdpaConfig {
@@ -8568,7 +8564,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         let mut invalid_config = valid_config.clone();
         invalid_config.memory.shared = true;
         invalid_config.platform = Some(PlatformConfig {
-            iommu_segments: Some(Box::new([1, 2, 3])),
+            iommu_segments: Box::new([1, 2, 3]),
             ..platform_fixture()
         });
         invalid_config.fs = vec![FsConfig {
@@ -8940,7 +8936,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             let mut invalid_config = sev_snp_config.clone();
             invalid_config.platform = Some(PlatformConfig {
                 sev_snp: true,
-                iommu_segments: Some(Box::new([1])),
+                iommu_segments: Box::new([1]),
                 ..platform_fixture()
             });
             assert_eq!(
