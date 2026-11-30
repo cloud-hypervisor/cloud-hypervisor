@@ -32,11 +32,12 @@ use virtio_bindings::virtio_config::*;
 use virtio_bindings::virtio_net::*;
 use virtio_bindings::virtio_ring::VIRTIO_RING_F_EVENT_IDX;
 use virtio_queue::{Queue, QueueT};
-use vm_memory::{ByteValued, GuestAddressSpace};
+use vm_memory::GuestAddressSpace;
 use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
 use vm_virtio::AccessPlatform;
 use vmm_sys_util::eventfd::EventFd;
 use vmm_sys_util::timerfd::TimerFd;
+use zerocopy::IntoBytes;
 
 use super::{
     ActivateError, ActivateResult, EPOLL_HELPER_EVENT_LAST, EpollHelper, EpollHelperError,
@@ -838,7 +839,7 @@ impl VirtioDevice for Net {
     fn read_config(&self, offset: u64, data: &mut [u8]) {
         let mut config = self.config;
         config.status = self.guest_visible_status();
-        self.read_config_from_slice(config.as_slice(), offset, data);
+        self.read_config_from_slice(config.as_bytes(), offset, data);
     }
 
     fn activate(&mut self, context: ActivationContext) -> ActivateResult {

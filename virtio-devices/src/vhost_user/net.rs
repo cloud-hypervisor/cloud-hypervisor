@@ -19,11 +19,11 @@ use virtio_bindings::virtio_net::{
 };
 use virtio_bindings::virtio_ring::VIRTIO_RING_F_EVENT_IDX;
 use virtio_queue::QueueT;
-use vm_memory::ByteValued;
 use vm_migration::protocol::MemoryRangeTable;
 use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
 use vmm_sys_util::eventfd::EventFd;
 use vmm_sys_util::timerfd::TimerFd;
+use zerocopy::{FromBytes, IntoBytes};
 
 use crate::device::ActivationContext;
 use crate::net::{AnnounceOps, AnnouncementState, Announcer, VirtioNetGuestAnnounceOps};
@@ -215,7 +215,9 @@ impl Net {
                             config_space.as_slice(),
                         )
                         .map_err(Error::VhostUserGetConfig)?;
-                    VirtioNetConfig::from_slice(config_space.as_slice()).copied()
+                    VirtioNetConfig::ref_from_bytes(config_space.as_slice())
+                        .ok()
+                        .copied()
                 } else {
                     None
                 };
@@ -352,7 +354,7 @@ impl VirtioDevice for Net {
     fn read_config(&self, offset: u64, data: &mut [u8]) {
         let mut config = self.config;
         config.status = self.guest_visible_status();
-        self.read_config_from_slice(config.as_slice(), offset, data);
+        self.read_config_from_slice(config.as_bytes(), offset, data);
     }
 
     fn activate(&mut self, context: ActivationContext) -> ActivateResult {

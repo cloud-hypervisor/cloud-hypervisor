@@ -2476,6 +2476,7 @@ dependencies = [
  "virtio-bindings",
  "vm-memory",
  "vmm-sys-util",
+ "zerocopy",
 ]
 
 [[package]]
