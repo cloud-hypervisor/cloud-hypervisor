@@ -1258,51 +1258,42 @@ impl Vm {
 
             let mut node = NumaNode::default();
 
-            if let Some(memory_zones) = &config.memory_zones {
-                for memory_zone in memory_zones.iter() {
-                    if let Some(mm_zone) = mm_zones.get(memory_zone) {
-                        node.memory_regions.extend(mm_zone.regions().clone());
-                        if let Some(virtiomem_zone) = mm_zone.virtio_mem_zone() {
-                            node.hotplug_regions
-                                .push(Arc::clone(virtiomem_zone.region()));
-                        }
-                        node.memory_zones.push(memory_zone.clone());
-                    } else {
-                        error!("Unknown memory zone '{memory_zone}'");
-                        return Err(Error::InvalidNumaConfig);
+            for memory_zone in &config.memory_zones {
+                if let Some(mm_zone) = mm_zones.get(memory_zone) {
+                    node.memory_regions.extend(mm_zone.regions().clone());
+                    if let Some(virtiomem_zone) = mm_zone.virtio_mem_zone() {
+                        node.hotplug_regions
+                            .push(Arc::clone(virtiomem_zone.region()));
                     }
+                    node.memory_zones.push(memory_zone.clone());
+                } else {
+                    error!("Unknown memory zone '{memory_zone}'");
+                    return Err(Error::InvalidNumaConfig);
                 }
             }
 
-            if let Some(cpus) = &config.cpus {
-                node.cpus.extend(cpus);
-            }
+            node.cpus.extend(&config.cpus);
+            node.pci_segments.extend(&config.pci_segments);
 
-            if let Some(pci_segments) = &config.pci_segments {
-                node.pci_segments.extend(pci_segments);
-            }
+            for distance in &config.distances {
+                let dest = distance.destination;
+                let dist = distance.distance;
 
-            if let Some(distances) = &config.distances {
-                for distance in distances.iter() {
-                    let dest = distance.destination;
-                    let dist = distance.distance;
-
-                    if dest == config.guest_numa_id && dist != 10 {
-                        warn!("Ignoring self-distance {dest}@{dist} (must be 10 per ACPI spec)");
-                    }
-
-                    if !configs.iter().any(|cfg| cfg.guest_numa_id == dest) {
-                        error!("Unknown destination NUMA node {dest}");
-                        return Err(Error::InvalidNumaConfig);
-                    }
-
-                    if node.distances.contains_key(&dest) {
-                        error!("Destination NUMA node {dest} has been already set");
-                        return Err(Error::InvalidNumaConfig);
-                    }
-
-                    node.distances.insert(dest, dist);
+                if dest == config.guest_numa_id && dist != 10 {
+                    warn!("Ignoring self-distance {dest}@{dist} (must be 10 per ACPI spec)");
                 }
+
+                if !configs.iter().any(|cfg| cfg.guest_numa_id == dest) {
+                    error!("Unknown destination NUMA node {dest}");
+                    return Err(Error::InvalidNumaConfig);
+                }
+
+                if node.distances.contains_key(&dest) {
+                    error!("Destination NUMA node {dest} has been already set");
+                    return Err(Error::InvalidNumaConfig);
+                }
+
+                node.distances.insert(dest, dist);
             }
 
             node.device_id = config.device_id.clone();
