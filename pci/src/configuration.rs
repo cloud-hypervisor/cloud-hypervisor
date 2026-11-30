@@ -489,17 +489,11 @@ struct PciBar {
 
 /// A register map of a PCI configuration space omitting zeroed registers
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(untagged)]
-enum PciConfigurationRegisterState {
-    Sparse(Vec<(u16 /* idx */, u32 /* value */)>),
-    // Only deserialized, never produced.
-    #[deprecated = "CH version v53 is the last to produce this"]
-    Linear(Vec<u32>),
-}
+struct PciConfigurationRegisterState(Vec<(u16 /* idx */, u32 /* value */)>);
 
 impl From<&[u32; NUM_CONFIGURATION_REGISTERS]> for PciConfigurationRegisterState {
     fn from(registers: &[u32; NUM_CONFIGURATION_REGISTERS]) -> Self {
-        let vec = registers
+        let state = registers
             .iter()
             .enumerate()
             .filter(|(_, value)| **value != 0)
@@ -510,25 +504,19 @@ impl From<&[u32; NUM_CONFIGURATION_REGISTERS]> for PciConfigurationRegisterState
                 )
             })
             .collect();
-        Self::Sparse(vec)
+        Self(state)
     }
 }
 
 impl From<PciConfigurationRegisterState> for Vec<u32> {
-    fn from(value: PciConfigurationRegisterState) -> Self {
-        match value {
-            PciConfigurationRegisterState::Sparse(sparse_vec) => {
-                let mut vec = vec![0; NUM_CONFIGURATION_REGISTERS];
-                for (idx, val) in sparse_vec {
-                    let idx = usize::from(idx);
-                    assert!(idx < NUM_CONFIGURATION_REGISTERS);
-                    vec[idx] = val;
-                }
-                vec
-            }
-            #[expect(deprecated)]
-            PciConfigurationRegisterState::Linear(vec) => vec,
+    fn from(state: PciConfigurationRegisterState) -> Self {
+        let mut vec = vec![0; NUM_CONFIGURATION_REGISTERS];
+        for (idx, val) in state.0 {
+            let idx = usize::from(idx);
+            assert!(idx < NUM_CONFIGURATION_REGISTERS);
+            vec[idx] = val;
         }
+        vec
     }
 }
 
@@ -1465,10 +1453,7 @@ mod tests {
         registers[15] = 0xff;
 
         let state = PciConfigurationRegisterState::from(&registers);
-        let PciConfigurationRegisterState::Sparse(registers) = state else {
-            panic!("a new register map should be sparse");
-        };
-        assert_eq!(registers.as_slice(), &[(0, 0x1234_5678), (15, 0xff)]);
+        assert_eq!(state.0.as_slice(), &[(0, 0x1234_5678), (15, 0xff)]);
     }
 
     #[repr(C, packed)]
@@ -1728,44 +1713,6 @@ mod tests {
 
         assert!(reprogram.is_empty());
         assert_eq!(cfg.get_bar_addr(0), bar_addr);
-    }
-
-    #[test]
-    fn registers_serialization_old_sender_json_still_parses() {
-        const OLD_JSON: &str = r#"{
-            "registers": [1, 0, 3],
-            "writable_bits": [0, 0, 7],
-            "bars": [],
-            "rom_bar_addr": 0,
-            "rom_bar_size": 0,
-            "rom_bar_used": false,
-            "last_capability": null,
-            "msix_cap_reg_idx": null
-        }"#;
-
-        let state: PciConfigurationState = serde_json::from_str(OLD_JSON).unwrap();
-        assert_eq!(Into::<Vec<u32>>::into(state.registers), vec![1, 0, 3]);
-        assert_eq!(Into::<Vec<u32>>::into(state.writable_bits), vec![0, 0, 7]);
-
-        const NEW_JSON: &str = r#"{
-            "registers": [[0, 1], [5, 7], [7,8]],
-            "writable_bits":  [[0, 1], [5, 7], [7,9]],
-            "bars": [],
-            "rom_bar_addr": 0,
-            "rom_bar_size": 0,
-            "rom_bar_used": false,
-            "last_capability": null,
-            "msix_cap_reg_idx": null
-        }"#;
-
-        let state: PciConfigurationState = serde_json::from_str(NEW_JSON).unwrap();
-        let expected: &[u32] = &[1, 0, 0, 0, 0, 7, 0, 8];
-        let actual_vec: Vec<u32> = state.registers.into();
-        assert_eq!(&actual_vec[..8], expected);
-
-        let actual_vec: Vec<u32> = state.writable_bits.into();
-        let expected: &[u32] = &[1, 0, 0, 0, 0, 7, 0, 9];
-        assert_eq!(&actual_vec[..8], expected);
     }
 
     const RELOC_BAR_SIZE: u64 = 0x8_0000;
