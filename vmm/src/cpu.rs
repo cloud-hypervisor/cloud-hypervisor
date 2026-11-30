@@ -65,16 +65,12 @@ use hypervisor::{CpuState, HypervisorCpuError, VmExit, VmOps};
 #[cfg(feature = "sev_snp")]
 use igvm::snp_defs;
 use libc::{c_void, siginfo_t};
-#[cfg(all(target_arch = "x86_64", feature = "guest_debug"))]
-use linux_loader::elf::Elf64_Nhdr;
 use log::{debug, error, info, warn};
 use seccompiler::{BpfProgram, SeccompAction, apply_filter};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tracer::trace_scoped;
 use vm_device::BusDevice;
-#[cfg(all(target_arch = "x86_64", feature = "guest_debug"))]
-use vm_memory::ByteValued;
 use vm_memory::GuestAddress;
 #[cfg(feature = "guest_debug")]
 use vm_memory::{Bytes, GuestAddressSpace};
@@ -88,6 +84,8 @@ use zerocopy::{FromBytes, Immutable, IntoBytes};
 
 #[cfg(target_arch = "x86_64")]
 use crate::acpi;
+#[cfg(all(target_arch = "x86_64", feature = "guest_debug"))]
+use crate::coredump::Elf64NoteHeader;
 #[cfg(all(target_arch = "x86_64", feature = "guest_debug"))]
 use crate::coredump::{
     COREDUMP_NAME_SIZE, CpuElf64Writable, CpuSegment, CpuState as DumpCpusState, DumpState,
@@ -3126,22 +3124,22 @@ impl CpuElf64Writable for CpuManager {
             let descsz = size_of::<X86_64ElfPrStatus>();
             let vcpu_id = vcpu.lock().unwrap().id;
 
-            let note = Elf64_Nhdr {
+            let note = Elf64NoteHeader {
                 n_namesz: COREDUMP_NAME_SIZE,
                 n_descsz: descsz as u32,
                 n_type: NT_PRSTATUS,
             };
 
-            let bytes: &[u8] = note.as_slice();
+            let bytes: &[u8] = note.as_bytes();
             buf.splice(0.., bytes.to_vec());
-            pos += round_up!(size_of::<Elf64_Nhdr>(), 4);
+            pos += round_up!(size_of::<Elf64NoteHeader>(), 4);
             buf.resize(pos + 4, 0);
             buf.splice(pos.., "CORE".to_string().into_bytes());
 
             pos += round_up!(COREDUMP_NAME_SIZE as usize, 4);
             buf.resize(pos + 32 + 4, 0);
             let pid = vcpu_id as u64;
-            let bytes: &[u8] = pid.as_slice();
+            let bytes: &[u8] = pid.as_bytes();
             buf.splice(pos + 32.., bytes.to_vec()); /* pr_pid */
 
             pos += descsz - size_of::<X86_64UserRegs>() - size_of::<u64>();
@@ -3209,7 +3207,7 @@ impl CpuElf64Writable for CpuManager {
             };
 
             // let bytes: &[u8] = unsafe { any_as_u8_slice(&regs) };
-            let bytes: &[u8] = regs.as_slice();
+            let bytes: &[u8] = regs.as_bytes();
             buf.resize(note_size as usize, 0);
             buf.splice(pos.., bytes.to_vec());
             buf.resize(note_size as usize, 0);
@@ -3234,15 +3232,15 @@ impl CpuElf64Writable for CpuManager {
             let descsz = size_of::<DumpCpusState>();
             let vcpu_id = vcpu.lock().unwrap().id;
 
-            let note = Elf64_Nhdr {
+            let note = Elf64NoteHeader {
                 n_namesz: COREDUMP_NAME_SIZE,
                 n_descsz: descsz as u32,
                 n_type: 0,
             };
 
-            let bytes: &[u8] = note.as_slice();
+            let bytes: &[u8] = note.as_bytes();
             buf.splice(0.., bytes.to_vec());
-            pos += round_up!(size_of::<Elf64_Nhdr>(), 4);
+            pos += round_up!(size_of::<Elf64NoteHeader>(), 4);
 
             buf.resize(pos + 4, 0);
             buf.splice(pos.., "QEMU".to_string().into_bytes());
@@ -3330,7 +3328,7 @@ impl CpuElf64Writable for CpuManager {
                 kernel_gs_base,
             };
 
-            let bytes: &[u8] = regs.as_slice();
+            let bytes: &[u8] = regs.as_bytes();
             buf.resize(note_size as usize, 0);
             buf.splice(pos.., bytes.to_vec());
             buf.resize(note_size as usize, 0);
