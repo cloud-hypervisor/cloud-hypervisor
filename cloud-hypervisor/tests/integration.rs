@@ -12350,14 +12350,15 @@ mod common_sequential {
         handle_child_output(r, &output);
 
         let api_socket_restored = format!("{}.2", temp_api_path(&guest.tmp_dir));
+        let event_path_restored = temp_event_monitor_path(&guest.tmp_dir);
 
         // Restore the VM from the snapshot
         let mut child = GuestCommand::new(&guest)
             .args(["--api-socket", &api_socket_restored])
+            .args(["--event-monitor", &format!("path={event_path_restored}")])
             .capture_output()
             .spawn()
             .unwrap();
-        thread::sleep(Duration::new(2, 0));
 
         let taps = open_taps();
         let restore_params = format!(
@@ -12368,6 +12369,12 @@ mod common_sequential {
         );
 
         let r = panic::catch_unwind(|| {
+            assert!(wait_for_sequential_events_str(
+                Duration::from_secs(30),
+                &["started"],
+                &event_path_restored,
+            ));
+
             // A fresh tap comes with every queue attached.
             assert_eq!(attached_tap_queues(tap_name), num_queue_pairs);
 
