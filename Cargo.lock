@@ -2595,6 +2595,7 @@ dependencies = [
  "virtio-bindings",
  "virtio-queue",
  "vm-memory",
+ "zerocopy",
 ]
 
 [[package]]
