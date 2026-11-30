@@ -5,6 +5,12 @@ set -x
 
 test_filter=""
 
+# Build the binaries the integration tests run, with the features given, and
+# stop the script if that fails.
+build_for_tests() {
+    cargo build "$@" --all --release --target "$BUILD_TARGET" || exit 1
+}
+
 # Auto-detect the underlying hypervisor based on the device node exposed
 # by the host kernel: /dev/mshv for MSHV, /dev/kvm for KVM.
 # shellcheck disable=SC2034

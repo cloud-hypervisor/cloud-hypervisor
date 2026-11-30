@@ -52,6 +52,10 @@ cleanup_windows_dm() {
     done
 }
 
+export CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true
+export CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=true
+build_for_tests --features mshv
+
 # Clear anything a previous crashed or killed run left behind so the dmsetup
 # create below does not fail on a stale device, then detach any stale loop
 # devices still backing the image.
@@ -65,10 +69,6 @@ img_blk_size=$(du -b -B 512 ${WIN_IMAGE_FILE} | awk '{print $1;}')
 loop_device=$(losetup --find --show --read-only ${WIN_IMAGE_FILE})
 dmsetup create windows-base --table "0 $img_blk_size linear $loop_device 0"
 dmsetup mknodes
-
-export CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true
-export CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=true
-cargo build --features mshv --all --release --target "$BUILD_TARGET"
 
 # Common configuration for every test run
 export RUST_BACKTRACE=1

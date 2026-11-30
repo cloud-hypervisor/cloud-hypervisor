@@ -72,7 +72,7 @@ fi
 
 export CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true
 export CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=true
-cargo build --features $build_features --all --release --target "$BUILD_TARGET"
+build_for_tests --features $build_features
 
 export RUST_BACKTRACE=1
 time cargo nextest run -p cloud-hypervisor $test_features --profile common_cvm --no-tests=pass --test-threads=$(($(nproc) / 4)) "$test_filter" -- ${test_binary_args[*]}

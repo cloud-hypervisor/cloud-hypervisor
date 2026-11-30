@@ -113,7 +113,7 @@ cp "$VMLINUX_IMAGE" "$VFIO_DIR" || exit 1
 
 export CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true
 export CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=true
-cargo build --features mshv --all --release --target "$BUILD_TARGET"
+build_for_tests --features mshv
 
 # We always copy a fresh version of our binary for our L2 guest.
 cp target/"$BUILD_TARGET"/release/cloud-hypervisor "$VFIO_DIR"
@@ -151,7 +151,7 @@ RES=$?
 
 # Run tests on dbus_api
 if [ $RES -eq 0 ]; then
-    cargo build --features "mshv,dbus_api" --all --release --target "$BUILD_TARGET"
+    build_for_tests --features "mshv,dbus_api"
     # integration tests now do not reply on build feature "dbus_api"
     time cargo nextest run -p cloud-hypervisor $test_features --profile dbus --no-tests=pass --test-threads="${PARALLEL_INTEGRATION_TESTS_NUM}" "$test_filter" -- ${test_binary_args[*]}
     RES=$?
@@ -159,13 +159,13 @@ fi
 
 # Run tests on fw_cfg
 if [ $RES -eq 0 ]; then
-    cargo build --features "mshv,fw_cfg" --all --release --target "$BUILD_TARGET"
+    build_for_tests --features "mshv,fw_cfg"
     time cargo nextest run -p cloud-hypervisor $test_features --profile fw_cfg --no-tests=pass --test-threads="${PARALLEL_INTEGRATION_TESTS_NUM}" "$test_filter" -- ${test_binary_args[*]}
     RES=$?
 fi
 
 if [ $RES -eq 0 ]; then
-    cargo build --features "mshv,ivshmem" --all --release --target "$BUILD_TARGET"
+    build_for_tests --features "mshv,ivshmem"
     time cargo nextest run -p cloud-hypervisor $test_features --profile ivshmem --no-tests=pass --test-threads="${PARALLEL_INTEGRATION_TESTS_NUM}" "$test_filter" -- ${test_binary_args[*]}
     RES=$?
 fi
