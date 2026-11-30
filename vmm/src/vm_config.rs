@@ -1133,7 +1133,7 @@ impl Default for FwCfgConfig {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct FwCfgItemList {
     #[serde(default)]
-    pub item_list: Vec<FwCfgItem>,
+    pub item_list: Box<[FwCfgItem]>,
 }
 
 #[cfg(feature = "fw_cfg")]
@@ -1173,7 +1173,7 @@ impl FromStr for FwCfgItemList {
             );
         }
         Ok(FwCfgItemList {
-            item_list: fw_cfg_items,
+            item_list: fw_cfg_items.into_boxed_slice(),
         })
     }
 }
