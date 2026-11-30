@@ -7095,7 +7095,7 @@ mod common_parallel {
                     "lspci | grep \"00:07.0\" | grep Virtio | grep console",
                     &default_guest_auth(),
                     &guest.network.guest_ip0,
-                    Some(Duration::from_secs(1)),
+                    Some(Duration::from_secs(DEFAULT_SSH_TIMEOUT.into())),
                 )
                 .is_ok()
             }));
@@ -7106,7 +7106,7 @@ mod common_parallel {
                     "lspci -n | grep \"00:08.0\"",
                     &default_guest_auth(),
                     &guest.network.guest_ip0,
-                    Some(Duration::from_secs(1)),
+                    Some(Duration::from_secs(DEFAULT_SSH_TIMEOUT.into())),
                 )
                 .is_ok()
             }));
@@ -7134,7 +7134,7 @@ mod common_parallel {
                     &format!("lspci -n | grep \"00:{first_free_device_id:02x}.0\""),
                     &default_guest_auth(),
                     &guest.network.guest_ip0,
-                    Some(Duration::from_secs(1)),
+                    Some(Duration::from_secs(DEFAULT_SSH_TIMEOUT.into())),
                 )
                 .is_ok()
             }));
@@ -7147,7 +7147,7 @@ mod common_parallel {
                         &format!("lspci -n | grep \"00:{device_id_to_allocate:02x}.0\""),
                         &default_guest_auth(),
                         &guest.network.guest_ip0,
-                        Some(Duration::from_secs(5)),
+                        Some(Duration::from_secs(DEFAULT_SSH_TIMEOUT.into())),
                     ),
                     Err(SshCommandError::NonZeroExitStatus(1))
                 )
@@ -7176,7 +7176,7 @@ mod common_parallel {
                     &format!("lspci -n | grep \"00:{allocated_device_id:02x}.0\""),
                     &default_guest_auth(),
                     &guest.network.guest_ip0,
-                    Some(Duration::from_secs(1)),
+                    Some(Duration::from_secs(DEFAULT_SSH_TIMEOUT.into())),
                 )
                 .is_ok()
             }));
@@ -7190,7 +7190,7 @@ mod common_parallel {
                         &format!("lspci -n | grep \"00:{first_free_device_id:02x}.0\""),
                         &default_guest_auth(),
                         &guest.network.guest_ip0,
-                        Some(Duration::from_secs(1)),
+                        Some(Duration::from_secs(DEFAULT_SSH_TIMEOUT.into())),
                     ),
                     Err(SshCommandError::NonZeroExitStatus(1))
                 )
@@ -7219,7 +7219,7 @@ mod common_parallel {
                     &format!("lspci -n | grep \"00:{allocated_device_id:02x}.0\""),
                     &default_guest_auth(),
                     &guest.network.guest_ip0,
-                    Some(Duration::from_secs(1)),
+                    Some(Duration::from_secs(DEFAULT_SSH_TIMEOUT.into())),
                 )
                 .is_ok()
             }));
