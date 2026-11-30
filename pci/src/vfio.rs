@@ -925,7 +925,7 @@ pub(crate) struct VfioCommon {
     pub(crate) patches: HashMap<usize, ConfigPatch>,
     pub(crate) vendor_id: u16,
     x_nv_gpudirect_clique: Option<u8>,
-    x_exclude_mmap_bars: Vec<u8>,
+    x_exclude_mmap_bars: Box<[u8]>,
     pub(crate) migration_flags: Option<u64>,
     // Negotiated dirty bitmap granularity while DMA logging is active.
     dma_logging_page_size: Option<u64>,
@@ -935,7 +935,7 @@ pub(crate) struct VfioCommon {
 #[derive(Default)]
 pub(crate) struct VfioCommonConfig {
     pub(crate) x_nv_gpudirect_clique: Option<u8>,
-    pub(crate) x_exclude_mmap_bars: Vec<u8>,
+    pub(crate) x_exclude_mmap_bars: Box<[u8]>,
     pub(crate) extended_caps: Vec<Arc<dyn PciExpressCapability + Send + Sync>>,
 }
 
@@ -2536,7 +2536,7 @@ impl VfioPciDevice {
         memory: GuestMemory,
         snapshot: Option<&Snapshot>,
         x_nv_gpudirect_clique: Option<u8>,
-        x_exclude_mmap_bars: Vec<u8>,
+        x_exclude_mmap_bars: Box<[u8]>,
         device_path: PathBuf,
         extended_caps: Vec<Arc<dyn PciExpressCapability + Send + Sync>>,
     ) -> Result<Self, VfioPciError> {
@@ -4148,7 +4148,7 @@ mod tests {
             patches: HashMap::new(),
             vendor_id: 0,
             x_nv_gpudirect_clique: None,
-            x_exclude_mmap_bars: Vec::new(),
+            x_exclude_mmap_bars: Box::new([]),
             migration_flags,
             dma_logging_page_size: None,
             extended_caps: Vec::new(),
