@@ -1454,7 +1454,7 @@ impl PciBarConfiguration {
 
 #[cfg(test)]
 mod tests {
-    use vm_memory::ByteValued;
+    use zerocopy::{FromBytes, Immutable, IntoBytes};
 
     use super::*;
 
@@ -1472,18 +1472,15 @@ mod tests {
     }
 
     #[repr(C, packed)]
-    #[derive(Clone, Copy, Default)]
+    #[derive(Clone, Copy, Default, FromBytes, Immutable, IntoBytes)]
     struct TestCap {
         len: u8,
         foo: u8,
     }
 
-    // SAFETY: All members are simple numbers and any value is valid.
-    unsafe impl ByteValued for TestCap {}
-
     impl PciCapability for TestCap {
         fn bytes(&self) -> &[u8] {
-            self.as_slice()
+            self.as_bytes()
         }
 
         fn id(&self) -> PciCapabilityId {
