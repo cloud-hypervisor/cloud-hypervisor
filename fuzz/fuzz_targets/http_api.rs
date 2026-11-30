@@ -192,7 +192,7 @@ impl RequestHandler for StubApiRequestHandler {
                 #[cfg(target_arch = "x86_64")]
                 debug_console: DebugConsoleConfig::default(),
                 devices: None,
-                user_devices: None,
+                user_devices: vec![],
                 vdpa: None,
                 vsock: None,
                 pvpanic: false,

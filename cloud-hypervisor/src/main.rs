@@ -599,7 +599,7 @@ struct Cli {
         num_args = 1..,
         group = "vm-config",
     )]
-    user_device: Option<Vec<String>>,
+    user_device: Vec<String>,
     #[arg(
         short = 'v',
         action = ArgAction::Count,
@@ -675,10 +675,7 @@ impl<'a> From<&'a Cli> for VmParams<'a> {
                 .device
                 .as_ref()
                 .map(|values| values.iter().map(String::as_str).collect()),
-            user_devices: cli
-                .user_device
-                .as_ref()
-                .map(|values| values.iter().map(String::as_str).collect()),
+            user_devices: cli.user_device.iter().map(String::as_str).collect(),
             vdpa: cli
                 .vdpa
                 .as_ref()
@@ -1460,7 +1457,7 @@ mod tests {
             #[cfg(target_arch = "x86_64")]
             debug_console: DebugConsoleConfig::default(),
             devices: None,
-            user_devices: None,
+            user_devices: vec![],
             vdpa: None,
             vsock: None,
             pvpanic: false,
