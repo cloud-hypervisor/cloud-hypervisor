@@ -19,8 +19,9 @@ use virtio_bindings::virtio_net::{
     VIRTIO_NET_F_GUEST_TSO6, VIRTIO_NET_F_GUEST_UFO, VIRTIO_NET_OK,
 };
 use virtio_queue::{Queue, QueueT};
-use vm_memory::{ByteValued, Bytes, GuestMemoryBackend, GuestMemoryError};
+use vm_memory::{Bytes, GuestMemoryBackend, GuestMemoryError};
 use vm_virtio::{AccessPlatform, AccessType, Translatable};
+use zerocopy::{FromBytes, FromZeros, Immutable, IntoBytes};
 
 use super::virtio_features_to_tap_offload;
 use crate::{Tap, associate_taps};
@@ -62,14 +63,11 @@ pub enum Error {
 type Result<T> = result::Result<T, Error>;
 
 #[repr(C, packed)]
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, FromBytes, Immutable, IntoBytes)]
 struct ControlHeader {
     pub class: u8,
     pub cmd: u8,
 }
-
-// SAFETY: ControlHeader only contains a series of integers
-unsafe impl ByteValued for ControlHeader {}
 
 fn is_tolerated_ctrl_command(ctrl_hdr: ControlHeader) -> bool {
     match u32::from(ctrl_hdr.class) {
@@ -128,9 +126,11 @@ impl CtrlQueue {
                 return Err(Error::InvalidDescriptor);
             }
 
-            let ctrl_hdr: ControlHeader = desc_chain
+            let mut ctrl_hdr = ControlHeader::new_zeroed();
+            desc_chain
                 .memory()
-                .read_obj(
+                .read_slice(
+                    ctrl_hdr.as_mut_bytes(),
                     ctrl_desc
                         .addr()
                         .translate_gva(access_platform, ctrl_desc.len() as usize, AccessType::Read)
@@ -262,8 +262,8 @@ impl CtrlQueue {
 
             desc_chain
                 .memory()
-                .write_obj(
-                    if ok { VIRTIO_NET_OK } else { VIRTIO_NET_ERR } as u8,
+                .write_slice(
+                    (if ok { VIRTIO_NET_OK } else { VIRTIO_NET_ERR } as u8).as_bytes(),
                     status_desc
                         .addr()
                         .translate_gva(
@@ -345,15 +345,17 @@ mod tests {
 
         // Seed guest memory with the ANNOUNCE_ACK control header and a sentinel
         // status byte so the test can verify the device overwrites it.
-        mem.write_obj(
-            ControlHeader {
+        mem.write_slice(
+            (ControlHeader {
                 class: VIRTIO_NET_CTRL_ANNOUNCE as u8,
                 cmd: VIRTIO_NET_CTRL_ANNOUNCE_ACK as u8,
-            },
+            })
+            .as_bytes(),
             GuestAddress(HEADER_ADDR),
         )
         .unwrap();
-        mem.write_obj(0xff_u8, GuestAddress(STATUS_ADDR)).unwrap();
+        mem.write_slice(0xff_u8.as_bytes(), GuestAddress(STATUS_ADDR))
+            .unwrap();
 
         let announce_pending = Arc::new(AtomicBool::new(true));
         let mut ctrl_q = CtrlQueue::new(
@@ -404,16 +406,19 @@ mod tests {
         guest_q.avail.ring[0].set(0);
         guest_q.avail.idx.set(1);
 
-        mem.write_obj(
-            ControlHeader {
+        mem.write_slice(
+            (ControlHeader {
                 class: VIRTIO_NET_CTRL_MQ as u8,
                 cmd: VIRTIO_NET_CTRL_MQ_VQ_PAIRS_SET as u8,
-            },
+            })
+            .as_bytes(),
             GuestAddress(HEADER_ADDR),
         )
         .unwrap();
-        mem.write_obj(requested, GuestAddress(DATA_ADDR)).unwrap();
-        mem.write_obj(0xff_u8, GuestAddress(STATUS_ADDR)).unwrap();
+        mem.write_slice(requested.as_bytes(), GuestAddress(DATA_ADDR))
+            .unwrap();
+        mem.write_slice(0xff_u8.as_bytes(), GuestAddress(STATUS_ADDR))
+            .unwrap();
 
         let curr_queue_pairs = Arc::new(AtomicU16::new(1));
         let mut ctrl_q = CtrlQueue::new(
@@ -470,11 +475,12 @@ mod tests {
         guest_q.avail.ring[0].set(0);
         guest_q.avail.idx.set(1);
 
-        mem.write_obj(
-            ControlHeader {
+        mem.write_slice(
+            (ControlHeader {
                 class: VIRTIO_NET_CTRL_GUEST_OFFLOADS as u8,
                 cmd: VIRTIO_NET_CTRL_GUEST_OFFLOADS_SET as u8,
-            },
+            })
+            .as_bytes(),
             GuestAddress(HEADER_ADDR),
         )
         .unwrap();
@@ -495,7 +501,7 @@ mod tests {
 
     /// Build a control chain whose data and status descriptors have the given
     /// lengths and flags, process it, and return the result and status byte.
-    fn run_ctrl_chain<T: ByteValued>(
+    fn run_ctrl_chain<T: FromBytes + IntoBytes + Immutable + Copy + Send + Sync>(
         ctrl_hdr: ControlHeader,
         data: T,
         acked_features: u64,
@@ -531,9 +537,12 @@ mod tests {
         guest_q.avail.ring[0].set(0);
         guest_q.avail.idx.set(1);
 
-        mem.write_obj(ctrl_hdr, GuestAddress(HEADER_ADDR)).unwrap();
-        mem.write_obj(data, GuestAddress(DATA_ADDR)).unwrap();
-        mem.write_obj(0xff_u8, GuestAddress(STATUS_ADDR)).unwrap();
+        mem.write_slice(ctrl_hdr.as_bytes(), GuestAddress(HEADER_ADDR))
+            .unwrap();
+        mem.write_slice(data.as_bytes(), GuestAddress(DATA_ADDR))
+            .unwrap();
+        mem.write_slice(0xff_u8.as_bytes(), GuestAddress(STATUS_ADDR))
+            .unwrap();
 
         let mut ctrl_q = CtrlQueue::new(
             Vec::new(),
