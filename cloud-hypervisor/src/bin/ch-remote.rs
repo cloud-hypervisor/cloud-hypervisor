@@ -12,7 +12,7 @@ use std::marker::PhantomData;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
-use std::{error, fs, iter, process};
+use std::{error, fs, iter, mem, process};
 
 use api_client::{
     Error as ApiClientError, simple_api_command, simple_api_command_with_fds,
@@ -721,10 +721,7 @@ fn add_net_config(config: &str) -> Result<FdCommand, Error> {
 
     // NetConfig is modified on purpose to take out the file descriptors.
     // These fds are passed to the server side process via SCM_RIGHTS.
-    let fds = net_config
-        .fds
-        .take()
-        .unwrap_or_default()
+    let fds = mem::take(&mut net_config.fds)
         .into_iter()
         .filter_map(|mut fd| fd.take())
         .collect();

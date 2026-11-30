@@ -1969,7 +1969,8 @@ impl NetConfig {
                     .map(|fd| unsafe { take_inherited_fd(fd) })
                     .collect::<Result<Vec<_>>>()
             })
-            .transpose()?;
+            .transpose()?
+            .unwrap_or_default();
         let rate_limiter_config =
             parse_rate_limiter_config(&parser).map_err(Error::ParseNetwork)?;
         let rate_limiter_config = (rate_limiter_config.bandwidth.is_some()
@@ -2011,8 +2012,8 @@ impl NetConfig {
             return Err(ValidationError::VnetQueueOdd(self.num_queues));
         }
 
-        if let Some(fds) = &self.fds {
-            let actual_queues = fds.len() * 2;
+        if !self.fds.is_empty() {
+            let actual_queues = self.fds.len() * 2;
             if actual_queues != self.num_queues as usize {
                 return Err(ValidationError::VnetQueueFdMismatch(
                     self.num_queues,
@@ -2020,7 +2021,7 @@ impl NetConfig {
                 ));
             }
 
-            for fd in fds {
+            for fd in &self.fds {
                 let fd = fd.as_ref().map_or(-1, |fd| fd.as_raw_fd());
                 if fd <= 2 {
                     return Err(ValidationError::VnetReservedFd(fd));
@@ -5642,7 +5643,7 @@ pub(crate) mod tests {
             vhost_user: false,
             vhost_socket: None,
             vhost_mode: VhostMode::Client,
-            fds: None,
+            fds: vec![],
             rate_limiter_config: None,
             offload_tso: false,
             offload_ufo: false,
@@ -5729,9 +5730,8 @@ pub(crate) mod tests {
                 "mac=de:ad:be:ef:12:34,fd=[{fd0},{fd1}],num_queues=4"
             ))
         }?;
-        let fds = config.fds.as_ref().unwrap();
-        assert_eq!(fds[0].as_ref().unwrap().as_raw_fd(), fd0);
-        assert_eq!(fds[1].as_ref().unwrap().as_raw_fd(), fd1);
+        assert_eq!(config.fds[0].as_ref().unwrap().as_raw_fd(), fd0);
+        assert_eq!(config.fds[1].as_ref().unwrap().as_raw_fd(), fd1);
         assert_eq!(
             config,
             NetConfig {
@@ -7133,7 +7133,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
                         ..Default::default()
                     },
                     num_queues: 2,
-                    fds: Some(vec![ExternalFd::default(); 4]),
+                    fds: vec![ExternalFd::default(); 4],
                     ..net_fixture()
                 },
                 NetConfig {
@@ -7142,7 +7142,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
                         ..Default::default()
                     },
                     num_queues: 1,
-                    fds: Some(vec![ExternalFd::default(); 2]),
+                    fds: vec![ExternalFd::default(); 2],
                     ..net_fixture()
                 },
                 NetConfig {
@@ -7150,7 +7150,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
                         id: Some("net2".to_owned()),
                         ..Default::default()
                     },
-                    fds: None,
+                    fds: vec![],
                     ..net_fixture()
                 },
             ],
@@ -7227,7 +7227,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
                 id: Some("net2".to_owned()),
                 ..Default::default()
             },
-            fds: None,
+            fds: vec![],
             ..net_fixture()
         }];
         another_valid_config.validate(&snapshot_vm_config).unwrap();
@@ -8125,7 +8125,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
 
         let mut invalid_config = valid_config.clone();
         invalid_config.net = vec![NetConfig {
-            fds: Some(vec![ExternalFd::default(); 1]),
+            fds: vec![ExternalFd::default(); 1],
             ..net_fixture()
         }];
         assert_eq!(

@@ -3236,8 +3236,9 @@ impl DeviceManager {
                     )
                     .map_err(DeviceManagerError::CreateVirtioNet)?,
                 ))
-            } else if let Some(fds) = &net_cfg.fds {
-                let borrowed = fds
+            } else if !net_cfg.fds.is_empty() {
+                let borrowed = net_cfg
+                    .fds
                     .iter()
                     .map(|fd| {
                         fd.as_ref()
