@@ -709,7 +709,7 @@ pub struct GenericVhostUserConfig {
     #[serde(flatten)]
     pub pci_common: PciDeviceCommonConfig,
     pub socket: PathBuf,
-    pub queue_sizes: Vec<u16>,
+    pub queue_sizes: Box<[u16]>,
     pub device_type: u32,
 }
 
