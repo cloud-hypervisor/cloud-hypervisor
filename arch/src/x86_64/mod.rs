@@ -563,6 +563,14 @@ impl CpuidFeatureEntry {
                 feature_reg: CpuidReg::EAX,
                 compatible_check: CpuidCompatibleCheck::BitwiseSubset,
             },
+            // Leaf 0x24, EBX, AVX10 version in EBX[7:0]. EBX[18:16] is
+            // always 111b when AVX10 is supported.
+            CpuidFeatureEntry {
+                function: 0x24,
+                index: 0,
+                feature_reg: CpuidReg::EBX,
+                compatible_check: CpuidCompatibleCheck::NumNotGreater,
+            },
             // Leaf 0x8000_0001, ECX/EDX, CPUID features bits
             CpuidFeatureEntry {
                 function: 0x8000_0001,
@@ -2435,5 +2443,24 @@ mod tests {
 
         assert_eq!(kvm_features_edx(true), 1 << KVM_HINTS_REALTIME);
         assert_eq!(kvm_features_edx(false), 0);
+    }
+
+    /// CPUID with a single register of sub-leaf 0 of `function` set to `value`.
+    fn cpuid_with(function: u32, reg: CpuidReg, value: u32) -> Vec<CpuIdEntry> {
+        let mut cpuid = Vec::new();
+        CpuidPatch::set_cpuid_reg(&mut cpuid, function, Some(0), reg, value);
+        cpuid
+    }
+
+    // A guest that saw AVX10.2 must not run on a host with AVX10.1 only.
+    // EBX[18:16] is always 111b when AVX10 is supported.
+    #[test]
+    fn test_cpuid_compatibility_avx10_version() {
+        let avx10_1 = cpuid_with(0x24, CpuidReg::EBX, 0x7_0001);
+        let avx10_2 = cpuid_with(0x24, CpuidReg::EBX, 0x7_0002);
+
+        CpuidFeatureEntry::check_cpuid_compatibility(&avx10_1, &avx10_2, false)
+            .expect("should accept a newer AVX10 version on the destination");
+        CpuidFeatureEntry::check_cpuid_compatibility(&avx10_2, &avx10_1, false).unwrap_err();
     }
 }
