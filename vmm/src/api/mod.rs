@@ -469,7 +469,7 @@ impl VmReceiveMigrationData {
                     .collect()
             });
         let mut external_fds: ExternalFds = parser
-            .convert::<TupleList<Target, Vec<u64>>>("external_fds")
+            .convert::<TupleList<Target, Box<[u64]>>>("external_fds")
             .map_err(VmReceiveMigrationConfigError::ParseError)?
             .map(|v| {
                 // SAFETY: The caller transfers ownership of the inherited CLI descriptors.

@@ -362,7 +362,7 @@ impl FromStr for ByteSized {
 /// Ranges are supported with `-`: `"[0,2-4,6]"` produces `[0, 2, 3, 4, 6]`.
 /// The element type defaults to `u64`. Use e.g `IntegerList<u16>` to parse
 /// into a narrower type, which rejects values that do not fit.
-pub struct IntegerList<T = u64>(pub Vec<T>);
+pub struct IntegerList<T = u64>(pub Box<[T]>);
 
 impl<T: Display> Display for IntegerList<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -426,13 +426,13 @@ impl<T: TryFrom<u64>> Parseable for IntegerList<T> {
             }
         }
 
-        Ok(IntegerList(integer_list))
+        Ok(IntegerList(integer_list.into_boxed_slice()))
     }
 }
 
 /// Types that can appear as the second element of a [`Tuple`] pair.
 ///
-/// Implemented for `u32`, `u64`, `Vec<u8>`, `Vec<u64>`, and `Vec<usize>`.
+/// Implemented for `u32`, `u64`, `Box<[u8]>`, `Box<[u64]>`, and `Box<[usize]>`.
 pub trait TupleValue {
     /// Parses the value portion of a `key@value` tuple element.
     fn parse_value(input: &str) -> Result<Self, TupleError>
@@ -452,7 +452,7 @@ impl TupleValue for u32 {
     }
 }
 
-impl TupleValue for Vec<u8> {
+impl TupleValue for Box<[u8]> {
     fn parse_value(input: &str) -> Result<Self, TupleError> {
         Ok(IntegerList::<u8>::from_str(input)
             .map_err(TupleError::InvalidIntegerList)?
@@ -460,7 +460,7 @@ impl TupleValue for Vec<u8> {
     }
 }
 
-impl TupleValue for Vec<u64> {
+impl TupleValue for Box<[u64]> {
     fn parse_value(input: &str) -> Result<Self, TupleError> {
         Ok(IntegerList::<u64>::from_str(input)
             .map_err(TupleError::InvalidIntegerList)?
@@ -468,7 +468,7 @@ impl TupleValue for Vec<u64> {
     }
 }
 
-impl TupleValue for Vec<usize> {
+impl TupleValue for Box<[usize]> {
     fn parse_value(input: &str) -> Result<Self, TupleError> {
         Ok(IntegerList::<usize>::from_str(input)
             .map_err(TupleError::InvalidIntegerList)?
@@ -501,7 +501,7 @@ pub struct Tuple<S, T>(pub S, pub T);
 /// The format is `[key1@value1,key2@value2,...]` where `@` separates each
 /// pair's elements. `S` is the key type and `T` is the value type.
 #[derive(PartialEq, Eq, Debug)]
-pub struct TupleList<S, T>(pub Vec<Tuple<S, T>>);
+pub struct TupleList<S, T>(pub Box<[Tuple<S, T>]>);
 
 impl<S: Parseable, T: TupleValue> Parseable for Tuple<S, T> {
     type Err = TupleError;
@@ -542,16 +542,16 @@ impl<S: Parseable, T: TupleValue> Parseable for TupleList<S, T> {
     type Err = TupleError;
 
     fn from_str(s: &str) -> result::Result<Self, Self::Err> {
-        let mut list: Vec<Tuple<S, T>> = Vec::new();
         let body = s
             .trim()
             .strip_prefix('[')
             .and_then(|s| s.strip_suffix(']'))
             .ok_or_else(|| TupleError::UnbalancedOutsideBrackets(s.to_string()))?;
-        let tuples_raw = split_commas(body).map_err(TupleError::SplitInsideBrackets)?;
-        for tuple_raw in tuples_raw.iter() {
-            list.push(Tuple::from_str(tuple_raw.trim())?);
-        }
+        let list = split_commas(body)
+            .map_err(TupleError::SplitInsideBrackets)?
+            .iter()
+            .map(|tuple_raw| Tuple::from_str(tuple_raw.trim()))
+            .collect::<Result<_, _>>()?;
 
         Ok(TupleList(list))
     }
@@ -561,7 +561,7 @@ impl<S: Parseable, T: TupleValue> Parseable for TupleList<S, T> {
 ///
 /// The format is `[str1,str2,...]`. Brackets are optional.
 #[derive(Default)]
-pub struct StringList(pub Vec<String>);
+pub struct StringList(pub Box<[String]>);
 
 #[derive(Error, Debug)]
 pub enum StringListParseError {
@@ -602,7 +602,7 @@ impl Parseable for StringList {
     type Err = StringListParseError;
 
     fn from_str(s: &str) -> result::Result<Self, Self::Err> {
-        let string_list: Vec<String> =
+        let string_list: Box<[String]> =
             split_commas(s.trim().trim_matches(|c| c == '[' || c == ']'))
                 .map_err(|_| StringListParseError::InvalidValue(s.to_owned()))?
                 .iter()
@@ -669,10 +669,10 @@ mod tests {
         parser.parse("topology=[\"@\"\"b\"@[1,2]]").unwrap();
         assert_eq!(
             parser
-                .convert::<TupleList<String, Vec<u8>>>("topology")
+                .convert::<TupleList<String, Box<[u8]>>>("topology")
                 .unwrap()
                 .unwrap(),
-            TupleList(vec![Tuple("@\"b".to_owned(), vec![1, 2])])
+            TupleList(Box::new([Tuple("@\"b".to_owned(), [1, 2].into())]))
         );
 
         parser.parse("cmdline=\"console=ttyS0,9600n8\"").unwrap();
@@ -836,13 +836,13 @@ mod tests {
     #[test]
     fn test_integer_list_single_values() {
         let list = IntegerList::<u64>::from_str("[1,3,5]").unwrap();
-        assert_eq!(list.0, vec![1, 3, 5]);
+        assert_eq!(*list.0, [1, 3, 5]);
     }
 
     #[test]
     fn test_integer_list_ranges() {
         let list = IntegerList::<u64>::from_str("[0,2-4,7]").unwrap();
-        assert_eq!(list.0, vec![0, 2, 3, 4, 7]);
+        assert_eq!(*list.0, [0, 2, 3, 4, 7]);
     }
 
     #[test]
@@ -860,7 +860,7 @@ mod tests {
     fn test_integer_list_narrow_type() {
         // A narrower element type parses ranges the same way ...
         let list = IntegerList::<u16>::from_str("[1,3-5]").unwrap();
-        assert_eq!(list.0, vec![1u16, 3, 4, 5]);
+        assert_eq!(*list.0, [1u16, 3, 4, 5]);
 
         // ... but rejects values that do not fit, rather than truncating.
         assert!(IntegerList::<u16>::from_str("[65536]").is_err());
@@ -869,34 +869,34 @@ mod tests {
 
     #[test]
     fn test_integer_list_display() {
-        let list = IntegerList(vec![1u64, 2, 3]);
+        let list = IntegerList(Box::new([1u64, 2, 3]));
         assert_eq!(format!("{list}"), "[1,2,3]");
 
-        let empty = IntegerList::<u64>(vec![]);
+        let empty = IntegerList::<u64>(Box::new([]));
         assert_eq!(format!("{empty}"), "[]");
 
-        let single = IntegerList(vec![42u64]);
+        let single = IntegerList(Box::new([42u64]));
         assert_eq!(format!("{single}"), "[42]");
     }
 
     #[test]
     fn test_string_list() {
         let list = StringList::from_str("[foo,bar,baz]").unwrap();
-        assert_eq!(list.0, vec!["foo", "bar", "baz"]);
+        assert_eq!(*list.0, ["foo", "bar", "baz"]);
     }
 
     #[test]
     fn test_string_list_no_brackets() {
         let list = StringList::from_str("foo,bar").unwrap();
-        assert_eq!(list.0, vec!["foo", "bar"]);
+        assert_eq!(*list.0, ["foo", "bar"]);
     }
 
     #[test]
     fn test_tuple_single_pair() {
         let t = Tuple::<String, u64>::from_str("foo@42").unwrap();
         assert_eq!(t, Tuple("foo".to_owned(), 42));
-        let t = Tuple::<String, Vec<u64>>::from_str("foo@[42]").unwrap();
-        assert_eq!(t, Tuple("foo".to_owned(), vec![42]));
+        let t = Tuple::<String, Box<[u64]>>::from_str("foo@[42]").unwrap();
+        assert_eq!(t, Tuple("foo".to_owned(), [42].into()));
     }
 
     #[test]
@@ -923,7 +923,7 @@ mod tests {
             "Expected \"ParseInt\"; got \"{e:?}\""
         );
         let expected_value = "42 ";
-        let e = Tuple::<u64, Vec<u64>>::from_str("42 @[]").unwrap_err();
+        let e = Tuple::<u64, Box<[u64]>>::from_str("42 @[]").unwrap_err();
         assert_matches!(
             e,
             TupleError::InvalidValue(ref s) if s == expected_value,
@@ -940,7 +940,7 @@ mod tests {
         );
         // Cannot parse the space into a list
         let expected_value = "";
-        let e = Tuple::<u64, Vec<u64>>::from_str("42@ []").unwrap_err();
+        let e = Tuple::<u64, Box<[u64]>>::from_str("42@ []").unwrap_err();
         assert_matches!(
             e,
             TupleError::InvalidIntegerList(
@@ -956,25 +956,25 @@ mod tests {
     #[test]
     fn test_tuple_list_single_pair() {
         let t = TupleList::<String, u64>::from_str("[foo@42]").unwrap();
-        assert_eq!(t, TupleList(vec![Tuple("foo".to_owned(), 42)]));
+        assert_eq!(t, TupleList(Box::new([Tuple("foo".to_owned(), 42)])));
     }
 
     #[test]
     fn test_tuple_list_multiple_pairs() {
-        let t = TupleList::<String, Vec<u64>>::from_str("[a@[1,2],b@[3,4]]").unwrap();
+        let t = TupleList::<String, Box<[u64]>>::from_str("[a@[1,2],b@[3,4]]").unwrap();
         assert_eq!(
             t,
-            TupleList(vec![
-                Tuple("a".to_owned(), vec![1, 2]),
-                Tuple("b".to_owned(), vec![3, 4]),
-            ])
+            TupleList(Box::new([
+                Tuple("a".to_owned(), [1, 2].into()),
+                Tuple("b".to_owned(), [3, 4].into()),
+            ]))
         );
     }
 
     #[test]
     fn test_tuple_list_unbalanced_brackets_in_element() {
         let expected_value = "a@[1,2]],b@[3,4]";
-        let e = TupleList::<String, Vec<u64>>::from_str("[a@[1,2]],b@[3,4]]").unwrap_err();
+        let e = TupleList::<String, Box<[u64]>>::from_str("[a@[1,2]],b@[3,4]]").unwrap_err();
         assert_matches!(
             e,
             TupleError::SplitInsideBrackets(OptionParserError::InvalidSyntax(ref s)) if s == expected_value,
@@ -999,16 +999,17 @@ mod tests {
 
     #[test]
     fn test_tuple_list_trim_whitespace() {
-        let t = TupleList::<String, Vec<u64>>::from_str("[a@[1,2], b@[3,4] ,\tc@[5,6],\nd@[7,8]]")
-            .unwrap();
+        let t =
+            TupleList::<String, Box<[u64]>>::from_str("[a@[1,2], b@[3,4] ,\tc@[5,6],\nd@[7,8]]")
+                .unwrap();
         assert_eq!(
             t,
-            TupleList(vec![
-                Tuple("a".to_owned(), vec![1, 2]),
-                Tuple("b".to_owned(), vec![3, 4]),
-                Tuple("c".to_owned(), vec![5, 6]),
-                Tuple("d".to_owned(), vec![7, 8]),
-            ])
+            TupleList(Box::new([
+                Tuple("a".to_owned(), [1, 2].into()),
+                Tuple("b".to_owned(), [3, 4].into()),
+                Tuple("c".to_owned(), [5, 6].into()),
+                Tuple("d".to_owned(), [7, 8].into()),
+            ]))
         );
     }
 

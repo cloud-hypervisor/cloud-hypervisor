@@ -243,7 +243,7 @@ impl ExternalFds {
     ///
     /// A live fd must be exclusively owned by the caller, which transfers it here.
     pub(crate) unsafe fn from_cli(
-        value: TupleList<Target, Vec<u64>>,
+        value: TupleList<Target, Box<[u64]>>,
     ) -> Result<Self, config::Error> {
         Ok(Self {
             external_fds: value
@@ -802,7 +802,7 @@ pub(crate) mod tests {
             unsafe{
             ExternalFds::from_cli(
                 parser
-                    .convert::<TupleList<Target, Vec<u64>>>("external_fds")
+                    .convert::<TupleList<Target, Box<[u64]>>>("external_fds")
                     .unwrap()
                     .unwrap(),
             )}

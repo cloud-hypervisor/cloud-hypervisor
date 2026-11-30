@@ -851,13 +851,13 @@ impl CpusConfig {
             .map_err(Error::ParseCpus)?
             .unwrap_or(DEFAULT_MAX_PHYS_BITS);
         let affinity = parser
-            .convert::<TupleList<u32, Vec<usize>>>("affinity")
+            .convert::<TupleList<u32, Box<[usize]>>>("affinity")
             .map_err(Error::ParseCpus)?
             .map(|v| {
                 v.0.iter()
                     .map(|Tuple(e1, e2)| CpuAffinity {
                         vcpu: *e1,
-                        host_cpus: e2.clone().into_boxed_slice(),
+                        host_cpus: e2.clone(),
                     })
                     .collect()
             })
@@ -1090,7 +1090,7 @@ impl PlatformConfig {
         let oem_strings = parser
             .convert::<StringList>("oem_strings")
             .map_err(Error::ParsePlatform)?
-            .map(|v| v.0.into_boxed_slice())
+            .map(|v| v.0)
             .unwrap_or_default();
         let iommufd_fd = parser
             .convert::<RawFd>("iommufd_fd")
@@ -1689,13 +1689,13 @@ impl DiskConfig {
         let rate_limiter_config = parse_rate_limiter_config(&parser).map_err(Error::ParseDisk)?;
         let serial = parser.get("serial");
         let queue_affinity = parser
-            .convert::<TupleList<u16, Vec<usize>>>("queue_affinity")
+            .convert::<TupleList<u16, Box<[usize]>>>("queue_affinity")
             .map_err(Error::ParseDisk)?
             .map(|v| {
                 v.0.iter()
                     .map(|Tuple(e1, e2)| VirtQueueAffinity {
                         queue_index: *e1,
-                        host_cpus: e2.clone().into_boxed_slice(),
+                        host_cpus: e2.clone(),
                     })
                     .collect()
             })
@@ -2270,7 +2270,7 @@ impl GenericVhostUserConfig {
             pci_common,
             socket: socket.into(),
             device_type,
-            queue_sizes: queue_sizes.into_boxed_slice(),
+            queue_sizes,
         })
     }
 
@@ -2746,7 +2746,7 @@ impl DeviceConfig {
         let x_exclude_mmap_bars = parser
             .convert::<IntegerList>("x_exclude_mmap_bars")
             .map_err(Error::ParseDevice)?
-            .map(|bars| bars.0.into_boxed_slice())
+            .map(|bars| bars.0)
             .unwrap_or_default();
         Ok(DeviceConfig {
             pci_common,
@@ -2962,7 +2962,7 @@ impl NumaConfig {
         let memory_zones = parser
             .convert::<StringList>("memory_zones")
             .map_err(Error::ParseNuma)?
-            .map(|v| v.0.into_boxed_slice())
+            .map(|v| v.0)
             .unwrap_or_default();
         let pci_segments = parser
             .convert::<IntegerList>("pci_segments")
@@ -3167,7 +3167,7 @@ impl RestoreConfig {
             .map_err(Error::ParseRestore)?
             .unwrap_or_default();
         let mut net_fds = parser
-            .convert::<TupleList<String, Vec<u64>>>("net_fds")
+            .convert::<TupleList<String, Box<[u64]>>>("net_fds")
             .map_err(Error::ParseRestore)?
             .map(|v| {
                 v.0.into_iter()
@@ -3225,7 +3225,7 @@ impl RestoreConfig {
                     .collect()
             });
         let mut external_fds: ExternalFds = parser
-            .convert::<TupleList<Target, Vec<u64>>>("external_fds")
+            .convert::<TupleList<Target, Box<[u64]>>>("external_fds")
             .map_err(Error::ParseRestore)?
             .map(|v| {
                 // SAFETY: The caller transfers ownership of the inherited CLI descriptors.
@@ -4268,11 +4268,11 @@ pub(crate) fn validate_inherited_fds<'a>(configs: impl IntoIterator<Item = &'a s
                         .into_iter()
                         .collect()
                 },
-                |fds| fds.0,
+                |fds| fds.0.into_vec(),
             );
         fds.extend(parser.convert::<u64>("iommufd_fd").ok().flatten());
         if let Some(pairs) = parser
-            .convert::<TupleList<String, Vec<u64>>>("net_fds")
+            .convert::<TupleList<String, Box<[u64]>>>("net_fds")
             .ok()
             .flatten()
         {
@@ -4286,7 +4286,7 @@ pub(crate) fn validate_inherited_fds<'a>(configs: impl IntoIterator<Item = &'a s
             fds.extend(pairs.0.into_iter().map(|Tuple(_, fd)| fd));
         }
         if let Some(pairs) = parser
-            .convert::<TupleList<Target, Vec<u64>>>("external_fds")
+            .convert::<TupleList<Target, Box<[u64]>>>("external_fds")
             .ok()
             .flatten()
         {
@@ -5930,35 +5930,35 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             100,
             "Something",
             10,
-            &IntegerList(vec![u16::MAX.into(), 20u16.into()]),
+            &IntegerList(Box::new([u16::MAX.into(), 20u16.into()])),
         );
         make_vhost_user_config(
             "/dev/null/doesnotexist",
             100,
             "Something",
             10,
-            &IntegerList(vec![u16::MAX.into()]),
+            &IntegerList(Box::new([u16::MAX.into()])),
         );
         make_vhost_user_config(
             "/dev/null/doesnotexist",
             u64::from(u32::MAX) + 1,
             "Something",
             10,
-            &IntegerList(vec![20u64]),
+            &IntegerList(Box::new([20u64])),
         );
         make_vhost_user_config(
             "/dev/null/doesnotexist",
             u64::from(u32::MAX) + 1,
             "Something",
             10,
-            &IntegerList(vec![20u64]),
+            &IntegerList(Box::new([20u64])),
         );
         make_vhost_user_config(
             "/dev/null/doesnotexist",
             u64::from(u32::MAX) + 1,
             "Something",
             10,
-            &IntegerList(vec![20u64]),
+            &IntegerList(Box::new([20u64])),
         );
 
         for config in [
