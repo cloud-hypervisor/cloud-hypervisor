@@ -54,6 +54,7 @@ const INVARIANT_TSC_EDX_BIT: u8 = 8; // Invariant TSC bit on 0x8000_0007 EDX
 // A set bit means that an x87 feature is absent. See
 // Documentation/virt/kvm/x86/errata.rst in Linux.
 const X87_DEFEATURES_EBX_MASK: u32 = (1 << 6) | (1 << 13);
+const RTM_EBX_BIT: u8 = 11; // RTM (TSX) bit on 0x7 sub-leaf 0 EBX
 const AMX_BF16: u8 = 22; // AMX tile computation on bfloat16 numbers
 const AMX_TILE: u8 = 24; // AMX tile load/store instructions
 const AMX_INT8: u8 = 25; // AMX tile computation on 8-bit integers
@@ -1011,9 +1012,15 @@ pub fn generate_required_msr_updates(
     //
     // TODO: Consider adding a CPU vendor equality requirement to `check_cpuid_compatibility` even though
     // it is extremely unlikely that CPUs from different vendors will pass the existing checks.
+    let host_cpuid = hypervisor
+        .get_supported_cpuid()
+        .map_err(Error::CpuidGetSupported)?;
+    let host_has_rtm =
+        CpuidPatch::is_feature_enabled(&host_cpuid, 7, 0, CpuidReg::EBX, RTM_EBX_BIT.into());
     arch_capabilities_checks::valid_required_arch_capabilities_update(
         &required_updates,
         &host_feature_msrs,
+        host_has_rtm,
     )?;
     Ok(Some(required_updates))
 }

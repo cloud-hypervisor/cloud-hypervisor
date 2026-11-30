@@ -16,6 +16,7 @@ const IA32_ARCH_CAPABILITIES: u32 = 0x10a;
 pub(crate) fn valid_required_arch_capabilities_update(
     required_updates: &VcpuMsrConfigUpdate,
     host_feature_msrs: &[MsrEntry],
+    host_has_rtm: bool,
 ) -> Result<(), Error> {
     let find_arch_capabilities = |msrs: &[MsrEntry]| {
         msrs.iter()
@@ -37,6 +38,7 @@ pub(crate) fn valid_required_arch_capabilities_update(
     if arch_capabilities_compatible(
         required_arch_capabilities_msr,
         host_arch_capabilities,
+        host_has_rtm,
         "CPU Profile",
         "Host",
     ) {
@@ -52,9 +54,17 @@ pub(crate) fn valid_required_arch_capabilities_update(
 /// If this check fails then programs that work when the value is `src_val`, may possibly
 /// no longer work if the value is `dest_val`.
 ///
+/// `dest_has_rtm` tells whether RTM (TSX) is available where `dest_val` comes from.
+///
 /// The `src_id` and `dest_id` parameters are used to identify where `src_val` and `dest_val`
 /// originate from (e.g. CPU profile, Host) when logging the detected incompatibility.
-fn arch_capabilities_compatible(src_val: u64, dest_val: u64, src_id: &str, dest_id: &str) -> bool {
+fn arch_capabilities_compatible(
+    src_val: u64,
+    dest_val: u64,
+    dest_has_rtm: bool,
+    src_id: &str,
+    dest_id: &str,
+) -> bool {
     const RSBA_MASK: u64 = 1 << 2;
     const RRSBA_MASK: u64 = 1 << 19;
     // We consider it unsafe to migrate from a machine without RSBA or RRSBA to one that advertises this behavior.
@@ -78,8 +88,16 @@ fn arch_capabilities_compatible(src_val: u64, dest_val: u64, src_id: &str, dest_
     const FBSDP_NO_MASK: u64 = 1 << 14;
     const PSDP_NO_MASK: u64 = 1 << 15;
     const FB_CLEAR_MASK: u64 = 1 << 17;
-    const TOLERATE_MISSING_FB_CLEAR_MASK: u64 =
-        MDS_NO_MASK | TAA_NO_MASK | SBDR_SSDP_NO_MASK | FBSDP_NO_MASK | PSDP_NO_MASK;
+    // KVM clears TAA_NO when the host has no RTM, e.g. with tsx=off, because
+    // TAA needs TSX. Such a host is not affected by TAA either way.
+    let tolerate_missing_fb_clear_mask = {
+        let mask = MDS_NO_MASK | SBDR_SSDP_NO_MASK | FBSDP_NO_MASK | PSDP_NO_MASK;
+        if dest_has_rtm {
+            mask | TAA_NO_MASK
+        } else {
+            mask
+        }
+    };
 
     // For safety reasons we will require equality on the reserved bits for now: If/when they become unreserved then we can adjust the checks
     // accordingly.
@@ -106,7 +124,7 @@ fn arch_capabilities_compatible(src_val: u64, dest_val: u64, src_id: &str, dest_
         //
         // TODO: Perhaps we should also rather make Hypervisor::get_msr_based_features() adjust bit
         // 17? With CPU profiles this doesn't seem necessary though.
-        if !(((dest_val & TOLERATE_MISSING_FB_CLEAR_MASK) == TOLERATE_MISSING_FB_CLEAR_MASK)
+        if !(((dest_val & tolerate_missing_fb_clear_mask) == tolerate_missing_fb_clear_mask)
             && (only_in_src == FB_CLEAR_MASK))
         {
             subset_check = false;
@@ -180,8 +198,35 @@ mod tests {
         assert!(arch_capabilities_compatible(
             cascade_lake_msr_value,
             sapphire_rapids_msr_value,
+            true,
             "Cascade Lake",
             "Sapphire Rapids",
+        ));
+    }
+
+    // KVM clears TAA_NO on hosts without RTM, e.g. with tsx=off. The Cascade
+    // Lake profile sets FB_CLEAR, so it must still be usable on such a host.
+    #[test]
+    fn check_arch_capabilities_cascade_lake_profile_tsx_off_host() {
+        const TAA_NO: u64 = 1 << 8;
+        let cascade_lake_profile_value: u64 = 0xc0aa06b;
+        let sapphire_rapids_tsx_off_value: u64 = 0x400000000c08e1eb & !TAA_NO;
+
+        assert!(arch_capabilities_compatible(
+            cascade_lake_profile_value,
+            sapphire_rapids_tsx_off_value,
+            false,
+            "Cascade Lake profile",
+            "Sapphire Rapids host (tsx=off)",
+        ));
+
+        // With RTM, a missing TAA_NO means that the host is affected by TAA
+        assert!(!arch_capabilities_compatible(
+            cascade_lake_profile_value,
+            sapphire_rapids_tsx_off_value,
+            true,
+            "Cascade Lake profile",
+            "Sapphire Rapids host",
         ));
     }
 
@@ -198,6 +243,7 @@ mod tests {
         assert!(arch_capabilities_compatible(
             sapphire_rapids_msr_value,
             granite_rapids_msr_value,
+            true,
             "Sapphire Rapids",
             "Granite Rapids",
         ));
@@ -209,6 +255,7 @@ mod tests {
         assert!(!arch_capabilities_compatible(
             granite_rapids_msr_value,
             sapphire_rapids_msr_value,
+            true,
             "Granite Rapids",
             "Sapphire Rapids",
         ));
@@ -225,6 +272,7 @@ mod tests {
         assert!(arch_capabilities_compatible(
             restricted_sapphire_rapids_msr_value,
             sapphire_rapids_msr_value,
+            true,
             "Sapphire Rapids profile",
             "Sapphire Rapids host",
         ));
@@ -234,6 +282,7 @@ mod tests {
         assert!(arch_capabilities_compatible(
             restricted_sapphire_rapids_msr_value,
             granite_rapids_msr_value,
+            true,
             "Sapphire Rapids profile",
             "Granite Rapids host",
         ));
@@ -258,6 +307,7 @@ mod tests {
         assert!(!arch_capabilities_compatible(
             with_reserved_bits,
             with_other_reserved_bits,
+            true,
             "Reserved 1",
             "Reserved 2",
         ));
@@ -265,6 +315,7 @@ mod tests {
         assert!(!arch_capabilities_compatible(
             with_other_reserved_bits,
             with_reserved_bits,
+            true,
             "Reserved 2",
             "Reserved 1",
         ));
