@@ -20,10 +20,12 @@ use vm_allocator::page_size::get_page_size;
 use vm_allocator::{AddressAllocator, GuestMemory, SystemAllocator};
 use vm_device::{BusDeviceSync, Resource};
 use vm_memory::{
-    Address, ByteValued, Bytes, GuestAddress, GuestAddressSpace, GuestMemoryBackend,
-    GuestMemoryError, GuestMemoryRegion, Le32, Le64, VolatileMemory,
+    Address, Bytes, GuestAddress, GuestAddressSpace, GuestMemoryBackend, GuestMemoryError,
+    GuestMemoryRegion, VolatileMemory,
 };
 use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
+use zerocopy::little_endian::{U32 as Le32, U64 as Le64};
+use zerocopy::{FromBytes, FromZeros, Immutable, IntoBytes};
 
 const PVMEMCONTROL_VENDOR_ID: u16 = 0x1ae0;
 const PVMEMCONTROL_DEVICE_ID: u16 = 0x0087;
@@ -64,7 +66,7 @@ impl PciSubclass for PvmemcontrolSubclass {
 
 /// commands have 0 as the most significant byte
 #[repr(u32)]
-#[derive(PartialEq, Eq, Copy, Clone)]
+#[derive(PartialEq, Eq, Copy, Clone, Immutable, IntoBytes)]
 enum PvmemcontrolTransportCommand {
     Reset = 0x060f_e6d2,
     Register = 0x0e35_9539,
@@ -91,40 +93,22 @@ impl TryFrom<u32> for PvmemcontrolTransportCommand {
     }
 }
 
-#[repr(C)]
+#[repr(C, align(8))]
 #[derive(Copy, Clone)]
 struct PvmemcontrolTransportRegister {
     buf_phys_addr: Le64,
 }
 
-#[repr(C)]
-#[derive(Copy, Clone)]
-struct PvmemcontrolTransportRegisterResponse {
-    command: Le32,
-    _padding: u32,
+#[repr(transparent)]
+#[derive(Default, Copy, Clone, FromBytes, Immutable, IntoBytes)]
+struct PvmemcontrolTransportPayload {
+    value: u64,
 }
 
 #[repr(C)]
-#[derive(Copy, Clone)]
-union PvmemcontrolTransportUnion {
-    register: PvmemcontrolTransportRegister,
-    register_response: PvmemcontrolTransportRegisterResponse,
-}
-
-impl Default for PvmemcontrolTransportUnion {
-    fn default() -> Self {
-        PvmemcontrolTransportUnion {
-            register: PvmemcontrolTransportRegister {
-                buf_phys_addr: 0.into(),
-            },
-        }
-    }
-}
-
-#[repr(C)]
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, Immutable, IntoBytes)]
 struct PvmemcontrolTransport {
-    payload: PvmemcontrolTransportUnion,
+    payload: PvmemcontrolTransportPayload,
     command: PvmemcontrolTransportCommand,
     _padding: u32,
 }
@@ -134,7 +118,7 @@ const PVMEMCONTROL_DEVICE_MMIO_SIZE: u64 = size_of::<PvmemcontrolTransport>() as
 impl PvmemcontrolTransport {
     fn ack() -> Self {
         PvmemcontrolTransport {
-            payload: PvmemcontrolTransportUnion::default(),
+            payload: PvmemcontrolTransportPayload::default(),
             command: PvmemcontrolTransportCommand::Ack,
             _padding: 0,
         }
@@ -142,7 +126,7 @@ impl PvmemcontrolTransport {
 
     fn error() -> Self {
         PvmemcontrolTransport {
-            payload: PvmemcontrolTransportUnion::default(),
+            payload: PvmemcontrolTransportPayload::default(),
             command: PvmemcontrolTransportCommand::Error,
             _padding: 0,
         }
@@ -150,27 +134,20 @@ impl PvmemcontrolTransport {
 
     fn register_response(command: u32) -> Self {
         PvmemcontrolTransport {
-            payload: PvmemcontrolTransportUnion {
-                register_response: PvmemcontrolTransportRegisterResponse {
-                    command: command.into(),
-                    _padding: 0,
-                },
+            payload: PvmemcontrolTransportPayload {
+                value: u64::from(command).to_le(),
             },
             command: PvmemcontrolTransportCommand::Ack,
             _padding: 0,
         }
     }
 
-    unsafe fn as_register(self) -> PvmemcontrolTransportRegister {
-        // SAFETY: We access initialized data.
-        unsafe { self.payload.register }
+    fn as_register(self) -> PvmemcontrolTransportRegister {
+        PvmemcontrolTransportRegister {
+            buf_phys_addr: u64::from_le(self.payload.value).into(),
+        }
     }
 }
-
-// SAFETY: Contains no references and does not have compiler-inserted padding
-unsafe impl ByteValued for PvmemcontrolTransportUnion {}
-// SAFETY: Contains no references and does not have compiler-inserted padding
-unsafe impl ByteValued for PvmemcontrolTransport {}
 
 #[repr(u64)]
 #[derive(Copy, Clone, Debug)]
@@ -225,18 +202,15 @@ impl TryFrom<u64> for FunctionCode {
     }
 }
 
-#[repr(C)]
-#[derive(Copy, Clone, Debug, Default)]
+#[repr(C, align(8))]
+#[derive(Copy, Clone, Debug, Default, FromBytes, Immutable, IntoBytes)]
 struct PvmemcontrolIovec {
     iov_base: Le64,
     iov_len: Le64,
 }
 
-// SAFETY: it only has data and has no implicit padding.
-unsafe impl ByteValued for PvmemcontrolIovec {}
-
-#[repr(C)]
-#[derive(Copy, Clone, Debug, Default)]
+#[repr(C, align(8))]
+#[derive(Copy, Clone, Debug, Default, FromBytes, Immutable, IntoBytes)]
 struct PvmemcontrolReq {
     func_code: Le64,
     addr: Le64,
@@ -244,11 +218,8 @@ struct PvmemcontrolReq {
     arg: Le64,
 }
 
-// SAFETY: it only has data and has no implicit padding.
-unsafe impl ByteValued for PvmemcontrolReq {}
-
-#[repr(C)]
-#[derive(Copy, Clone, Default)]
+#[repr(C, align(8))]
+#[derive(Copy, Clone, Default, FromBytes, Immutable, IntoBytes)]
 struct PvmemcontrolResp {
     ret_errno: Le32,
     ret_code: Le32,
@@ -267,14 +238,11 @@ impl fmt::Debug for PvmemcontrolResp {
         write!(
             f,
             "PvmemcontrolResp {{ ret_errno: {}, ret_code: {}, .. }}",
-            ret_errno.to_native(),
-            ret_code.to_native()
+            ret_errno.get(),
+            ret_code.get()
         )
     }
 }
-
-// SAFETY: it only has data and has no implicit padding.
-unsafe impl ByteValued for PvmemcontrolResp {}
 
 /// The guest connections start at 0x8000_0000, which has a leading 1 in
 /// the most significant byte, this ensures it does not conflict with
@@ -417,11 +385,7 @@ impl PvmemcontrolDevice {
             PvmemcontrolTransportCommand::Reset => Self::reset(),
             PvmemcontrolTransportCommand::Register => {
                 if let PvmemcontrolState::PercpuInit(state) = state {
-                    // SAFETY: By device protocol. If driver is wrong the device
-                    // can enter a Broken state, but the behavior is still sound.
-                    Self::register_percpu_buf(guest_memory, state, unsafe {
-                        self.transport.as_register()
-                    })
+                    Self::register_percpu_buf(guest_memory, state, self.transport.as_register())
                 } else {
                     debug!("received register without reset");
                     Self::error()
@@ -450,7 +414,7 @@ impl PvmemcontrolDevice {
     /// read from the transport
     fn read_transport(&self, offset: u64, data: &mut [u8]) {
         self.transport
-            .as_slice()
+            .as_bytes()
             .iter()
             .skip(offset as usize)
             .zip(data.iter_mut())
@@ -462,7 +426,7 @@ impl PvmemcontrolDevice {
     fn write_transport(&mut self, offset: u64, data: &[u8]) {
         self.transport
             .payload
-            .as_mut_slice()
+            .as_mut_bytes()
             .iter_mut()
             .skip(offset as usize)
             .zip(data.iter())
@@ -572,14 +536,15 @@ impl PvmemcontrolBusDevice {
         ))?;
         let offset = (range_base.0 - region.start_addr().0) as usize;
         let array_ref = region
-            .get_array_ref::<PvmemcontrolIovec>(offset, length as usize)
+            .get_array_ref::<[u64; 2]>(offset, length as usize)
             .map_err(|e| Error::GuestMemory(e.into()))?;
 
         for i in 0..array_ref.len() {
-            let entry = array_ref.load(i);
+            let bytes = array_ref.load(i);
+            let entry = PvmemcontrolIovec::read_from_bytes(bytes.as_bytes()).unwrap();
             self.madvise(
-                entry.iov_base.to_native(),
-                entry.iov_len.to_native(),
+                entry.iov_base.get(),
+                entry.iov_len.get(),
                 libc::MADV_DONTNEED_LOCKED,
             )?;
         }
@@ -686,12 +651,7 @@ impl PvmemcontrolBusDevice {
             arg,
         }: PvmemcontrolReq,
     ) -> Result<PvmemcontrolResp, Error> {
-        let (func_code, addr, length, arg) = (
-            func_code.to_native(),
-            addr.to_native(),
-            length.to_native(),
-            arg.to_native(),
-        );
+        let (func_code, addr, length, arg) = (func_code.get(), addr.get(), length.get(), arg.get());
 
         let resp_or_err = FunctionCode::try_from(func_code)
             .map_err(|_| Error::UnknownFunctionCode(func_code))
@@ -726,12 +686,16 @@ impl PvmemcontrolBusDevice {
     }
 
     fn handle_pvmemcontrol_request(&self, guest_addr: GuestAddress) {
-        let request: PvmemcontrolReq = if let Ok(x) = self.mem.memory().read_obj(guest_addr) {
-            x
-        } else {
+        let mut request = PvmemcontrolReq::new_zeroed();
+        if self
+            .mem
+            .memory()
+            .read_slice(request.as_mut_bytes(), guest_addr)
+            .is_err()
+        {
             debug!("cannot read from guest address {:#x}", guest_addr.0);
             return;
-        };
+        }
 
         let response: PvmemcontrolResp = match self.handle_request(request) {
             Ok(x) => x,
@@ -741,7 +705,12 @@ impl PvmemcontrolBusDevice {
             }
         };
 
-        if self.mem.memory().write_obj(response, guest_addr).is_err() {
+        if self
+            .mem
+            .memory()
+            .write_slice(response.as_bytes(), guest_addr)
+            .is_err()
+        {
             debug!("cannot write to guest address {:#x}", guest_addr.0);
         }
     }

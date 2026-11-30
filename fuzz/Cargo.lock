@@ -292,6 +292,7 @@ dependencies = [
  "vm-memory",
  "vm-migration",
  "vmm-sys-util",
+ "zerocopy",
 ]
 
 [[package]]
