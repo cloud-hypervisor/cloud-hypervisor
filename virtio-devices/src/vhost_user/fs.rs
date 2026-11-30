@@ -11,10 +11,10 @@ use serde::{Deserialize, Serialize};
 use serde_with::{Bytes, serde_as};
 use vhost::vhost_user::message::VhostUserProtocolFeatures;
 use vhost::vhost_user::{FrontendReqHandler, VhostUserFrontend, VhostUserFrontendReqHandler};
-use vm_memory::ByteValued;
 use vm_migration::protocol::MemoryRangeTable;
 use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
 use vmm_sys_util::eventfd::EventFd;
+use zerocopy::{FromBytes, Immutable, IntoBytes};
 
 use super::vu_common_ctrl::VhostUserHandle;
 use super::{DEFAULT_VIRTIO_FEATURES, Error, Result};
@@ -36,7 +36,7 @@ impl VhostUserFrontendReqHandler for BackendReqHandler {}
 
 pub const VIRTIO_FS_TAG_LEN: usize = 36;
 #[serde_as]
-#[derive(Copy, Clone, Serialize, Deserialize)]
+#[derive(Copy, Clone, Serialize, Deserialize, FromBytes, Immutable, IntoBytes)]
 #[repr(C, packed)]
 pub struct VirtioFsConfig {
     #[serde_as(as = "Bytes")]
@@ -52,9 +52,6 @@ impl Default for VirtioFsConfig {
         }
     }
 }
-
-// SAFETY: only a series of integers
-unsafe impl ByteValued for VirtioFsConfig {}
 
 pub struct Fs {
     vu_common: VhostUserCommon,
@@ -240,7 +237,7 @@ impl VirtioDevice for Fs {
     }
 
     fn read_config(&self, offset: u64, data: &mut [u8]) {
-        self.read_config_from_slice(self.config.as_slice(), offset, data);
+        self.read_config_from_slice(self.config.as_bytes(), offset, data);
     }
 
     fn activate(&mut self, context: ActivationContext) -> ActivateResult {
