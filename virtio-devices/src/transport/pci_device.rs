@@ -30,10 +30,12 @@ use vm_device::interrupt::{
     InterruptIndex, InterruptManager, InterruptSourceGroup, MsiIrqGroupConfig,
 };
 use vm_device::{BusDevice, PciBarType, Resource};
-use vm_memory::{Address, ByteValued, GuestAddress, GuestAddressSpace, GuestMemoryRegion, Le32};
+use vm_memory::{Address, GuestAddress, GuestAddressSpace, GuestMemoryRegion};
 use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
 use vm_virtio::AccessPlatform;
 use vmm_sys_util::eventfd::EventFd;
+use zerocopy::little_endian::U32 as Le32;
+use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
 use super::pci_common_config::VirtioPciCommonConfigState;
 use crate::transport::{VIRTIO_PCI_COMMON_CONFIG_ID, VirtioPciCommonConfig, VirtioTransport};
@@ -61,7 +63,7 @@ enum PciCapabilityType {
 const VIRTIO_PCI_CAP_OFFSET: usize = 2;
 
 #[repr(C, packed)]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, FromBytes, Immutable, IntoBytes)]
 struct VirtioPciCap {
     cap_len: u8,      // Generic PCI field: capability length
     cfg_type: u8,     // Identifies the structure.
@@ -71,12 +73,10 @@ struct VirtioPciCap {
     offset: Le32,     // Offset within bar.
     length: Le32,     // Length of the structure, in bytes.
 }
-// SAFETY: All members are simple numbers and any value is valid.
-unsafe impl ByteValued for VirtioPciCap {}
 
 impl PciCapability for VirtioPciCap {
     fn bytes(&self) -> &[u8] {
-        self.as_slice()
+        self.as_bytes()
     }
 
     fn id(&self) -> PciCapabilityId {
@@ -101,17 +101,15 @@ impl VirtioPciCap {
 }
 
 #[repr(C, packed)]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, FromBytes, Immutable, IntoBytes)]
 struct VirtioPciNotifyCap {
     cap: VirtioPciCap,
     notify_off_multiplier: Le32,
 }
-// SAFETY: All members are simple numbers and any value is valid.
-unsafe impl ByteValued for VirtioPciNotifyCap {}
 
 impl PciCapability for VirtioPciNotifyCap {
     fn bytes(&self) -> &[u8] {
-        self.as_slice()
+        self.as_bytes()
     }
 
     fn id(&self) -> PciCapabilityId {
@@ -143,18 +141,16 @@ impl VirtioPciNotifyCap {
 }
 
 #[repr(C, packed)]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, FromBytes, Immutable, IntoBytes)]
 struct VirtioPciCap64 {
     cap: VirtioPciCap,
     offset_hi: Le32,
     length_hi: Le32,
 }
-// SAFETY: All members are simple numbers and any value is valid.
-unsafe impl ByteValued for VirtioPciCap64 {}
 
 impl PciCapability for VirtioPciCap64 {
     fn bytes(&self) -> &[u8] {
-        self.as_slice()
+        self.as_bytes()
     }
 
     fn id(&self) -> PciCapabilityId {
@@ -187,17 +183,15 @@ impl VirtioPciCap64 {
 }
 
 #[repr(C, packed)]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, FromBytes, Immutable, IntoBytes, KnownLayout)]
 struct VirtioPciCfgCap {
     cap: VirtioPciCap,
     pci_cfg_data: [u8; 4],
 }
-// SAFETY: All members are simple numbers and any value is valid.
-unsafe impl ByteValued for VirtioPciCfgCap {}
 
 impl PciCapability for VirtioPciCfgCap {
     fn bytes(&self) -> &[u8] {
-        self.as_slice()
+        self.as_bytes()
     }
 
     fn id(&self) -> PciCapabilityId {
@@ -224,9 +218,8 @@ impl VirtioPciCfgCap {
     /// Return the BAR offset and clamped access length for a PCI CFG cap
     /// indirect BAR access at `window_offset` within `pci_cfg_data`.
     fn bar_access_params(&self, window_offset: usize, data_len: usize) -> (u64, usize) {
-        let bar_offset =
-            u64::from(self.cap.offset.to_native()).saturating_add(window_offset as u64);
-        let cap_length = self.cap.length.to_native() as usize;
+        let bar_offset = u64::from(self.cap.offset.get()).saturating_add(window_offset as u64);
+        let cap_length = self.cap.length.get() as usize;
         let rem_length = cap_length.saturating_sub(window_offset);
         (bar_offset, cmp::min(rem_length, data_len))
     }
@@ -604,7 +597,7 @@ impl VirtioPciDevice {
                 state.interrupt_status,
                 VirtioPciCfgCapInfo {
                     offset: state.cap_pci_cfg_offset,
-                    cap: *VirtioPciCfgCap::from_slice(&state.cap_pci_cfg).unwrap(),
+                    cap: *VirtioPciCfgCap::ref_from_bytes(&state.cap_pci_cfg).unwrap(),
                 },
             )
         } else {
@@ -776,7 +769,7 @@ impl VirtioPciDevice {
     }
 
     fn read_cap_pci_cfg(&mut self, offset: usize, data: &mut [u8]) {
-        let cap_slice = self.cap_pci_cfg_info.cap.as_slice();
+        let cap_slice = self.cap_pci_cfg_info.cap.as_bytes();
         let data_len = data.len();
         let cap_len = cap_slice.len();
         if offset.checked_add(data_len).is_none_or(|end| end > cap_len) {
@@ -812,7 +805,7 @@ impl VirtioPciDevice {
     }
 
     fn write_cap_pci_cfg(&mut self, offset: usize, data: &[u8]) -> Option<Arc<Barrier>> {
-        let cap_slice = self.cap_pci_cfg_info.cap.as_mut_slice();
+        let cap_slice = self.cap_pci_cfg_info.cap.as_mut_bytes();
         let data_len = data.len();
         let cap_len = cap_slice.len();
         if offset.checked_add(data_len).is_none_or(|end| end > cap_len) {
@@ -1592,7 +1585,7 @@ mod tests {
     #[test]
     fn bar_access_params_clamps_to_cap_length() {
         let mut cap = VirtioPciCfgCap::new();
-        let slice = cap.as_mut_slice();
+        let slice = cap.as_mut_bytes();
 
         // Program cap.offset = 0x14, cap.length = 1 (byte access)
         slice[6..10].copy_from_slice(&0x14u32.to_le_bytes());
@@ -1607,7 +1600,7 @@ mod tests {
     #[test]
     fn bar_access_params_uses_data_len_when_smaller() {
         let mut cap = VirtioPciCfgCap::new();
-        let slice = cap.as_mut_slice();
+        let slice = cap.as_mut_bytes();
 
         // cap.length = 4, but caller provides only 2 bytes
         slice[6..10].copy_from_slice(&0x00u32.to_le_bytes());
@@ -1621,7 +1614,7 @@ mod tests {
     #[test]
     fn bar_access_params_accounts_for_window_offset() {
         let mut cap = VirtioPciCfgCap::new();
-        let slice = cap.as_mut_slice();
+        let slice = cap.as_mut_bytes();
 
         // Program cap.offset = 0x14, cap.length = 4
         slice[6..10].copy_from_slice(&0x14u32.to_le_bytes());
