@@ -41,10 +41,11 @@ use virtio_bindings::virtio_blk::*;
 use virtio_bindings::virtio_config::*;
 use virtio_bindings::virtio_ring::{VIRTIO_RING_F_EVENT_IDX, VIRTIO_RING_F_INDIRECT_DESC};
 use virtio_queue::{Queue, QueueOwnedT, QueueT};
-use vm_memory::{ByteValued, Bytes, GuestAddress, GuestAddressSpace, GuestMemoryError};
+use vm_memory::{Bytes, GuestAddress, GuestAddressSpace, GuestMemoryError};
 use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
 use vm_virtio::AccessPlatform;
 use vmm_sys_util::eventfd::EventFd;
+use zerocopy::IntoBytes;
 
 use super::{
     ActivateError, ActivateResult, EPOLL_HELPER_EVENT_LAST, EpollHelper, EpollHelperError,
@@ -288,7 +289,7 @@ impl BlockEpollHandler {
                     if let Some(status_addr) = status_addr {
                         desc_chain
                             .memory()
-                            .write_obj(VIRTIO_BLK_S_IOERR as u8, status_addr)
+                            .write_slice((VIRTIO_BLK_S_IOERR as u8).as_bytes(), status_addr)
                             .map_err(Error::RequestStatus)?;
                     }
                     queue
@@ -305,7 +306,7 @@ impl BlockEpollHandler {
                 warn!("Request check failed: {request:x?} {e:?}");
                 desc_chain
                     .memory()
-                    .write_obj(VIRTIO_BLK_S_IOERR as u8, status_addr)
+                    .write_slice((VIRTIO_BLK_S_IOERR as u8).as_bytes(), status_addr)
                     .map_err(Error::RequestStatus)?;
 
                 // If no asynchronous operation has been submitted, we can
@@ -387,7 +388,7 @@ impl BlockEpollHandler {
 
                 desc_chain
                     .memory()
-                    .write_obj(status as u8, status_addr)
+                    .write_slice((status as u8).as_bytes(), status_addr)
                     .map_err(Error::RequestStatus)?;
 
                 let len = if status == VIRTIO_BLK_S_OK
@@ -422,7 +423,7 @@ impl BlockEpollHandler {
                         warn!("Request failed with batch submission: {request:x?} {e:?}");
                         let desc_index = user_data;
                         let mem = self.mem.memory();
-                        mem.write_obj(VIRTIO_BLK_S_IOERR as u8, status_addr)
+                        mem.write_slice((VIRTIO_BLK_S_IOERR as u8).as_bytes(), status_addr)
                             .map_err(Error::RequestStatus)?;
                         queue
                             .add_used(mem.deref(), desc_index, 1)
@@ -634,7 +635,7 @@ impl BlockEpollHandler {
                 (VIRTIO_BLK_S_OK as u8, len)
             };
 
-            mem.write_obj(status, status_addr)
+            mem.write_slice(status.as_bytes(), status_addr)
                 .map_err(Error::RequestStatus)?;
 
             let queue = &mut self.queue;
@@ -1161,7 +1162,7 @@ impl VirtioDevice for Block {
     }
 
     fn read_config(&self, offset: u64, data: &mut [u8]) {
-        self.read_config_from_slice(self.config.as_slice(), offset, data);
+        self.read_config_from_slice(self.config.as_bytes(), offset, data);
     }
 
     fn write_config(&mut self, offset: u64, data: &[u8]) {
@@ -1542,7 +1543,7 @@ mod tests {
         let guest_memory = GuestMemory::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
         let mem = guest_memory.memory();
         let vq = GuestQ::new(GuestAddress(0x1000), &*mem, 4);
-        mem.write_obj(request_type, GuestAddress(REQ_HDR_ADDR))
+        mem.write_slice(request_type.as_bytes(), GuestAddress(REQ_HDR_ADDR))
             .unwrap();
         mem.write_slice(&[0xff; 4], GuestAddress(REQ_STATUS_ADDR))
             .unwrap();
@@ -1590,7 +1591,7 @@ mod tests {
         let guest_memory = GuestMemory::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
         let mem = guest_memory.memory();
         let vq = GuestQ::new(GuestAddress(0x1000), &*mem, 4);
-        mem.write_obj(VIRTIO_BLK_T_GET_ID, GuestAddress(REQ_HDR_ADDR))
+        mem.write_slice(VIRTIO_BLK_T_GET_ID.as_bytes(), GuestAddress(REQ_HDR_ADDR))
             .unwrap();
         let next = VRING_DESC_F_NEXT as u16;
         let write = VRING_DESC_F_WRITE as u16;
@@ -1653,7 +1654,7 @@ mod tests {
         let guest_memory = GuestMemory::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
         let mem = guest_memory.memory();
         let vq = GuestQ::new(GuestAddress(0x1000), &*mem, 4);
-        mem.write_obj(VIRTIO_BLK_T_IN, GuestAddress(REQ_HDR_ADDR))
+        mem.write_slice(VIRTIO_BLK_T_IN.as_bytes(), GuestAddress(REQ_HDR_ADDR))
             .unwrap();
         mem.write_slice(&[0xff; 4], GuestAddress(probe)).unwrap();
         for (i, desc) in descs.iter().enumerate() {
@@ -1761,7 +1762,7 @@ mod tests {
         let guest_memory = GuestMemory::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
         let mem = guest_memory.memory();
         let vq = GuestQ::new(GuestAddress(0x1000), &*mem, 4);
-        mem.write_obj(VIRTIO_BLK_T_OUT, GuestAddress(REQ_HDR_ADDR))
+        mem.write_slice(VIRTIO_BLK_T_OUT.as_bytes(), GuestAddress(REQ_HDR_ADDR))
             .unwrap();
         let next = VRING_DESC_F_NEXT as u16;
         let write = VRING_DESC_F_WRITE as u16;
@@ -1839,7 +1840,7 @@ mod tests {
         let guest_memory = GuestMemory::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
         let mem = guest_memory.memory();
         let vq = GuestQ::new(GuestAddress(0x1000), &*mem, 4);
-        mem.write_obj(request_type, GuestAddress(REQ_HDR_ADDR))
+        mem.write_slice(request_type.as_bytes(), GuestAddress(REQ_HDR_ADDR))
             .unwrap();
         mem.write_slice(&[0xff; 4], GuestAddress(REQ_STATUS_ADDR))
             .unwrap();
@@ -1940,7 +1941,7 @@ mod tests {
         let guest_memory = GuestMemory::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
         let mem = guest_memory.memory();
         let vq = GuestQ::new(GuestAddress(0x1000), &*mem, 4);
-        mem.write_obj(VIRTIO_BLK_T_IN, GuestAddress(REQ_HDR_ADDR))
+        mem.write_slice(VIRTIO_BLK_T_IN.as_bytes(), GuestAddress(REQ_HDR_ADDR))
             .unwrap();
         mem.write_slice(&[0xff; 4], GuestAddress(REQ_STATUS_ADDR))
             .unwrap();
