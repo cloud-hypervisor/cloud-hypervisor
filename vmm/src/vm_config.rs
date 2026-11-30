@@ -1164,17 +1164,13 @@ impl FromStr for FwCfgItemList {
             .and_then(|s| s.strip_suffix(']'))
             .ok_or_else(|| FwCfgItemError::InvalidValue(s.to_string()))?;
 
-        let mut fw_cfg_items: Vec<FwCfgItem> = vec![];
-        let items: Vec<&str> = body.split(':').collect();
-        for item in items {
-            fw_cfg_items.push(
-                FwCfgItem::parse(item)
-                    .map_err(|_| FwCfgItemError::InvalidValue(item.to_string()))?,
-            );
-        }
-        Ok(FwCfgItemList {
-            item_list: fw_cfg_items.into_boxed_slice(),
-        })
+        let item_list = body
+            .split(':')
+            .map(|item| {
+                FwCfgItem::parse(item).map_err(|_| FwCfgItemError::InvalidValue(item.to_string()))
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(FwCfgItemList { item_list })
     }
 }
 
