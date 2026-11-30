@@ -10,15 +10,16 @@ use acpi_tables::{Aml, AmlSink, aml};
 use log::debug;
 use serde::{Deserialize, Serialize};
 use vm_device::BusDevice;
-use vm_memory::{ByteValued, GuestAddress};
+use vm_memory::GuestAddress;
 use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
+use zerocopy::{FromBytes, Immutable, IntoBytes};
 
 pub const ACPI_TAD_MMIO_SIZE: u64 = 20;
 pub const ACPI_TAD_SNAPSHOT_ID: &str = "__acpi_tad";
 const STATUS_OFFSET: u64 = 16;
 
 #[repr(C)]
-#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+#[derive(Clone, Copy, Default, Deserialize, Serialize, FromBytes, Immutable, IntoBytes)]
 struct AcpiTime {
     year: u16,
     month: u8,
@@ -32,9 +33,6 @@ struct AcpiTime {
     daylight: u8,
     reserved: [u8; 3],
 }
-
-// SAFETY: All fields are integers and the C layout has no implicit padding.
-unsafe impl ByteValued for AcpiTime {}
 
 #[derive(Default, Deserialize, Serialize)]
 pub struct AcpiTadState {
@@ -98,7 +96,7 @@ impl BusDevice for AcpiTadDevice {
         }
 
         let index = offset as usize;
-        data.copy_from_slice(&self.state.time.as_slice()[index..index + 4]);
+        data.copy_from_slice(&self.state.time.as_bytes()[index..index + 4]);
     }
 
     fn write(&mut self, _base: u64, offset: u64, data: &[u8]) -> Option<Arc<Barrier>> {
@@ -111,7 +109,7 @@ impl BusDevice for AcpiTadDevice {
         }
 
         let index = offset as usize;
-        self.state.time.as_mut_slice()[index..index + 4].copy_from_slice(data);
+        self.state.time.as_mut_bytes()[index..index + 4].copy_from_slice(data);
         if offset != STATUS_OFFSET - 4 {
             return None;
         }
