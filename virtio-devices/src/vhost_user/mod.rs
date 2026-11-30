@@ -933,6 +933,18 @@ impl VhostUserCommon {
 
     pub fn notify_failed_migration(&mut self) -> result::Result<(), MigratableError> {
         self.migration_started = false;
+
+        // snapshot() already gave up the backend, so that the destination
+        // could connect to it. There is no way back yet: the backend may
+        // have exited or dropped its device state.
+        if self.vu.is_none() {
+            warn!(
+                "Migration failed after the vhost-user backend for socket {} \
+                 was disconnected: device is unusable",
+                self.socket_path
+            );
+            self.disconnected.store(true, Ordering::Relaxed);
+        }
         Ok(())
     }
 
@@ -1291,5 +1303,27 @@ mod tests {
         );
         notifier.region_added(&region);
         notifier.region_removed(&region);
+    }
+
+    /// A migration can fail before or after snapshot() gave up the backend.
+    /// Only the latter leaves the device without a backend.
+    #[test]
+    fn failed_migration_disconnects_only_after_snapshot() {
+        let (vu, _backend) = connect_handle(VhostUserVirtioFeatures::PROTOCOL_FEATURES.bits());
+        let mut common = VhostUserCommon {
+            vu: Some(Arc::new(Mutex::new(vu))),
+            ..VhostUserCommon::new(VirtioCommon::new(false).unwrap())
+        };
+
+        common.notify_started_migration().unwrap();
+        common.notify_failed_migration().unwrap();
+        common
+            .resume()
+            .expect("should resume with the backend still connected");
+
+        common.notify_started_migration().unwrap();
+        common.snapshot(&()).unwrap();
+        common.notify_failed_migration().unwrap();
+        assert_matches!(common.resume(), Err(MigratableError::DeviceDisconnected(_)));
     }
 }
