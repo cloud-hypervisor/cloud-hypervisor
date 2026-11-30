@@ -30,7 +30,7 @@ vm-memory = { workspace = true, features = [
 ] }
 vm-migration = { path = "../vm-migration" }
 vmm-sys-util = { workspace = true }
-zerocopy = { workspace = true, features = ["alloc", "derive"], optional = true }
+zerocopy = { workspace = true, features = ["alloc", "derive"] }
 
 [target.'cfg(target_arch = "aarch64")'.dependencies]
 iommufd-bindings = { workspace = true }
@@ -38,7 +38,7 @@ iommufd-ioctls = { workspace = true }
 
 [features]
 default = []
-fw_cfg = ["arch/fw_cfg", "bitfield-struct", "linux-loader", "zerocopy"]
+fw_cfg = ["arch/fw_cfg", "bitfield-struct", "linux-loader"]
 ivshmem = []
 kvm = ["arch/kvm"]
 pvmemcontrol = []
