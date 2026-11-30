@@ -2087,7 +2087,7 @@ impl MemoryManager {
     fn validate_memory_config(
         config: &MemoryConfig,
         user_provided_zones: bool,
-    ) -> Result<(u64, Vec<MemoryZoneConfig>, bool), Error> {
+    ) -> Result<(u64, Box<[MemoryZoneConfig]>, bool), Error> {
         let mut allow_mem_hotplug = false;
 
         if user_provided_zones {
@@ -2190,7 +2190,7 @@ impl MemoryManager {
 
             // Create a single zone from the global memory config. This lets
             // us reuse the codepath for user defined memory zones.
-            let zones = vec![MemoryZoneConfig {
+            let zones = Box::new([MemoryZoneConfig {
                 id: String::from(DEFAULT_MEMORY_ZONE),
                 size: config.size,
                 file: None,
@@ -2203,7 +2203,7 @@ impl MemoryManager {
                 prefault: config.prefault,
                 reserve: config.reserve,
                 mergeable: config.mergeable,
-            }];
+            }]);
 
             Ok((config.size, zones, allow_mem_hotplug))
         }

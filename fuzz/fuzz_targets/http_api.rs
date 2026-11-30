@@ -160,7 +160,7 @@ impl RequestHandler for StubApiRequestHandler {
                     hugepage_size: None,
                     prefault: false,
                     reserve: None,
-                    zones: vec![],
+                    zones: Box::new([]),
                     thp: true,
                 },
                 payload: Some(PayloadConfig {
