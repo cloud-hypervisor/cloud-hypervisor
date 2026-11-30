@@ -1344,11 +1344,7 @@ impl Vmm {
                 .check_postcopy_incompatible_device()
                 .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
             let memory = &vm_config.memory;
-            let prefault_enabled = memory.prefault
-                || memory
-                    .zones
-                    .as_ref()
-                    .is_some_and(|zones| zones.iter().any(|zone| zone.prefault));
+            let prefault_enabled = memory.prefault || memory.zones.iter().any(|zone| zone.prefault);
             if prefault_enabled {
                 return Err(MigratableError::MigrateReceive(anyhow!(
                     "postcopy migration is incompatible with memory prefault; \
@@ -2442,11 +2438,10 @@ fn update_memory_zones(
         let mut vm_config = vm_config.lock().unwrap();
         // Clone zones so we can abort if we encounter an error without leaving the VmConfig in a
         // inconsistent state.
-        let mut config_zones = vm_config
-            .memory
-            .zones
-            .clone()
-            .ok_or(MemoryZoneUpdateError::NoZones)?;
+        if vm_config.memory.zones.is_empty() {
+            return Err(MemoryZoneUpdateError::NoZones);
+        }
+        let mut config_zones = vm_config.memory.zones.clone();
 
         let mut seen_zone_ids = HashSet::new();
         for zone_update in zone_updates {
@@ -2474,7 +2469,7 @@ fn update_memory_zones(
             matched_zone.host_numa_node = Some(zone_update.host_numa_node);
         }
         // Write back updated zones after all updates were successful
-        *(vm_config.memory.zones.as_mut().unwrap()) = config_zones;
+        vm_config.memory.zones = config_zones;
     }
     Ok(())
 }
@@ -2960,13 +2955,7 @@ impl RequestHandler for Vmm {
         {
             // Validate the configuration change in a cloned configuration
             let mut config = self.vm_config.as_ref().unwrap().lock().unwrap().clone();
-            if let Some(zone) = config
-                .memory
-                .zones
-                .iter_mut()
-                .flatten()
-                .find(|zone| zone.id == id)
-            {
+            if let Some(zone) = config.memory.zones.iter_mut().find(|zone| zone.id == id) {
                 // A running VM stores the hotplugged zone memory separately
                 if matches!(self.vm, VmOwnership::Owned(_)) {
                     zone.hotplugged_size = desired_ram.checked_sub(zone.size);
@@ -2988,12 +2977,10 @@ impl RequestHandler for Vmm {
                 // Update VmConfig by setting the new desired ram.
                 let memory_config = &mut self.vm_config.as_ref().unwrap().lock().unwrap().memory;
 
-                if let Some(zones) = &mut memory_config.zones {
-                    for zone in zones.iter_mut() {
-                        if zone.id == id {
-                            zone.size = desired_ram;
-                            return Ok(());
-                        }
+                for zone in memory_config.zones.iter_mut() {
+                    if zone.id == id {
+                        zone.size = desired_ram;
+                        return Ok(());
                     }
                 }
 
@@ -3686,7 +3673,7 @@ pub(crate) mod tests {
                 hugepage_size: None,
                 prefault: false,
                 reserve: None,
-                zones: None,
+                zones: vec![],
                 thp: true,
             },
             payload: Some(PayloadConfig {
@@ -3936,7 +3923,7 @@ pub(crate) mod tests {
     fn test_vmm_vm_cold_resize_zone_validates_config() {
         let mut vmm = create_dummy_vmm();
         let mut config = create_dummy_vm_config();
-        config.memory = MemoryConfig::parse("size=0", Some(vec!["id=mem0,size=512M"])).unwrap();
+        config.memory = MemoryConfig::parse("size=0", vec!["id=mem0,size=512M"]).unwrap();
         config.balloon = Some(BalloonConfig::parse("size=256M").unwrap());
         let _ = vmm.vm_create(config);
         let config = vmm.vm_config.clone().unwrap();
@@ -3947,16 +3934,10 @@ pub(crate) mod tests {
                 ValidationError::BalloonLargerThanRam(_, _)
             ))
         );
-        assert_eq!(
-            config.lock().unwrap().memory.zones.as_ref().unwrap()[0].size,
-            512 << 20
-        );
+        assert_eq!(config.lock().unwrap().memory.zones[0].size, 512 << 20);
 
         vmm.vm_resize_zone("mem0".to_string(), 1 << 30).unwrap();
-        assert_eq!(
-            config.lock().unwrap().memory.zones.as_ref().unwrap()[0].size,
-            1 << 30
-        );
+        assert_eq!(config.lock().unwrap().memory.zones[0].size, 1 << 30);
     }
 
     #[test]
@@ -4218,7 +4199,7 @@ pub(crate) mod tests {
         ];
 
         // No zones configured in the original config -> Error
-        dummy_config.memory.zones = None;
+        dummy_config.memory.zones = vec![];
         let result = update_memory_zones(
             &memzone_updates,
             &Arc::new(Mutex::new(*dummy_config.clone())),
@@ -4230,11 +4211,11 @@ pub(crate) mod tests {
         );
 
         // More zone updates than originally specified zones -> Error
-        dummy_config.memory.zones = Some(vec![MemoryZoneConfig {
+        dummy_config.memory.zones = vec![MemoryZoneConfig {
             host_numa_node: Some(0),
             id: "zone1".to_string(),
             ..Default::default()
-        }]);
+        }];
         let result = update_memory_zones(
             &memzone_updates,
             &Arc::new(Mutex::new(*dummy_config.clone())),
@@ -4246,7 +4227,7 @@ pub(crate) mod tests {
         );
 
         // The second zone update does not match -> Error
-        dummy_config.memory.zones = Some(vec![
+        dummy_config.memory.zones = vec![
             MemoryZoneConfig {
                 host_numa_node: Some(0),
                 id: "zone1".to_string(),
@@ -4257,7 +4238,7 @@ pub(crate) mod tests {
                 id: "zone3".to_string(),
                 ..Default::default()
             },
-        ]);
+        ];
         let result = update_memory_zones(
             &memzone_updates,
             &Arc::new(Mutex::new(*dummy_config.clone())),
@@ -4269,7 +4250,7 @@ pub(crate) mod tests {
         );
 
         // List contains two updates for the same memory Zone -> Error
-        dummy_config.memory.zones = Some(vec![
+        dummy_config.memory.zones = vec![
             MemoryZoneConfig {
                 host_numa_node: Some(0),
                 id: "zone1".to_string(),
@@ -4280,7 +4261,7 @@ pub(crate) mod tests {
                 id: "zone3".to_string(),
                 ..Default::default()
             },
-        ]);
+        ];
 
         let memzone_updates = vec![
             VmMemoryZoneUpdateData {
@@ -4303,7 +4284,7 @@ pub(crate) mod tests {
         );
 
         // The update works. Result is okay and the update is written to the config
-        dummy_config.memory.zones = Some(vec![
+        dummy_config.memory.zones = vec![
             MemoryZoneConfig {
                 host_numa_node: Some(0),
                 id: "zone1".to_string(),
@@ -4314,7 +4295,7 @@ pub(crate) mod tests {
                 id: "zone2".to_string(),
                 ..Default::default()
             },
-        ]);
+        ];
 
         let memzone_updates = vec![
             VmMemoryZoneUpdateData {
@@ -4333,7 +4314,7 @@ pub(crate) mod tests {
             Ok(()),
             "Result should have been Ok(()) but got {result:?}"
         );
-        let result_zones = dummy_config.lock().unwrap().memory.zones.clone().unwrap();
+        let result_zones = dummy_config.lock().unwrap().memory.zones.clone();
         assert_eq!(
             result_zones[0].host_numa_node,
             Some(NEW_NUMA_NODE1),

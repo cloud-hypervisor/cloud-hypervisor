@@ -604,7 +604,7 @@ pub type Result<T> = result::Result<T, Error>;
 pub struct VmParams<'a> {
     pub cpus: &'a str,
     pub memory: &'a str,
-    pub memory_zones: Option<Vec<&'a str>>,
+    pub memory_zones: Vec<&'a str>,
     pub firmware: Option<&'a str>,
     pub kernel: Option<&'a str>,
     pub initramfs: Option<&'a str>,
@@ -1196,8 +1196,7 @@ impl MemoryConfig {
         prefault=on|off,reserve=on|off,thp=on|off\" \
         (virtio-mem is the default. ACPI memory hotplug is deprecated)";
 
-    #[expect(clippy::needless_pass_by_value)]
-    pub fn parse(memory: &str, memory_zones: Option<Vec<&str>>) -> Result<Self> {
+    pub fn parse(memory: &str, memory_zones: Vec<&str>) -> Result<Self> {
         let mut parser = OptionParser::new();
         parser
             .add("size")
@@ -1264,92 +1263,87 @@ impl MemoryConfig {
             .unwrap_or(Toggle(true))
             .0;
 
-        let zones: Option<Vec<MemoryZoneConfig>> = if let Some(memory_zones) = &memory_zones {
-            let mut zones = Vec::new();
-            for memory_zone in memory_zones.iter() {
-                let mut parser = OptionParser::new();
-                parser
-                    .add("id")
-                    .add("size")
-                    .add("file")
-                    .add("shared")
-                    .add("hugepages")
-                    .add("hugepage_size")
-                    .add("host_numa_node")
-                    .add("hotplug_size")
-                    .add("hotplugged_size")
-                    .add("prefault")
-                    .add("reserve")
-                    .add("mergeable");
-                parser.parse(memory_zone).map_err(Error::ParseMemoryZone)?;
+        let mut zones = Vec::new();
+        for memory_zone in memory_zones {
+            let mut parser = OptionParser::new();
+            parser
+                .add("id")
+                .add("size")
+                .add("file")
+                .add("shared")
+                .add("hugepages")
+                .add("hugepage_size")
+                .add("host_numa_node")
+                .add("hotplug_size")
+                .add("hotplugged_size")
+                .add("prefault")
+                .add("reserve")
+                .add("mergeable");
+            parser.parse(memory_zone).map_err(Error::ParseMemoryZone)?;
 
-                let id = parser.get("id").ok_or(Error::ParseMemoryZoneIdMissing)?;
-                let size = parser
-                    .convert::<ByteSized>("size")
-                    .map_err(Error::ParseMemoryZone)?
-                    .unwrap_or(ByteSized(DEFAULT_MEMORY_MB << 20))
-                    .0;
-                let file = parser.get("file").map(PathBuf::from);
-                let shared = parser
-                    .convert::<Toggle>("shared")
-                    .map_err(Error::ParseMemoryZone)?
-                    .unwrap_or(Toggle(false))
-                    .0;
-                let hugepages = parser
-                    .convert::<Toggle>("hugepages")
-                    .map_err(Error::ParseMemoryZone)?
-                    .unwrap_or(Toggle(false))
-                    .0;
-                let hugepage_size = parser
-                    .convert::<ByteSized>("hugepage_size")
-                    .map_err(Error::ParseMemoryZone)?
-                    .map(|v| v.0);
+            let id = parser.get("id").ok_or(Error::ParseMemoryZoneIdMissing)?;
+            let size = parser
+                .convert::<ByteSized>("size")
+                .map_err(Error::ParseMemoryZone)?
+                .unwrap_or(ByteSized(DEFAULT_MEMORY_MB << 20))
+                .0;
+            let file = parser.get("file").map(PathBuf::from);
+            let shared = parser
+                .convert::<Toggle>("shared")
+                .map_err(Error::ParseMemoryZone)?
+                .unwrap_or(Toggle(false))
+                .0;
+            let hugepages = parser
+                .convert::<Toggle>("hugepages")
+                .map_err(Error::ParseMemoryZone)?
+                .unwrap_or(Toggle(false))
+                .0;
+            let hugepage_size = parser
+                .convert::<ByteSized>("hugepage_size")
+                .map_err(Error::ParseMemoryZone)?
+                .map(|v| v.0);
 
-                let host_numa_node = parser
-                    .convert::<u32>("host_numa_node")
-                    .map_err(Error::ParseMemoryZone)?;
-                let hotplug_size = parser
-                    .convert::<ByteSized>("hotplug_size")
-                    .map_err(Error::ParseMemoryZone)?
-                    .map(|v| v.0);
-                let hotplugged_size = parser
-                    .convert::<ByteSized>("hotplugged_size")
-                    .map_err(Error::ParseMemoryZone)?
-                    .map(|v| v.0);
-                let prefault = parser
-                    .convert::<Toggle>("prefault")
-                    .map_err(Error::ParseMemoryZone)?
-                    .unwrap_or(Toggle(false))
-                    .0;
-                let reserve = parser
-                    .convert::<Toggle>("reserve")
-                    .map_err(Error::ParseMemoryZone)?
-                    .map(|t| t.0);
-                let mergeable = parser
-                    .convert::<Toggle>("mergeable")
-                    .map_err(Error::ParseMemoryZone)?
-                    .unwrap_or(Toggle(mergeable))
-                    .0;
+            let host_numa_node = parser
+                .convert::<u32>("host_numa_node")
+                .map_err(Error::ParseMemoryZone)?;
+            let hotplug_size = parser
+                .convert::<ByteSized>("hotplug_size")
+                .map_err(Error::ParseMemoryZone)?
+                .map(|v| v.0);
+            let hotplugged_size = parser
+                .convert::<ByteSized>("hotplugged_size")
+                .map_err(Error::ParseMemoryZone)?
+                .map(|v| v.0);
+            let prefault = parser
+                .convert::<Toggle>("prefault")
+                .map_err(Error::ParseMemoryZone)?
+                .unwrap_or(Toggle(false))
+                .0;
+            let reserve = parser
+                .convert::<Toggle>("reserve")
+                .map_err(Error::ParseMemoryZone)?
+                .map(|t| t.0);
+            let mergeable = parser
+                .convert::<Toggle>("mergeable")
+                .map_err(Error::ParseMemoryZone)?
+                .unwrap_or(Toggle(mergeable))
+                .0;
 
-                zones.push(MemoryZoneConfig {
-                    id,
-                    size,
-                    file,
-                    shared,
-                    hugepages,
-                    hugepage_size,
-                    host_numa_node,
-                    hotplug_size,
-                    hotplugged_size,
-                    prefault,
-                    reserve,
-                    mergeable,
-                });
-            }
-            Some(zones)
-        } else {
-            None
-        };
+            zones.push(MemoryZoneConfig {
+                id,
+                size,
+                file,
+                shared,
+                hugepages,
+                hugepage_size,
+                host_numa_node,
+                hotplug_size,
+                hotplugged_size,
+                prefault,
+                reserve,
+                mergeable,
+            });
+        }
 
         Ok(MemoryConfig {
             size,
@@ -1368,14 +1362,7 @@ impl MemoryConfig {
     }
 
     pub fn total_size(&self) -> u64 {
-        self.size
-            + self
-                .zones
-                .iter()
-                .flatten()
-                .map(|zone| zone.size)
-                .sum::<u64>()
-            + self.hotplugged_size()
+        self.size + self.zones.iter().map(|zone| zone.size).sum::<u64>() + self.hotplugged_size()
     }
 
     pub fn hotplugged_size(&self) -> u64 {
@@ -1383,7 +1370,6 @@ impl MemoryConfig {
             + self
                 .zones
                 .iter()
-                .flatten()
                 .filter_map(|zone| zone.hotplugged_size)
                 .sum::<u64>()
     }
@@ -1393,7 +1379,6 @@ impl MemoryConfig {
             + self
                 .zones
                 .iter()
-                .flatten()
                 .filter_map(|zone| zone.hotplug_size)
                 .sum::<u64>()
     }
@@ -1404,7 +1389,6 @@ impl MemoryConfig {
             || self
                 .zones
                 .iter()
-                .flatten()
                 .any(|zone| zone.hugepages || zone.hugepage_size.is_some())
     }
 }
@@ -3482,7 +3466,7 @@ impl VmConfig {
         }
 
         if self.memory.size == 0 {
-            for zone in self.memory.zones.as_ref().unwrap() {
+            for zone in &self.memory.zones {
                 if !zone.shared && !zone.hugepages {
                     return false;
                 }
@@ -3703,7 +3687,7 @@ impl VmConfig {
             }
         }
 
-        if self.memory.size == 0 && self.memory.zones.is_none() {
+        if self.memory.size == 0 && self.memory.zones.is_empty() {
             return Err(ValidationError::MemoryZonesMissing);
         }
 
@@ -3849,19 +3833,17 @@ impl VmConfig {
             return Err(ValidationError::InvalidSharedMemoryWithMergeable);
         }
 
-        if let Some(zones) = &self.memory.zones {
-            for zone in zones {
-                if zone.shared && zone.mergeable {
-                    return Err(ValidationError::InvalidSharedMemoryWithMergeable);
-                }
+        for zone in &self.memory.zones {
+            if zone.shared && zone.mergeable {
+                return Err(ValidationError::InvalidSharedMemoryWithMergeable);
+            }
 
-                if let Some(hugepage_size) = &zone.hugepage_size {
-                    if !zone.hugepages {
-                        return Err(ValidationError::HugePageSizeWithoutHugePages);
-                    }
-                    if !hugepage_size.is_power_of_two() {
-                        return Err(ValidationError::InvalidHugePageSize(*hugepage_size));
-                    }
+            if let Some(hugepage_size) = &zone.hugepage_size {
+                if !zone.hugepages {
+                    return Err(ValidationError::HugePageSizeWithoutHugePages);
+                }
+                if !hugepage_size.is_power_of_two() {
+                    return Err(ValidationError::InvalidHugePageSize(*hugepage_size));
                 }
             }
         }
@@ -3966,11 +3948,9 @@ impl VmConfig {
             }
         }
 
-        if let Some(zones) = &self.memory.zones {
-            for zone in zones.iter() {
-                let id = zone.id.clone();
-                Self::validate_identifier(&mut id_list, &Some(id))?;
-            }
+        for zone in &self.memory.zones {
+            let id = zone.id.clone();
+            Self::validate_identifier(&mut id_list, &Some(id))?;
         }
 
         for pci_segment in &self.pci_segments {
@@ -4710,42 +4690,42 @@ pub(crate) mod tests {
     fn test_mem_zone_parsing() -> Result<()> {
         // mergeable defaults to false
         assert_eq!(
-            MemoryConfig::parse("size=0", Some(vec!["id=mem0,size=1G"]))?,
+            MemoryConfig::parse("size=0", vec!["id=mem0,size=1G"])?,
             MemoryConfig {
                 size: 0,
-                zones: Some(vec![MemoryZoneConfig {
+                zones: vec![MemoryZoneConfig {
                     id: "mem0".to_string(),
                     size: 1 << 30,
                     ..Default::default()
-                }]),
+                }],
                 ..Default::default()
             }
         );
         // mergeable=on
         assert_eq!(
-            MemoryConfig::parse("size=0", Some(vec!["id=mem0,size=1G,mergeable=on"]))?,
+            MemoryConfig::parse("size=0", vec!["id=mem0,size=1G,mergeable=on"])?,
             MemoryConfig {
                 size: 0,
-                zones: Some(vec![MemoryZoneConfig {
+                zones: vec![MemoryZoneConfig {
                     id: "mem0".to_string(),
                     size: 1 << 30,
                     mergeable: true,
                     ..Default::default()
-                }]),
+                }],
                 ..Default::default()
             }
         );
         // mergeable=off is explicit false
         assert_eq!(
-            MemoryConfig::parse("size=0", Some(vec!["id=mem0,size=1G,mergeable=off"]))?,
+            MemoryConfig::parse("size=0", vec!["id=mem0,size=1G,mergeable=off"])?,
             MemoryConfig {
                 size: 0,
-                zones: Some(vec![MemoryZoneConfig {
+                zones: vec![MemoryZoneConfig {
                     id: "mem0".to_string(),
                     size: 1 << 30,
                     mergeable: false,
                     ..Default::default()
-                }]),
+                }],
                 ..Default::default()
             }
         );
@@ -4753,47 +4733,47 @@ pub(crate) mod tests {
         assert_eq!(
             MemoryConfig::parse(
                 "size=1G,mergeable=off",
-                Some(vec!["id=hotplug,size=0,hotplug_size=4G,mergeable=on"])
+                vec!["id=hotplug,size=0,hotplug_size=4G,mergeable=on"]
             )?,
             MemoryConfig {
                 size: 1 << 30,
                 mergeable: false,
-                zones: Some(vec![MemoryZoneConfig {
+                zones: vec![MemoryZoneConfig {
                     id: "hotplug".to_string(),
                     size: 0,
                     hotplug_size: Some(4 << 30),
                     mergeable: true,
                     ..Default::default()
-                }]),
+                }],
                 ..Default::default()
             }
         );
         // global mergeable=on inherited by zone with no explicit mergeable
         assert_eq!(
-            MemoryConfig::parse("size=0,mergeable=on", Some(vec!["id=mem0,size=1G"]))?,
+            MemoryConfig::parse("size=0,mergeable=on", vec!["id=mem0,size=1G"])?,
             MemoryConfig {
                 size: 0,
                 mergeable: true,
-                zones: Some(vec![MemoryZoneConfig {
+                zones: vec![MemoryZoneConfig {
                     id: "mem0".to_string(),
                     size: 1 << 30,
                     mergeable: true,
                     ..Default::default()
-                }]),
+                }],
                 ..Default::default()
             }
         );
         // reserve=on on a zone
         assert_eq!(
-            MemoryConfig::parse("size=0", Some(vec!["id=mem0,size=1G,reserve=on"]))?,
+            MemoryConfig::parse("size=0", vec!["id=mem0,size=1G,reserve=on"])?,
             MemoryConfig {
                 size: 0,
-                zones: Some(vec![MemoryZoneConfig {
+                zones: vec![MemoryZoneConfig {
                     id: "mem0".to_string(),
                     size: 1 << 30,
                     reserve: Some(true),
                     ..Default::default()
-                }]),
+                }],
                 ..Default::default()
             }
         );
@@ -4802,15 +4782,15 @@ pub(crate) mod tests {
 
     #[test]
     fn test_mem_parsing() -> Result<()> {
-        assert_eq!(MemoryConfig::parse("", None)?, MemoryConfig::default());
-        MemoryConfig::parse("size=512M,file=/some/file", None).unwrap_err();
+        assert_eq!(MemoryConfig::parse("", vec![])?, MemoryConfig::default());
+        MemoryConfig::parse("size=512M,file=/some/file", vec![]).unwrap_err();
         // Default string
         assert_eq!(
-            MemoryConfig::parse("size=512M", None)?,
+            MemoryConfig::parse("size=512M", vec![])?,
             MemoryConfig::default()
         );
         assert_eq!(
-            MemoryConfig::parse("size=512M,mergeable=on", None)?,
+            MemoryConfig::parse("size=512M,mergeable=on", vec![])?,
             MemoryConfig {
                 size: 512 << 20,
                 mergeable: true,
@@ -4818,14 +4798,14 @@ pub(crate) mod tests {
             }
         );
         assert_eq!(
-            MemoryConfig::parse("mergeable=on", None)?,
+            MemoryConfig::parse("mergeable=on", vec![])?,
             MemoryConfig {
                 mergeable: true,
                 ..Default::default()
             }
         );
         assert_eq!(
-            MemoryConfig::parse("size=1G,mergeable=off", None)?,
+            MemoryConfig::parse("size=1G,mergeable=off", vec![])?,
             MemoryConfig {
                 size: 1 << 30,
                 mergeable: false,
@@ -4833,14 +4813,14 @@ pub(crate) mod tests {
             }
         );
         assert_eq!(
-            MemoryConfig::parse("hotplug_method=acpi", None)?,
+            MemoryConfig::parse("hotplug_method=acpi", vec![])?,
             MemoryConfig {
                 hotplug_method: HotplugMethod::Acpi,
                 ..Default::default()
             }
         );
         assert_eq!(
-            MemoryConfig::parse("hotplug_method=acpi,hotplug_size=512M", None)?,
+            MemoryConfig::parse("hotplug_method=acpi,hotplug_size=512M", vec![])?,
             MemoryConfig {
                 hotplug_method: HotplugMethod::Acpi,
                 hotplug_size: Some(512 << 20),
@@ -4848,7 +4828,7 @@ pub(crate) mod tests {
             }
         );
         assert_eq!(
-            MemoryConfig::parse("hotplug_method=virtio-mem,hotplug_size=512M", None)?,
+            MemoryConfig::parse("hotplug_method=virtio-mem,hotplug_size=512M", vec![])?,
             MemoryConfig {
                 hotplug_size: Some(512 << 20),
                 hotplug_method: HotplugMethod::VirtioMem,
@@ -4856,7 +4836,7 @@ pub(crate) mod tests {
             }
         );
         assert_eq!(
-            MemoryConfig::parse("hugepages=on,size=1G,hugepage_size=2M", None)?,
+            MemoryConfig::parse("hugepages=on,size=1G,hugepage_size=2M", vec![])?,
             MemoryConfig {
                 hugepage_size: Some(2 << 20),
                 size: 1 << 30,
@@ -4866,7 +4846,7 @@ pub(crate) mod tests {
         );
         // reserve=on opts out of MAP_NORESERVE
         assert_eq!(
-            MemoryConfig::parse("size=1G,hugepages=on,reserve=on", None)?,
+            MemoryConfig::parse("size=1G,hugepages=on,reserve=on", vec![])?,
             MemoryConfig {
                 size: 1 << 30,
                 hugepages: true,
@@ -7599,7 +7579,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
                 hugepage_size: None,
                 prefault: false,
                 reserve: None,
-                zones: None,
+                zones: vec![],
                 thp: true,
             },
             payload: Some(PayloadConfig {
@@ -8256,35 +8236,35 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         );
 
         let mut still_valid_config = valid_config.clone();
-        still_valid_config.memory.zones = Some(vec![MemoryZoneConfig {
+        still_valid_config.memory.zones = vec![MemoryZoneConfig {
             id: "mem0".to_string(),
             size: 1 << 30,
             hugepages: true,
             hugepage_size: Some(2 << 20),
             ..Default::default()
-        }]);
+        }];
         still_valid_config.validate().unwrap();
 
         let mut invalid_config = valid_config.clone();
-        invalid_config.memory.zones = Some(vec![MemoryZoneConfig {
+        invalid_config.memory.zones = vec![MemoryZoneConfig {
             id: "mem0".to_string(),
             size: 1 << 30,
             hugepage_size: Some(2 << 20),
             ..Default::default()
-        }]);
+        }];
         assert_eq!(
             invalid_config.validate(),
             Err(ValidationError::HugePageSizeWithoutHugePages)
         );
 
         let mut invalid_config = valid_config.clone();
-        invalid_config.memory.zones = Some(vec![MemoryZoneConfig {
+        invalid_config.memory.zones = vec![MemoryZoneConfig {
             id: "mem0".to_string(),
             size: 1 << 30,
             hugepages: true,
             hugepage_size: Some(0),
             ..Default::default()
-        }]);
+        }];
         assert_eq!(
             invalid_config.validate(),
             Err(ValidationError::InvalidHugePageSize(0))
@@ -8301,13 +8281,13 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
 
         // Test mergeable and shared validation for memory zones
         let mut invalid_config = valid_config.clone();
-        invalid_config.memory.zones = Some(vec![MemoryZoneConfig {
+        invalid_config.memory.zones = vec![MemoryZoneConfig {
             id: "mem0".to_string(),
             size: 1 << 30,
             shared: true,
             mergeable: true,
             ..Default::default()
-        }]);
+        }];
         assert_eq!(
             invalid_config.validate(),
             Err(ValidationError::InvalidSharedMemoryWithMergeable)

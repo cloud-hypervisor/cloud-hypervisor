@@ -2091,15 +2091,12 @@ impl MemoryManager {
         let mut allow_mem_hotplug = false;
 
         if user_provided_zones {
-            let Some(zones) = config.zones.clone() else {
+            let zones = config.zones.clone();
+            if zones.is_empty() {
                 error!(
                     "User defined memory regions must be provided if the \
                     memory size is 0"
                 );
-                return Err(Error::MissingMemoryZones);
-            };
-
-            if zones.is_empty() {
                 return Err(Error::MissingMemoryZones);
             }
 
@@ -2148,7 +2145,7 @@ impl MemoryManager {
 
             Ok((total_ram_size, zones, allow_mem_hotplug))
         } else {
-            if config.zones.is_some() {
+            if !config.zones.is_empty() {
                 error!(
                     "User defined memory regions can't be provided if the \
                     memory size is not 0"
