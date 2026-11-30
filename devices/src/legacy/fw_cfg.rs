@@ -27,13 +27,13 @@ use acpi_tables::{Aml, AmlSink, aml};
 use arch::x86_64::generate_e820_memory_map;
 use bitfield_struct::bitfield;
 #[cfg(target_arch = "x86_64")]
-use linux_loader::bootparam::boot_params;
+use linux_loader::bootparam::{boot_params, setup_header as SetupHeader};
 use log::{debug, error};
 use serde::{Deserialize, Serialize};
 use vm_allocator::GuestMemory;
 use vm_device::BusDevice;
 #[cfg(target_arch = "x86_64")]
-use vm_memory::{ByteValued, GuestMemoryBackend};
+use vm_memory::GuestMemoryBackend;
 use vm_memory::{Bytes, GuestAddress, GuestAddressSpace};
 use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
 use vmm_sys_util::sock_ctrl_msg::IntoIovec;
@@ -598,21 +598,22 @@ impl FwCfg {
     pub fn add_kernel_data(&mut self, file: &File, kvm_sev_snp_enabled: bool) -> Result<()> {
         let mut buffer = vec![0u8; size_of::<boot_params>()];
         file.read_exact_at(&mut buffer, 0)?;
-        let bp = boot_params::from_mut_slice(&mut buffer).unwrap();
+        let setup_sects = offset_of!(boot_params, hdr) + offset_of!(SetupHeader, setup_sects);
+        let type_of_loader = offset_of!(boot_params, hdr) + offset_of!(SetupHeader, type_of_loader);
         // For SEV-SNP guests on KVM, don't modify the kernel header so the
         // bytes sent via fw_cfg match what the VMM hashes for the launch digest.
         // The guest firmware handles these fields itself.
         if !kvm_sev_snp_enabled {
-            if bp.hdr.setup_sects == 0 {
-                bp.hdr.setup_sects = 4;
+            if buffer[setup_sects] == 0 {
+                buffer[setup_sects] = 4;
             }
-            bp.hdr.type_of_loader = 0xff;
+            buffer[type_of_loader] = 0xff;
         }
         let kernel_start = {
-            let sects = if bp.hdr.setup_sects == 0 {
+            let sects = if buffer[setup_sects] == 0 {
                 4
             } else {
-                bp.hdr.setup_sects
+                buffer[setup_sects]
             };
             (sects as usize + 1) * 512
         };
