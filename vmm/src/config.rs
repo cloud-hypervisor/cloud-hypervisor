@@ -7736,11 +7736,11 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
                     initramfs: false,
                     acpi_tables: true,
                     items: Some(FwCfgItemList {
-                        item_list: vec![FwCfgItem {
+                        item_list: Box::new([FwCfgItem {
                             name: "opt/org.test/invalid".to_string(),
                             file: None,
                             string: None,
-                        }],
+                        }]),
                     }),
                 });
             }
@@ -9138,11 +9138,11 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             )?,
             FwCfgConfig {
                 items: Some(FwCfgItemList {
-                    item_list: vec![FwCfgItem {
+                    item_list: Box::new([FwCfgItem {
                         name: "opt/org.test/fw_cfg_test_item".to_string(),
                         file: Some(PathBuf::from("/tmp/fw_cfg_test_item")),
                         string: None,
-                    }]
+                    }])
                 }),
                 ..Default::default()
             },
@@ -9154,7 +9154,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             )?,
             FwCfgConfig {
                 items: Some(FwCfgItemList {
-                    item_list: vec![
+                    item_list: Box::new([
                         FwCfgItem {
                             name: "opt/org.test/fw_cfg_test_item".to_string(),
                             file: Some(PathBuf::from("/tmp/fw_cfg_test_item")),
@@ -9165,7 +9165,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
                             file: Some(PathBuf::from("/tmp/fw_cfg_test_item2")),
                             string: None,
                         }
-                    ]
+                    ])
                 }),
                 ..Default::default()
             },
@@ -9175,11 +9175,11 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             FwCfgConfig::parse("items=[name=opt/ovmf/X-PciMmio64Mb,string=262144]")?,
             FwCfgConfig {
                 items: Some(FwCfgItemList {
-                    item_list: vec![FwCfgItem {
+                    item_list: Box::new([FwCfgItem {
                         name: "opt/ovmf/X-PciMmio64Mb".to_string(),
                         file: None,
                         string: Some("262144".to_string()),
-                    }]
+                    }])
                 }),
                 ..Default::default()
             },
@@ -9191,7 +9191,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             )?,
             FwCfgConfig {
                 items: Some(FwCfgItemList {
-                    item_list: vec![
+                    item_list: Box::new([
                         FwCfgItem {
                             name: "opt/org.test/fw_cfg_test_item".to_string(),
                             file: Some(PathBuf::from("/tmp/fw_cfg_test_item")),
@@ -9202,7 +9202,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
                             file: None,
                             string: Some("262144".to_string()),
                         }
-                    ]
+                    ])
                 }),
                 ..Default::default()
             },
