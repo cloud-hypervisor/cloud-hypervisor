@@ -90,8 +90,8 @@ pub struct CpusConfig {
     pub kvm_hint_realtime: bool,
     #[serde(default = "default_cpuconfig_max_phys_bits")]
     pub max_phys_bits: u8,
-    #[serde(default)]
-    pub affinity: Option<Box<[CpuAffinity]>>,
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub affinity: Box<[CpuAffinity]>,
     #[serde(default)]
     pub features: CpuFeatures,
     #[serde(default)]
@@ -122,7 +122,7 @@ impl Default for CpusConfig {
             #[cfg(target_arch = "x86_64")]
             kvm_hint_realtime: false,
             max_phys_bits: DEFAULT_MAX_PHYS_BITS,
-            affinity: None,
+            affinity: Box::new([]),
             features: CpuFeatures::default(),
             nested: false,
             core_scheduling: CoreScheduling::default(),
@@ -480,8 +480,8 @@ pub struct DiskConfig {
     pub disable_aio: bool,
     #[serde(default)]
     pub serial: Option<String>,
-    #[serde(default)]
-    pub queue_affinity: Option<Box<[VirtQueueAffinity]>>,
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub queue_affinity: Box<[VirtQueueAffinity]>,
     #[serde(default)]
     pub backing_files: bool,
     #[serde(default = "default_diskconfig_sparse")]

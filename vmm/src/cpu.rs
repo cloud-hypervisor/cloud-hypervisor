@@ -951,14 +951,11 @@ impl CpuManager {
         .into_iter()
         .collect();
 
-        let affinity = if let Some(cpu_affinity) = config.affinity.as_ref() {
-            cpu_affinity
-                .iter()
-                .map(|a| (a.vcpu, a.host_cpus.clone()))
-                .collect()
-        } else {
-            BTreeMap::new()
-        };
+        let affinity = config
+            .affinity
+            .iter()
+            .map(|a| (a.vcpu, a.host_cpus.clone()))
+            .collect();
 
         let dynamic = true;
 
