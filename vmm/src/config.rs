@@ -2746,7 +2746,7 @@ impl DeviceConfig {
         let x_exclude_mmap_bars = parser
             .convert::<IntegerList>("x_exclude_mmap_bars")
             .map_err(Error::ParseDevice)?
-            .map(|bars| bars.0)
+            .map(|bars| bars.0.into_boxed_slice())
             .unwrap_or_default();
         Ok(DeviceConfig {
             pci_common,
@@ -6448,7 +6448,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             path: Some(PathBuf::from("/path/to/device")),
             fd: Default::default(),
             x_nv_gpudirect_clique: None,
-            x_exclude_mmap_bars: Vec::new(),
+            x_exclude_mmap_bars: Box::new([]),
             iommufd_dev_id: None,
         }
     }
@@ -6502,7 +6502,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             // SAFETY: This input contains no inherited descriptors.
             unsafe { DeviceConfig::parse("path=/path/to/device,x_exclude_mmap_bars=[2]") }?,
             DeviceConfig {
-                x_exclude_mmap_bars: vec![2],
+                x_exclude_mmap_bars: Box::new([2]),
                 ..device_fixture()
             }
         );
@@ -6511,7 +6511,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             // SAFETY: This input contains no inherited descriptors.
             unsafe { DeviceConfig::parse("path=/path/to/device,x_exclude_mmap_bars=[0,2,5]") }?,
             DeviceConfig {
-                x_exclude_mmap_bars: vec![0, 2, 5],
+                x_exclude_mmap_bars: Box::new([0, 2, 5]),
                 ..device_fixture()
             }
         );
@@ -6520,7 +6520,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             // SAFETY: This input contains no inherited descriptors.
             unsafe { DeviceConfig::parse("path=/path/to/device,x_exclude_mmap_bars=[6]") }?,
             DeviceConfig {
-                x_exclude_mmap_bars: vec![6],
+                x_exclude_mmap_bars: Box::new([6]),
                 ..device_fixture()
             }
         );
@@ -7317,7 +7317,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
                 path: None,
                 fd: Default::default(),
                 x_nv_gpudirect_clique: None,
-                x_exclude_mmap_bars: Vec::new(),
+                x_exclude_mmap_bars: Box::new([]),
                 iommufd_dev_id: None,
             }],
             user_devices: vec![],
@@ -8988,7 +8988,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         // x_exclude_mmap_bars only accepts PCI BAR indices 0 through 5
         let mut invalid_config = valid_config.clone();
         invalid_config.devices = vec![DeviceConfig {
-            x_exclude_mmap_bars: vec![6],
+            x_exclude_mmap_bars: Box::new([6]),
             ..device_fixture()
         }];
         assert_eq!(

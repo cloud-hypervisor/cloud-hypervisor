@@ -127,7 +127,7 @@ mod tests {
                 path: Some(format!("/sys/bus/pci/devices/{id}").into()),
                 fd: Default::default(),
                 x_nv_gpudirect_clique: None,
-                x_exclude_mmap_bars: vec![],
+                x_exclude_mmap_bars: Box::new([]),
                 iommufd_dev_id: None,
             })
             .collect();

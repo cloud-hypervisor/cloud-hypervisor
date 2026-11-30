@@ -912,7 +912,7 @@ pub struct DeviceConfig {
     #[serde(default)]
     pub x_nv_gpudirect_clique: Option<u8>,
     #[serde(default)]
-    pub x_exclude_mmap_bars: Vec<u64>,
+    pub x_exclude_mmap_bars: Box<[u64]>,
     #[serde(skip)]
     pub iommufd_dev_id: Option<u32>,
 }

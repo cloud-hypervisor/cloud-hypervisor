@@ -735,7 +735,7 @@ pub(crate) mod tests {
             path: device_config_fd.is_none().then(|| "/dev/vfio/1".into()),
             fd: device_config_fd,
             x_nv_gpudirect_clique: None,
-            x_exclude_mmap_bars: vec![],
+            x_exclude_mmap_bars: Box::new([]),
             iommufd_dev_id: None,
         }];
         vm_config.platform = Some(PlatformConfig {
@@ -1200,7 +1200,7 @@ pub(crate) mod tests {
             path: None,
             fd: ExternalFd::default(),
             x_nv_gpudirect_clique: None,
-            x_exclude_mmap_bars: vec![],
+            x_exclude_mmap_bars: Box::new([]),
             iommufd_dev_id: None,
         };
 
@@ -1753,7 +1753,7 @@ pub(crate) mod tests {
                     path: Some("/dev/vfio/0".into()),
                     fd: ExternalFd::default(),
                     x_nv_gpudirect_clique: None,
-                    x_exclude_mmap_bars: vec![],
+                    x_exclude_mmap_bars: Box::new([]),
                     iommufd_dev_id: None,
                 },
             );
