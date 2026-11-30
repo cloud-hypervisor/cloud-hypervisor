@@ -841,18 +841,25 @@ impl Vm {
         // SEV-SNP specific initialization
         #[cfg(feature = "sev_snp")]
         if sev_snp_enabled {
-            return Self::init_sev_snp(
-                vm,
+            let payload = Self::start_sev_snp_launch(
+                vm.as_ref(),
                 memory_manager,
                 cpu_manager,
-                device_manager,
                 config,
+                snapshot,
+                igvm_file,
+            )?;
+            Self::create_boot_devices(
+                vm,
+                device_manager,
                 console_info,
                 console_resize_pipe,
                 original_termios,
                 snapshot,
-                igvm_file,
-            );
+            )?;
+            #[cfg(feature = "fw_cfg")]
+            Self::create_fw_cfg_if_enabled(config, device_manager, snapshot)?;
+            return Ok(payload);
         }
 
         // MSHV initialization (create interrupt controller and devices)
@@ -916,18 +923,12 @@ impl Vm {
         Ok(load_payload_handle)
     }
 
-    /// Initialize SEV-SNP specific components.
     #[cfg(feature = "sev_snp")]
-    #[expect(clippy::too_many_arguments)]
-    fn init_sev_snp(
-        vm: &Arc<dyn hypervisor::Vm>,
+    fn start_sev_snp_launch(
+        vm: &dyn hypervisor::Vm,
         memory_manager: &Arc<Mutex<MemoryManager>>,
         cpu_manager: &Arc<Mutex<cpu::CpuManager>>,
-        device_manager: &Arc<Mutex<DeviceManager>>,
         config: &Arc<Mutex<VmConfig>>,
-        console_info: Option<&ConsoleInfo>,
-        console_resize_pipe: Option<&Arc<File>>,
-        original_termios: &Arc<Mutex<Option<termios>>>,
         snapshot: Option<&Snapshot>,
         igvm_file: Option<IgvmFile>,
     ) -> Result<Option<thread::JoinHandle<Result<EntryPoint>>>> {
@@ -949,25 +950,11 @@ impl Vm {
             .map_err(Error::InitializeSevSnpVm)?;
 
         // Load payload for SEV-SNP (IGVM parser needs cpu_manager for cpuid)
-        let load_payload_handle = if snapshot.is_none() {
-            Self::load_payload_async(memory_manager, config, cpu_manager, igvm_file)?
+        if snapshot.is_none() {
+            Self::load_payload_async(memory_manager, config, cpu_manager, igvm_file)
         } else {
-            None
-        };
-
-        Self::create_boot_devices(
-            vm,
-            device_manager,
-            console_info,
-            console_resize_pipe,
-            original_termios,
-            snapshot,
-        )?;
-
-        #[cfg(feature = "fw_cfg")]
-        Self::create_fw_cfg_if_enabled(config, device_manager, snapshot)?;
-
-        Ok(load_payload_handle)
+            Ok(None)
+        }
     }
 
     #[cfg(any(feature = "mshv", feature = "sev_snp"))]
