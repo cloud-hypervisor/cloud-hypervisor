@@ -3124,7 +3124,7 @@ impl RequestHandler for Vmm {
         {
             // Validate the configuration change in a cloned configuration
             let mut config = self.vm_config.as_ref().unwrap().lock().unwrap().clone();
-            add_to_config(&mut config.fs, fs_cfg.clone());
+            config.fs.push(fs_cfg.clone());
             config.validate().map_err(VmError::ConfigValidation)?;
         }
 
@@ -3141,7 +3141,7 @@ impl RequestHandler for Vmm {
             VmOwnership::None => {
                 // Update VmConfig by adding the new device.
                 let mut config = self.vm_config.as_ref().unwrap().lock().unwrap();
-                add_to_config(&mut config.fs, fs_cfg);
+                config.fs.push(fs_cfg);
                 Ok(None)
             }
         }
@@ -3708,7 +3708,7 @@ pub(crate) mod tests {
                 pci_common: PciDeviceCommonConfig::default(),
             },
             balloon: None,
-            fs: None,
+            fs: vec![],
             generic_vhost_user: vec![],
             pmem: None,
             serial: SerialConfig {
@@ -4016,30 +4016,20 @@ pub(crate) mod tests {
         assert_matches!(vmm.vm_add_fs(fs_config.clone()), Err(VmError::VmNotCreated));
 
         let _ = vmm.vm_create(create_dummy_vm_config());
-        assert!(vmm.vm_config.as_ref().unwrap().lock().unwrap().fs.is_none());
+        assert!(
+            vmm.vm_config
+                .as_ref()
+                .unwrap()
+                .lock()
+                .unwrap()
+                .fs
+                .is_empty()
+        );
 
         assert!(vmm.vm_add_fs(fs_config.clone()).unwrap().is_none());
+        assert_eq!(vmm.vm_config.as_ref().unwrap().lock().unwrap().fs.len(), 1);
         assert_eq!(
-            vmm.vm_config
-                .as_ref()
-                .unwrap()
-                .lock()
-                .unwrap()
-                .fs
-                .clone()
-                .unwrap()
-                .len(),
-            1
-        );
-        assert_eq!(
-            vmm.vm_config
-                .as_ref()
-                .unwrap()
-                .lock()
-                .unwrap()
-                .fs
-                .clone()
-                .unwrap()[0],
+            vmm.vm_config.as_ref().unwrap().lock().unwrap().fs[0],
             fs_config
         );
     }

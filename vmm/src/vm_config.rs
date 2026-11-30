@@ -1302,7 +1302,8 @@ pub struct VmConfig {
     pub balloon: Option<BalloonConfig>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub generic_vhost_user: Vec<GenericVhostUserConfig>,
-    pub fs: Option<Vec<FsConfig>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fs: Vec<FsConfig>,
     pub pmem: Option<Vec<PmemConfig>>,
     #[serde(default)]
     pub serial: SerialConfig,
@@ -1366,10 +1367,8 @@ impl VmConfig {
 
         self.rng.apply_landlock(&mut landlock)?;
 
-        if let Some(fs_configs) = &self.fs {
-            for fs_config in fs_configs.iter() {
-                fs_config.apply_landlock(&mut landlock)?;
-            }
+        for fs_config in &self.fs {
+            fs_config.apply_landlock(&mut landlock)?;
         }
 
         for generic_vhost_user_config in &self.generic_vhost_user {
