@@ -497,7 +497,7 @@ struct Cli {
         num_args = 1..,
         group = "vm-config",
     )]
-    memory_zone: Option<Vec<String>>,
+    memory_zone: Vec<String>,
     #[arg(
         long,
         help = NetConfig::SYNTAX,
@@ -645,10 +645,7 @@ impl<'a> From<&'a Cli> for VmParams<'a> {
         Self {
             cpus: &cli.cpus,
             memory: &cli.memory,
-            memory_zones: cli
-                .memory_zone
-                .as_ref()
-                .map(|values| values.iter().map(String::as_str).collect()),
+            memory_zones: cli.memory_zone.iter().map(String::as_str).collect(),
             firmware: cli.firmware.as_deref(),
             kernel: cli.kernel.as_deref(),
             initramfs: cli.initramfs.as_deref(),
@@ -1400,7 +1397,7 @@ mod tests {
                 hugepage_size: None,
                 prefault: false,
                 reserve: None,
-                zones: None,
+                zones: vec![],
                 thp: true,
             },
             payload: Some(PayloadConfig {

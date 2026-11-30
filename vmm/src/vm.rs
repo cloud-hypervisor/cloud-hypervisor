@@ -470,14 +470,12 @@ fn is_restore_cow_supported(config: &VmConfig) -> bool {
     let pvmemcontrol = config.pvmemcontrol.is_some();
     #[cfg(not(feature = "pvmemcontrol"))]
     let pvmemcontrol = false;
-    let unsupported_zone = mem.zones.as_ref().is_some_and(|zones| {
-        zones.iter().any(|z| {
-            z.host_numa_node.is_some()
-                || z.hotplug_size.is_some()
-                || z.hotplugged_size.is_some()
-                || z.reserve.unwrap_or(false)
-                || z.mergeable
-        })
+    let unsupported_zone = mem.zones.iter().any(|z| {
+        z.host_numa_node.is_some()
+            || z.hotplug_size.is_some()
+            || z.hotplugged_size.is_some()
+            || z.reserve.unwrap_or(false)
+            || z.mergeable
     });
     !(passthrough
         || pvmemcontrol
@@ -2157,22 +2155,20 @@ impl Vm {
     pub fn resize_zone(&mut self, id: &str, desired_memory: u64) -> Result<()> {
         let memory_config = &mut self.config.lock().unwrap().memory;
 
-        if let Some(zones) = &mut memory_config.zones {
-            for zone in zones.iter_mut() {
-                if zone.id == id {
-                    self.memory_manager
-                        .lock()
-                        .unwrap()
-                        .resize_zone(zone, desired_memory)
-                        .map_err(Error::MemoryManager)?;
-                    // We update the memory zone config regardless of the
-                    // actual 'resize-zone' operation result (happened or
-                    // not), so that if the VM reboots it will be running
-                    // with the last configured memory zone size.
-                    zone.hotplugged_size = Some(desired_memory - zone.size);
+        for zone in memory_config.zones.iter_mut() {
+            if zone.id == id {
+                self.memory_manager
+                    .lock()
+                    .unwrap()
+                    .resize_zone(zone, desired_memory)
+                    .map_err(Error::MemoryManager)?;
+                // We update the memory zone config regardless of the
+                // actual 'resize-zone' operation result (happened or
+                // not), so that if the VM reboots it will be running
+                // with the last configured memory zone size.
+                zone.hotplugged_size = Some(desired_memory - zone.size);
 
-                    return Ok(());
-                }
+                return Ok(());
             }
         }
 

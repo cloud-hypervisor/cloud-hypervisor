@@ -326,8 +326,8 @@ pub struct MemoryConfig {
     pub prefault: bool,
     #[serde(default)]
     pub reserve: Option<bool>,
-    #[serde(default)]
-    pub zones: Option<Vec<MemoryZoneConfig>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub zones: Vec<MemoryZoneConfig>,
     #[serde(default = "default_memoryconfig_thp")]
     pub thp: bool,
 }
@@ -347,7 +347,7 @@ impl Default for MemoryConfig {
             hugepage_size: None,
             prefault: false,
             reserve: None,
-            zones: None,
+            zones: vec![],
             thp: true,
         }
     }
@@ -1364,10 +1364,8 @@ impl VmConfig {
             landlock.add_rule_with_access(path, "r")?;
         }
 
-        if let Some(mem_zones) = &self.memory.zones {
-            for zone in mem_zones.iter() {
-                zone.apply_landlock(&mut landlock)?;
-            }
+        for zone in &self.memory.zones {
+            zone.apply_landlock(&mut landlock)?;
         }
 
         for disk in &self.disks {

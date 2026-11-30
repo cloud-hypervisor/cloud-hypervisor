@@ -1294,7 +1294,7 @@ pub(crate) fn send_config(
     )
     .inspect_err(|e| {
         let memory = &config.vm_config.lock().unwrap().memory;
-        let prefault = memory.prefault || memory.zones.iter().flatten().any(|zone| zone.prefault);
+        let prefault = memory.prefault || memory.zones.iter().any(|zone| zone.prefault);
         if prefault
             && let MigratableError::MigrateSocket(e) = e
             && matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut)
