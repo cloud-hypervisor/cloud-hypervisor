@@ -30,7 +30,7 @@ fi
 
 export CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true
 export CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=true
-cargo build --features mshv --all --release --target "$BUILD_TARGET"
+build_for_tests --features mshv
 
 # Common configuration for every test run
 export RUST_BACKTRACE=1
