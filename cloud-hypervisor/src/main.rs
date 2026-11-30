@@ -1384,7 +1384,7 @@ mod tests {
                 core_scheduling: CoreScheduling::Vm,
                 profile: Default::default(),
                 #[cfg(target_arch = "x86_64")]
-                cpuid_overrides: Vec::new(),
+                cpuid_overrides: Box::new([]),
             },
             memory: MemoryConfig {
                 size: 536_870_912,

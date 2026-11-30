@@ -876,7 +876,7 @@ impl CpusConfig {
             .map(|value| value.parse::<CpuidOverrides>())
             .transpose()
             .map_err(Error::InvalidCpuidOverride)?
-            .map(|overrides| overrides.0)
+            .map(|overrides| overrides.0.into_boxed_slice())
             .unwrap_or_default();
 
         let features_list = parser
@@ -4427,8 +4427,8 @@ pub(crate) mod tests {
         assert_eq!(config.boot_vcpus, 2);
         assert_eq!(config.max_vcpus, 4);
         assert_eq!(
-            config.cpuid_overrides,
-            vec![
+            *config.cpuid_overrides,
+            [
                 CpuidOverride {
                     leaf: 7,
                     subleaf: 0,

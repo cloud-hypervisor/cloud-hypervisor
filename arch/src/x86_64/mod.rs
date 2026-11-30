@@ -101,7 +101,7 @@ pub struct CpuidConfig {
     pub kvm_hint_realtime: bool,
     pub amx: bool,
     pub nested: bool,
-    pub cpuid_overrides: Vec<CpuidOverride>,
+    pub cpuid_overrides: Box<[CpuidOverride]>,
 }
 
 #[derive(Debug, Error)]
@@ -2422,7 +2422,7 @@ mod tests {
                 kvm_hint_realtime,
                 amx: false,
                 nested: false,
-                cpuid_overrides: Vec::new(),
+                cpuid_overrides: Box::new([]),
             };
             let updated = required_common_cpuid_updates(
                 cpuid,
