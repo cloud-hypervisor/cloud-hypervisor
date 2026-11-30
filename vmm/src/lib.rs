@@ -53,7 +53,7 @@ use crate::api::{
     ApiRequest, ApiResponse, BalloonStatsResponse, MigrationMode, RequestHandler, TimeoutStrategy,
     VmInfoResponse, VmReceiveMigrationData, VmSendMigrationData, VmmPingResponse,
 };
-use crate::config::{MemoryRestoreMode, RestoreConfig, VmMemoryZoneUpdateData, add_to_config};
+use crate::config::{MemoryRestoreMode, RestoreConfig, VmMemoryZoneUpdateData};
 #[cfg(all(target_arch = "x86_64", feature = "guest_debug"))]
 use crate::coredump::GuestDebuggable;
 use crate::device_manager::DeviceManager;
@@ -1324,9 +1324,10 @@ impl Vmm {
             let mut vm_config = vm_migration_config.vm_config.lock().unwrap();
 
             // Device paths are invalid on the target host.
-            if let Some(devices) = vm_config.devices.as_mut() {
-                devices.iter_mut().for_each(|device| device.path = None);
-            }
+            vm_config
+                .devices
+                .iter_mut()
+                .for_each(|device| device.path = None);
             vm_config
                 .update_fds(mem::take(&mut receive_data_migration.external_fds))
                 .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
@@ -3011,7 +3012,7 @@ impl RequestHandler for Vmm {
         {
             // Validate the configuration change in a cloned configuration
             let mut config = self.vm_config.as_ref().unwrap().lock().unwrap().clone();
-            add_to_config(&mut config.devices, device_cfg.clone());
+            config.devices.push(device_cfg.clone());
             config.validate().map_err(VmError::ConfigValidation)?;
         }
 
@@ -3028,7 +3029,7 @@ impl RequestHandler for Vmm {
             VmOwnership::None => {
                 // Update VmConfig by adding the new device.
                 let mut config = self.vm_config.as_ref().unwrap().lock().unwrap();
-                add_to_config(&mut config.devices, device_cfg);
+                config.devices.push(device_cfg);
                 Ok(None)
             }
         }
@@ -3721,7 +3722,7 @@ pub(crate) mod tests {
             },
             #[cfg(target_arch = "x86_64")]
             debug_console: DebugConsoleConfig::default(),
-            devices: None,
+            devices: vec![],
             user_devices: vec![],
             vdpa: vec![],
             vsock: None,
@@ -3830,7 +3831,7 @@ pub(crate) mod tests {
                 .lock()
                 .unwrap()
                 .devices
-                .is_none()
+                .is_empty()
         );
 
         assert!(vmm.vm_add_device(device_config.clone()).unwrap().is_none());
@@ -3841,20 +3842,11 @@ pub(crate) mod tests {
                 .lock()
                 .unwrap()
                 .devices
-                .clone()
-                .unwrap()
                 .len(),
             1
         );
         assert_eq!(
-            vmm.vm_config
-                .as_ref()
-                .unwrap()
-                .lock()
-                .unwrap()
-                .devices
-                .clone()
-                .unwrap()[0],
+            vmm.vm_config.as_ref().unwrap().lock().unwrap().devices[0],
             device_config
         );
     }

@@ -69,9 +69,10 @@ pub fn recv_vm_config(source_url: &str) -> result::Result<VmConfig, MigratableEr
         .context("Error deserialising VM config snapshot")
         .map_err(MigratableError::MigrateReceive)?;
     // Device paths are invalid on the target host.
-    if let Some(devices) = config.devices.as_mut() {
-        devices.iter_mut().for_each(|device| device.path = None);
-    }
+    config
+        .devices
+        .iter_mut()
+        .for_each(|device| device.path = None);
     Ok(config)
 }
 
@@ -116,22 +117,20 @@ mod tests {
     fn recv_vm_config_removes_vfio_paths() {
         let directory = tempfile::tempdir().unwrap();
         let mut config = create_dummy_vm_config();
-        config.devices = Some(
-            ["vfio0", "vfio1"]
-                .into_iter()
-                .map(|id| DeviceConfig {
-                    pci_common: PciDeviceCommonConfig {
-                        id: Some(id.to_owned()),
-                        ..Default::default()
-                    },
-                    path: Some(format!("/sys/bus/pci/devices/{id}").into()),
-                    fd: Default::default(),
-                    x_nv_gpudirect_clique: None,
-                    x_exclude_mmap_bars: vec![],
-                    iommufd_dev_id: None,
-                })
-                .collect(),
-        );
+        config.devices = ["vfio0", "vfio1"]
+            .into_iter()
+            .map(|id| DeviceConfig {
+                pci_common: PciDeviceCommonConfig {
+                    id: Some(id.to_owned()),
+                    ..Default::default()
+                },
+                path: Some(format!("/sys/bus/pci/devices/{id}").into()),
+                fd: Default::default(),
+                x_nv_gpudirect_clique: None,
+                x_exclude_mmap_bars: vec![],
+                iommufd_dev_id: None,
+            })
+            .collect();
         fs::write(
             directory.path().join(super::SNAPSHOT_CONFIG_FILE),
             serde_json::to_vec(&config).unwrap(),
@@ -140,9 +139,9 @@ mod tests {
 
         let received =
             super::recv_vm_config(&format!("file://{}", directory.path().display())).unwrap();
-        let devices = received.devices.as_ref().unwrap();
+        let devices = &received.devices;
         assert_eq!(devices.len(), 2);
-        for (device, original) in devices.iter().zip(config.devices.as_ref().unwrap()) {
+        for (device, original) in devices.iter().zip(&config.devices) {
             let mut expected = original.clone();
             expected.path = None;
             assert_eq!(device, &expected);

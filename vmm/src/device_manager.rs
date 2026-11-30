@@ -4886,23 +4886,21 @@ impl DeviceManager {
         snapshot: Option<&Snapshot>,
     ) -> DeviceManagerResult<Vec<PciBdf>> {
         let mut iommu_attached_device_ids = Vec::new();
-        let mut devices = self.config.lock().unwrap().devices.take();
+        let mut devices = take(&mut self.config.lock().unwrap().devices);
 
-        if let Some(device_list_cfg) = &mut devices {
-            for device_cfg in device_list_cfg.iter_mut() {
-                if snapshot.is_some()
-                    && !self
-                        .device_tree
-                        .lock()
-                        .unwrap()
-                        .has_pci_device(&device_cfg.pci_common)
-                {
-                    continue;
-                }
-                let (device_id, _) = self.add_passthrough_device(device_cfg, snapshot)?;
-                if device_cfg.pci_common.iommu.attached() && self.iommu_device.is_some() {
-                    iommu_attached_device_ids.push(device_id);
-                }
+        for device_cfg in devices.iter_mut() {
+            if snapshot.is_some()
+                && !self
+                    .device_tree
+                    .lock()
+                    .unwrap()
+                    .has_pci_device(&device_cfg.pci_common)
+            {
+                continue;
+            }
+            let (device_id, _) = self.add_passthrough_device(device_cfg, snapshot)?;
+            if device_cfg.pci_common.iommu.attached() && self.iommu_device.is_some() {
+                iommu_attached_device_ids.push(device_id);
             }
         }
 
@@ -5352,12 +5350,10 @@ impl DeviceManager {
 
         let config = self.config.lock().unwrap();
 
-        if let Some(devices) = &config.devices {
-            for device_cfg in devices {
-                if let Some(device_id) = device_cfg.pci_common.pci_device_id {
-                    self.pci_segments[device_cfg.pci_common.pci_segment as usize]
-                        .reserve_device_id(device_id)?;
-                }
+        for device_cfg in &config.devices {
+            if let Some(device_id) = device_cfg.pci_common.pci_device_id {
+                self.pci_segments[device_cfg.pci_common.pci_segment as usize]
+                    .reserve_device_id(device_id)?;
             }
         }
 

@@ -371,7 +371,7 @@ struct Cli {
         num_args = 1..,
         group = "vm-config",
     )]
-    device: Option<Vec<String>>,
+    device: Vec<String>,
     #[arg(
         long,
         help = DiskConfig::SYNTAX,
@@ -668,10 +668,7 @@ impl<'a> From<&'a Cli> for VmParams<'a> {
             console: &cli.console,
             #[cfg(target_arch = "x86_64")]
             debug_console: &cli.debug_console,
-            devices: cli
-                .device
-                .as_ref()
-                .map(|values| values.iter().map(String::as_str).collect()),
+            devices: cli.device.iter().map(String::as_str).collect(),
             user_devices: cli.user_device.iter().map(String::as_str).collect(),
             vdpa: cli.vdpa.iter().map(String::as_str).collect(),
             vsock: cli.vsock.as_deref(),
@@ -1450,7 +1447,7 @@ mod tests {
             },
             #[cfg(target_arch = "x86_64")]
             debug_console: DebugConsoleConfig::default(),
-            devices: None,
+            devices: vec![],
             user_devices: vec![],
             vdpa: vec![],
             vsock: None,
