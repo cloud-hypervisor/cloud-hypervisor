@@ -598,8 +598,8 @@ pub struct NetConfig {
     #[serde(default)]
     pub vhost_mode: VhostMode,
     // Deserialization keeps the FD count for restore.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub fds: Vec<ExternalFd>,
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub fds: Box<[ExternalFd]>,
     #[serde(default)]
     pub rate_limiter_config: Option<RateLimiterConfig>,
     #[serde(default)]
