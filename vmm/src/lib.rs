@@ -3156,10 +3156,9 @@ impl RequestHandler for Vmm {
         {
             // Validate the configuration change in a cloned configuration
             let mut config = self.vm_config.as_ref().unwrap().lock().unwrap().clone();
-            add_to_config(
-                &mut config.generic_vhost_user,
-                generic_vhost_user_cfg.clone(),
-            );
+            config
+                .generic_vhost_user
+                .push(generic_vhost_user_cfg.clone());
             config.validate().map_err(VmError::ConfigValidation)?;
         }
 
@@ -3178,7 +3177,7 @@ impl RequestHandler for Vmm {
             VmOwnership::None => {
                 // Update VmConfig by adding the new device.
                 let mut config = self.vm_config.as_ref().unwrap().lock().unwrap();
-                add_to_config(&mut config.generic_vhost_user, generic_vhost_user_cfg);
+                config.generic_vhost_user.push(generic_vhost_user_cfg);
                 Ok(None)
             }
         }
@@ -3710,7 +3709,7 @@ pub(crate) mod tests {
             },
             balloon: None,
             fs: None,
-            generic_vhost_user: None,
+            generic_vhost_user: vec![],
             pmem: None,
             serial: SerialConfig {
                 output: ConsoleOutput::Null,
@@ -4065,7 +4064,7 @@ pub(crate) mod tests {
                 .lock()
                 .unwrap()
                 .generic_vhost_user
-                .is_none()
+                .is_empty()
         );
 
         assert!(
@@ -4080,8 +4079,6 @@ pub(crate) mod tests {
                 .lock()
                 .unwrap()
                 .generic_vhost_user
-                .clone()
-                .unwrap()
                 .len(),
             1
         );
@@ -4091,9 +4088,7 @@ pub(crate) mod tests {
                 .unwrap()
                 .lock()
                 .unwrap()
-                .generic_vhost_user
-                .clone()
-                .unwrap()[0],
+                .generic_vhost_user[0],
             generic_vhost_user_config
         );
     }

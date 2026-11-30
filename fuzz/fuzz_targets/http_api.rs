@@ -180,7 +180,7 @@ impl RequestHandler for StubApiRequestHandler {
                 },
                 balloon: None,
                 fs: None,
-                generic_vhost_user: None,
+                generic_vhost_user: vec![],
                 pmem: None,
                 serial: SerialConfig {
                     output: ConsoleOutput::Tty,

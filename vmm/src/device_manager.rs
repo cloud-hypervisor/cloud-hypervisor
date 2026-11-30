@@ -3502,21 +3502,18 @@ impl DeviceManager {
         snapshot: Option<&Snapshot>,
     ) -> DeviceManagerResult<()> {
         let mut generic_vhost_user_devices = self.config.lock().unwrap().generic_vhost_user.clone();
-        if let Some(generic_vhost_user_list_cfg) = &mut generic_vhost_user_devices {
-            for generic_vhost_user_cfg in generic_vhost_user_list_cfg.iter_mut() {
-                if snapshot.is_some()
-                    && !self
-                        .device_tree
-                        .lock()
-                        .unwrap()
-                        .has_pci_device(&generic_vhost_user_cfg.pci_common)
-                {
-                    continue;
-                }
-                let device =
-                    self.make_generic_vhost_user_device(generic_vhost_user_cfg, snapshot)?;
-                self.virtio_devices.push(device);
+        for generic_vhost_user_cfg in generic_vhost_user_devices.iter_mut() {
+            if snapshot.is_some()
+                && !self
+                    .device_tree
+                    .lock()
+                    .unwrap()
+                    .has_pci_device(&generic_vhost_user_cfg.pci_common)
+            {
+                continue;
             }
+            let device = self.make_generic_vhost_user_device(generic_vhost_user_cfg, snapshot)?;
+            self.virtio_devices.push(device);
         }
         self.config.lock().unwrap().generic_vhost_user = generic_vhost_user_devices;
 
