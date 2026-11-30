@@ -631,7 +631,7 @@ pub struct VmParams<'a> {
     pub debug_console: &'a str,
     pub devices: Option<Vec<&'a str>>,
     pub user_devices: Vec<&'a str>,
-    pub vdpa: Option<Vec<&'a str>>,
+    pub vdpa: Vec<&'a str>,
     pub vsock: Option<&'a str>,
     #[cfg(feature = "pvmemcontrol")]
     pub pvmemcontrol: bool,
@@ -3504,7 +3504,7 @@ impl VmConfig {
                 "VFIO".to_owned(),
             ));
         }
-        if self.vdpa.as_ref().is_some_and(|d| !d.is_empty()) {
+        if !self.vdpa.is_empty() {
             return Err(ValidationError::PostcopyIncompatibleDevice(
                 "vDPA".to_owned(),
             ));
@@ -3532,7 +3532,7 @@ impl VmConfig {
         self.disks.iter().any(|d| attached(&d.pci_common))
             || self.net.iter().flatten().any(|n| attached(&n.pci_common))
             || self.pmem.iter().any(|p| attached(&p.pci_common))
-            || self.vdpa.iter().flatten().any(|v| attached(&v.pci_common))
+            || self.vdpa.iter().any(|v| attached(&v.pci_common))
             || self
                 .devices
                 .iter()
@@ -3623,7 +3623,7 @@ impl VmConfig {
                     return Err(ValidationError::SevSnpNoHugePages);
                 }
 
-                if self.vdpa.as_ref().is_some_and(|d| !d.is_empty()) {
+                if !self.vdpa.is_empty() {
                     return Err(ValidationError::SevSnpNoVdpa);
                 }
 
@@ -3893,12 +3893,10 @@ impl VmConfig {
             Self::validate_identifier(&mut id_list, &user_device.pci_common.id)?;
         }
 
-        if let Some(vdpa_devices) = &self.vdpa {
-            for vdpa_device in vdpa_devices {
-                vdpa_device.validate(self)?;
+        for vdpa_device in &self.vdpa {
+            vdpa_device.validate(self)?;
 
-                Self::validate_identifier(&mut id_list, &vdpa_device.pci_common.id)?;
-            }
+            Self::validate_identifier(&mut id_list, &vdpa_device.pci_common.id)?;
         }
 
         if let Some(vsock) = &self.vsock
@@ -4128,14 +4126,10 @@ impl VmConfig {
             user_devices.push(user_device_config);
         }
 
-        let mut vdpa: Option<Vec<VdpaConfig>> = None;
-        if let Some(vdpa_list) = &vm_params.vdpa {
-            let mut vdpa_config_list = Vec::new();
-            for item in vdpa_list.iter() {
-                let vdpa_config = VdpaConfig::parse(item)?;
-                vdpa_config_list.push(vdpa_config);
-            }
-            vdpa = Some(vdpa_config_list);
+        let mut vdpa = Vec::new();
+        for item in &vm_params.vdpa {
+            let vdpa_config = VdpaConfig::parse(item)?;
+            vdpa.push(vdpa_config);
         }
 
         let mut vsock: Option<VsockConfig> = None;
@@ -4313,11 +4307,10 @@ impl VmConfig {
         removed |= self.pmem.len() != len;
 
         // Remove if vDPA device
-        if let Some(vdpa) = self.vdpa.as_mut() {
-            let len = vdpa.len();
-            vdpa.retain(|dev| dev.pci_common.id.as_deref() != Some(id));
-            removed |= vdpa.len() != len;
-        }
+        let len = self.vdpa.len();
+        self.vdpa
+            .retain(|dev| dev.pci_common.id.as_deref() != Some(id));
+        removed |= self.vdpa.len() != len;
 
         // Remove if vsock device
         removed |= self
@@ -7231,7 +7224,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             debug_console: DebugConsoleConfig::default(),
             devices: None,
             user_devices: vec![],
-            vdpa: None,
+            vdpa: vec![],
             vsock: None,
             #[cfg(feature = "pvmemcontrol")]
             pvmemcontrol: None,
@@ -7440,7 +7433,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
                 iommufd_dev_id: None,
             }]),
             user_devices: vec![],
-            vdpa: None,
+            vdpa: vec![],
             vsock: None,
             #[cfg(feature = "pvmemcontrol")]
             pvmemcontrol: None,
@@ -7709,7 +7702,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             debug_console: DebugConsoleConfig::default(),
             devices: None,
             user_devices: vec![],
-            vdpa: None,
+            vdpa: vec![],
             vsock: None,
             #[cfg(feature = "pvmemcontrol")]
             pvmemcontrol: None,
@@ -7777,11 +7770,11 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         );
 
         let mut invalid_config = valid_config.clone();
-        invalid_config.vdpa = Some(vec![VdpaConfig {
+        invalid_config.vdpa = vec![VdpaConfig {
             pci_common: PciDeviceCommonConfig::default(),
             path: PathBuf::from("/dev/vhost-vdpa-0"),
             num_queues: 0,
-        }]);
+        }];
         assert_eq!(
             invalid_config.validate(),
             Err(ValidationError::InvalidNumQueues(0))
@@ -8623,13 +8616,13 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             iommu_segments: Some(Box::new([1, 2, 3])),
             ..platform_fixture()
         });
-        invalid_config.vdpa = Some(vec![VdpaConfig {
+        invalid_config.vdpa = vec![VdpaConfig {
             pci_common: PciDeviceCommonConfig {
                 pci_segment: 1,
                 ..Default::default()
             },
             ..vdpa_fixture()
-        }]);
+        }];
         assert_eq!(
             invalid_config.validate(),
             Err(ValidationError::OnIommuSegment(1))
@@ -9019,10 +9012,10 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             );
 
             let mut invalid_config = sev_snp_config.clone();
-            invalid_config.vdpa = Some(vec![VdpaConfig {
+            invalid_config.vdpa = vec![VdpaConfig {
                 path: PathBuf::from("/path/to/vdpa"),
                 ..vdpa_fixture()
-            }]);
+            }];
             assert_eq!(
                 invalid_config.validate(),
                 Err(ValidationError::SevSnpNoVdpa)

@@ -193,7 +193,7 @@ impl RequestHandler for StubApiRequestHandler {
                 debug_console: DebugConsoleConfig::default(),
                 devices: None,
                 user_devices: vec![],
-                vdpa: None,
+                vdpa: vec![],
                 vsock: None,
                 pvpanic: false,
                 #[cfg(feature = "pvmemcontrol")]

@@ -613,7 +613,7 @@ struct Cli {
         num_args = 1..,
         group = "vm-config",
     )]
-    vdpa: Option<Vec<String>>,
+    vdpa: Vec<String>,
     #[arg(short = 'V', long, help = "Print version")]
     version: bool,
     #[arg(
@@ -676,10 +676,7 @@ impl<'a> From<&'a Cli> for VmParams<'a> {
                 .as_ref()
                 .map(|values| values.iter().map(String::as_str).collect()),
             user_devices: cli.user_device.iter().map(String::as_str).collect(),
-            vdpa: cli
-                .vdpa
-                .as_ref()
-                .map(|values| values.iter().map(String::as_str).collect()),
+            vdpa: cli.vdpa.iter().map(String::as_str).collect(),
             vsock: cli.vsock.as_deref(),
             #[cfg(feature = "pvmemcontrol")]
             pvmemcontrol: cli.pvmemcontrol,
@@ -1458,7 +1455,7 @@ mod tests {
             debug_console: DebugConsoleConfig::default(),
             devices: None,
             user_devices: vec![],
-            vdpa: None,
+            vdpa: vec![],
             vsock: None,
             pvpanic: false,
             #[cfg(feature = "pvmemcontrol")]
