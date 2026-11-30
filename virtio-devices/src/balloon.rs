@@ -32,8 +32,8 @@ use thiserror::Error;
 use virtio_queue::{Queue, QueueT};
 use vm_allocator::page_size::get_page_size;
 use vm_memory::{
-    Address, ByteValued, Bytes, GuestAddress, GuestAddressSpace, GuestMemoryBackend,
-    GuestMemoryError, GuestMemoryRegion,
+    Address, Bytes, GuestAddress, GuestAddressSpace, GuestMemoryBackend, GuestMemoryError,
+    GuestMemoryRegion,
 };
 use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
 use vm_virtio::AccessPlatform;
@@ -211,7 +211,7 @@ pub enum Error {
 
 // Got from include/uapi/linux/virtio_balloon.h
 #[repr(C)]
-#[derive(Copy, Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Copy, Clone, Debug, Default, Serialize, Deserialize, FromBytes, Immutable, IntoBytes)]
 pub struct VirtioBalloonConfig {
     // Number of pages host wants Guest to give up.
     num_pages: u32,
@@ -221,9 +221,6 @@ pub struct VirtioBalloonConfig {
 
 const CONFIG_ACTUAL_OFFSET: u64 = 4;
 const CONFIG_ACTUAL_SIZE: usize = 4;
-
-// SAFETY: it only has data and has no implicit padding.
-unsafe impl ByteValued for VirtioBalloonConfig {}
 
 #[derive(Debug)]
 enum BalloonStatsState {
@@ -953,7 +950,7 @@ impl VirtioDevice for Balloon {
     }
 
     fn read_config(&self, offset: u64, data: &mut [u8]) {
-        self.read_config_from_slice(self.config.as_slice(), offset, data);
+        self.read_config_from_slice(self.config.as_bytes(), offset, data);
     }
 
     fn write_config(&mut self, offset: u64, data: &[u8]) {
@@ -967,7 +964,7 @@ impl VirtioDevice for Balloon {
             return;
         }
 
-        let config = self.config.as_mut_slice();
+        let config = self.config.as_mut_bytes();
         let config_len = config.len() as u64;
         let data_len = data.len() as u64;
         if offset + data_len > config_len {
@@ -1328,8 +1325,8 @@ mod tests {
             for index in 0..num_pfns {
                 let pfn = (PAGES_ADDRESS.0 >> VIRTIO_BALLOON_PFN_SHIFT) as u32 + index as u32;
                 memory
-                    .write_obj(
-                        pfn,
+                    .write_slice(
+                        pfn.as_bytes(),
                         PFNS_ADDRESS.unchecked_add((index * size_of::<u32>()) as u64),
                     )
                     .unwrap();
@@ -1378,8 +1375,8 @@ mod tests {
         for index in 0..pfns_per_page {
             let pfn = (PAGES_ADDRESS.0 >> VIRTIO_BALLOON_PFN_SHIFT) as u32 + index as u32;
             memory
-                .write_obj(
-                    pfn,
+                .write_slice(
+                    pfn.as_bytes(),
                     PFNS_ADDRESS.unchecked_add((index * size_of::<u32>()) as u64),
                 )
                 .unwrap();
