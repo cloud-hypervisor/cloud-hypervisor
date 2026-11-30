@@ -992,6 +992,10 @@ jobs:
       - name: Build virtio-villain initramfs
         if: steps.villain-cache.outputs.cache-hit != 'true'
         run: make -C virtio-villain -j"$(nproc)" initramfs
+      - name: Download the virtio-villain guest kernel
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download --repo cloud-hypervisor/linux --pattern vmlinux-x86_64 --dir "$RUNNER_TEMP"
       - name: Run virtio-villain suite
         working-directory: virtio-villain
         run: |
@@ -999,6 +1003,7 @@ jobs:
           mkdir -p villain-logs
           sudo ./run \
             --vmm "${GITHUB_WORKSPACE}/target/release/cloud-hypervisor" \
+            --kernel "${RUNNER_TEMP}/vmlinux-x86_64" \
             --blk-queues 2 --net-queues 2 --cpus 2 --memory 256M \
             --order=fast \
             --jobs 4 --batch 10 --timeout 45 --retries 2 --log-dir villain-logs \
