@@ -3765,21 +3765,19 @@ impl DeviceManager {
 
     fn make_virtio_pmem_devices(&mut self, snapshot: Option<&Snapshot>) -> DeviceManagerResult<()> {
         // Add virtio-pmem if required
-        let mut pmem_devices = self.config.lock().unwrap().pmem.take();
-        if let Some(pmem_list_cfg) = &mut pmem_devices {
-            for pmem_cfg in pmem_list_cfg.iter_mut() {
-                if snapshot.is_some()
-                    && !self
-                        .device_tree
-                        .lock()
-                        .unwrap()
-                        .has_pci_device(&pmem_cfg.pci_common)
-                {
-                    continue;
-                }
-                let device = self.make_virtio_pmem_device(pmem_cfg, snapshot)?;
-                self.virtio_devices.push(device);
+        let mut pmem_devices = take(&mut self.config.lock().unwrap().pmem);
+        for pmem_cfg in pmem_devices.iter_mut() {
+            if snapshot.is_some()
+                && !self
+                    .device_tree
+                    .lock()
+                    .unwrap()
+                    .has_pci_device(&pmem_cfg.pci_common)
+            {
+                continue;
             }
+            let device = self.make_virtio_pmem_device(pmem_cfg, snapshot)?;
+            self.virtio_devices.push(device);
         }
         self.config.lock().unwrap().pmem = pmem_devices;
 

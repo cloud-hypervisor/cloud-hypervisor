@@ -3189,7 +3189,7 @@ impl RequestHandler for Vmm {
         {
             // Validate the configuration change in a cloned configuration
             let mut config = self.vm_config.as_ref().unwrap().lock().unwrap().clone();
-            add_to_config(&mut config.pmem, pmem_cfg.clone());
+            config.pmem.push(pmem_cfg.clone());
             config.validate().map_err(VmError::ConfigValidation)?;
         }
 
@@ -3206,7 +3206,7 @@ impl RequestHandler for Vmm {
             VmOwnership::None => {
                 // Update VmConfig by adding the new device.
                 let mut config = self.vm_config.as_ref().unwrap().lock().unwrap();
-                add_to_config(&mut config.pmem, pmem_cfg);
+                config.pmem.push(pmem_cfg);
                 Ok(None)
             }
         }
@@ -3710,7 +3710,7 @@ pub(crate) mod tests {
             balloon: None,
             fs: vec![],
             generic_vhost_user: vec![],
-            pmem: None,
+            pmem: vec![],
             serial: SerialConfig {
                 output: ConsoleOutput::Null,
             },
@@ -4101,31 +4101,16 @@ pub(crate) mod tests {
                 .lock()
                 .unwrap()
                 .pmem
-                .is_none()
+                .is_empty()
         );
 
         assert!(vmm.vm_add_pmem(pmem_config.clone()).unwrap().is_none());
         assert_eq!(
-            vmm.vm_config
-                .as_ref()
-                .unwrap()
-                .lock()
-                .unwrap()
-                .pmem
-                .clone()
-                .unwrap()
-                .len(),
+            vmm.vm_config.as_ref().unwrap().lock().unwrap().pmem.len(),
             1
         );
         assert_eq!(
-            vmm.vm_config
-                .as_ref()
-                .unwrap()
-                .lock()
-                .unwrap()
-                .pmem
-                .clone()
-                .unwrap()[0],
+            vmm.vm_config.as_ref().unwrap().lock().unwrap().pmem[0],
             pmem_config
         );
     }

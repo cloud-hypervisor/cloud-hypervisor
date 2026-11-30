@@ -624,7 +624,7 @@ pub struct VmParams<'a> {
     pub balloon: Option<&'a str>,
     pub fs: Vec<&'a str>,
     pub generic_vhost_user: Vec<&'a str>,
-    pub pmem: Option<Vec<&'a str>>,
+    pub pmem: Vec<&'a str>,
     pub serial: &'a str,
     pub console: &'a str,
     #[cfg(target_arch = "x86_64")]
@@ -3531,7 +3531,7 @@ impl VmConfig {
 
         self.disks.iter().any(|d| attached(&d.pci_common))
             || self.net.iter().flatten().any(|n| attached(&n.pci_common))
-            || self.pmem.iter().flatten().any(|p| attached(&p.pci_common))
+            || self.pmem.iter().any(|p| attached(&p.pci_common))
             || self.vdpa.iter().flatten().any(|v| attached(&v.pci_common))
             || self
                 .devices
@@ -3792,12 +3792,10 @@ impl VmConfig {
             Self::validate_identifier(&mut id_list, &generic_vhost_user_device.pci_common.id)?;
         }
 
-        if let Some(pmems) = &self.pmem {
-            for pmem in pmems {
-                pmem.validate(self)?;
+        for pmem in &self.pmem {
+            pmem.validate(self)?;
 
-                Self::validate_identifier(&mut id_list, &pmem.pci_common.id)?;
-            }
+            Self::validate_identifier(&mut id_list, &pmem.pci_common.id)?;
         }
 
         self.rng.validate(self)?;
@@ -4104,14 +4102,10 @@ impl VmConfig {
             generic_vhost_user.push(GenericVhostUserConfig::parse(item)?);
         }
 
-        let mut pmem: Option<Vec<PmemConfig>> = None;
-        if let Some(pmem_list) = &vm_params.pmem {
-            let mut pmem_config_list = Vec::new();
-            for item in pmem_list.iter() {
-                let pmem_config = PmemConfig::parse(item)?;
-                pmem_config_list.push(pmem_config);
-            }
-            pmem = Some(pmem_config_list);
+        let mut pmem = Vec::new();
+        for item in &vm_params.pmem {
+            let pmem_config = PmemConfig::parse(item)?;
+            pmem.push(pmem_config);
         }
 
         let console = ConsoleConfig::parse(vm_params.console)?;
@@ -4320,11 +4314,10 @@ impl VmConfig {
         }
 
         // Remove if pmem device
-        if let Some(pmem) = self.pmem.as_mut() {
-            let len = pmem.len();
-            pmem.retain(|dev| dev.pci_common.id.as_deref() != Some(id));
-            removed |= pmem.len() != len;
-        }
+        let len = self.pmem.len();
+        self.pmem
+            .retain(|dev| dev.pci_common.id.as_deref() != Some(id));
+        removed |= self.pmem.len() != len;
 
         // Remove if vDPA device
         if let Some(vdpa) = self.vdpa.as_mut() {
@@ -7238,7 +7231,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             generic_vhost_user: vec![],
             balloon: None,
             fs: vec![],
-            pmem: None,
+            pmem: vec![],
             serial: SerialConfig::default(),
             console: ConsoleConfig::default(),
             #[cfg(target_arch = "x86_64")]
@@ -7436,7 +7429,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             generic_vhost_user: vec![],
             balloon: None,
             fs: vec![],
-            pmem: None,
+            pmem: vec![],
             serial: SerialConfig::default(),
             console: ConsoleConfig::default(),
             #[cfg(target_arch = "x86_64")]
@@ -7711,7 +7704,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             balloon: None,
             fs: vec![],
             generic_vhost_user: vec![],
-            pmem: None,
+            pmem: vec![],
             serial: SerialConfig {
                 output: ConsoleOutput::Null,
             },
@@ -8481,14 +8474,14 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             iommu_segments: Some(Box::new([1, 2, 3])),
             ..platform_fixture()
         });
-        still_valid_config.pmem = Some(vec![PmemConfig {
+        still_valid_config.pmem = vec![PmemConfig {
             pci_common: PciDeviceCommonConfig {
                 iommu: IommuType::Virtio,
                 pci_segment: 1,
                 ..Default::default()
             },
             ..pmem_fixture()
-        }]);
+        }];
         still_valid_config.validate().unwrap();
 
         let mut still_valid_config = valid_config.clone();
@@ -8565,13 +8558,13 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             iommu_segments: Some(Box::new([1, 2, 3])),
             ..platform_fixture()
         });
-        invalid_config.pmem = Some(vec![PmemConfig {
+        invalid_config.pmem = vec![PmemConfig {
             pci_common: PciDeviceCommonConfig {
                 pci_segment: 1,
                 ..Default::default()
             },
             ..pmem_fixture()
-        }]);
+        }];
         assert_eq!(
             invalid_config.validate(),
             Err(ValidationError::OnIommuSegment(1))
