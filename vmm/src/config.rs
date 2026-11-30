@@ -1356,7 +1356,7 @@ impl MemoryConfig {
             hugepage_size,
             prefault,
             reserve,
-            zones,
+            zones: zones.into_boxed_slice(),
             thp,
         })
     }
@@ -4662,11 +4662,11 @@ pub(crate) mod tests {
             MemoryConfig::parse("size=0", vec!["id=mem0,size=1G"])?,
             MemoryConfig {
                 size: 0,
-                zones: vec![MemoryZoneConfig {
+                zones: Box::new([MemoryZoneConfig {
                     id: "mem0".to_string(),
                     size: 1 << 30,
                     ..Default::default()
-                }],
+                }]),
                 ..Default::default()
             }
         );
@@ -4675,12 +4675,12 @@ pub(crate) mod tests {
             MemoryConfig::parse("size=0", vec!["id=mem0,size=1G,mergeable=on"])?,
             MemoryConfig {
                 size: 0,
-                zones: vec![MemoryZoneConfig {
+                zones: Box::new([MemoryZoneConfig {
                     id: "mem0".to_string(),
                     size: 1 << 30,
                     mergeable: true,
                     ..Default::default()
-                }],
+                }]),
                 ..Default::default()
             }
         );
@@ -4689,12 +4689,12 @@ pub(crate) mod tests {
             MemoryConfig::parse("size=0", vec!["id=mem0,size=1G,mergeable=off"])?,
             MemoryConfig {
                 size: 0,
-                zones: vec![MemoryZoneConfig {
+                zones: Box::new([MemoryZoneConfig {
                     id: "mem0".to_string(),
                     size: 1 << 30,
                     mergeable: false,
                     ..Default::default()
-                }],
+                }]),
                 ..Default::default()
             }
         );
@@ -4707,13 +4707,13 @@ pub(crate) mod tests {
             MemoryConfig {
                 size: 1 << 30,
                 mergeable: false,
-                zones: vec![MemoryZoneConfig {
+                zones: Box::new([MemoryZoneConfig {
                     id: "hotplug".to_string(),
                     size: 0,
                     hotplug_size: Some(4 << 30),
                     mergeable: true,
                     ..Default::default()
-                }],
+                }]),
                 ..Default::default()
             }
         );
@@ -4723,12 +4723,12 @@ pub(crate) mod tests {
             MemoryConfig {
                 size: 0,
                 mergeable: true,
-                zones: vec![MemoryZoneConfig {
+                zones: Box::new([MemoryZoneConfig {
                     id: "mem0".to_string(),
                     size: 1 << 30,
                     mergeable: true,
                     ..Default::default()
-                }],
+                }]),
                 ..Default::default()
             }
         );
@@ -4737,12 +4737,12 @@ pub(crate) mod tests {
             MemoryConfig::parse("size=0", vec!["id=mem0,size=1G,reserve=on"])?,
             MemoryConfig {
                 size: 0,
-                zones: vec![MemoryZoneConfig {
+                zones: Box::new([MemoryZoneConfig {
                     id: "mem0".to_string(),
                     size: 1 << 30,
                     reserve: Some(true),
                     ..Default::default()
-                }],
+                }]),
                 ..Default::default()
             }
         );
@@ -7547,7 +7547,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
                 hugepage_size: None,
                 prefault: false,
                 reserve: None,
-                zones: vec![],
+                zones: Box::new([]),
                 thp: true,
             },
             payload: Some(PayloadConfig {
@@ -8204,35 +8204,35 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         );
 
         let mut still_valid_config = valid_config.clone();
-        still_valid_config.memory.zones = vec![MemoryZoneConfig {
+        still_valid_config.memory.zones = Box::new([MemoryZoneConfig {
             id: "mem0".to_string(),
             size: 1 << 30,
             hugepages: true,
             hugepage_size: Some(2 << 20),
             ..Default::default()
-        }];
+        }]);
         still_valid_config.validate().unwrap();
 
         let mut invalid_config = valid_config.clone();
-        invalid_config.memory.zones = vec![MemoryZoneConfig {
+        invalid_config.memory.zones = Box::new([MemoryZoneConfig {
             id: "mem0".to_string(),
             size: 1 << 30,
             hugepage_size: Some(2 << 20),
             ..Default::default()
-        }];
+        }]);
         assert_eq!(
             invalid_config.validate(),
             Err(ValidationError::HugePageSizeWithoutHugePages)
         );
 
         let mut invalid_config = valid_config.clone();
-        invalid_config.memory.zones = vec![MemoryZoneConfig {
+        invalid_config.memory.zones = Box::new([MemoryZoneConfig {
             id: "mem0".to_string(),
             size: 1 << 30,
             hugepages: true,
             hugepage_size: Some(0),
             ..Default::default()
-        }];
+        }]);
         assert_eq!(
             invalid_config.validate(),
             Err(ValidationError::InvalidHugePageSize(0))
@@ -8249,13 +8249,13 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
 
         // Test mergeable and shared validation for memory zones
         let mut invalid_config = valid_config.clone();
-        invalid_config.memory.zones = vec![MemoryZoneConfig {
+        invalid_config.memory.zones = Box::new([MemoryZoneConfig {
             id: "mem0".to_string(),
             size: 1 << 30,
             shared: true,
             mergeable: true,
             ..Default::default()
-        }];
+        }]);
         assert_eq!(
             invalid_config.validate(),
             Err(ValidationError::InvalidSharedMemoryWithMergeable)

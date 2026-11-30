@@ -3673,7 +3673,7 @@ pub(crate) mod tests {
                 hugepage_size: None,
                 prefault: false,
                 reserve: None,
-                zones: vec![],
+                zones: Box::new([]),
                 thp: true,
             },
             payload: Some(PayloadConfig {
@@ -4199,7 +4199,7 @@ pub(crate) mod tests {
         ];
 
         // No zones configured in the original config -> Error
-        dummy_config.memory.zones = vec![];
+        dummy_config.memory.zones = Box::new([]);
         let result = update_memory_zones(
             &memzone_updates,
             &Arc::new(Mutex::new(*dummy_config.clone())),
@@ -4211,11 +4211,11 @@ pub(crate) mod tests {
         );
 
         // More zone updates than originally specified zones -> Error
-        dummy_config.memory.zones = vec![MemoryZoneConfig {
+        dummy_config.memory.zones = Box::new([MemoryZoneConfig {
             host_numa_node: Some(0),
             id: "zone1".to_string(),
             ..Default::default()
-        }];
+        }]);
         let result = update_memory_zones(
             &memzone_updates,
             &Arc::new(Mutex::new(*dummy_config.clone())),
@@ -4227,7 +4227,7 @@ pub(crate) mod tests {
         );
 
         // The second zone update does not match -> Error
-        dummy_config.memory.zones = vec![
+        dummy_config.memory.zones = Box::new([
             MemoryZoneConfig {
                 host_numa_node: Some(0),
                 id: "zone1".to_string(),
@@ -4238,7 +4238,7 @@ pub(crate) mod tests {
                 id: "zone3".to_string(),
                 ..Default::default()
             },
-        ];
+        ]);
         let result = update_memory_zones(
             &memzone_updates,
             &Arc::new(Mutex::new(*dummy_config.clone())),
@@ -4250,7 +4250,7 @@ pub(crate) mod tests {
         );
 
         // List contains two updates for the same memory Zone -> Error
-        dummy_config.memory.zones = vec![
+        dummy_config.memory.zones = Box::new([
             MemoryZoneConfig {
                 host_numa_node: Some(0),
                 id: "zone1".to_string(),
@@ -4261,7 +4261,7 @@ pub(crate) mod tests {
                 id: "zone3".to_string(),
                 ..Default::default()
             },
-        ];
+        ]);
 
         let memzone_updates = vec![
             VmMemoryZoneUpdateData {
@@ -4284,7 +4284,7 @@ pub(crate) mod tests {
         );
 
         // The update works. Result is okay and the update is written to the config
-        dummy_config.memory.zones = vec![
+        dummy_config.memory.zones = Box::new([
             MemoryZoneConfig {
                 host_numa_node: Some(0),
                 id: "zone1".to_string(),
@@ -4295,7 +4295,7 @@ pub(crate) mod tests {
                 id: "zone2".to_string(),
                 ..Default::default()
             },
-        ];
+        ]);
 
         let memzone_updates = vec![
             VmMemoryZoneUpdateData {

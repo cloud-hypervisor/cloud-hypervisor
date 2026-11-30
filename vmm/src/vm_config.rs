@@ -326,8 +326,8 @@ pub struct MemoryConfig {
     pub prefault: bool,
     #[serde(default)]
     pub reserve: Option<bool>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub zones: Vec<MemoryZoneConfig>,
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub zones: Box<[MemoryZoneConfig]>,
     #[serde(default = "default_memoryconfig_thp")]
     pub thp: bool,
 }
@@ -347,7 +347,7 @@ impl Default for MemoryConfig {
             hugepage_size: None,
             prefault: false,
             reserve: None,
-            zones: vec![],
+            zones: Box::new([]),
             thp: true,
         }
     }
