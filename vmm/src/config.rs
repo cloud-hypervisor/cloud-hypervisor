@@ -717,7 +717,7 @@ impl FromStr for CpuTopology {
 
 #[cfg(target_arch = "x86_64")]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct CpuidOverrides(Vec<CpuidOverride>);
+struct CpuidOverrides(Box<[CpuidOverride]>);
 
 #[cfg(target_arch = "x86_64")]
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -747,14 +747,14 @@ impl FromStr for CpuidOverrides {
             .trim();
 
         if body.is_empty() {
-            return Ok(CpuidOverrides(Vec::new()));
+            return Ok(CpuidOverrides(Box::new([])));
         }
 
         let overrides = split_commas(body)
             .map_err(|_| CpuidOverrideParseError::MalformedEntry(body.to_owned()))?
             .iter()
             .map(|entry| parse_cpuid_override_entry(entry.trim()))
-            .collect::<result::Result<Vec<_>, _>>()?;
+            .collect::<result::Result<_, _>>()?;
 
         Ok(CpuidOverrides(overrides))
     }
@@ -876,7 +876,7 @@ impl CpusConfig {
             .map(|value| value.parse::<CpuidOverrides>())
             .transpose()
             .map_err(Error::InvalidCpuidOverride)?
-            .map(|overrides| overrides.0.into_boxed_slice())
+            .map(|overrides| overrides.0)
             .unwrap_or_default();
 
         let features_list = parser
