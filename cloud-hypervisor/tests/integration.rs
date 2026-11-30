@@ -12364,7 +12364,9 @@ mod common_sequential {
             .capture_output()
             .spawn()
             .unwrap();
-        thread::sleep(Duration::new(2, 0));
+        assert!(wait_until(Duration::from_secs(30), || {
+            remote_command(&api_socket_restored, "ping", None)
+        }));
 
         let taps = open_taps();
         let restore_params = format!(
