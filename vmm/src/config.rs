@@ -619,7 +619,7 @@ pub struct VmParams<'a> {
     pub cmdline: Option<&'a str>,
     pub rate_limit_groups: Option<Vec<&'a str>>,
     pub disks: Vec<&'a str>,
-    pub net: Option<Vec<&'a str>>,
+    pub net: Vec<&'a str>,
     pub rng: &'a str,
     pub balloon: Option<&'a str>,
     pub fs: Vec<&'a str>,
@@ -3530,7 +3530,7 @@ impl VmConfig {
         let attached = |common: &PciDeviceCommonConfig| common.iommu == IommuType::Virtio;
 
         self.disks.iter().any(|d| attached(&d.pci_common))
-            || self.net.iter().flatten().any(|n| attached(&n.pci_common))
+            || self.net.iter().any(|n| attached(&n.pci_common))
             || self.pmem.iter().any(|p| attached(&p.pci_common))
             || self.vdpa.iter().any(|v| attached(&v.pci_common))
             || self
@@ -3757,21 +3757,19 @@ impl VmConfig {
             Self::validate_identifier(&mut id_list, &disk.pci_common.id)?;
         }
 
-        if let Some(nets) = &self.net {
-            for net in nets {
-                if net.vhost_user && !self.backed_by_shared_memory() {
-                    return Err(ValidationError::VhostUserRequiresSharedMemory);
-                }
-                if net.vhost_user && net.vhost_socket.is_none() {
-                    return Err(ValidationError::VhostUserMissingSocket);
-                }
-                if net.vhost_user && net.rate_limiter_config.is_some() {
-                    return Err(ValidationError::VhostUserRateLimiterNotSupported);
-                }
-                net.validate(self)?;
-
-                Self::validate_identifier(&mut id_list, &net.pci_common.id)?;
+        for net in &self.net {
+            if net.vhost_user && !self.backed_by_shared_memory() {
+                return Err(ValidationError::VhostUserRequiresSharedMemory);
             }
+            if net.vhost_user && net.vhost_socket.is_none() {
+                return Err(ValidationError::VhostUserMissingSocket);
+            }
+            if net.vhost_user && net.rate_limiter_config.is_some() {
+                return Err(ValidationError::VhostUserRateLimiterNotSupported);
+            }
+            net.validate(self)?;
+
+            Self::validate_identifier(&mut id_list, &net.pci_common.id)?;
         }
 
         if !self.fs.is_empty() && !self.backed_by_shared_memory() {
@@ -4030,7 +4028,6 @@ impl VmConfig {
             vm_params
                 .net
                 .iter()
-                .flatten()
                 .copied()
                 .chain(vm_params.devices.iter().flatten().copied())
                 .chain(vm_params.platform),
@@ -4060,15 +4057,11 @@ impl VmConfig {
             None
         };
 
-        let mut net: Option<Vec<NetConfig>> = None;
-        if let Some(net_list) = &vm_params.net {
-            let mut net_config_list = Vec::new();
-            for item in net_list.iter() {
-                // SAFETY: The caller transfers ownership of the inherited CLI descriptors.
-                let net_config = unsafe { NetConfig::parse(item) }?;
-                net_config_list.push(net_config);
-            }
-            net = Some(net_config_list);
+        let mut net = Vec::new();
+        for item in &vm_params.net {
+            // SAFETY: The caller transfers ownership of the inherited CLI descriptors.
+            let net_config = unsafe { NetConfig::parse(item) }?;
+            net.push(net_config);
         }
 
         let rng = RngConfig::parse(vm_params.rng)?;
@@ -4294,11 +4287,10 @@ impl VmConfig {
         removed |= self.generic_vhost_user.len() != len;
 
         // Remove if net device
-        if let Some(net) = self.net.as_mut() {
-            let len = net.len();
-            net.retain(|dev| dev.pci_common.id.as_deref() != Some(id));
-            removed |= net.len() != len;
-        }
+        let len = self.net.len();
+        self.net
+            .retain(|dev| dev.pci_common.id.as_deref() != Some(id));
+        removed |= self.net.len() != len;
 
         // Remove if pmem device
         let len = self.pmem.len();
@@ -7238,7 +7230,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             pci_segments: None,
             platform: None,
             tpm: None,
-            net: Some(vec![
+            net: vec![
                 NetConfig {
                     pci_common: PciDeviceCommonConfig {
                         id: Some("net0".to_owned()),
@@ -7265,7 +7257,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
                     fds: None,
                     ..net_fixture()
                 },
-            ]),
+            ],
             landlock_enable: false,
             landlock_rules: None,
             #[cfg(feature = "ivshmem")]
@@ -7334,14 +7326,14 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             zone_updates: vec![],
             ..Default::default()
         };
-        snapshot_vm_config.net = Some(vec![NetConfig {
+        snapshot_vm_config.net = vec![NetConfig {
             pci_common: PciDeviceCommonConfig {
                 id: Some("net2".to_owned()),
                 ..Default::default()
             },
             fds: None,
             ..net_fixture()
-        }]);
+        }];
         another_valid_config.validate(&snapshot_vm_config).unwrap();
 
         let invalid_restore_mode = RestoreConfig {
@@ -7450,7 +7442,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
                 ..platform_fixture()
             }),
             tpm: None,
-            net: None,
+            net: vec![],
             landlock_enable: false,
             landlock_rules: None,
             #[cfg(feature = "ivshmem")]
@@ -7682,7 +7674,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             }),
             rate_limit_groups: None,
             disks: vec![],
-            net: None,
+            net: vec![],
             rng: RngConfig {
                 src: PathBuf::from("/dev/urandom"),
                 pci_common: PciDeviceCommonConfig::default(),
@@ -8146,20 +8138,20 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
 
         // A net queue size that is not a power of 2 is rejected.
         let mut invalid_config = valid_config.clone();
-        invalid_config.net = Some(vec![NetConfig {
+        invalid_config.net = vec![NetConfig {
             queue_size: 100,
             ..net_fixture()
-        }]);
+        }];
         assert_eq!(
             invalid_config.validate(),
             Err(ValidationError::InvalidQueueSize(100))
         );
 
         let mut invalid_config = valid_config.clone();
-        invalid_config.net = Some(vec![NetConfig {
+        invalid_config.net = vec![NetConfig {
             vhost_user: true,
             ..net_fixture()
-        }]);
+        }];
         assert_eq!(
             invalid_config.validate(),
             Err(ValidationError::VhostUserRequiresSharedMemory)
@@ -8167,21 +8159,21 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
 
         let mut invalid_config = valid_config.clone();
         invalid_config.memory.shared = true;
-        invalid_config.net = Some(vec![NetConfig {
+        invalid_config.net = vec![NetConfig {
             vhost_user: true,
             ..net_fixture()
-        }]);
+        }];
         assert_eq!(
             invalid_config.validate(),
             Err(ValidationError::VhostUserMissingSocket)
         );
 
         let mut still_valid_config = valid_config.clone();
-        still_valid_config.net = Some(vec![NetConfig {
+        still_valid_config.net = vec![NetConfig {
             vhost_user: true,
             vhost_socket: Some("/path/to/sock".to_owned()),
             ..net_fixture()
-        }]);
+        }];
         still_valid_config.memory.shared = true;
         still_valid_config.validate().unwrap();
 
@@ -8218,66 +8210,66 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         // Test vhost_user with rate limiting for net
         let mut invalid_config = valid_config.clone();
         invalid_config.memory.shared = true;
-        invalid_config.net = Some(vec![NetConfig {
+        invalid_config.net = vec![NetConfig {
             vhost_user: true,
             vhost_socket: Some("/path/to/sock".to_owned()),
             rate_limiter_config: Some(RateLimiterConfig::default()),
             ..net_fixture()
-        }]);
+        }];
         assert_eq!(
             invalid_config.validate(),
             Err(ValidationError::VhostUserRateLimiterNotSupported)
         );
 
         let mut invalid_config = valid_config.clone();
-        invalid_config.net = Some(vec![NetConfig {
+        invalid_config.net = vec![NetConfig {
             num_queues: 3,
             ..net_fixture()
-        }]);
+        }];
         assert_eq!(
             invalid_config.validate(),
             Err(ValidationError::VnetQueueOdd(3))
         );
 
         let mut invalid_config = valid_config.clone();
-        invalid_config.net = Some(vec![NetConfig {
+        invalid_config.net = vec![NetConfig {
             fds: Some(vec![ExternalFd::default(); 1]),
             ..net_fixture()
-        }]);
+        }];
         assert_eq!(
             invalid_config.validate(),
             Err(ValidationError::VnetReservedFd(-1))
         );
 
         let mut invalid_config = valid_config.clone();
-        invalid_config.net = Some(vec![NetConfig {
+        invalid_config.net = vec![NetConfig {
             offload_tso: true,
             offload_ufo: true,
             offload_csum: false,
             ..net_fixture()
-        }]);
+        }];
         assert_eq!(
             invalid_config.validate(),
             Err(ValidationError::NoHardwareChecksumOffload)
         );
 
         let mut invalid_config = valid_config.clone();
-        invalid_config.net = Some(vec![NetConfig {
+        invalid_config.net = vec![NetConfig {
             ip: None,
             mask: Some("255.255.255.0".parse().unwrap()),
             ..net_fixture()
-        }]);
+        }];
         assert_eq!(
             invalid_config.validate(),
             Err(ValidationError::MaskProvidedWithoutIp)
         );
 
         let mut invalid_config = valid_config.clone();
-        invalid_config.net = Some(vec![NetConfig {
+        invalid_config.net = vec![NetConfig {
             ip: Some("192.1.33.7".parse().unwrap()),
             mask: None,
             ..net_fixture()
-        }]);
+        }];
         assert_eq!(
             invalid_config.validate(),
             Err(ValidationError::IpProvidedWithoutMask)
@@ -8445,14 +8437,14 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             iommu_segments: Some(Box::new([1, 2, 3])),
             ..platform_fixture()
         });
-        still_valid_config.net = Some(vec![NetConfig {
+        still_valid_config.net = vec![NetConfig {
             pci_common: PciDeviceCommonConfig {
                 iommu: IommuType::Virtio,
                 pci_segment: 1,
                 ..Default::default()
             },
             ..net_fixture()
-        }]);
+        }];
         still_valid_config.validate().unwrap();
 
         let mut still_valid_config = valid_config.clone();
@@ -8525,14 +8517,14 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             iommu_segments: Some(Box::new([1, 2, 3])),
             ..platform_fixture()
         });
-        invalid_config.net = Some(vec![NetConfig {
+        invalid_config.net = vec![NetConfig {
             pci_common: PciDeviceCommonConfig {
                 iommu: IommuType::Off,
                 pci_segment: 1,
                 ..Default::default()
             },
             ..net_fixture()
-        }]);
+        }];
         assert_eq!(
             invalid_config.validate(),
             Err(ValidationError::OnIommuSegment(1))

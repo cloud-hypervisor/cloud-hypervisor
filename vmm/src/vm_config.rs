@@ -1296,7 +1296,8 @@ pub struct VmConfig {
     pub rate_limit_groups: Option<Box<[RateLimiterGroupConfig]>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disks: Vec<DiskConfig>,
-    pub net: Option<Vec<NetConfig>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub net: Vec<NetConfig>,
     #[serde(default)]
     pub rng: RngConfig,
     pub balloon: Option<BalloonConfig>,
@@ -1423,7 +1424,7 @@ impl VmConfig {
             tpm_config.apply_landlock(&mut landlock)?;
         }
 
-        if self.net.is_some() {
+        if !self.net.is_empty() {
             landlock.add_rule_with_access(Path::new("/dev/net/tun"), "rw")?;
         }
 
