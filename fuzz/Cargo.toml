@@ -41,6 +41,10 @@ vm-virtio = { path = "../vm-virtio" }
 vmm = { path = "../vmm", features = ["guest_debug"] }
 vmm-sys-util = "0.15.0"
 
+zerocopy = { version = "0.8.50", default-features = false, features = [
+  "derive",
+] }
+
 # Prevent this from interfering with workspaces
 [workspace]
 members = ["."]
