@@ -316,7 +316,7 @@ impl ScmRights for NetConfig {
     }
 
     fn take_fds(&mut self) -> Vec<ExternalFd> {
-        mem::take(&mut self.fds)
+        mem::take(&mut self.fds).into_vec()
     }
 }
 
@@ -581,7 +581,7 @@ impl UpdateFdsComponent for NetConfig {
             return Ok(());
         };
 
-        self.fds = received_fds.take_fds();
+        self.fds = received_fds.take_fds().into_boxed_slice();
 
         Ok(())
     }
@@ -1166,7 +1166,7 @@ pub(crate) mod tests {
             vhost_user: false,
             vhost_socket: None,
             vhost_mode: Default::default(),
-            fds: vec![],
+            fds: Box::new([]),
             rate_limiter_config: None,
             offload_tso: false,
             offload_ufo: false,
@@ -1550,14 +1550,14 @@ pub(crate) mod tests {
                     id: Some("net1".to_owned()),
                     ..Default::default()
                 },
-                fds: vec![ExternalFd::default()],
+                fds: Box::new([ExternalFd::default()]),
                 ..net_fixture()
             }];
 
             let external_fds = vec![(net_target("net1"), vec![fd1.clone()])].into();
             vm_config.update_fds(external_fds).unwrap();
             assert_eq!(
-                vm_config.net.first().as_ref().unwrap().fds,
+                &*vm_config.net.first().as_ref().unwrap().fds,
                 slice::from_ref(&fd1)
             );
         }
@@ -1569,7 +1569,7 @@ pub(crate) mod tests {
                     id: Some("net1".to_owned()),
                     ..Default::default()
                 },
-                fds: vec![ExternalFd::default()],
+                fds: Box::new([ExternalFd::default()]),
                 ..net_fixture()
             }];
 
@@ -1591,7 +1591,7 @@ pub(crate) mod tests {
                     id: None,
                     ..Default::default()
                 },
-                fds: vec![ExternalFd::default()],
+                fds: Box::new([ExternalFd::default()]),
                 ..net_fixture()
             }];
 
@@ -1609,7 +1609,7 @@ pub(crate) mod tests {
                     id: Some("net1".to_owned()),
                     ..Default::default()
                 },
-                fds: vec![],
+                fds: Box::new([]),
                 ..net_fixture()
             }];
 
@@ -1627,7 +1627,7 @@ pub(crate) mod tests {
                     id: Some("net1".to_owned()),
                     ..Default::default()
                 },
-                fds: vec![],
+                fds: Box::new([]),
                 ..net_fixture()
             }];
 
@@ -1646,7 +1646,7 @@ pub(crate) mod tests {
                     id: Some("net1".to_owned()),
                     ..Default::default()
                 },
-                fds: vec![ExternalFd::default(), ExternalFd::default()],
+                fds: Box::new([ExternalFd::default(), ExternalFd::default()]),
                 ..net_fixture()
             }];
             let vm_config_expected = vm_config.clone();
@@ -1676,7 +1676,7 @@ pub(crate) mod tests {
                     id: None,
                     ..Default::default()
                 },
-                fds: vec![ExternalFd::default()],
+                fds: Box::new([ExternalFd::default()]),
                 ..net_fixture()
             }];
             let vm_config_expected = vm_config.clone();

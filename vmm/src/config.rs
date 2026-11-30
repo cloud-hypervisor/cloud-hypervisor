@@ -1967,7 +1967,7 @@ impl NetConfig {
                 v.0.into_iter()
                     // SAFETY: The caller transfers ownership of the inherited CLI descriptors.
                     .map(|fd| unsafe { take_inherited_fd(fd) })
-                    .collect::<Result<Vec<_>>>()
+                    .collect::<Result<Box<[_]>>>()
             })
             .transpose()?
             .unwrap_or_default();
@@ -5643,7 +5643,7 @@ pub(crate) mod tests {
             vhost_user: false,
             vhost_socket: None,
             vhost_mode: VhostMode::Client,
-            fds: vec![],
+            fds: Box::new([]),
             rate_limiter_config: None,
             offload_tso: false,
             offload_ufo: false,
@@ -7133,7 +7133,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
                         ..Default::default()
                     },
                     num_queues: 2,
-                    fds: vec![ExternalFd::default(); 4],
+                    fds: vec![ExternalFd::default(); 4].into_boxed_slice(),
                     ..net_fixture()
                 },
                 NetConfig {
@@ -7142,7 +7142,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
                         ..Default::default()
                     },
                     num_queues: 1,
-                    fds: vec![ExternalFd::default(); 2],
+                    fds: vec![ExternalFd::default(); 2].into_boxed_slice(),
                     ..net_fixture()
                 },
                 NetConfig {
@@ -7150,7 +7150,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
                         id: Some("net2".to_owned()),
                         ..Default::default()
                     },
-                    fds: vec![],
+                    fds: Box::new([]),
                     ..net_fixture()
                 },
             ],
@@ -7227,7 +7227,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
                 id: Some("net2".to_owned()),
                 ..Default::default()
             },
-            fds: vec![],
+            fds: Box::new([]),
             ..net_fixture()
         }];
         another_valid_config.validate(&snapshot_vm_config).unwrap();
@@ -8125,7 +8125,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
 
         let mut invalid_config = valid_config.clone();
         invalid_config.net = vec![NetConfig {
-            fds: vec![ExternalFd::default(); 1],
+            fds: Box::new([ExternalFd::default()]),
             ..net_fixture()
         }];
         assert_eq!(
