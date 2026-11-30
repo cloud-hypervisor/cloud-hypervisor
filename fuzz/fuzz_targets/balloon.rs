@@ -11,10 +11,11 @@ use seccompiler::SeccompAction;
 use virtio_devices::{VirtioDevice, VirtioInterrupt, VirtioInterruptType};
 use virtio_queue::{Queue, QueueT};
 use vm_allocator::GuestMemory;
-use vm_memory::{ByteValued, Bytes, GuestAddress, GuestAddressSpace, GuestMemoryBackend};
+use vm_memory::{Bytes, GuestAddress, GuestAddressSpace, GuestMemoryBackend};
 use vm_migration::{Pausable, Snapshottable};
 use vm_virtio::{AccessPlatform, AccessType};
 use vmm_sys_util::eventfd::{EventFd, EFD_NONBLOCK};
+use zerocopy::{FromBytes, Immutable, IntoBytes};
 
 const QUEUE_DATA_SIZE: usize = 4;
 const CONTROL_SIZE: usize = 30;
@@ -962,6 +963,11 @@ fn write_descriptor<M: GuestMemoryBackend>(
         && write_obj(mem, next, offset + 14)
 }
 
-fn write_obj<T: ByteValued, M: GuestMemoryBackend>(mem: &M, value: T, addr: u64) -> bool {
-    mem.write_obj(value, GuestAddress(addr)).is_ok()
+fn write_obj<T: FromBytes + IntoBytes + Immutable + Copy + Send + Sync, M: GuestMemoryBackend>(
+    mem: &M,
+    value: T,
+    addr: u64,
+) -> bool {
+    mem.write_slice(value.as_bytes(), GuestAddress(addr))
+        .is_ok()
 }
