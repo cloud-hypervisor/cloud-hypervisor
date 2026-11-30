@@ -966,6 +966,7 @@ mod tests {
     use std::{assert_matches, thread};
 
     use vhost::vhost_user::message::{FrontendReq, VhostUserHeaderFlag};
+    use virtio_queue::QueueT;
     use vm_memory::{FileOffset, GuestAddress};
     use vm_migration::Snapshottable;
     use vmm_sys_util::tempdir::TempDir;
@@ -1116,6 +1117,80 @@ mod tests {
                 backend.join().unwrap();
             }
         }
+    }
+
+    #[test]
+    fn setup_notifies_every_vring() {
+        let temp_dir = TempDir::new_with_prefix("/tmp/vhost-user-kick-").unwrap();
+        let socket_path = temp_dir.as_path().join("backend.sock");
+        let listener = UnixListener::bind(&socket_path).unwrap();
+        let features =
+            (1u64 << VIRTIO_F_VERSION_1) | VhostUserVirtioFeatures::PROTOCOL_FEATURES.bits();
+        let backend = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            assert!(read_request(&mut stream, FrontendReq::SET_OWNER).is_empty());
+            assert!(read_request(&mut stream, FrontendReq::GET_FEATURES).is_empty());
+            write_reply(&mut stream, FrontendReq::GET_FEATURES, features);
+            for request in [
+                FrontendReq::SET_FEATURES,
+                FrontendReq::SET_MEM_TABLE,
+                FrontendReq::SET_VRING_NUM,
+                FrontendReq::SET_VRING_ADDR,
+                FrontendReq::SET_VRING_BASE,
+                FrontendReq::SET_VRING_KICK,
+                FrontendReq::SET_VRING_ENABLE,
+            ] {
+                read_request(&mut stream, request);
+            }
+        });
+
+        let file = File::options()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(temp_dir.as_path().join("memory"))
+            .unwrap();
+        file.set_len(0x1000).unwrap();
+        let mem = GuestMemory::from_ranges_with_files(&[(
+            GuestAddress(0),
+            0x1000,
+            Some(FileOffset::new(file, 0)),
+        )])
+        .unwrap();
+        let kill_evt = EventFd::new(libc::EFD_NONBLOCK).unwrap();
+        let mut vu = VhostUserHandle::connect_vhost_user(
+            false,
+            socket_path.to_str().unwrap(),
+            1,
+            false,
+            &kill_evt,
+            |_| Ok(()),
+        )
+        .unwrap();
+
+        let mut queue = Queue::new(16).unwrap();
+        queue.set_size(16);
+        queue.set_desc_table_address(Some(0x0), Some(0));
+        queue.set_avail_ring_address(Some(0x100), Some(0));
+        queue.set_used_ring_address(Some(0x200), Some(0));
+        queue.set_ready(true);
+        let queue_evt = EventFd::new(libc::EFD_NONBLOCK).unwrap();
+
+        struct BackendReqHandler;
+        impl VhostUserFrontendReqHandler for BackendReqHandler {}
+        vu.setup_vhost_user::<BackendReqHandler, _>(
+            &*mem.memory(),
+            &[(0, queue, queue_evt.try_clone().unwrap())],
+            &NoopVirtioInterrupt {},
+            features,
+            &None,
+            None,
+            None,
+        )
+        .unwrap();
+        backend.join().unwrap();
+
+        assert_eq!(queue_evt.read().unwrap(), 1);
     }
 
     #[test]

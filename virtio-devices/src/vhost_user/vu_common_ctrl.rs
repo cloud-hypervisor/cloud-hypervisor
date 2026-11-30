@@ -414,6 +414,10 @@ impl VhostUserHandle {
         self.vrings_info = Some(vrings_info);
         self.ready = true;
 
+        for (_, _, queue_evt) in queues {
+            queue_evt.write(1).map_err(Error::VhostUserKickVring)?;
+        }
+
         Ok(())
     }
 
@@ -523,10 +527,6 @@ impl VhostUserHandle {
             inflight,
             vring_bases.as_deref(),
         )?;
-
-        for (_, _, queue_evt) in queues {
-            queue_evt.write(1).map_err(Error::VhostUserKickVring)?;
-        }
 
         Ok(())
     }
