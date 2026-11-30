@@ -2495,7 +2495,7 @@ fn update_memory_zones(
 }
 
 impl RequestHandler for Vmm {
-    fn vm_create(&mut self, config: Box<VmConfig>) -> result::Result<(), VmError> {
+    fn vm_create(&mut self, mut config: Box<VmConfig>) -> result::Result<(), VmError> {
         match &self.vm {
             VmOwnership::Migration { .. } => return Err(VmError::VmMigrating),
             VmOwnership::Owned(_) | VmOwnership::None => {}
@@ -2506,6 +2506,8 @@ impl RequestHandler for Vmm {
         if self.vm_config.is_some() {
             return Err(VmError::VmAlreadyCreated);
         }
+
+        config.validate().map_err(VmError::ConfigValidation)?;
 
         self.vm_config = Some(Arc::new(Mutex::new(*config)));
         self.console_info =
