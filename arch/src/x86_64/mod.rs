@@ -50,6 +50,10 @@ const VMX_ECX_BIT: u8 = 5; // VMX for Intel
 const SVM_ECX_BIT: u8 = 2; // SVM for AMD
 const MTRR_EDX_BIT: u8 = 12; // Hypervisor ecx bit.
 const INVARIANT_TSC_EDX_BIT: u8 = 8; // Invariant TSC bit on 0x8000_0007 EDX
+// FDP_EXCPTN_ONLY (bit 6) and ZERO_FCS_FDS (bit 13) on 0x7 sub-leaf 0 EBX.
+// A set bit means that an x87 feature is absent. See
+// Documentation/virt/kvm/x86/errata.rst in Linux.
+const X87_DEFEATURES_EBX_MASK: u32 = (1 << 6) | (1 << 13);
 const AMX_BF16: u8 = 22; // AMX tile computation on bfloat16 numbers
 const AMX_TILE: u8 = 24; // AMX tile load/store instructions
 const AMX_INT8: u8 = 25; // AMX tile computation on 8-bit integers
@@ -815,6 +819,11 @@ impl CpuidFeatureEntry {
                     {
                         // Ignore obsolete defeature bit
                         different_feature_bits &= !(1 << EFER_LMSLE_UNSUPPORTED_BIT);
+                    }
+                    if entry.function == 7 && entry.index == 0 && entry.feature_reg == CpuidReg::EBX
+                    {
+                        // The hardware decides about these, not CPUID
+                        different_feature_bits &= !X87_DEFEATURES_EBX_MASK;
                     }
                     let src_vm_feature_bits_only = different_feature_bits & src_vm_feature;
                     src_vm_feature_bits_only == 0
@@ -2467,5 +2476,18 @@ mod tests {
         CpuidFeatureEntry::check_cpuid_compatibility(&avx10_1, &avx10_2, false)
             .expect("should accept a newer AVX10 version on the destination");
         CpuidFeatureEntry::check_cpuid_compatibility(&avx10_2, &avx10_1, false).unwrap_err();
+    }
+
+    // The x87 defeature bits do not change what the hardware does, so a
+    // difference must not make CPUIDs incompatible in either direction.
+    #[test]
+    fn test_cpuid_compatibility_ignores_x87_defeatures() {
+        let defeatured = cpuid_with(7, CpuidReg::EBX, X87_DEFEATURES_EBX_MASK);
+        let featured = cpuid_with(7, CpuidReg::EBX, 0);
+
+        CpuidFeatureEntry::check_cpuid_compatibility(&defeatured, &featured, false)
+            .expect("should ignore x87 defeature bits only set on the source");
+        CpuidFeatureEntry::check_cpuid_compatibility(&featured, &defeatured, false)
+            .expect("should ignore x87 defeature bits only set on the destination");
     }
 }
