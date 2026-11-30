@@ -27,6 +27,7 @@ vm-memory = { workspace = true, features = [
   "backend-mmap",
   "rawfd",
 ] }
+zerocopy = { workspace = true, features = ["derive"] }
 
 [dev-dependencies]
 proptest = { version = "1.0.0", default-features = false, features = ["std"] }
