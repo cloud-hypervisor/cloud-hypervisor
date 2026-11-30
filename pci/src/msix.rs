@@ -12,9 +12,9 @@ use thiserror::Error;
 use vm_device::interrupt::{
     self, InterruptIndex, InterruptSourceConfig, InterruptSourceGroup, MsiIrqSourceConfig,
 };
-use vm_memory::ByteValued;
 use vm_migration::{MigratableError, Pausable, Snapshot, Snapshottable};
 use vmm_sys_util::eventfd::EventFd;
+use zerocopy::{FromBytes, Immutable, IntoBytes};
 
 use crate::{PciCapability, PciCapabilityId};
 
@@ -536,7 +536,7 @@ impl Snapshottable for MsixConfig {
 }
 
 #[repr(C, packed)]
-#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+#[derive(Clone, Copy, Default, Serialize, Deserialize, FromBytes, Immutable, IntoBytes)]
 pub struct MsixCap {
     // Message Control Register
     //   10-0:  MSI-X Table size
@@ -554,12 +554,9 @@ pub struct MsixCap {
     pub pba: u32,
 }
 
-// SAFETY: All members are simple numbers and any value is valid.
-unsafe impl ByteValued for MsixCap {}
-
 impl PciCapability for MsixCap {
     fn bytes(&self) -> &[u8] {
-        self.as_slice()
+        self.as_bytes()
     }
 
     fn id(&self) -> PciCapabilityId {
