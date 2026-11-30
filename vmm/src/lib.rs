@@ -3247,7 +3247,7 @@ impl RequestHandler for Vmm {
         {
             // Validate the configuration change in a cloned configuration
             let mut config = self.vm_config.as_ref().unwrap().lock().unwrap().clone();
-            add_to_config(&mut config.vdpa, vdpa_cfg.clone());
+            config.vdpa.push(vdpa_cfg.clone());
             config.validate().map_err(VmError::ConfigValidation)?;
         }
 
@@ -3264,7 +3264,7 @@ impl RequestHandler for Vmm {
             VmOwnership::None => {
                 // Update VmConfig by adding the new device.
                 let mut config = self.vm_config.as_ref().unwrap().lock().unwrap();
-                add_to_config(&mut config.vdpa, vdpa_cfg);
+                config.vdpa.push(vdpa_cfg);
                 Ok(None)
             }
         }
@@ -3723,7 +3723,7 @@ pub(crate) mod tests {
             debug_console: DebugConsoleConfig::default(),
             devices: None,
             user_devices: vec![],
-            vdpa: None,
+            vdpa: vec![],
             vsock: None,
             #[cfg(feature = "pvmemcontrol")]
             pvmemcontrol: None,
@@ -4177,31 +4177,16 @@ pub(crate) mod tests {
                 .lock()
                 .unwrap()
                 .vdpa
-                .is_none()
+                .is_empty()
         );
 
         assert!(vmm.vm_add_vdpa(vdpa_config.clone()).unwrap().is_none());
         assert_eq!(
-            vmm.vm_config
-                .as_ref()
-                .unwrap()
-                .lock()
-                .unwrap()
-                .vdpa
-                .clone()
-                .unwrap()
-                .len(),
+            vmm.vm_config.as_ref().unwrap().lock().unwrap().vdpa.len(),
             1
         );
         assert_eq!(
-            vmm.vm_config
-                .as_ref()
-                .unwrap()
-                .lock()
-                .unwrap()
-                .vdpa
-                .clone()
-                .unwrap()[0],
+            vmm.vm_config.as_ref().unwrap().lock().unwrap().vdpa[0],
             vdpa_config
         );
     }

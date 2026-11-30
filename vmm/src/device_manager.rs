@@ -4135,21 +4135,19 @@ impl DeviceManager {
 
     fn make_vdpa_devices(&mut self, snapshot: Option<&Snapshot>) -> DeviceManagerResult<()> {
         // Add vdpa if required
-        let mut vdpa_devices = self.config.lock().unwrap().vdpa.take();
-        if let Some(vdpa_list_cfg) = &mut vdpa_devices {
-            for vdpa_cfg in vdpa_list_cfg.iter_mut() {
-                if snapshot.is_some()
-                    && !self
-                        .device_tree
-                        .lock()
-                        .unwrap()
-                        .has_pci_device(&vdpa_cfg.pci_common)
-                {
-                    continue;
-                }
-                let device = self.make_vdpa_device(vdpa_cfg, snapshot)?;
-                self.virtio_devices.push(device);
+        let mut vdpa_devices = take(&mut self.config.lock().unwrap().vdpa);
+        for vdpa_cfg in vdpa_devices.iter_mut() {
+            if snapshot.is_some()
+                && !self
+                    .device_tree
+                    .lock()
+                    .unwrap()
+                    .has_pci_device(&vdpa_cfg.pci_common)
+            {
+                continue;
             }
+            let device = self.make_vdpa_device(vdpa_cfg, snapshot)?;
+            self.virtio_devices.push(device);
         }
         self.config.lock().unwrap().vdpa = vdpa_devices;
 
