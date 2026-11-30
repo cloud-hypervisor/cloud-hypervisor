@@ -1200,6 +1200,81 @@ const CPUID_DEFINITIONS: &[(CpuidParameters, &[ValueDefinition])] = &[
     ),
 ];
 
+fn state_compnent_sub_leaves() -> Vec<(CpuidParameters, &'static [ValueDefinition])> {
+    let mut out = Vec::new();
+    for (p, defs) in CPUID_DEFINITIONS {
+        if ((matches!(p.register, CpuidReg::EAX) && (*p.sub_leaf.end() == 0))
+            || (matches!(p.register, CpuidReg::ECX) && (p.sub_leaf == (1..=1))))
+            && p.leaf == 0xd
+        {
+            for def in *defs {
+                match def.policy {
+                    ProfilePolicy::Static(0) => {
+                        continue;
+                    }
+                    ProfilePolicy::Inherit => {
+                        for bit in def.bits_range.clone() {
+                            let bit = u32::from(bit);
+                            for register in [CpuidReg::EAX, CpuidReg::EBX, CpuidReg::ECX] {
+                                out.push((
+                                    CpuidParameters {
+                                        leaf: 0xd,
+                                        sub_leaf: bit..=bit,
+                                        register,
+                                    },
+                                    &[ValueDefinition {
+                                        vendors: AMD_AND_INTEL,
+                                        bits_range: 0..=31,
+                                        policy: ProfilePolicy::Inherit,
+                                        name: "",
+                                    }][..],
+                                ));
+                            }
+                        }
+                    }
+                    _ => {
+                        unreachable!()
+                    }
+                }
+            }
+        }
+
+        if (matches!(p.register, CpuidReg::EDX) && (*p.sub_leaf.end() < 2)) && p.leaf == 0xd {
+            for def in *defs {
+                match def.policy {
+                    ProfilePolicy::Static(0) => {
+                        continue;
+                    }
+                    ProfilePolicy::Inherit => {
+                        for bit in def.bits_range.clone() {
+                            let bit = u32::from(bit);
+                            for register in [CpuidReg::EAX, CpuidReg::EBX, CpuidReg::ECX] {
+                                out.push((
+                                    CpuidParameters {
+                                        leaf: 0xd,
+                                        sub_leaf: (32 + bit)..=(32 + bit),
+                                        register,
+                                    },
+                                    &[ValueDefinition {
+                                        vendors: AMD_AND_INTEL,
+                                        bits_range: 0..=31,
+                                        policy: ProfilePolicy::Inherit,
+                                        name: "",
+                                    }][..],
+                                ));
+                            }
+                        }
+                    }
+                    _ => {
+                        unreachable!()
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod unit_tests {
 
