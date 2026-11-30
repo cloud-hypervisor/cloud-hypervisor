@@ -1314,7 +1314,8 @@ pub struct VmConfig {
     #[serde(default)]
     pub debug_console: DebugConsoleConfig,
     pub devices: Option<Vec<DeviceConfig>>,
-    pub user_devices: Option<Vec<UserDeviceConfig>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub user_devices: Vec<UserDeviceConfig>,
     pub vdpa: Option<Vec<VdpaConfig>>,
     pub vsock: Option<VsockConfig>,
     #[cfg(feature = "pvmemcontrol")]
@@ -1396,10 +1397,8 @@ impl VmConfig {
             }
         }
 
-        if let Some(user_devices) = &self.user_devices {
-            for user_devices in user_devices.iter() {
-                user_devices.apply_landlock(&mut landlock)?;
-            }
+        for user_device in &self.user_devices {
+            user_device.apply_landlock(&mut landlock)?;
         }
 
         if let Some(vdpa_configs) = &self.vdpa {

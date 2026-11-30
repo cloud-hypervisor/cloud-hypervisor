@@ -5050,21 +5050,19 @@ impl DeviceManager {
         &mut self,
         snapshot: Option<&Snapshot>,
     ) -> DeviceManagerResult<Vec<PciBdf>> {
-        let mut user_devices = self.config.lock().unwrap().user_devices.take();
+        let mut user_devices = take(&mut self.config.lock().unwrap().user_devices);
 
-        if let Some(device_list_cfg) = &mut user_devices {
-            for device_cfg in device_list_cfg.iter_mut() {
-                if snapshot.is_some()
-                    && !self
-                        .device_tree
-                        .lock()
-                        .unwrap()
-                        .has_pci_device(&device_cfg.pci_common)
-                {
-                    continue;
-                }
-                let (_device_id, _id) = self.add_vfio_user_device(device_cfg, snapshot)?;
+        for device_cfg in user_devices.iter_mut() {
+            if snapshot.is_some()
+                && !self
+                    .device_tree
+                    .lock()
+                    .unwrap()
+                    .has_pci_device(&device_cfg.pci_common)
+            {
+                continue;
             }
+            let (_device_id, _id) = self.add_vfio_user_device(device_cfg, snapshot)?;
         }
 
         // Update the list of devices
@@ -5367,12 +5365,10 @@ impl DeviceManager {
             }
         }
 
-        if let Some(user_devices) = &config.user_devices {
-            for device_cfg in user_devices {
-                if let Some(device_id) = device_cfg.pci_common.pci_device_id {
-                    self.pci_segments[device_cfg.pci_common.pci_segment as usize]
-                        .reserve_device_id(device_id)?;
-                }
+        for device_cfg in &config.user_devices {
+            if let Some(device_id) = device_cfg.pci_common.pci_device_id {
+                self.pci_segments[device_cfg.pci_common.pci_segment as usize]
+                    .reserve_device_id(device_id)?;
             }
         }
 
@@ -5521,8 +5517,13 @@ impl DeviceManager {
         // Reject duplicate socket up-front: libvfio-user servers accept a
         // single client, so a second Client::new() on the same socket blocks
         // indefinitely in the handshake recvmsg() and hangs the VMM thread.
-        if let Some(existing) = &self.config.lock().unwrap().user_devices
-            && existing.iter().any(|d| d.socket == device_cfg.socket)
+        if self
+            .config
+            .lock()
+            .unwrap()
+            .user_devices
+            .iter()
+            .any(|d| d.socket == device_cfg.socket)
         {
             return Err(DeviceManagerError::UserDeviceSocketInUse(
                 device_cfg.socket.clone(),
@@ -6189,10 +6190,7 @@ impl DeviceManager {
             let config = config.lock().unwrap();
             config.is_sev_snp_enabled()
                 && config.platform.as_ref().is_none_or(|p| p.iommufd)
-                && config
-                    .user_devices
-                    .as_ref()
-                    .is_none_or(|devices| devices.is_empty())
+                && config.user_devices.is_empty()
         };
 
         if !sev_snp_config_enabled {

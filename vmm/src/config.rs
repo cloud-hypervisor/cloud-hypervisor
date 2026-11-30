@@ -630,7 +630,7 @@ pub struct VmParams<'a> {
     #[cfg(target_arch = "x86_64")]
     pub debug_console: &'a str,
     pub devices: Option<Vec<&'a str>>,
-    pub user_devices: Option<Vec<&'a str>>,
+    pub user_devices: Vec<&'a str>,
     pub vdpa: Option<Vec<&'a str>>,
     pub vsock: Option<&'a str>,
     #[cfg(feature = "pvmemcontrol")]
@@ -3509,7 +3509,7 @@ impl VmConfig {
                 "vDPA".to_owned(),
             ));
         }
-        if self.user_devices.as_ref().is_some_and(|d| !d.is_empty()) {
+        if !self.user_devices.is_empty() {
             return Err(ValidationError::PostcopyIncompatibleDevice(
                 "vfio-user".to_owned(),
             ));
@@ -3883,16 +3883,14 @@ impl VmConfig {
             }
         }
 
-        if let Some(user_devices) = &self.user_devices {
-            if !user_devices.is_empty() && !self.backed_by_shared_memory() {
-                return Err(ValidationError::UserDevicesRequireSharedMemory);
-            }
+        if !self.user_devices.is_empty() && !self.backed_by_shared_memory() {
+            return Err(ValidationError::UserDevicesRequireSharedMemory);
+        }
 
-            for user_device in user_devices {
-                user_device.validate(self)?;
+        for user_device in &self.user_devices {
+            user_device.validate(self)?;
 
-                Self::validate_identifier(&mut id_list, &user_device.pci_common.id)?;
-            }
+            Self::validate_identifier(&mut id_list, &user_device.pci_common.id)?;
         }
 
         if let Some(vdpa_devices) = &self.vdpa {
@@ -4124,14 +4122,10 @@ impl VmConfig {
             devices = Some(device_config_list);
         }
 
-        let mut user_devices: Option<Vec<UserDeviceConfig>> = None;
-        if let Some(user_device_list) = &vm_params.user_devices {
-            let mut user_device_config_list = Vec::new();
-            for item in user_device_list.iter() {
-                let user_device_config = UserDeviceConfig::parse(item)?;
-                user_device_config_list.push(user_device_config);
-            }
-            user_devices = Some(user_device_config_list);
+        let mut user_devices = Vec::new();
+        for item in &vm_params.user_devices {
+            let user_device_config = UserDeviceConfig::parse(item)?;
+            user_devices.push(user_device_config);
         }
 
         let mut vdpa: Option<Vec<VdpaConfig>> = None;
@@ -4282,11 +4276,10 @@ impl VmConfig {
         }
 
         // Remove if VFIO user device
-        if let Some(user_devices) = self.user_devices.as_mut() {
-            let len = user_devices.len();
-            user_devices.retain(|dev| dev.pci_common.id.as_deref() != Some(id));
-            removed |= user_devices.len() != len;
-        }
+        let len = self.user_devices.len();
+        self.user_devices
+            .retain(|dev| dev.pci_common.id.as_deref() != Some(id));
+        removed |= self.user_devices.len() != len;
 
         // Remove if disk device
         let len = self.disks.len();
@@ -7237,7 +7230,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             #[cfg(target_arch = "x86_64")]
             debug_console: DebugConsoleConfig::default(),
             devices: None,
-            user_devices: None,
+            user_devices: vec![],
             vdpa: None,
             vsock: None,
             #[cfg(feature = "pvmemcontrol")]
@@ -7446,7 +7439,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
                 x_exclude_mmap_bars: Vec::new(),
                 iommufd_dev_id: None,
             }]),
-            user_devices: None,
+            user_devices: vec![],
             vdpa: None,
             vsock: None,
             #[cfg(feature = "pvmemcontrol")]
@@ -7715,7 +7708,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             #[cfg(target_arch = "x86_64")]
             debug_console: DebugConsoleConfig::default(),
             devices: None,
-            user_devices: None,
+            user_devices: vec![],
             vdpa: None,
             vsock: None,
             #[cfg(feature = "pvmemcontrol")]
@@ -8613,13 +8606,13 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             iommu_segments: Some(Box::new([1, 2, 3])),
             ..platform_fixture()
         });
-        invalid_config.user_devices = Some(vec![UserDeviceConfig {
+        invalid_config.user_devices = vec![UserDeviceConfig {
             pci_common: PciDeviceCommonConfig {
                 pci_segment: 1,
                 ..Default::default()
             },
             socket: PathBuf::new(),
-        }]);
+        }];
         assert_eq!(
             invalid_config.validate(),
             Err(ValidationError::OnIommuSegment(1))

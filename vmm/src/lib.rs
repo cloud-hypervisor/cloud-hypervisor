@@ -3043,7 +3043,7 @@ impl RequestHandler for Vmm {
         {
             // Validate the configuration change in a cloned configuration
             let mut config = self.vm_config.as_ref().unwrap().lock().unwrap().clone();
-            add_to_config(&mut config.user_devices, device_cfg.clone());
+            config.user_devices.push(device_cfg.clone());
             config.validate().map_err(VmError::ConfigValidation)?;
         }
 
@@ -3060,7 +3060,7 @@ impl RequestHandler for Vmm {
             VmOwnership::None => {
                 // Update VmConfig by adding the new device.
                 let mut config = self.vm_config.as_ref().unwrap().lock().unwrap();
-                add_to_config(&mut config.user_devices, device_cfg);
+                config.user_devices.push(device_cfg);
                 Ok(None)
             }
         }
@@ -3722,7 +3722,7 @@ pub(crate) mod tests {
             #[cfg(target_arch = "x86_64")]
             debug_console: DebugConsoleConfig::default(),
             devices: None,
-            user_devices: None,
+            user_devices: vec![],
             vdpa: None,
             vsock: None,
             #[cfg(feature = "pvmemcontrol")]
@@ -3877,7 +3877,7 @@ pub(crate) mod tests {
                 .lock()
                 .unwrap()
                 .user_devices
-                .is_none()
+                .is_empty()
         );
 
         assert!(
@@ -3892,20 +3892,11 @@ pub(crate) mod tests {
                 .lock()
                 .unwrap()
                 .user_devices
-                .clone()
-                .unwrap()
                 .len(),
             1
         );
         assert_eq!(
-            vmm.vm_config
-                .as_ref()
-                .unwrap()
-                .lock()
-                .unwrap()
-                .user_devices
-                .clone()
-                .unwrap()[0],
+            vmm.vm_config.as_ref().unwrap().lock().unwrap().user_devices[0],
             user_device_config
         );
     }

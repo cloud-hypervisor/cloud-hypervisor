@@ -464,7 +464,7 @@ fn is_restore_cow_supported(config: &VmConfig) -> bool {
     // vDPA dma-maps guest RAM into the vhost-vdpa IOTLB, pinning host pages the
     // same way VFIO does, so it also needs the anonymous eager-copy mapping.
     let passthrough = config.devices.as_ref().is_some_and(|d| !d.is_empty())
-        || config.user_devices.as_ref().is_some_and(|d| !d.is_empty())
+        || !config.user_devices.is_empty()
         || config.vdpa.as_ref().is_some_and(|d| !d.is_empty());
     // pvmemcontrol madvises guest RAM as if anonymous.
     #[cfg(feature = "pvmemcontrol")]
@@ -2233,7 +2233,7 @@ impl Vm {
         // ensure the device would be created in case of a reboot.
         {
             let mut config = self.config.lock().unwrap();
-            add_to_config(&mut config.user_devices, device_cfg);
+            config.user_devices.push(device_cfg);
         }
 
         self.device_manager
