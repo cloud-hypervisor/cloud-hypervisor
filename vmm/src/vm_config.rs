@@ -1314,7 +1314,8 @@ pub struct VmConfig {
     #[cfg(target_arch = "x86_64")]
     #[serde(default)]
     pub debug_console: DebugConsoleConfig,
-    pub devices: Option<Vec<DeviceConfig>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub devices: Vec<DeviceConfig>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub user_devices: Vec<UserDeviceConfig>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1391,10 +1392,10 @@ impl VmConfig {
             self.debug_console.apply_landlock(&mut landlock)?;
         }
 
-        if let Some(devices) = &self.devices {
+        if !self.devices.is_empty() {
             landlock.add_rule_with_access(Path::new("/dev/vfio/vfio"), "rw")?;
 
-            for device in devices.iter() {
+            for device in &self.devices {
                 device.apply_landlock(&mut landlock)?;
             }
         }

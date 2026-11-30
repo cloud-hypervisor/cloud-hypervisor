@@ -574,14 +574,6 @@ fn validate_gic_layout(max_vcpus: u32) -> ValidationResult<()> {
     Ok(())
 }
 
-pub fn add_to_config<T>(items: &mut Option<Vec<T>>, item: T) {
-    if let Some(items) = items {
-        items.push(item);
-    } else {
-        *items = Some(vec![item]);
-    }
-}
-
 /// Check that the PCI device supplied is neither out of range nor does
 /// it use any reserved device ID.
 fn validate_pci_device_id(device_id: u8, segment_id: u16) -> ValidationResult<()> {
@@ -629,7 +621,7 @@ pub struct VmParams<'a> {
     pub console: &'a str,
     #[cfg(target_arch = "x86_64")]
     pub debug_console: &'a str,
-    pub devices: Option<Vec<&'a str>>,
+    pub devices: Vec<&'a str>,
     pub user_devices: Vec<&'a str>,
     pub vdpa: Vec<&'a str>,
     pub vsock: Option<&'a str>,
@@ -3499,7 +3491,7 @@ impl VmConfig {
     }
 
     pub fn check_postcopy_incompatible_device(&self) -> ValidationResult<()> {
-        if self.devices.as_ref().is_some_and(|d| !d.is_empty()) {
+        if !self.devices.is_empty() {
             return Err(ValidationError::PostcopyIncompatibleDevice(
                 "VFIO".to_owned(),
             ));
@@ -3521,7 +3513,6 @@ impl VmConfig {
     pub fn smmuv3_attached(&self) -> bool {
         self.devices
             .iter()
-            .flatten()
             .any(|d| d.pci_common.iommu == IommuType::Smmuv3)
     }
 
@@ -3533,11 +3524,7 @@ impl VmConfig {
             || self.net.iter().any(|n| attached(&n.pci_common))
             || self.pmem.iter().any(|p| attached(&p.pci_common))
             || self.vdpa.iter().any(|v| attached(&v.pci_common))
-            || self
-                .devices
-                .iter()
-                .flatten()
-                .any(|d| attached(&d.pci_common))
+            || self.devices.iter().any(|d| attached(&d.pci_common))
             || attached(&self.rng.pci_common)
             || attached(&self.console.pci_common)
             || self.rtc.as_ref().is_some_and(|r| attached(&r.pci_common))
@@ -3627,9 +3614,7 @@ impl VmConfig {
                     return Err(ValidationError::SevSnpNoVdpa);
                 }
 
-                if self.devices.as_ref().is_some_and(|d| !d.is_empty())
-                    && !self.platform.as_ref().is_none_or(|p| p.iommufd)
-                {
+                if !self.devices.is_empty() && !self.platform.as_ref().is_none_or(|p| p.iommufd) {
                     return Err(ValidationError::SevSnpRequiresIommufd);
                 }
             }
@@ -3916,21 +3901,19 @@ impl VmConfig {
             }
         }
 
-        if let Some(devices) = &self.devices {
-            let mut device_paths = BTreeSet::new();
-            for device in devices {
-                if let Some(path) = device.path.as_deref()
-                    && !device_paths.insert(path.to_string_lossy())
-                {
-                    return Err(ValidationError::DuplicateDevicePath(
-                        path.to_string_lossy().to_string(),
-                    ));
-                }
-
-                device.validate(self)?;
-
-                Self::validate_identifier(&mut id_list, &device.pci_common.id)?;
+        let mut device_paths = BTreeSet::new();
+        for device in &self.devices {
+            if let Some(path) = device.path.as_deref()
+                && !device_paths.insert(path.to_string_lossy())
+            {
+                return Err(ValidationError::DuplicateDevicePath(
+                    path.to_string_lossy().to_string(),
+                ));
             }
+
+            device.validate(self)?;
+
+            Self::validate_identifier(&mut id_list, &device.pci_common.id)?;
         }
 
         if let Some(vsock) = &self.vsock {
@@ -4029,7 +4012,7 @@ impl VmConfig {
                 .net
                 .iter()
                 .copied()
-                .chain(vm_params.devices.iter().flatten().copied())
+                .chain(vm_params.devices.iter().copied())
                 .chain(vm_params.platform),
         )?;
 
@@ -4102,15 +4085,11 @@ impl VmConfig {
         #[cfg(target_arch = "x86_64")]
         let debug_console = DebugConsoleConfig::parse(vm_params.debug_console)?;
 
-        let mut devices: Option<Vec<DeviceConfig>> = None;
-        if let Some(device_list) = &vm_params.devices {
-            let mut device_config_list = Vec::new();
-            for item in device_list.iter() {
-                // SAFETY: The caller transfers ownership of the inherited CLI descriptors.
-                let device_config = unsafe { DeviceConfig::parse(item) }?;
-                device_config_list.push(device_config);
-            }
-            devices = Some(device_config_list);
+        let mut devices = Vec::new();
+        for item in &vm_params.devices {
+            // SAFETY: The caller transfers ownership of the inherited CLI descriptors.
+            let device_config = unsafe { DeviceConfig::parse(item) }?;
+            devices.push(device_config);
         }
 
         let mut user_devices = Vec::new();
@@ -4256,11 +4235,10 @@ impl VmConfig {
         let mut removed = false;
 
         // Remove if VFIO device
-        if let Some(devices) = self.devices.as_mut() {
-            let len = devices.len();
-            devices.retain(|dev| dev.pci_common.id.as_deref() != Some(id));
-            removed |= devices.len() != len;
-        }
+        let len = self.devices.len();
+        self.devices
+            .retain(|dev| dev.pci_common.id.as_deref() != Some(id));
+        removed |= self.devices.len() != len;
 
         // Remove if VFIO user device
         let len = self.user_devices.len();
@@ -4422,20 +4400,13 @@ pub(crate) mod tests {
         device.fd = fd.clone();
         assert!(device.iommufd_dev_id.is_none());
         device.iommufd_dev_id = Some(7);
-        config.devices = Some(vec![device]);
-        assert_eq!(
-            config.clone().devices.as_ref().unwrap()[0].iommufd_dev_id,
-            Some(7)
-        );
+        config.devices = vec![device];
+        assert_eq!(config.clone().devices[0].iommufd_dev_id, Some(7));
 
         let json = serde_json::to_string(&config).unwrap();
         assert!(!json.contains("iommufd_dev_id"));
         let restored: VmConfig = serde_json::from_str(&json).unwrap();
-        assert!(
-            restored.devices.as_ref().unwrap()[0]
-                .iommufd_dev_id
-                .is_none()
-        );
+        assert!(restored.devices[0].iommufd_dev_id.is_none());
     }
 
     #[test]
@@ -7214,7 +7185,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             console: ConsoleConfig::default(),
             #[cfg(target_arch = "x86_64")]
             debug_console: DebugConsoleConfig::default(),
-            devices: None,
+            devices: vec![],
             user_devices: vec![],
             vdpa: vec![],
             vsock: None,
@@ -7412,7 +7383,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             console: ConsoleConfig::default(),
             #[cfg(target_arch = "x86_64")]
             debug_console: DebugConsoleConfig::default(),
-            devices: Some(vec![DeviceConfig {
+            devices: vec![DeviceConfig {
                 pci_common: PciDeviceCommonConfig {
                     id: Some("vfio0".to_owned()),
                     ..Default::default()
@@ -7423,7 +7394,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
                 x_nv_gpudirect_clique: None,
                 x_exclude_mmap_bars: Vec::new(),
                 iommufd_dev_id: None,
-            }]),
+            }],
             user_devices: vec![],
             vdpa: vec![],
             vsock: None,
@@ -7518,13 +7489,9 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         );
 
         // Every device requires a replacement after source paths are removed.
-        let mut second_device = snapshot_vm_config.devices.as_ref().unwrap()[0].clone();
+        let mut second_device = snapshot_vm_config.devices[0].clone();
         second_device.pci_common.id = Some("vfio1".to_string());
-        snapshot_vm_config
-            .devices
-            .as_mut()
-            .unwrap()
-            .push(second_device);
+        snapshot_vm_config.devices.push(second_device);
         assert_eq!(
             valid_config.validate(&snapshot_vm_config),
             Err(ValidationError::Fd(UpdateFdsError::MissingFds(
@@ -7539,10 +7506,10 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         ]
         .into();
         complete_substitution.validate(&snapshot_vm_config).unwrap();
-        snapshot_vm_config.devices.as_mut().unwrap().pop();
+        snapshot_vm_config.devices.pop();
 
-        snapshot_vm_config.devices.as_mut().unwrap()[0].path = None;
-        snapshot_vm_config.devices.as_mut().unwrap()[0].fd = Default::default();
+        snapshot_vm_config.devices[0].path = None;
+        snapshot_vm_config.devices[0].fd = Default::default();
         assert_eq!(
             no_substitution.validate(&snapshot_vm_config),
             Err(ValidationError::Fd(UpdateFdsError::MissingFds(
@@ -7692,7 +7659,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             },
             #[cfg(target_arch = "x86_64")]
             debug_console: DebugConsoleConfig::default(),
-            devices: None,
+            devices: vec![],
             user_devices: vec![],
             vdpa: vec![],
             vsock: None,
@@ -8467,14 +8434,14 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             iommu_segments: Some(Box::new([1, 2, 3])),
             ..platform_fixture()
         });
-        still_valid_config.devices = Some(vec![DeviceConfig {
+        still_valid_config.devices = vec![DeviceConfig {
             pci_common: PciDeviceCommonConfig {
                 iommu: IommuType::Virtio,
                 pci_segment: 1,
                 ..Default::default()
             },
             ..device_fixture()
-        }]);
+        }];
         still_valid_config.validate().unwrap();
 
         let mut still_valid_config = valid_config.clone();
@@ -8554,13 +8521,13 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             iommu_segments: Some(Box::new([1, 2, 3])),
             ..platform_fixture()
         });
-        invalid_config.devices = Some(vec![DeviceConfig {
+        invalid_config.devices = vec![DeviceConfig {
             pci_common: PciDeviceCommonConfig {
                 pci_segment: 1,
                 ..Default::default()
             },
             ..device_fixture()
-        }]);
+        }];
         assert_eq!(
             invalid_config.validate(),
             Err(ValidationError::OnIommuSegment(1))
@@ -8782,7 +8749,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         );
 
         let mut still_valid_config = valid_config.clone();
-        still_valid_config.devices = Some(vec![
+        still_valid_config.devices = vec![
             DeviceConfig {
                 path: Some("/device1".into()),
                 ..device_fixture()
@@ -8791,11 +8758,11 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
                 path: Some("/device2".into()),
                 ..device_fixture()
             },
-        ]);
+        ];
         still_valid_config.validate().unwrap();
 
         let mut invalid_config = valid_config.clone();
-        invalid_config.devices = Some(vec![
+        invalid_config.devices = vec![
             DeviceConfig {
                 path: Some("/device1".into()),
                 ..device_fixture()
@@ -8804,7 +8771,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
                 path: Some("/device1".into()),
                 ..device_fixture()
             },
-        ]);
+        ];
         invalid_config.validate().unwrap_err();
 
         // An fd-backed DeviceConfig is only valid with
@@ -8815,11 +8782,11 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             iommufd_fd: fd.clone(),
             ..platform_fixture()
         });
-        fd_valid_config.devices = Some(vec![DeviceConfig {
+        fd_valid_config.devices = vec![DeviceConfig {
             path: None,
             fd: fd.clone(),
             ..device_fixture()
-        }]);
+        }];
         fd_valid_config.validate().unwrap();
 
         let mut fd_without_iommufd_fd = fd_valid_config.clone();
@@ -8847,22 +8814,22 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
 
         // Exactly one of path and fd must be set.
         let mut both_path_and_fd = fd_valid_config.clone();
-        both_path_and_fd.devices = Some(vec![DeviceConfig {
+        both_path_and_fd.devices = vec![DeviceConfig {
             path: Some("/device1".into()),
             fd: fd.clone(),
             ..device_fixture()
-        }]);
+        }];
         assert_matches!(
             both_path_and_fd.validate(),
             Err(ValidationError::VfioDeviceBothPathAndFd)
         );
 
         let mut neither_path_nor_fd = fd_valid_config.clone();
-        neither_path_nor_fd.devices = Some(vec![DeviceConfig {
+        neither_path_nor_fd.devices = vec![DeviceConfig {
             path: None,
             fd: Default::default(),
             ..device_fixture()
-        }]);
+        }];
         assert_matches!(
             neither_path_nor_fd.validate(),
             Err(ValidationError::VfioDeviceNeitherPathNorFd)
@@ -8978,10 +8945,10 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             );
 
             let mut invalid_config = sev_snp_config.clone();
-            invalid_config.devices = Some(vec![DeviceConfig {
+            invalid_config.devices = vec![DeviceConfig {
                 pci_common: iommu_pci_common.clone(),
                 ..device_fixture()
-            }]);
+            }];
             invalid_config.platform = Some(PlatformConfig {
                 sev_snp: true,
                 iommufd: true,
@@ -9014,14 +8981,14 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             );
 
             let mut invalid_config = sev_snp_config.clone();
-            invalid_config.devices = Some(vec![device_fixture()]);
+            invalid_config.devices = vec![device_fixture()];
             assert_eq!(
                 invalid_config.validate(),
                 Err(ValidationError::SevSnpRequiresIommufd)
             );
 
             let mut valid = sev_snp_config.clone();
-            valid.devices = Some(vec![device_fixture()]);
+            valid.devices = vec![device_fixture()];
             valid.platform = Some(PlatformConfig {
                 sev_snp: true,
                 iommufd: true,
@@ -9042,13 +9009,13 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         assert!(invalid_config.virtio_iommu_attached());
         assert!(!invalid_config.smmuv3_attached());
 
-        invalid_config.devices = Some(vec![DeviceConfig {
+        invalid_config.devices = vec![DeviceConfig {
             pci_common: PciDeviceCommonConfig {
                 iommu: IommuType::Smmuv3,
                 ..Default::default()
             },
             ..device_fixture()
-        }]);
+        }];
         assert!(invalid_config.smmuv3_attached());
         assert_eq!(
             invalid_config.validate(),
@@ -9067,10 +9034,10 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             vfio_p2p_dma: false,
             ..platform_fixture()
         });
-        invalid_config.devices = Some(vec![DeviceConfig {
+        invalid_config.devices = vec![DeviceConfig {
             x_nv_gpudirect_clique: Some(0),
             ..device_fixture()
-        }]);
+        }];
         assert_eq!(
             invalid_config.validate(),
             Err(ValidationError::GpuDirectCliqueRequiresP2pDma)
@@ -9082,26 +9049,26 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             vfio_p2p_dma: true,
             ..platform_fixture()
         });
-        still_valid_config.devices = Some(vec![DeviceConfig {
+        still_valid_config.devices = vec![DeviceConfig {
             x_nv_gpudirect_clique: Some(0),
             ..device_fixture()
-        }]);
+        }];
         still_valid_config.validate().unwrap();
 
         // x_nv_gpudirect_clique with no platform config (default p2p_dma=on) should pass
         let mut still_valid_config = valid_config.clone();
-        still_valid_config.devices = Some(vec![DeviceConfig {
+        still_valid_config.devices = vec![DeviceConfig {
             x_nv_gpudirect_clique: Some(0),
             ..device_fixture()
-        }]);
+        }];
         still_valid_config.validate().unwrap();
 
         // x_exclude_mmap_bars only accepts PCI BAR indices 0 through 5
         let mut invalid_config = valid_config.clone();
-        invalid_config.devices = Some(vec![DeviceConfig {
+        invalid_config.devices = vec![DeviceConfig {
             x_exclude_mmap_bars: vec![6],
             ..device_fixture()
-        }]);
+        }];
         assert_eq!(
             invalid_config.validate(),
             Err(ValidationError::InvalidDeviceExcludeMmapBar(6))

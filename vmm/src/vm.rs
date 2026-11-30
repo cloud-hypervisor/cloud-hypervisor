@@ -82,7 +82,7 @@ use vm_migration::{
 use vmm_sys_util::eventfd::EventFd;
 use vmm_sys_util::sock_ctrl_msg::ScmSocket;
 
-use crate::config::{MemoryRestoreMode, ValidationError, add_to_config};
+use crate::config::{MemoryRestoreMode, ValidationError};
 use crate::console_devices::{ConsoleDeviceError, ConsoleInfo};
 #[cfg(all(target_arch = "x86_64", feature = "guest_debug"))]
 use crate::coredump::{
@@ -463,9 +463,8 @@ fn is_restore_cow_supported(config: &VmConfig) -> bool {
     let mem = &config.memory;
     // vDPA dma-maps guest RAM into the vhost-vdpa IOTLB, pinning host pages the
     // same way VFIO does, so it also needs the anonymous eager-copy mapping.
-    let passthrough = config.devices.as_ref().is_some_and(|d| !d.is_empty())
-        || !config.user_devices.is_empty()
-        || !config.vdpa.is_empty();
+    let passthrough =
+        !config.devices.is_empty() || !config.user_devices.is_empty() || !config.vdpa.is_empty();
     // pvmemcontrol madvises guest RAM as if anonymous.
     #[cfg(feature = "pvmemcontrol")]
     let pvmemcontrol = config.pvmemcontrol.is_some();
@@ -2209,7 +2208,7 @@ impl Vm {
         // ensure the device would be created in case of a reboot.
         {
             let mut config = self.config.lock().unwrap();
-            add_to_config(&mut config.devices, device_cfg);
+            config.devices.push(device_cfg);
         }
 
         self.device_manager

@@ -472,10 +472,8 @@ impl VmConfig {
             .iter()
             .try_for_each(|net_config| net_config.validate_fds(external_fds, &mut to_validate))?;
 
-        self.devices.iter().try_for_each(|device_configs| {
-            device_configs.iter().try_for_each(|device_config| {
-                device_config.validate_fds(external_fds, &mut to_validate)
-            })
+        self.devices.iter().try_for_each(|device_config| {
+            device_config.validate_fds(external_fds, &mut to_validate)
         })?;
 
         self.platform.iter().try_for_each(|platform_config| {
@@ -510,11 +508,9 @@ impl VmConfig {
             .iter_mut()
             .try_for_each(|net_config| net_config.update_fds(&mut external_fds))?;
 
-        self.devices.iter_mut().try_for_each(|device_configs| {
-            device_configs
-                .iter_mut()
-                .try_for_each(|device_config| device_config.update_fds(&mut external_fds))
-        })?;
+        self.devices
+            .iter_mut()
+            .try_for_each(|device_config| device_config.update_fds(&mut external_fds))?;
 
         self.platform
             .iter_mut()
@@ -737,7 +733,7 @@ pub(crate) mod tests {
 
     fn vfio_vm_config(device_config_fd: ExternalFd, iommufd: bool) -> Box<VmConfig> {
         let mut vm_config = create_dummy_vm_config();
-        vm_config.devices = Some(vec![DeviceConfig {
+        vm_config.devices = vec![DeviceConfig {
             pci_common: PciDeviceCommonConfig {
                 id: Some("vfio1".to_owned()),
                 ..Default::default()
@@ -747,7 +743,7 @@ pub(crate) mod tests {
             x_nv_gpudirect_clique: None,
             x_exclude_mmap_bars: vec![],
             iommufd_dev_id: None,
-        }]);
+        }];
         vm_config.platform = Some(PlatformConfig {
             iommufd,
             ..platform_fixture()
@@ -1724,7 +1720,7 @@ pub(crate) mod tests {
         for with_device in [false, true] {
             let mut vm_config = vfio_vm_config(ExternalFd::default(), true);
             if !with_device {
-                vm_config.devices = None;
+                vm_config.devices = vec![];
             }
             // Exercise the deserialization and update used by HTTP VM creation
             // and snapshots with an internally opened IOMMU FD.
@@ -1745,7 +1741,7 @@ pub(crate) mod tests {
             // A pathless device requires an external FD with or without a saved FD.
             for saved_fd in [ExternalFd::default(), test_fd().into()] {
                 let mut vm_config = vfio_vm_config(saved_fd, true);
-                vm_config.devices.as_mut().unwrap()[0].path = None;
+                vm_config.devices[0].path = None;
                 let external_fds = vec![
                     (vfio_target("vfio1"), vec![fd1.clone()]),
                     (Target::Iommu, vec![fd2.clone()]),
@@ -1753,7 +1749,7 @@ pub(crate) mod tests {
                 .into();
 
                 vm_config.update_fds(external_fds).unwrap();
-                let device_config = &vm_config.devices.as_ref().unwrap()[0];
+                let device_config = &vm_config.devices[0];
                 assert_eq!(device_config.fd, fd1);
                 assert_eq!(device_config.path, None);
                 assert_eq!(vm_config.platform.as_ref().unwrap().iommufd_fd, fd2);
@@ -1762,7 +1758,7 @@ pub(crate) mod tests {
 
         {
             let mut vm_config = vfio_vm_config(test_fd().into(), true);
-            vm_config.devices.as_mut().unwrap().insert(
+            vm_config.devices.insert(
                 0,
                 DeviceConfig {
                     pci_common: PciDeviceCommonConfig {
@@ -1783,7 +1779,7 @@ pub(crate) mod tests {
             .into();
 
             vm_config.update_fds(external_fds).unwrap();
-            let devices = vm_config.devices.as_ref().unwrap();
+            let devices = &vm_config.devices;
             assert_eq!(devices[0].path, Some("/dev/vfio/0".into()));
             assert!(devices[0].fd.is_none());
             assert_eq!(devices[1].path, None);
@@ -1793,7 +1789,7 @@ pub(crate) mod tests {
 
         {
             let mut vm_config = vfio_vm_config(test_fd().into(), true);
-            vm_config.devices.as_mut().unwrap()[0].pci_common.id = None;
+            vm_config.devices[0].pci_common.id = None;
             assert_eq!(
                 vm_config.update_fds(ExternalFds::default()),
                 Err(UpdateFdsError::MissingId)
@@ -1802,8 +1798,8 @@ pub(crate) mod tests {
 
         {
             let mut vm_config = vfio_vm_config(ExternalFd::default(), true);
-            vm_config.devices.as_mut().unwrap()[0].pci_common.id = None;
-            vm_config.devices.as_mut().unwrap()[0].path = None;
+            vm_config.devices[0].pci_common.id = None;
+            vm_config.devices[0].path = None;
             let vm_config_expected = vm_config.clone();
 
             assert_eq!(
@@ -1864,7 +1860,7 @@ pub(crate) mod tests {
         {
             let mut vm_config = vfio_vm_config(ExternalFd::default(), true);
             // Restore and migration remove source paths before FD validation.
-            vm_config.devices.as_mut().unwrap()[0].path = None;
+            vm_config.devices[0].path = None;
             let vm_config_expected = vm_config.clone();
 
             assert_eq!(
