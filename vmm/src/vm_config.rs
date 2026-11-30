@@ -18,6 +18,7 @@ use block::ImageType;
 pub use block::fcntl::LockGranularityChoice;
 #[cfg(target_arch = "x86_64")]
 use devices::debug_console;
+pub use hypervisor::VmType;
 use landlock::AccessFs;
 use log::warn;
 use net_util::MacAddr;
@@ -188,6 +189,8 @@ pub struct PlatformConfig {
     pub iommufd_fd: ExternalFd,
     #[serde(default = "default_platformconfig_vfio_p2p_dma")]
     pub vfio_p2p_dma: bool,
+    #[serde(default)]
+    pub vm_type: VmType,
 }
 
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
@@ -1346,6 +1349,7 @@ pub struct VmConfig {
     pub gdb: bool,
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
     pub pci_segments: Box<[PciSegmentConfig]>,
+    #[serde(default)]
     pub platform: Option<PlatformConfig>,
     pub tpm: Option<TpmConfig>,
     #[serde(default)]
@@ -1425,7 +1429,7 @@ impl VmConfig {
         }
 
         #[cfg(feature = "sev_snp")]
-        if self.platform.as_ref().is_some_and(|p| p.sev_snp) {
+        if self.is_sev_snp_enabled() {
             landlock.add_rule_with_access(Path::new("/dev/sev"), "rw")?;
         }
 
