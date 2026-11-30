@@ -127,6 +127,7 @@ dependencies = [
  "vm-fdt",
  "vm-memory",
  "vmm-sys-util",
+ "zerocopy",
 ]
 
 [[package]]

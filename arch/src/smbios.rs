@@ -10,7 +10,10 @@ use std::result;
 
 use thiserror::Error;
 use uuid::Uuid;
-use vm_memory::{Address, ByteValued, Bytes, GuestAddress, GuestMemoryBackend};
+use vm_memory::{Address, Bytes, GuestAddress, GuestMemoryBackend};
+#[cfg(test)]
+use zerocopy::FromZeros;
+use zerocopy::{FromBytes, Immutable, IntoBytes};
 
 use crate::layout::{SMBIOS_MAX_SIZE, SMBIOS_START};
 
@@ -86,16 +89,16 @@ impl SmbiosConfig {
     }
 }
 
-fn compute_checksum<T: Copy + ByteValued>(v: &T) -> u8 {
+fn compute_checksum<T: FromBytes + IntoBytes + Immutable + Copy + Send + Sync>(v: &T) -> u8 {
     let mut checksum: u8 = 0;
-    for i in v.as_slice().iter() {
+    for i in v.as_bytes().iter() {
         checksum = checksum.wrapping_add(*i);
     }
     (!checksum).wrapping_add(1)
 }
 
 #[repr(C, packed)]
-#[derive(Default, Copy, Clone)]
+#[derive(Default, Copy, Clone, FromBytes, Immutable, IntoBytes)]
 struct Smbios30Entrypoint {
     signature: [u8; 5usize],
     checksum: u8,
@@ -110,7 +113,7 @@ struct Smbios30Entrypoint {
 }
 
 #[repr(C, packed)]
-#[derive(Default, Copy, Clone)]
+#[derive(Default, Copy, Clone, FromBytes, Immutable, IntoBytes)]
 struct SmbiosBiosInfo {
     r#type: u8,
     length: u8,
@@ -126,7 +129,7 @@ struct SmbiosBiosInfo {
 }
 
 #[repr(C, packed)]
-#[derive(Default, Copy, Clone)]
+#[derive(Default, Copy, Clone, FromBytes, Immutable, IntoBytes)]
 struct SmbiosSysInfo {
     r#type: u8,
     length: u8,
@@ -142,7 +145,7 @@ struct SmbiosSysInfo {
 }
 
 #[repr(C, packed)]
-#[derive(Default, Copy, Clone)]
+#[derive(Default, Copy, Clone, FromBytes, Immutable, IntoBytes)]
 struct SmbiosOemStrings {
     r#type: u8,
     length: u8,
@@ -154,7 +157,7 @@ struct SmbiosOemStrings {
 /// https://www.dmtf.org/sites/default/files/standards/documents/DSP0134_3.9.0.pdf
 /// Note: trailing fields are omitted, so this structure is not complete.
 #[repr(C, packed)]
-#[derive(Default, Copy, Clone)]
+#[derive(Default, Copy, Clone, FromBytes, Immutable, IntoBytes)]
 struct SmbiosChassis {
     r#type: u8,
     length: u8,
@@ -178,32 +181,23 @@ struct SmbiosChassis {
 }
 
 #[repr(C, packed)]
-#[derive(Default, Copy, Clone)]
+#[derive(Default, Copy, Clone, FromBytes, Immutable, IntoBytes)]
 struct SmbiosEndOfTable {
     r#type: u8,
     length: u8,
     handle: u16,
 }
 
-// SAFETY: data structure only contain a series of integers
-unsafe impl ByteValued for Smbios30Entrypoint {}
-// SAFETY: data structure only contain a series of integers
-unsafe impl ByteValued for SmbiosBiosInfo {}
-// SAFETY: data structure only contain a series of integers
-unsafe impl ByteValued for SmbiosSysInfo {}
-// SAFETY: data structure only contain a series of integers
-unsafe impl ByteValued for SmbiosOemStrings {}
-// SAFETY: data structure only contain a series of integers
-unsafe impl ByteValued for SmbiosChassis {}
-// SAFETY: data structure only contain a series of integers
-unsafe impl ByteValued for SmbiosEndOfTable {}
-
-fn write_and_incr<T: ByteValued, M: GuestMemoryBackend>(
+fn write_and_incr<
+    T: FromBytes + IntoBytes + Immutable + Copy + Send + Sync,
+    M: GuestMemoryBackend,
+>(
     mem: &M,
     val: T,
     mut curptr: GuestAddress,
 ) -> Result<GuestAddress> {
-    mem.write_obj(val, curptr).map_err(Error::WriteData)?;
+    mem.write_slice(val.as_bytes(), curptr)
+        .map_err(Error::WriteData)?;
     curptr = curptr
         .checked_add(size_of::<T>() as u64)
         .ok_or(Error::NotEnoughMemory)?;
@@ -447,7 +441,7 @@ pub(crate) fn setup_smbios<M: GuestMemoryBackend>(
             ..Default::default()
         };
         smbios_ep.checksum = compute_checksum(&smbios_ep);
-        mem.write_obj(smbios_ep, SMBIOS_START)
+        mem.write_slice(smbios_ep.as_bytes(), SMBIOS_START)
             .map_err(Error::WriteSmbiosEp)?;
     }
 
@@ -519,7 +513,9 @@ mod tests {
 
         setup_smbios(&*mem, None).unwrap();
 
-        let smbios_ep: Smbios30Entrypoint = mem.read_obj(SMBIOS_START).unwrap();
+        let mut smbios_ep = Smbios30Entrypoint::new_zeroed();
+        mem.read_slice(smbios_ep.as_mut_bytes(), SMBIOS_START)
+            .unwrap();
 
         assert_eq!(compute_checksum(&smbios_ep), 0);
     }
@@ -555,20 +551,25 @@ mod tests {
 
         setup_smbios(&*mem, Some(&smbios)).unwrap();
 
-        let smbios_ep: Smbios30Entrypoint = mem.read_obj(SMBIOS_START).unwrap();
+        let mut smbios_ep = Smbios30Entrypoint::new_zeroed();
+        mem.read_slice(smbios_ep.as_mut_bytes(), SMBIOS_START)
+            .unwrap();
         let mut cur = GuestAddress(smbios_ep.physptr);
 
-        let bios: SmbiosBiosInfo = mem.read_obj(cur).unwrap();
+        let mut bios = SmbiosBiosInfo::new_zeroed();
+        mem.read_slice(bios.as_mut_bytes(), cur).unwrap();
         cur = cur.checked_add(bios.length as u64).unwrap();
         let (_, next) = read_string_set(&*mem, cur);
         cur = next;
 
-        let sys: SmbiosSysInfo = mem.read_obj(cur).unwrap();
+        let mut sys = SmbiosSysInfo::new_zeroed();
+        mem.read_slice(sys.as_mut_bytes(), cur).unwrap();
         cur = cur.checked_add(sys.length as u64).unwrap();
         let (_, next) = read_string_set(&*mem, cur);
         cur = next;
 
-        let chassis: SmbiosChassis = mem.read_obj(cur).unwrap();
+        let mut chassis = SmbiosChassis::new_zeroed();
+        mem.read_slice(chassis.as_mut_bytes(), cur).unwrap();
         cur = cur.checked_add(chassis.length as u64).unwrap();
         // SMBIOS DSP0134 §6.1.3: empty string-set ends with double NUL.
         let b0: u8 = mem.read_obj(cur).unwrap();
@@ -577,7 +578,8 @@ mod tests {
         assert_eq!(b1, 0);
         cur = cur.checked_add(2).unwrap();
 
-        let end: SmbiosEndOfTable = mem.read_obj(cur).unwrap();
+        let mut end = SmbiosEndOfTable::new_zeroed();
+        mem.read_slice(end.as_mut_bytes(), cur).unwrap();
         assert_eq!(end.r#type, END_OF_TABLE);
     }
 
@@ -597,20 +599,25 @@ mod tests {
 
         setup_smbios(&*mem, Some(&smbios)).unwrap();
 
-        let smbios_ep: Smbios30Entrypoint = mem.read_obj(SMBIOS_START).unwrap();
+        let mut smbios_ep = Smbios30Entrypoint::new_zeroed();
+        mem.read_slice(smbios_ep.as_mut_bytes(), SMBIOS_START)
+            .unwrap();
         let mut cur = GuestAddress(smbios_ep.physptr);
 
-        let bios: SmbiosBiosInfo = mem.read_obj(cur).unwrap();
+        let mut bios = SmbiosBiosInfo::new_zeroed();
+        mem.read_slice(bios.as_mut_bytes(), cur).unwrap();
         cur = cur.checked_add(bios.length as u64).unwrap();
         let (_, next) = read_string_set(&*mem, cur);
         cur = next;
 
-        let sys: SmbiosSysInfo = mem.read_obj(cur).unwrap();
+        let mut sys = SmbiosSysInfo::new_zeroed();
+        mem.read_slice(sys.as_mut_bytes(), cur).unwrap();
         cur = cur.checked_add(sys.length as u64).unwrap();
         let (_, next) = read_string_set(&*mem, cur);
         cur = next;
 
-        let chassis: SmbiosChassis = mem.read_obj(cur).unwrap();
+        let mut chassis = SmbiosChassis::new_zeroed();
+        mem.read_slice(chassis.as_mut_bytes(), cur).unwrap();
         assert_eq!(chassis.r#type, SYSTEM_ENCLOSURE);
         assert_eq!(chassis.asset_tag, 1);
         cur = cur.checked_add(chassis.length as u64).unwrap();
@@ -618,7 +625,8 @@ mod tests {
         assert_eq!(chassis_strings, vec!["rack1"]);
         cur = next;
 
-        let oem: SmbiosOemStrings = mem.read_obj(cur).unwrap();
+        let mut oem = SmbiosOemStrings::new_zeroed();
+        mem.read_slice(oem.as_mut_bytes(), cur).unwrap();
         assert_eq!(oem.r#type, OEM_STRINGS);
         assert_eq!(oem.count, 2);
         cur = cur.checked_add(oem.length as u64).unwrap();
@@ -626,7 +634,8 @@ mod tests {
         assert_eq!(oem_strings, vec!["o1", "o2"]);
         cur = next;
 
-        let end: SmbiosEndOfTable = mem.read_obj(cur).unwrap();
+        let mut end = SmbiosEndOfTable::new_zeroed();
+        mem.read_slice(end.as_mut_bytes(), cur).unwrap();
         assert_eq!(end.r#type, END_OF_TABLE);
     }
 
@@ -638,17 +647,21 @@ mod tests {
 
         setup_smbios(&*mem, None).unwrap();
 
-        let smbios_ep: Smbios30Entrypoint = mem.read_obj(SMBIOS_START).unwrap();
+        let mut smbios_ep = Smbios30Entrypoint::new_zeroed();
+        mem.read_slice(smbios_ep.as_mut_bytes(), SMBIOS_START)
+            .unwrap();
         let mut cur = GuestAddress(smbios_ep.physptr);
 
-        let bios: SmbiosBiosInfo = mem.read_obj(cur).unwrap();
+        let mut bios = SmbiosBiosInfo::new_zeroed();
+        mem.read_slice(bios.as_mut_bytes(), cur).unwrap();
         assert_eq!(bios.r#type, BIOS_INFORMATION);
         cur = cur.checked_add(bios.length as u64).unwrap();
         let (bios_strings, next) = read_string_set(&*mem, cur);
         assert_eq!(bios_strings, vec!["cloud-hypervisor", "0"]);
         cur = next;
 
-        let sys: SmbiosSysInfo = mem.read_obj(cur).unwrap();
+        let mut sys = SmbiosSysInfo::new_zeroed();
+        mem.read_slice(sys.as_mut_bytes(), cur).unwrap();
         assert_eq!(sys.r#type, SYSTEM_INFORMATION);
         assert_eq!(sys.manufacturer, 1);
         assert_eq!(sys.product_name, 2);
@@ -664,7 +677,8 @@ mod tests {
         );
         cur = next;
 
-        let end: SmbiosEndOfTable = mem.read_obj(cur).unwrap();
+        let mut end = SmbiosEndOfTable::new_zeroed();
+        mem.read_slice(end.as_mut_bytes(), cur).unwrap();
         assert_eq!(end.r#type, END_OF_TABLE);
     }
 
@@ -711,15 +725,19 @@ mod tests {
 
         setup_smbios(&*mem, Some(&smbios)).unwrap();
 
-        let smbios_ep: Smbios30Entrypoint = mem.read_obj(SMBIOS_START).unwrap();
+        let mut smbios_ep = Smbios30Entrypoint::new_zeroed();
+        mem.read_slice(smbios_ep.as_mut_bytes(), SMBIOS_START)
+            .unwrap();
         let mut cur = GuestAddress(smbios_ep.physptr);
 
-        let bios: SmbiosBiosInfo = mem.read_obj(cur).unwrap();
+        let mut bios = SmbiosBiosInfo::new_zeroed();
+        mem.read_slice(bios.as_mut_bytes(), cur).unwrap();
         cur = cur.checked_add(bios.length as u64).unwrap();
         let (_, next) = read_string_set(&*mem, cur);
         cur = next;
 
-        let sys: SmbiosSysInfo = mem.read_obj(cur).unwrap();
+        let mut sys = SmbiosSysInfo::new_zeroed();
+        mem.read_slice(sys.as_mut_bytes(), cur).unwrap();
         assert_eq!(sys.uuid, Uuid::parse_str(uuid_str).unwrap().to_bytes_le());
     }
 
@@ -761,7 +779,9 @@ mod tests {
 
         setup_smbios(&*mem, None).unwrap();
 
-        let smbios_ep: Smbios30Entrypoint = mem.read_obj(SMBIOS_START).unwrap();
+        let mut smbios_ep = Smbios30Entrypoint::new_zeroed();
+        mem.read_slice(smbios_ep.as_mut_bytes(), SMBIOS_START)
+            .unwrap();
         let type0_addr = GuestAddress(smbios_ep.physptr);
 
         let characteristics_ext2: u8 = mem.read_obj(type0_addr.checked_add(0x13).unwrap()).unwrap();

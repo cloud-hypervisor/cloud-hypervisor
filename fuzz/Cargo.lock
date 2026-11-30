@@ -58,6 +58,7 @@ dependencies = [
  "vm-allocator",
  "vm-fdt",
  "vm-memory",
+ "zerocopy",
 ]
 
 [[package]]
