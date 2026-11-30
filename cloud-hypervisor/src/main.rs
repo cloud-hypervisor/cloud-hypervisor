@@ -397,7 +397,7 @@ struct Cli {
         num_args = 1..,
         group = "vm-config",
     )]
-    fs: Option<Vec<String>>,
+    fs: Vec<String>,
     #[cfg(feature = "fw_cfg")]
     #[arg(
         long,
@@ -664,10 +664,7 @@ impl<'a> From<&'a Cli> for VmParams<'a> {
                 .map(|values| values.iter().map(String::as_str).collect()),
             rng: &cli.rng,
             balloon: cli.balloon.as_deref(),
-            fs: cli
-                .fs
-                .as_ref()
-                .map(|values| values.iter().map(String::as_str).collect()),
+            fs: cli.fs.iter().map(String::as_str).collect(),
             generic_vhost_user: cli.generic_vhost_user.iter().map(String::as_str).collect(),
             pmem: cli
                 .pmem
@@ -1453,7 +1450,7 @@ mod tests {
                 pci_common: PciDeviceCommonConfig::default(),
             },
             balloon: None,
-            fs: None,
+            fs: vec![],
             generic_vhost_user: vec![],
             pmem: None,
             serial: SerialConfig {

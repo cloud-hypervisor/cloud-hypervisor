@@ -622,7 +622,7 @@ pub struct VmParams<'a> {
     pub net: Option<Vec<&'a str>>,
     pub rng: &'a str,
     pub balloon: Option<&'a str>,
-    pub fs: Option<Vec<&'a str>>,
+    pub fs: Vec<&'a str>,
     pub generic_vhost_user: Vec<&'a str>,
     pub pmem: Option<Vec<&'a str>>,
     pub serial: &'a str,
@@ -3774,15 +3774,13 @@ impl VmConfig {
             }
         }
 
-        if let Some(fses) = &self.fs {
-            if !fses.is_empty() && !self.backed_by_shared_memory() {
-                return Err(ValidationError::VhostUserRequiresSharedMemory);
-            }
-            for fs in fses {
-                fs.validate(self)?;
+        if !self.fs.is_empty() && !self.backed_by_shared_memory() {
+            return Err(ValidationError::VhostUserRequiresSharedMemory);
+        }
+        for fs in &self.fs {
+            fs.validate(self)?;
 
-                Self::validate_identifier(&mut id_list, &fs.pci_common.id)?;
-            }
+            Self::validate_identifier(&mut id_list, &fs.pci_common.id)?;
         }
 
         if !self.generic_vhost_user.is_empty() && !self.backed_by_shared_memory() {
@@ -4096,13 +4094,9 @@ impl VmConfig {
             .pvmemcontrol
             .then_some(PvmemcontrolConfig::default());
 
-        let mut fs: Option<Vec<FsConfig>> = None;
-        if let Some(fs_list) = &vm_params.fs {
-            let mut fs_config_list = Vec::new();
-            for item in fs_list.iter() {
-                fs_config_list.push(FsConfig::parse(item)?);
-            }
-            fs = Some(fs_config_list);
+        let mut fs = Vec::new();
+        for item in &vm_params.fs {
+            fs.push(FsConfig::parse(item)?);
         }
 
         let mut generic_vhost_user = Vec::new();
@@ -4307,11 +4301,10 @@ impl VmConfig {
         removed |= self.disks.len() != len;
 
         // Remove if fs device
-        if let Some(fs) = self.fs.as_mut() {
-            let len = fs.len();
-            fs.retain(|dev| dev.pci_common.id.as_deref() != Some(id));
-            removed |= fs.len() != len;
-        }
+        let len = self.fs.len();
+        self.fs
+            .retain(|dev| dev.pci_common.id.as_deref() != Some(id));
+        removed |= self.fs.len() != len;
 
         // Remove if generic vhost-user device
         let len = self.generic_vhost_user.len();
@@ -7244,7 +7237,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             rng: RngConfig::default(),
             generic_vhost_user: vec![],
             balloon: None,
-            fs: None,
+            fs: vec![],
             pmem: None,
             serial: SerialConfig::default(),
             console: ConsoleConfig::default(),
@@ -7442,7 +7435,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             rng: RngConfig::default(),
             generic_vhost_user: vec![],
             balloon: None,
-            fs: None,
+            fs: vec![],
             pmem: None,
             serial: SerialConfig::default(),
             console: ConsoleConfig::default(),
@@ -7716,7 +7709,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
                 pci_common: PciDeviceCommonConfig::default(),
             },
             balloon: None,
-            fs: None,
+            fs: vec![],
             generic_vhost_user: vec![],
             pmem: None,
             serial: SerialConfig {
@@ -7810,13 +7803,13 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
 
         let mut invalid_config = valid_config.clone();
         invalid_config.memory.shared = true;
-        invalid_config.fs = Some(vec![FsConfig {
+        invalid_config.fs = vec![FsConfig {
             pci_common: PciDeviceCommonConfig::default(),
             tag: "test".to_string(),
             socket: PathBuf::from("/tmp/fs.sock"),
             num_queues: 0,
             queue_size: 1024,
-        }]);
+        }];
         assert_eq!(
             invalid_config.validate(),
             Err(ValidationError::InvalidNumQueues(0))
@@ -8312,7 +8305,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         );
 
         let mut invalid_config = valid_config.clone();
-        invalid_config.fs = Some(vec![fs_fixture()]);
+        invalid_config.fs = vec![fs_fixture()];
         assert_eq!(
             invalid_config.validate(),
             Err(ValidationError::VhostUserRequiresSharedMemory)
@@ -8662,13 +8655,13 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             iommu_segments: Some(Box::new([1, 2, 3])),
             ..platform_fixture()
         });
-        invalid_config.fs = Some(vec![FsConfig {
+        invalid_config.fs = vec![FsConfig {
             pci_common: PciDeviceCommonConfig {
                 pci_segment: 1,
                 ..Default::default()
             },
             ..fs_fixture()
-        }]);
+        }];
         assert_eq!(
             invalid_config.validate(),
             Err(ValidationError::OnIommuSegment(1))

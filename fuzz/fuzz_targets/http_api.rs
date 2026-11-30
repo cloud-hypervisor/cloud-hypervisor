@@ -179,7 +179,7 @@ impl RequestHandler for StubApiRequestHandler {
                     pci_common: PciDeviceCommonConfig::default(),
                 },
                 balloon: None,
-                fs: None,
+                fs: vec![],
                 generic_vhost_user: vec![],
                 pmem: None,
                 serial: SerialConfig {

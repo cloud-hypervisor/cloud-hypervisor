@@ -3575,21 +3575,19 @@ impl DeviceManager {
     }
 
     fn make_virtio_fs_devices(&mut self, snapshot: Option<&Snapshot>) -> DeviceManagerResult<()> {
-        let mut fs_devices = self.config.lock().unwrap().fs.take();
-        if let Some(fs_list_cfg) = &mut fs_devices {
-            for fs_cfg in fs_list_cfg.iter_mut() {
-                if snapshot.is_some()
-                    && !self
-                        .device_tree
-                        .lock()
-                        .unwrap()
-                        .has_pci_device(&fs_cfg.pci_common)
-                {
-                    continue;
-                }
-                let device = self.make_virtio_fs_device(fs_cfg, snapshot)?;
-                self.virtio_devices.push(device);
+        let mut fs_devices = take(&mut self.config.lock().unwrap().fs);
+        for fs_cfg in fs_devices.iter_mut() {
+            if snapshot.is_some()
+                && !self
+                    .device_tree
+                    .lock()
+                    .unwrap()
+                    .has_pci_device(&fs_cfg.pci_common)
+            {
+                continue;
             }
+            let device = self.make_virtio_fs_device(fs_cfg, snapshot)?;
+            self.virtio_devices.push(device);
         }
         self.config.lock().unwrap().fs = fs_devices;
 
