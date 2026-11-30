@@ -539,7 +539,7 @@ struct Cli {
         num_args = 1..,
         group = "vm-config",
     )]
-    pmem: Option<Vec<String>>,
+    pmem: Vec<String>,
     #[cfg(feature = "pvmemcontrol")]
     #[arg(long, help = "Enable pvmemcontrol device", group = "vm-config")]
     pvmemcontrol: bool,
@@ -666,10 +666,7 @@ impl<'a> From<&'a Cli> for VmParams<'a> {
             balloon: cli.balloon.as_deref(),
             fs: cli.fs.iter().map(String::as_str).collect(),
             generic_vhost_user: cli.generic_vhost_user.iter().map(String::as_str).collect(),
-            pmem: cli
-                .pmem
-                .as_ref()
-                .map(|values| values.iter().map(String::as_str).collect()),
+            pmem: cli.pmem.iter().map(String::as_str).collect(),
             serial: &cli.serial,
             console: &cli.console,
             #[cfg(target_arch = "x86_64")]
@@ -1452,7 +1449,7 @@ mod tests {
             balloon: None,
             fs: vec![],
             generic_vhost_user: vec![],
-            pmem: None,
+            pmem: vec![],
             serial: SerialConfig {
                 output: ConsoleOutput::Null,
             },

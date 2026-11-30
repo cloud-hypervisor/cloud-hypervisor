@@ -2344,7 +2344,7 @@ impl Vm {
         // ensure the device would be created in case of a reboot.
         {
             let mut config = self.config.lock().unwrap();
-            add_to_config(&mut config.pmem, pmem_cfg);
+            config.pmem.push(pmem_cfg);
         }
 
         self.device_manager

@@ -1304,7 +1304,8 @@ pub struct VmConfig {
     pub generic_vhost_user: Vec<GenericVhostUserConfig>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fs: Vec<FsConfig>,
-    pub pmem: Option<Vec<PmemConfig>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pmem: Vec<PmemConfig>,
     #[serde(default)]
     pub serial: SerialConfig,
     #[serde(default)]
@@ -1375,10 +1376,8 @@ impl VmConfig {
             generic_vhost_user_config.apply_landlock(&mut landlock)?;
         }
 
-        if let Some(pmem_configs) = &self.pmem {
-            for pmem_config in pmem_configs.iter() {
-                pmem_config.apply_landlock(&mut landlock)?;
-            }
+        for pmem_config in &self.pmem {
+            pmem_config.apply_landlock(&mut landlock)?;
         }
 
         self.console.apply_landlock(&mut landlock)?;
