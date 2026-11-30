@@ -392,6 +392,24 @@ If migration fails before the VM is transferred to the destination, Cloud
 Hypervisor makes every possible effort to resume the VM on the source and keep
 it usable.
 
+On the source:
+
+- A VM that was running before the migration resumes. A VM that was paused
+  before the migration stays paused.
+- If the VM cannot be resumed, the VMM exits.
+- vhost-user devices can become unusable. The source disconnects from each
+  vhost-user backend when it captures the device state at the end of the
+  migration, so that the destination can connect to the same backend. If the
+  migration fails after that point, the VM resumes, but its vhost-user devices
+  are unusable. Cloud Hypervisor logs a warning for each affected device.
+- vDPA and VFIO devices have to return to a working state as well. See
+  [Migrating VMs with vDPA Devices](#migrating-vms-with-vdpa-devices) and
+  [Failure Recovery](vfio.md#failure-recovery) of VFIO devices.
+
+The destination discards the VM that it received so far.
+
+See [Events](#events) for the events that report a failed migration.
+
 
 ## Version Compatibility
 
