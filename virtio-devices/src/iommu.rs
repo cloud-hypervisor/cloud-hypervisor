@@ -342,6 +342,26 @@ impl Error {
     }
 }
 
+struct ExternalMapping {
+    backend: Arc<dyn ExternalDmaMapping>,
+}
+
+impl ExternalMapping {
+    fn new(backend: Arc<dyn ExternalDmaMapping>) -> Self {
+        Self { backend }
+    }
+
+    fn map(&self, iova: u64, gpa: u64, size: u64) -> result::Result<(), ExternalDmaMappingError> {
+        self.backend.map(iova, gpa, size)
+    }
+
+    fn unmap(&self, iova: u64, size: u64) -> result::Result<(), ExternalDmaMappingError> {
+        self.backend.unmap(iova, size)
+    }
+}
+
+type ExternalMappings = BTreeMap<u32, ExternalMapping>;
+
 struct Request {}
 
 impl Request {
@@ -356,7 +376,7 @@ impl Request {
     fn parse<M>(
         desc_chain: &mut DescriptorChain<M>,
         mapping: &Arc<IommuMapping>,
-        ext_mapping: &BTreeMap<u32, Arc<dyn ExternalDmaMapping>>,
+        ext_mapping: &ExternalMappings,
         msi_iova_space: (u64, u64),
         reserved_regions: &[(u64, u64)],
         input_range: Option<(u64, u64)>,
@@ -853,7 +873,7 @@ fn detach_endpoint_from_domain(
     endpoint: u32,
     domain_id: u32,
     mapping: &Arc<IommuMapping>,
-    ext_mapping: &BTreeMap<u32, Arc<dyn ExternalDmaMapping>>,
+    ext_mapping: &ExternalMappings,
 ) -> result::Result<(), Error> {
     // Remove endpoint associated with specific domain
     mapping.endpoints.write().unwrap().remove(&endpoint);
@@ -894,7 +914,7 @@ struct IommuEpollHandler {
     kill_evt: EventFd,
     pause_evt: EventFd,
     mapping: Arc<IommuMapping>,
-    ext_mapping: Arc<Mutex<BTreeMap<u32, Arc<dyn ExternalDmaMapping>>>>,
+    ext_mapping: Arc<Mutex<ExternalMappings>>,
     msi_iova_space: (u64, u64),
     reserved_regions: Vec<(u64, u64)>,
     input_range: Option<(u64, u64)>,
@@ -1191,7 +1211,7 @@ pub struct Iommu {
     id: String,
     config: VirtioIommuConfig,
     mapping: Arc<IommuMapping>,
-    ext_mapping: Arc<Mutex<BTreeMap<u32, Arc<dyn ExternalDmaMapping>>>>,
+    ext_mapping: Arc<Mutex<ExternalMappings>>,
     seccomp_action: SeccompAction,
     exit_evt: EventFd,
     msi_iova_space: (u64, u64),
@@ -1392,7 +1412,10 @@ impl Iommu {
     }
 
     pub fn add_external_mapping(&mut self, device_id: u32, mapping: Arc<dyn ExternalDmaMapping>) {
-        self.ext_mapping.lock().unwrap().insert(device_id, mapping);
+        self.ext_mapping
+            .lock()
+            .unwrap()
+            .insert(device_id, ExternalMapping::new(mapping));
     }
 
     /// Removes a mapping added with `add_external_mapping`.
@@ -1400,7 +1423,11 @@ impl Iommu {
         &mut self,
         device_id: u32,
     ) -> Option<Arc<dyn ExternalDmaMapping>> {
-        self.ext_mapping.lock().unwrap().remove(&device_id)
+        self.ext_mapping
+            .lock()
+            .unwrap()
+            .remove(&device_id)
+            .map(|mapping| mapping.backend)
     }
 
     #[cfg(fuzzing)]
@@ -1753,7 +1780,11 @@ mod tests {
 
         let mut queue = vq.create_queue();
         let mut desc_chain = queue.pop_descriptor_chain(guest_memory.memory()).unwrap();
-        let result = Request::parse(&mut desc_chain, mapping, ext_mapping, (0, 0), &[], None);
+        let ext_mapping = ext_mapping
+            .iter()
+            .map(|(&id, backend)| (id, super::ExternalMapping::new(Arc::clone(backend))))
+            .collect();
+        let result = Request::parse(&mut desc_chain, mapping, &ext_mapping, (0, 0), &[], None);
         (result, mem.read_obj(tail_addr).unwrap())
     }
 
