@@ -25,9 +25,9 @@ use virtio_bindings::virtio_net::{
     VIRTIO_NET_F_GUEST_ECN, VIRTIO_NET_F_GUEST_TSO4, VIRTIO_NET_F_GUEST_TSO6,
     VIRTIO_NET_F_GUEST_UFO, virtio_net_hdr_v1,
 };
-use vm_memory::ByteValued;
 #[cfg(test)]
 use vm_memory::bitmap::AtomicBitmap;
+use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
 #[cfg(test)]
 type GuestMemoryMmap = vm_memory::GuestMemoryMmap<AtomicBitmap>;
@@ -47,7 +47,18 @@ pub enum Error {
 pub type Result<T> = result::Result<T, Error>;
 
 #[repr(C, packed)]
-#[derive(Copy, Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(
+    Copy,
+    Clone,
+    Debug,
+    Default,
+    Serialize,
+    Deserialize,
+    FromBytes,
+    Immutable,
+    IntoBytes,
+    KnownLayout,
+)]
 pub struct VirtioNetConfig {
     pub mac: [u8; 6],
     pub status: u16,
@@ -56,9 +67,6 @@ pub struct VirtioNetConfig {
     pub speed: u32,
     pub duplex: u8,
 }
-
-// SAFETY: it only has data and has no implicit padding.
-unsafe impl ByteValued for VirtioNetConfig {}
 
 impl VirtioNetConfig {
     pub fn populate(&mut self, mac: Option<MacAddr>, num_queues: u16, mtu: Option<u16>) {

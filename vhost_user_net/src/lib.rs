@@ -26,10 +26,11 @@ use vhost_user_backend::bitmap::BitmapMmapRegion;
 use vhost_user_backend::{VhostUserBackendMut, VhostUserDaemon, VringRwLock, VringT};
 use virtio_bindings::virtio_config::{VIRTIO_F_NOTIFY_ON_EMPTY, VIRTIO_F_VERSION_1};
 use virtio_bindings::virtio_net::*;
-use vm_memory::{ByteValued, GuestAddressSpace, GuestMemoryAtomic};
+use vm_memory::{GuestAddressSpace, GuestMemoryAtomic};
 use vmm_sys_util::epoll::EventSet;
 use vmm_sys_util::event::{EventConsumer, EventNotifier};
 use vmm_sys_util::eventfd::EventFd;
+use zerocopy::IntoBytes;
 
 type GuestMemoryMmap = vm_memory::GuestMemoryMmap<BitmapMmapRegion>;
 
@@ -316,7 +317,7 @@ impl VhostUserBackendMut for VhostUserNetBackend {
     fn get_config(&self, offset: u32, size: u32) -> Vec<u8> {
         if let Some(config) = self.config {
             let subset = config
-                .as_slice()
+                .as_bytes()
                 .get(offset as usize..(offset + size) as usize);
 
             if let Some(subset) = subset {
