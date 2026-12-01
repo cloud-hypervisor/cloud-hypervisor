@@ -23,7 +23,7 @@ use vmm_sys_util::signal::{SIGRTMIN, register_signal_handler};
 
 use super::run::VcpuRunLoop;
 use super::{
-    CpuManager, Error, Result, Vcpu, core_scheduling_cookie, core_scheduling_create,
+    CpuManager, Error, Result, Vcpu, VcpuState, core_scheduling_cookie, core_scheduling_create,
     core_scheduling_share_from,
 };
 use crate::seccomp_filters::{Thread, get_seccomp_filter};
@@ -100,9 +100,10 @@ fn initialize_core_scheduling(
 
 impl CpuManager {
     fn start_vcpu(
-        &mut self,
+        &self,
         vcpu: Arc<Mutex<Vcpu>>,
         vcpu_id: u32,
+        vcpu_state: &mut VcpuState,
         vcpu_thread_barrier: Arc<Barrier>,
         vcpu_seccomp_filter: Arc<BpfProgram>,
         inserting: bool,
@@ -123,13 +124,10 @@ impl CpuManager {
         let vcpus_pause_signalled = Arc::clone(&self.vcpus_pause_signalled);
         let vcpus_kick_signalled = Arc::clone(&self.vcpus_kick_signalled);
 
-        let mut vcpu_states = self.vcpu_states.lock().unwrap();
-
-        let vcpu_kill = Arc::clone(&vcpu_states[usize::try_from(vcpu_id).unwrap()].kill);
-        let vcpu_run_interrupted =
-            Arc::clone(&vcpu_states[usize::try_from(vcpu_id).unwrap()].vcpu_run_interrupted);
+        let vcpu_kill = Arc::clone(&vcpu_state.kill);
+        let vcpu_run_interrupted = Arc::clone(&vcpu_state.vcpu_run_interrupted);
         let panic_vcpu_run_interrupted = Arc::clone(&vcpu_run_interrupted);
-        let vcpu_paused = Arc::clone(&vcpu_states[usize::try_from(vcpu_id).unwrap()].paused);
+        let vcpu_paused = Arc::clone(&vcpu_state.paused);
 
         // Prepare the CPU set the current vCPU is expected to run onto.
         let cpuset = self.affinity.get(&vcpu_id).map(|host_cpus| {
@@ -221,8 +219,8 @@ impl CpuManager {
 
         // On hot plug calls into this function entry_point is None. It is for
         // those hotplug CPU additions that we need to set the inserting flag.
-        vcpu_states[usize::try_from(vcpu_id).unwrap()].handle = handle;
-        vcpu_states[usize::try_from(vcpu_id).unwrap()].inserting = inserting;
+        vcpu_state.handle = handle;
+        vcpu_state.inserting = inserting;
 
         Ok(())
     }
@@ -267,9 +265,11 @@ impl CpuManager {
             // This reuses any inactive vCPUs as well as any that were newly created
             for vcpu_id in present_vcpus..desired_vcpus {
                 let vcpu = Arc::clone(&self.vcpus[vcpu_id as usize]);
+                let mut states = self.vcpu_states.lock().unwrap();
                 self.start_vcpu(
                     vcpu,
                     vcpu_id,
+                    &mut states[vcpu_id as usize],
                     Arc::clone(&vcpu_thread_barrier),
                     Arc::clone(&vcpu_seccomp_filter),
                     inserting,
@@ -303,13 +303,15 @@ impl CpuManager {
 
             for (id, active) in state.active_vcpus.into_iter().enumerate() {
                 if active {
-                    let inserting = self.vcpu_states.lock().unwrap()[id].inserting;
+                    let mut states = self.vcpu_states.lock().unwrap();
+                    let vcpu_state = &mut states[id];
                     self.start_vcpu(
                         Arc::clone(&self.vcpus[id]),
                         id as u32,
+                        vcpu_state,
                         Arc::clone(&barrier),
                         Arc::clone(&seccomp_filter),
-                        inserting,
+                        vcpu_state.inserting,
                     )?;
                 }
             }
