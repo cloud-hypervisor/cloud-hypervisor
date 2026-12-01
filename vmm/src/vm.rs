@@ -1191,28 +1191,22 @@ impl Vm {
             // o/w use Stage0 to launch cloud disk images
             initramfs_option = initramfs;
         }
-        let mut fw_cfg_item_list_option: Option<Vec<FwCfgItem>> = None;
-        if let Some(fw_cfg_items) = &fw_cfg_config.items {
-            let mut fw_cfg_item_list = vec![];
-            for fw_cfg_item in fw_cfg_items.item_list.clone() {
-                let content = match (fw_cfg_item.string, fw_cfg_item.file) {
-                    (Some(string_val), None) => {
-                        fw_cfg::FwCfgContent::Bytes(string_val.into_bytes())
-                    }
-                    (None, Some(file_path)) => fw_cfg::FwCfgContent::File(
-                        0,
-                        File::open(file_path).map_err(Error::AddingFwCfgItem)?,
-                    ),
-                    _ => unreachable!(
-                        "PayloadConfig::validate() ensures either 'file' or 'string' is present"
-                    ),
-                };
-                fw_cfg_item_list.push(FwCfgItem {
-                    name: fw_cfg_item.name,
-                    content,
-                });
-            }
-            fw_cfg_item_list_option = Some(fw_cfg_item_list);
+        let mut fw_cfg_item_list = vec![];
+        for fw_cfg_item in fw_cfg_config.items.item_list.clone() {
+            let content = match (fw_cfg_item.string, fw_cfg_item.file) {
+                (Some(string_val), None) => fw_cfg::FwCfgContent::Bytes(string_val.into_bytes()),
+                (None, Some(file_path)) => fw_cfg::FwCfgContent::File(
+                    0,
+                    File::open(file_path).map_err(Error::AddingFwCfgItem)?,
+                ),
+                _ => unreachable!(
+                    "PayloadConfig::validate() ensures either 'file' or 'string' is present"
+                ),
+            };
+            fw_cfg_item_list.push(FwCfgItem {
+                name: fw_cfg_item.name,
+                content,
+            });
         }
 
         let fw_cfg = device_manager
@@ -1234,7 +1228,7 @@ impl Vm {
                 kernel_option,
                 initramfs_option,
                 cmdline_option,
-                fw_cfg_item_list_option,
+                fw_cfg_item_list,
                 #[cfg(target_arch = "x86_64")]
                 kvm_sev_snp_enabled,
             )
