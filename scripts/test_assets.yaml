@@ -92,29 +92,29 @@ assets:
   # Previous release binaries for live-upgrade tests. Keep each ch-remote
   # version in sync with its corresponding cloud-hypervisor version.
   - filename: cloud-hypervisor-static
-    url: https://github.com/cloud-hypervisor/cloud-hypervisor/releases/download/v53.0/cloud-hypervisor-static
-    sha256: 448af3d4e59b22c2987f7df94c213ad40fb53a10d437e42b5ee6c4fce7c29ecc
+    url: https://github.com/cloud-hypervisor/cloud-hypervisor/releases/download/v54.0/cloud-hypervisor-static
+    sha256: 4f4f98a3d661a40f3e5272627cc895a1b2e525f2f6bedf5f895f9cd21ba5c65b
     executable: true
     arch: [x86_64]
     test: [integration]
 
   - filename: ch-remote-static
-    url: https://github.com/cloud-hypervisor/cloud-hypervisor/releases/download/v53.0/ch-remote-static
-    sha256: 13f32ba952e6791fd901f2279be2055fbacc64005f96c42a8e90d58860df84a7
+    url: https://github.com/cloud-hypervisor/cloud-hypervisor/releases/download/v54.0/ch-remote-static
+    sha256: acd5be240d5c73373effbe818908fc03e313ec8486237904bff11d93b71b1c83
     executable: true
     arch: [x86_64]
     test: [integration]
 
   - filename: cloud-hypervisor-static-aarch64
-    url: https://github.com/cloud-hypervisor/cloud-hypervisor/releases/download/v53.0/cloud-hypervisor-static-aarch64
-    sha256: f192b510eea1c710cbc439d716bb0573c223fc463dbe3e6523788a2b7ef62850
+    url: https://github.com/cloud-hypervisor/cloud-hypervisor/releases/download/v54.0/cloud-hypervisor-static-aarch64
+    sha256: e8a6d9786ea678e739f1a386682846e93742dcb9c7b6e3e0c62e3bda6cff0ef3
     executable: true
     arch: [aarch64]
     test: [integration]
 
   - filename: ch-remote-static-aarch64
-    url: https://github.com/cloud-hypervisor/cloud-hypervisor/releases/download/v53.0/ch-remote-static-aarch64
-    sha256: ade26617f74264467e1381f146fd1face6b8b0fb13c5ec84f4acedd72f972596
+    url: https://github.com/cloud-hypervisor/cloud-hypervisor/releases/download/v54.0/ch-remote-static-aarch64
+    sha256: 44521d7415eb45ac3188e1d90ab3b12f689e6548606df779ec87c4fcce297d9e
     executable: true
     arch: [aarch64]
     test: [integration]
