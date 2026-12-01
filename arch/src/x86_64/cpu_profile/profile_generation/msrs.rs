@@ -1025,3 +1025,32 @@ pub static FEATURE_MSR_DEFINITIONS: &[(u32, &[ValueDefinition])] = &[
         ],
     ),
 ];
+
+#[cfg(test)]
+mod unit_tests {
+    use std::collections::HashSet;
+
+    use crate::x86_64::cpu_profile::profile_generation::msrs::FEATURE_MSR_DEFINITIONS;
+
+    #[test]
+    fn no_overlapping_bits_per_defined_entry() {
+        for (_, defs) in FEATURE_MSR_DEFINITIONS {
+            let mut position_counts = [0_u8; 64];
+
+            for bit_pos in defs.iter().flat_map(|def| def.bits_range.clone()) {
+                let count = &mut position_counts[bit_pos as usize];
+                *count = count.checked_add(1).unwrap();
+            }
+            assert!(position_counts.iter().all(|count| *count <= 1));
+        }
+    }
+
+    #[test]
+    fn no_duplicate_feature_msrs_defined() {
+        let msrs: HashSet<u32> = FEATURE_MSR_DEFINITIONS
+            .iter()
+            .map(|(msr, _)| *msr)
+            .collect();
+        assert_eq!(msrs.len(), FEATURE_MSR_DEFINITIONS.len());
+    }
+}
