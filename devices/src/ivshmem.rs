@@ -149,7 +149,7 @@ impl IvshmemDevice {
 }
 
 impl PciDevice for IvshmemDevice {
-    fn allocate_bars(
+    fn configure_bars(
         &mut self,
         resources: Option<Vec<Resource>>,
     ) -> result::Result<Vec<PciBarConfiguration>, PciDeviceError> {

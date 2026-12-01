@@ -329,11 +329,11 @@ impl Vfio for VfioUserClientWrapper {
 }
 
 impl PciDevice for VfioUserPciDevice {
-    fn allocate_bars(
+    fn configure_bars(
         &mut self,
         resources: Option<Vec<Resource>>,
     ) -> Result<Vec<PciBarConfiguration>, PciDeviceError> {
-        self.common.allocate_bars(resources.as_deref())
+        self.common.configure_bars(resources.as_deref())
     }
 
     fn restore_bar_addr(&mut self, params: &BarReprogrammingParams) {
