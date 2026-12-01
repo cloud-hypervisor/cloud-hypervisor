@@ -1112,7 +1112,8 @@ pub struct FwCfgConfig {
     pub cmdline: bool,
     pub initramfs: bool,
     pub acpi_tables: bool,
-    pub items: Option<FwCfgItemList>,
+    #[serde(skip_serializing_if = "FwCfgItemList::is_empty")]
+    pub items: FwCfgItemList,
 }
 
 #[cfg(feature = "fw_cfg")]
@@ -1124,16 +1125,23 @@ impl Default for FwCfgConfig {
             cmdline: true,
             initramfs: true,
             acpi_tables: true,
-            items: None,
+            items: FwCfgItemList::default(),
         }
     }
 }
 
 #[cfg(feature = "fw_cfg")]
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct FwCfgItemList {
     #[serde(default)]
     pub item_list: Box<[FwCfgItem]>,
+}
+
+#[cfg(feature = "fw_cfg")]
+impl FwCfgItemList {
+    fn is_empty(&self) -> bool {
+        self.item_list.is_empty()
+    }
 }
 
 #[cfg(feature = "fw_cfg")]

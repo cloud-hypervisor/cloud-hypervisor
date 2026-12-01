@@ -2395,16 +2395,10 @@ impl FwCfgConfig {
             .map_err(Error::ParseFwCfgItem)?
             .unwrap_or(Toggle(true))
             .0;
-        let items = if parser.is_set("items") {
-            Some(
-                parser
-                    .convert::<FwCfgItemList>("items")
-                    .map_err(Error::ParseFwCfgItem)?
-                    .unwrap(),
-            )
-        } else {
-            None
-        };
+        let items = parser
+            .convert::<FwCfgItemList>("items")
+            .map_err(Error::ParseFwCfgItem)?
+            .unwrap_or_default();
 
         Ok(FwCfgConfig {
             e820,
@@ -2424,11 +2418,9 @@ impl FwCfgConfig {
             return Err(PayloadConfigError::FwCfgMissingInitramfs);
         }
 
-        if let Some(items) = &self.items {
-            for item in &items.item_list {
-                if item.file.is_some() == item.string.is_some() {
-                    return Err(PayloadConfigError::FwCfgInvalidItem(item.name.clone()));
-                }
+        for item in &self.items.item_list {
+            if item.file.is_some() == item.string.is_some() {
+                return Err(PayloadConfigError::FwCfgInvalidItem(item.name.clone()));
             }
         }
 
@@ -7739,13 +7731,13 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
                     cmdline: false,
                     initramfs: false,
                     acpi_tables: true,
-                    items: Some(FwCfgItemList {
+                    items: FwCfgItemList {
                         item_list: Box::new([FwCfgItem {
                             name: "opt/org.test/invalid".to_string(),
                             file: None,
                             string: None,
                         }]),
-                    }),
+                    },
                 });
             }
             assert_eq!(
@@ -9141,13 +9133,13 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
                 "items=[name=opt/org.test/fw_cfg_test_item,file=/tmp/fw_cfg_test_item]"
             )?,
             FwCfgConfig {
-                items: Some(FwCfgItemList {
+                items: FwCfgItemList {
                     item_list: Box::new([FwCfgItem {
                         name: "opt/org.test/fw_cfg_test_item".to_string(),
                         file: Some(PathBuf::from("/tmp/fw_cfg_test_item")),
                         string: None,
                     }])
-                }),
+                },
                 ..Default::default()
             },
         );
@@ -9157,7 +9149,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
                 "items=[name=opt/org.test/fw_cfg_test_item,file=/tmp/fw_cfg_test_item:name=opt/org.test/fw_cfg_test_item2,file=/tmp/fw_cfg_test_item2]"
             )?,
             FwCfgConfig {
-                items: Some(FwCfgItemList {
+                items: FwCfgItemList {
                     item_list: Box::new([
                         FwCfgItem {
                             name: "opt/org.test/fw_cfg_test_item".to_string(),
@@ -9170,7 +9162,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
                             string: None,
                         }
                     ])
-                }),
+                },
                 ..Default::default()
             },
         );
@@ -9178,13 +9170,13 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         assert_eq!(
             FwCfgConfig::parse("items=[name=opt/ovmf/X-PciMmio64Mb,string=262144]")?,
             FwCfgConfig {
-                items: Some(FwCfgItemList {
+                items: FwCfgItemList {
                     item_list: Box::new([FwCfgItem {
                         name: "opt/ovmf/X-PciMmio64Mb".to_string(),
                         file: None,
                         string: Some("262144".to_string()),
                     }])
-                }),
+                },
                 ..Default::default()
             },
         );
@@ -9194,7 +9186,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
                 "items=[name=opt/org.test/fw_cfg_test_item,file=/tmp/fw_cfg_test_item:name=opt/ovmf/X-PciMmio64Mb,string=262144]"
             )?,
             FwCfgConfig {
-                items: Some(FwCfgItemList {
+                items: FwCfgItemList {
                     item_list: Box::new([
                         FwCfgItem {
                             name: "opt/org.test/fw_cfg_test_item".to_string(),
@@ -9207,26 +9199,20 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
                             string: Some("262144".to_string()),
                         }
                     ])
-                }),
+                },
                 ..Default::default()
             },
         );
         // Missing both file and string parses OK but fails validation
         let missing_content =
             FwCfgConfig::parse("items=[name=opt/org.test/missing_content]").unwrap();
-        assert_eq!(
-            missing_content.items.as_ref().unwrap().item_list[0].file,
-            None
-        );
-        assert_eq!(
-            missing_content.items.as_ref().unwrap().item_list[0].string,
-            None
-        );
+        assert_eq!(missing_content.items.item_list[0].file, None);
+        assert_eq!(missing_content.items.item_list[0].string, None);
         // Both file and string parses OK but fails validation
         let both = FwCfgConfig::parse("items=[name=opt/org.test/both,file=/tmp/test,string=test]")
             .unwrap();
-        assert!(both.items.as_ref().unwrap().item_list[0].file.is_some());
-        assert!(both.items.as_ref().unwrap().item_list[0].string.is_some());
+        assert!(both.items.item_list[0].file.is_some());
+        assert!(both.items.item_list[0].string.is_some());
         Ok(())
     }
 }

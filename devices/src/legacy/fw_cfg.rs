@@ -414,7 +414,7 @@ impl FwCfg {
         kernel: Option<File>,
         initramfs: Option<File>,
         cmdline: Option<CString>,
-        fw_cfg_item_list: Option<Vec<FwCfgItem>>,
+        fw_cfg_item_list: Vec<FwCfgItem>,
         #[cfg(target_arch = "x86_64")] kvm_sev_snp_enabled: bool,
     ) -> Result<()> {
         if let Some(kernel) = kernel {
@@ -430,10 +430,8 @@ impl FwCfg {
         if let Some(initramfs) = initramfs {
             self.add_initramfs_data(&initramfs)?;
         }
-        if let Some(fw_cfg_item_list) = fw_cfg_item_list {
-            for item in fw_cfg_item_list {
-                self.add_item(item)?;
-            }
+        for item in fw_cfg_item_list {
+            self.add_item(item)?;
         }
         Ok(())
     }
