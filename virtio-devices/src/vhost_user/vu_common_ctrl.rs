@@ -79,6 +79,7 @@ pub struct VhostUserHandle {
     vrings_info: Option<Vec<VringInfo>>,
     queue_indexes: Vec<u16>,
     pub(super) vring_bases: Option<Vec<u64>>,
+    pub(super) backend_state: Option<Vec<u8>>,
     mapped_regions: Option<BTreeSet<u64>>,
     postcopy_ctx: Option<PostcopyContext>,
     pub(super) unlink_socket: bool,
@@ -490,8 +491,13 @@ impl VhostUserHandle {
         backend_req_handler: &Option<FrontendReqHandler<S>>,
         inflight: Option<&mut Inflight>,
         vring_bases: Option<&[u64]>,
+        backend_state: Option<&[u8]>,
     ) -> Result<()> {
         self.set_protocol_features(acked_protocol_features, false)?;
+
+        if let Some(state) = backend_state {
+            self.restore_backend_state(state)?;
+        }
 
         // With in-order processing, used_idx is a contiguous completion boundary.
         // Replay descriptors after it when inflight tracking is not available to
@@ -617,6 +623,7 @@ impl VhostUserHandle {
                 vrings_info: None,
                 queue_indexes: Vec::new(),
                 vring_bases: None,
+                backend_state: None,
                 mapped_regions: None,
                 postcopy_ctx: None,
                 unlink_socket: true,
@@ -676,6 +683,7 @@ impl VhostUserHandle {
                         vrings_info: None,
                         queue_indexes: Vec::new(),
                         vring_bases: None,
+                        backend_state: None,
                         mapped_regions: None,
                         postcopy_ctx: None,
                         unlink_socket: false,
@@ -815,6 +823,7 @@ impl VhostUserHandle {
     /// Save backend device state via the SET_DEVICE_STATE_FD protocol.
     /// Returns the opaque state blob and per-queue vring base indices.
     pub fn save_backend_state(&mut self) -> Result<(Vec<u8>, Vec<u64>)> {
+        self.backend_state = None;
         let vring_bases = self.stop_vrings()?;
         let (local, remote) = UnixStream::pair().map_err(Error::SaveRestoreBackendState)?;
 
@@ -842,6 +851,8 @@ impl VhostUserHandle {
             .check_device_state()
             .map_err(Error::VhostUserCheckDeviceState)?;
 
+        self.backend_state = Some(state.clone());
+
         Ok((state, vring_bases))
     }
 
@@ -857,6 +868,7 @@ impl VhostUserHandle {
         backend_req_handler: &Option<FrontendReqHandler<S>>,
         inflight: Option<&mut Inflight>,
     ) -> Result<()> {
+        self.backend_state = None;
         let Some(vring_bases) = self.vring_bases.take() else {
             return self.resume_vrings();
         };
@@ -1071,7 +1083,7 @@ fn memfd_create(name: &ffi::CStr, flags: u32) -> io::Result<RawFd> {
 #[cfg(test)]
 mod tests {
     use std::fs::File;
-    use std::io::{self, Write};
+    use std::io::{self, Read, Write};
     use std::sync::{Arc, Mutex};
     use std::{assert_matches, thread};
 
@@ -1079,11 +1091,13 @@ mod tests {
         VhostTransferStatePhase, VhostUserProtocolFeatures, VhostUserVirtioFeatures,
     };
     use vhost_user_backend::{VhostUserBackendMut, VhostUserDaemon, VringRwLock};
-    use vm_memory::{GuestMemoryAtomic, GuestMemoryMmap};
+    use vm_memory::{FileOffset, GuestMemoryAtomic, GuestMemoryMmap};
     use vmm_sys_util::epoll::EventSet;
     use vmm_sys_util::tempdir::TempDir;
+    use vmm_sys_util::tempfile::TempFile;
 
     use super::*;
+    use crate::vsock::tests::NoopVirtioInterrupt;
 
     fn test_handle(vu: Frontend) -> VhostUserHandle {
         VhostUserHandle {
@@ -1097,16 +1111,20 @@ mod tests {
             vrings_info: None,
             queue_indexes: Vec::new(),
             vring_bases: None,
+            backend_state: None,
             mapped_regions: None,
             postcopy_ctx: None,
             unlink_socket: false,
         }
     }
 
-    /// Backend that streams a few bytes and then fails CHECK_DEVICE_STATE
-    struct FailingCheckBackend;
+    struct StatefulTestBackend {
+        fail_check: bool,
+        state: Mutex<Vec<u8>>,
+        pending_load: Mutex<Option<File>>,
+    }
 
-    impl VhostUserBackendMut for FailingCheckBackend {
+    impl VhostUserBackendMut for StatefulTestBackend {
         type Bitmap = ();
         type Vring = VringRwLock;
 
@@ -1137,27 +1155,40 @@ mod tests {
         }
         fn set_device_state_fd(
             &mut self,
-            _direction: VhostTransferStateDirection,
+            direction: VhostTransferStateDirection,
             _phase: VhostTransferStatePhase,
             mut file: File,
         ) -> io::Result<Option<File>> {
-            file.write_all(b"state")?;
-            // Dropping `file` signals EOF to the reader.
+            match direction {
+                VhostTransferStateDirection::SAVE => {
+                    file.write_all(&self.state.lock().unwrap())?;
+                }
+                VhostTransferStateDirection::LOAD => {
+                    // The frontend writes the state after SET_DEVICE_STATE_FD replies.
+                    *self.pending_load.lock().unwrap() = Some(file);
+                }
+            }
             Ok(None)
         }
         fn check_device_state(&self) -> io::Result<()> {
-            Err(io::Error::other("injected device state failure"))
+            if let Some(mut file) = self.pending_load.lock().unwrap().take() {
+                let mut state = self.state.lock().unwrap();
+                state.clear();
+                file.read_to_end(&mut state)?;
+            }
+            if self.fail_check {
+                Err(io::Error::other("injected device state failure"))
+            } else {
+                Ok(())
+            }
         }
     }
 
-    /// Start a daemon serving `FailingCheckBackend` and return a handle that
-    /// completed the vhost-user handshake with DEVICE_STATE negotiated.
-    fn connected_handle(dir: &TempDir) -> VhostUserHandle {
-        let path = dir.as_path().join("vu.sock");
-
+    fn spawn_daemon(dir: &TempDir, name: &str, backend: Arc<Mutex<StatefulTestBackend>>) -> String {
+        let path = dir.as_path().join(name);
         let mut daemon = VhostUserDaemon::new(
-            "failing-check".to_string(),
-            Arc::new(Mutex::new(FailingCheckBackend)),
+            name.to_string(),
+            backend,
             GuestMemoryAtomic::new(GuestMemoryMmap::new()),
         )
         .unwrap();
@@ -1165,11 +1196,20 @@ mod tests {
         thread::spawn(move || {
             let _ = daemon.serve(&server_path);
         });
+        path.to_str().unwrap().to_string()
+    }
+
+    fn connected_handle(
+        dir: &TempDir,
+        name: &str,
+        backend: Arc<Mutex<StatefulTestBackend>>,
+    ) -> VhostUserHandle {
+        let socket_path = spawn_daemon(dir, name, backend);
 
         // The daemon binds the socket asynchronously: retry for a short while.
         let mut vu = None;
         for _ in 0..50 {
-            if let Ok(v) = Frontend::connect(path.to_str().unwrap(), 2) {
+            if let Ok(v) = Frontend::connect(&socket_path, 2) {
                 vu = Some(v);
                 break;
             }
@@ -1196,7 +1236,12 @@ mod tests {
     #[test]
     fn failed_state_check_keeps_vring_bases_for_resume() {
         let dir = TempDir::new_with_prefix("/tmp/ch-vu-").unwrap();
-        let mut handle = connected_handle(&dir);
+        let backend = Arc::new(Mutex::new(StatefulTestBackend {
+            fail_check: true,
+            state: Mutex::new(b"state".to_vec()),
+            pending_load: Mutex::new(None),
+        }));
+        let mut handle = connected_handle(&dir, "vu.sock", backend);
         handle.queue_indexes = vec![0, 1];
         handle.ready = true;
 
@@ -1205,7 +1250,93 @@ mod tests {
 
         // GET_VRING_BASE stopped the backend
         assert!(!handle.ready);
-        // the bases must be kept for resume().
+        // the bases must be kept for resume(), while failed backend state is not.
         assert_eq!(handle.vring_bases.as_ref().map(Vec::len), Some(2));
+        assert!(handle.backend_state.is_none());
+    }
+
+    #[test]
+    fn reinitialize_restores_saved_backend_state() {
+        struct BackendReqHandler;
+        impl VhostUserFrontendReqHandler for BackendReqHandler {}
+
+        let dir = TempDir::new_with_prefix("/tmp/ch-vu-").unwrap();
+        let first_backend = Arc::new(Mutex::new(StatefulTestBackend {
+            fail_check: false,
+            state: Mutex::new(b"fuse-session".to_vec()),
+            pending_load: Mutex::new(None),
+        }));
+        let mut handle = connected_handle(&dir, "first.sock", first_backend);
+        handle.queue_indexes = vec![0];
+        handle.ready = true;
+
+        let (saved_state, saved_bases) = handle.save_backend_state().unwrap();
+        assert_eq!(saved_state, b"fuse-session");
+        assert_eq!(
+            handle.backend_state.as_deref(),
+            Some(b"fuse-session".as_slice())
+        );
+        assert_eq!(handle.vring_bases.as_deref(), Some(saved_bases.as_slice()));
+
+        let backing = TempFile::new().unwrap();
+        let file = backing.as_file().try_clone().unwrap();
+        file.set_len(0x1000).unwrap();
+        let mem = GuestMemory::from_ranges_with_files(&[(
+            GuestAddress(0),
+            0x1000,
+            Some(FileOffset::new(file, 0)),
+        )])
+        .unwrap();
+        let mut queue = Queue::new(8).unwrap();
+        queue
+            .try_set_avail_ring_address(GuestAddress(0x100))
+            .unwrap();
+        queue
+            .try_set_used_ring_address(GuestAddress(0x200))
+            .unwrap();
+        queue.set_ready(true);
+        let queues = [(0, queue, EventFd::new(libc::EFD_NONBLOCK).unwrap())];
+
+        let replacement_backend = Arc::new(Mutex::new(StatefulTestBackend {
+            fail_check: false,
+            state: Mutex::new(Vec::new()),
+            pending_load: Mutex::new(None),
+        }));
+        let second_socket = spawn_daemon(&dir, "second.sock", Arc::clone(&replacement_backend));
+        let kill_evt = EventFd::new(libc::EFD_NONBLOCK).unwrap();
+        let acked_protocol_features =
+            (VhostUserProtocolFeatures::MQ | VhostUserProtocolFeatures::DEVICE_STATE).bits();
+        VhostUserHandle::connect(false, &second_socket, 2, false, &kill_evt, |replacement| {
+            replacement.reinitialize::<BackendReqHandler, _>(
+                &*mem.memory(),
+                &queues,
+                &NoopVirtioInterrupt {},
+                1u64 << 32,
+                acked_protocol_features,
+                &None,
+                None,
+                handle.vring_bases.as_deref(),
+                handle.backend_state.as_deref(),
+            )
+        })
+        .unwrap();
+
+        assert_eq!(
+            &*replacement_backend.lock().unwrap().state.lock().unwrap(),
+            b"fuse-session"
+        );
+
+        // Resuming in place clears the cached backend state as well.
+        handle
+            .resume::<BackendReqHandler, _>(
+                &*mem.memory(),
+                &queues,
+                &NoopVirtioInterrupt {},
+                1u64 << 32,
+                &None,
+                None,
+            )
+            .unwrap();
+        assert!(handle.backend_state.is_none());
     }
 }
