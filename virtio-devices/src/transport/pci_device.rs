@@ -1064,15 +1064,20 @@ impl PciDevice for VirtioPciDevice {
         let device = device_clone.lock().unwrap();
 
         let mut settings_bar_addr = None;
+        let mut shm_bar_address = None;
         let mut use_64bit_bar = self.use_64bit_bar;
         let restoring = resources.is_some();
         if let Some(resources) = resources {
             for resource in resources {
-                if let Resource::PciBar {
+                let Resource::PciBar {
                     index, base, type_, ..
                 } = resource
-                    && index == VIRTIO_CONFIG_BAR_INDEX
-                {
+                else {
+                    continue;
+                };
+                if index == VIRTIO_SHM_BAR_INDEX {
+                    shm_bar_address = Some(GuestAddress(base));
+                } else if index == VIRTIO_CONFIG_BAR_INDEX {
                     settings_bar_addr = Some(GuestAddress(base));
                     use_64bit_bar = match type_ {
                         PciBarType::Io => {
@@ -1081,10 +1086,8 @@ impl PciDevice for VirtioPciDevice {
                         PciBarType::Mmio32 => false,
                         PciBarType::Mmio64 => true,
                     };
-                    break;
                 }
             }
-            // Error out if no resource was matching the BAR id.
             if settings_bar_addr.is_none() {
                 return Err(PciDeviceError::MissingResource);
             }
@@ -1139,14 +1142,18 @@ impl PciDevice for VirtioPciDevice {
 
         // Allocate a dedicated BAR if there are some shared memory regions.
         if let Some(shm_list) = device.get_shm_regions() {
-            let mapping = shm_list.mapping.lock().unwrap();
-            let shm_address = mapping
-                .bar_address()
-                .map_or(UNASSIGNED_BAR_ADDRESS, |address| address.raw_value());
+            if restoring && shm_bar_address.is_none() {
+                return Err(PciDeviceError::MissingResource);
+            }
+            let size = shm_list.mapping.lock().unwrap().len().next_power_of_two();
+            let alignment = if restoring { None } else { Some(size) };
+            let address = mmio64_allocator
+                .allocate(shm_bar_address, size, alignment)
+                .ok_or(PciDeviceError::IoAllocationFailed(size))?;
             let bar = PciBarConfiguration::default()
                 .set_index(VIRTIO_SHM_BAR_INDEX)
-                .set_address(shm_address)
-                .set_size(mapping.len().next_power_of_two());
+                .set_address(address.raw_value())
+                .set_size(size);
 
             // The creation of the PCI BAR and its associated capabilities must
             // happen only during the creation of a brand new VM. When a VM is
@@ -1155,7 +1162,7 @@ impl PciDevice for VirtioPciDevice {
             if !restoring {
                 self.configuration
                     .add_pci_bar(&bar)
-                    .map_err(|e| PciDeviceError::IoRegistrationFailed(shm_address, e))?;
+                    .map_err(|e| PciDeviceError::IoRegistrationFailed(address.raw_value(), e))?;
 
                 for (idx, shm) in shm_list.region_list.iter().enumerate() {
                     let shm_cap = VirtioPciCap64::new(
