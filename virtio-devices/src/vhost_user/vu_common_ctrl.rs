@@ -219,7 +219,7 @@ impl VhostUserHandle {
         Ok(())
     }
 
-    pub fn negotiate_features_vhost_user(
+    pub fn negotiate_features(
         &mut self,
         avail_features: u64,
         avail_protocol_features: VhostUserProtocolFeatures,
@@ -261,10 +261,7 @@ impl VhostUserHandle {
     }
 
     #[expect(clippy::too_many_arguments)]
-    pub fn setup_vhost_user<
-        S: VhostUserFrontendReqHandler,
-        M: GuestMemoryBackend<R = GuestRegion>,
-    >(
+    pub fn setup<S: VhostUserFrontendReqHandler, M: GuestMemoryBackend<R = GuestRegion>>(
         &mut self,
         mem: &M,
         queues: &[(u16, Queue, EventFd)],
@@ -403,7 +400,7 @@ impl VhostUserHandle {
             self.queue_indexes.push(*queue_index);
         }
 
-        self.enable_vhost_user_vrings(self.queue_indexes.clone(), true)?;
+        self.enable_vrings(self.queue_indexes.clone(), true)?;
 
         if let Some(backend_req_handler) = backend_req_handler {
             self.vu
@@ -421,7 +418,7 @@ impl VhostUserHandle {
         Ok(())
     }
 
-    fn enable_vhost_user_vrings(&mut self, queue_indexes: Vec<u16>, enable: bool) -> Result<()> {
+    fn enable_vrings(&mut self, queue_indexes: Vec<u16>, enable: bool) -> Result<()> {
         for queue_index in queue_indexes {
             self.vu
                 .set_vring_enable(queue_index as usize, enable)
@@ -431,7 +428,7 @@ impl VhostUserHandle {
         Ok(())
     }
 
-    pub fn reset_vhost_user(&mut self) -> Result<()> {
+    pub fn reset(&mut self) -> Result<()> {
         for queue_index in self.queue_indexes.drain(..) {
             self.vu
                 .set_vring_enable(queue_index as usize, false)
@@ -446,7 +443,7 @@ impl VhostUserHandle {
         Ok(())
     }
 
-    pub fn set_protocol_features_vhost_user(
+    pub fn set_protocol_features(
         &mut self,
         acked_protocol_features: u64,
         postcopy: bool,
@@ -485,10 +482,7 @@ impl VhostUserHandle {
     }
 
     #[expect(clippy::too_many_arguments)]
-    pub fn reinitialize_vhost_user<
-        S: VhostUserFrontendReqHandler,
-        M: GuestMemoryBackend<R = GuestRegion>,
-    >(
+    pub fn reinitialize<S: VhostUserFrontendReqHandler, M: GuestMemoryBackend<R = GuestRegion>>(
         &mut self,
         mem: &M,
         queues: &[(u16, Queue, EventFd)],
@@ -498,7 +492,7 @@ impl VhostUserHandle {
         backend_req_handler: &Option<FrontendReqHandler<S>>,
         inflight: Option<&mut Inflight>,
     ) -> Result<()> {
-        self.set_protocol_features_vhost_user(acked_protocol_features, false)?;
+        self.set_protocol_features(acked_protocol_features, false)?;
 
         // With in-order processing, used_idx is a contiguous completion boundary.
         // Replay descriptors after it when inflight tracking is not available to
@@ -518,7 +512,7 @@ impl VhostUserHandle {
             None
         };
 
-        self.setup_vhost_user(
+        self.setup(
             mem,
             queues,
             virtio_interrupt,
@@ -546,7 +540,7 @@ impl VhostUserHandle {
         Ok(())
     }
 
-    pub fn connect_vhost_user(
+    pub fn connect(
         server: bool,
         socket_path: &str,
         num_queues: u16,
@@ -719,17 +713,17 @@ impl VhostUserHandle {
         &mut self.vu
     }
 
-    pub fn pause_vhost_user(&mut self) -> Result<()> {
+    pub fn pause(&mut self) -> Result<()> {
         if self.ready {
-            self.enable_vhost_user_vrings(self.queue_indexes.clone(), false)?;
+            self.enable_vrings(self.queue_indexes.clone(), false)?;
         }
 
         Ok(())
     }
 
-    fn resume_vhost_user(&mut self) -> Result<()> {
+    fn resume_vrings(&mut self) -> Result<()> {
         if self.ready {
-            self.enable_vhost_user_vrings(self.queue_indexes.clone(), true)?;
+            self.enable_vrings(self.queue_indexes.clone(), true)?;
         }
 
         Ok(())
@@ -809,10 +803,10 @@ impl VhostUserHandle {
         inflight: Option<&mut Inflight>,
     ) -> Result<()> {
         let Some(vring_bases) = self.vring_bases.take() else {
-            return self.resume_vhost_user();
+            return self.resume_vrings();
         };
 
-        self.setup_vhost_user(
+        self.setup(
             mem,
             queues,
             virtio_interrupt,
@@ -1130,7 +1124,7 @@ mod tests {
         handle.backend_features = handle.vu.get_features().unwrap();
         handle.vu.set_features(handle.backend_features).unwrap();
         handle
-            .negotiate_features_vhost_user(
+            .negotiate_features(
                 handle.backend_features,
                 VhostUserProtocolFeatures::MQ | VhostUserProtocolFeatures::DEVICE_STATE,
                 false,

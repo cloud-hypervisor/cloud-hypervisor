@@ -87,9 +87,7 @@ impl Fs {
 
         // Connect to the vhost-user socket.
         let mut vu =
-            VhostUserHandle::connect_vhost_user(false, path, num_queues, false, &exit_evt, |_| {
-                Ok(())
-            })?;
+            VhostUserHandle::connect(false, path, num_queues, false, &exit_evt, |_| Ok(()))?;
 
         let (
             avail_features,
@@ -102,10 +100,7 @@ impl Fs {
         ) = if let Some(state) = state {
             info!("Restoring vhost-user-fs {id}");
 
-            vu.set_protocol_features_vhost_user(
-                state.acked_protocol_features,
-                postcopy_handler.is_some(),
-            )?;
+            vu.set_protocol_features(state.acked_protocol_features, postcopy_handler.is_some())?;
 
             vu.restore_state(&state)?;
 
@@ -129,7 +124,7 @@ impl Fs {
                 | VhostUserProtocolFeatures::LOG_SHMFD
                 | VhostUserProtocolFeatures::DEVICE_STATE;
 
-            let (acked_features, acked_protocol_features) = vu.negotiate_features_vhost_user(
+            let (acked_features, acked_protocol_features) = vu.negotiate_features(
                 avail_features,
                 avail_protocol_features,
                 postcopy_handler.is_some(),

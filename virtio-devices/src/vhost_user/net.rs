@@ -92,14 +92,10 @@ impl Net {
     ) -> Result<Net> {
         let mut num_queues = vu_cfg.num_queues;
 
-        let mut vu = VhostUserHandle::connect_vhost_user(
-            server,
-            &vu_cfg.socket,
-            num_queues,
-            false,
-            &exit_evt,
-            |_| Ok(()),
-        )?;
+        let mut vu =
+            VhostUserHandle::connect(server, &vu_cfg.socket, num_queues, false, &exit_evt, |_| {
+                Ok(())
+            })?;
 
         let (
             avail_features,
@@ -113,10 +109,7 @@ impl Net {
         ) = if let Some(state) = state {
             info!("Restoring vhost-user-net {id}");
 
-            vu.set_protocol_features_vhost_user(
-                state.acked_protocol_features,
-                postcopy_handler.is_some(),
-            )?;
+            vu.set_protocol_features(state.acked_protocol_features, postcopy_handler.is_some())?;
 
             vu.restore_state(&state)?;
 
@@ -178,12 +171,11 @@ impl Net {
                 | VhostUserProtocolFeatures::DEVICE_STATE
                 | VhostUserProtocolFeatures::CONFIG;
 
-            let (backend_acked_features, acked_protocol_features) = vu
-                .negotiate_features_vhost_user(
-                    backend_avail_features,
-                    avail_protocol_features,
-                    postcopy_handler.is_some(),
-                )?;
+            let (backend_acked_features, acked_protocol_features) = vu.negotiate_features(
+                backend_avail_features,
+                avail_protocol_features,
+                postcopy_handler.is_some(),
+            )?;
 
             let backend_num_queues =
                 if acked_protocol_features & VhostUserProtocolFeatures::MQ.bits() != 0 {
