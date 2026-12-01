@@ -10,7 +10,8 @@ use std::{fs, io};
 
 use hypervisor::CpuVendor;
 use hypervisor::arch::x86::msr_index::{
-    MSR_AMD64_TSC_RATIO, MSR_IA32_VMX_BASIC, MSR_IA32_VMX_VMFUNC,
+    MSR_AMD64_TSC_RATIO, MSR_IA32_DEBUGCTLMSR, MSR_IA32_VMX_BASIC, MSR_IA32_VMX_VMFUNC,
+    MSR_MISC_FEATURE_ENABLES,
 };
 use hypervisor::arch::x86::{CpuIdEntry, MsrEntry, VcpuMsrConfigUpdate};
 use log::{error, warn};
@@ -29,6 +30,11 @@ const TILEDATA_MASK: u32 = 1_u32 << AMX_TILEDATA_BIT;
 /// A range starting at the register address of the first Intel VMX related feature MSR and ending at the last one
 /// emulated by KVM.
 const VMX_FEATURE_MSR_RANGE: RangeInclusive<u32> = MSR_IA32_VMX_BASIC..=MSR_IA32_VMX_VMFUNC;
+/// Guest state MSRs that are saved whenever the hypervisor lists them, even if the CPU profile does
+/// not require them. The required MSRs are fixed when the profile is generated, so they miss MSRs
+/// that newer KVM versions save, such as IA32_DEBUGCTL since Linux 7.1. The guest can only set the
+/// bits that its CPUID allows, and the profile is the same on both ends of a migration.
+const ALWAYS_SNAPSHOTTED_MSRS: [u32; 2] = [MSR_IA32_DEBUGCTLMSR, MSR_MISC_FEATURE_ENABLES];
 
 pub mod cpuid_adjustments;
 pub mod msr_adjustments;
@@ -245,14 +251,18 @@ fn required_msr_updates(
     }
 
     // Our MSR snapshottable MSRs should consist of the MSR indices that are contained in the set of required MSRs and the feature MSRs to be set.
-    // Apart from MSR_AMD64_TSC_RATIO, the MSR indices/addresses in this vector will be a subset of `required`, but not necessarily an equality
+    // Apart from MSR_AMD64_TSC_RATIO and ALWAYS_SNAPSHOTTED_MSRS, the MSR indices/addresses in this vector will be a subset of `required`, but not necessarily an equality
     // as required may contain MSRs that the hypervisor does not permit setting (e.g. various VMX CTLS, IA32_VMX_CR0_FIXED, IA32_VMX_CR4_FIXED).
     // With nested virtualization, L1 may program MSR_AMD64_TSC_RATIO for L2, so it is saved whenever the hypervisor lists it, even if the
     // profile does not require it.
     let mut snapshottable_msr_indices: Vec<u32> = msr_index_list
         .iter()
         .copied()
-        .filter(|msr| required.contains(msr) || (nested && *msr == MSR_AMD64_TSC_RATIO))
+        .filter(|msr| {
+            required.contains(msr)
+                || ALWAYS_SNAPSHOTTED_MSRS.contains(msr)
+                || (nested && *msr == MSR_AMD64_TSC_RATIO)
+        })
         .chain(adjusted_feature_msrs.iter().map(|msr| msr.index))
         .collect();
     // Remove any duplicate entries
@@ -272,7 +282,8 @@ mod tests {
 
     use hypervisor::arch::x86::MsrEntry;
     use hypervisor::arch::x86::msr_index::{
-        MSR_AMD64_TSC_RATIO, MSR_IA32_UCODE_REV, MSR_IA32_VMX_MISC,
+        MSR_AMD64_TSC_RATIO, MSR_IA32_DEBUGCTLMSR, MSR_IA32_UCODE_REV, MSR_IA32_VMX_MISC,
+        MSR_MISC_FEATURE_ENABLES,
     };
     use proptest::prelude::*;
     use vmm_sys_util::tempfile::TempFile;
@@ -1348,6 +1359,38 @@ mod tests {
 
         let updates =
             required_msr_updates(profile_data, &[], &[MSR_AMD64_TSC_RATIO], false, false).unwrap();
+        assert!(updates.snapshottable_msr_indices.is_empty());
+    }
+
+    // A profile generated before KVM saved IA32_DEBUGCTL does not require it,
+    // but the guest state must still survive a migration.
+    #[test]
+    fn always_snapshotted_msrs_are_saved_when_listed() {
+        let profile_data = MsrProfileData {
+            adjustments: Vec::new(),
+            required_msrs: Vec::new(),
+        };
+
+        let updates = required_msr_updates(
+            profile_data.clone(),
+            &[],
+            &[
+                MSR_IA32_DEBUGCTLMSR,
+                MSR_MISC_FEATURE_ENABLES,
+                MSR_IA32_UCODE_REV,
+            ],
+            false,
+            false,
+        )
+        .expect("an empty profile should be compatible with any host");
+        assert_eq!(
+            updates.snapshottable_msr_indices,
+            [MSR_MISC_FEATURE_ENABLES, MSR_IA32_DEBUGCTLMSR]
+        );
+
+        // Older KVM versions do not list IA32_DEBUGCTL, so it is not saved
+        let updates = required_msr_updates(profile_data, &[], &[], false, false)
+            .expect("an empty profile should be compatible with any host");
         assert!(updates.snapshottable_msr_indices.is_empty());
     }
 
