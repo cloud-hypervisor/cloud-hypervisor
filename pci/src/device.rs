@@ -8,10 +8,12 @@ use std::any::Any;
 use std::sync::{Arc, Barrier};
 use std::{io, result};
 
+use hypervisor::IoEventAddress;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use vm_allocator::{AddressAllocator, SystemAllocator};
 use vm_device::Resource;
+use vmm_sys_util::eventfd::EventFd;
 
 use crate::configuration::{self, PciBarRegionType};
 use crate::{PciBarConfiguration, PciBdf};
@@ -90,6 +92,11 @@ pub trait PciDevice: Send {
     /// * `data` - The data to write.
     fn write_bar(&mut self, _base: u64, _offset: u64, _data: &[u8]) -> Option<Arc<Barrier>> {
         None
+    }
+    /// Returns the eventfds to signal for guest writes to BAR `bar_idx` when
+    /// it is at `base`, with the address of each.
+    fn ioeventfds(&self, _bar_idx: usize, _base: u64) -> Vec<(&EventFd, IoEventAddress)> {
+        Vec::new()
     }
     /// Relocates the BAR to a different address in guest address space.
     fn move_bar(&mut self, _bar_idx: usize, _new_base: u64) -> result::Result<(), io::Error> {
