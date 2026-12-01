@@ -13,6 +13,7 @@ use std::sync::{Arc, Barrier, Mutex};
 use std::{cmp, io, result};
 
 use anyhow::anyhow;
+use hypervisor::IoEventAddress;
 use libc::EFD_NONBLOCK;
 use log::{debug, error, info, warn};
 use pci::{
@@ -38,7 +39,7 @@ use zerocopy::little_endian::U32 as Le32;
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
 use super::pci_common_config::VirtioPciCommonConfigState;
-use crate::transport::{VIRTIO_PCI_COMMON_CONFIG_ID, VirtioPciCommonConfig, VirtioTransport};
+use crate::transport::{VIRTIO_PCI_COMMON_CONFIG_ID, VirtioPciCommonConfig};
 use crate::{
     ActivateResult, ActivationContext, DEVICE_ACKNOWLEDGE, DEVICE_DRIVER, DEVICE_DRIVER_OK,
     DEVICE_FAILED, DEVICE_FEATURES_OK, DEVICE_INIT, GuestMemory, VirtioDevice, VirtioDeviceType,
@@ -903,18 +904,6 @@ impl VirtioPciDevice {
     }
 }
 
-impl VirtioTransport for VirtioPciDevice {
-    fn ioeventfds(&self, base_addr: u64) -> impl Iterator<Item = (&EventFd, u64)> {
-        let notify_base = base_addr + NOTIFICATION_BAR_OFFSET;
-        self.queue_evts().iter().enumerate().map(move |(i, event)| {
-            (
-                event,
-                notify_base + i as u64 * u64::from(NOTIFY_OFF_MULTIPLIER),
-            )
-        })
-    }
-}
-
 pub(super) struct VirtioInterruptMsix {
     msix_config: Arc<Mutex<MsixConfig>>,
     config_vector: Arc<AtomicU16>,
@@ -1205,6 +1194,23 @@ impl PciDevice for VirtioPciDevice {
             }
         }
         Ok(())
+    }
+
+    fn ioeventfds(&self, bar_idx: usize, base: u64) -> Vec<(&EventFd, IoEventAddress)> {
+        if bar_idx != VIRTIO_CONFIG_BAR_INDEX {
+            return Vec::new();
+        }
+        let notify_base = base + NOTIFICATION_BAR_OFFSET;
+        self.queue_evts()
+            .iter()
+            .enumerate()
+            .map(|(i, event)| {
+                (
+                    event,
+                    IoEventAddress::Mmio(notify_base + i as u64 * u64::from(NOTIFY_OFF_MULTIPLIER)),
+                )
+            })
+            .collect()
     }
 
     fn move_bar(&mut self, bar_idx: usize, new_base: u64) -> io::Result<()> {
