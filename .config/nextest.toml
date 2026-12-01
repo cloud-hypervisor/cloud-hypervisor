@@ -29,6 +29,12 @@ filter = 'test(/test_live_(migration|upgrade)_(balloon|numa)/)'
 test-group = 'large_live_migration'
 priority = 100
 
+[[profile.common_tests.overrides]]
+filter = 'test(watchdog)'
+# Start the watchdog tests first, so that their long fixed waits overlap
+# with the other tests.
+priority = 100
+
 [profile.dbus]
 inherits = "integration"
 default-filter = 'test(dbus_api::)'
