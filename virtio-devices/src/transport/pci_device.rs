@@ -692,18 +692,6 @@ impl VirtioPciDevice {
         self.queue_evts.as_slice()
     }
 
-    /// Returns the queue eventfds with their notification addresses in the
-    /// configuration BAR at `base`.
-    fn queue_notifications(&self, base: u64) -> impl Iterator<Item = (&EventFd, u64)> {
-        let notify_base = base + NOTIFICATION_BAR_OFFSET;
-        self.queue_evts().iter().enumerate().map(move |(i, event)| {
-            (
-                event,
-                notify_base + i as u64 * u64::from(NOTIFY_OFF_MULTIPLIER),
-            )
-        })
-    }
-
     fn is_driver_ready(&self) -> bool {
         let ready_bits =
             (DEVICE_ACKNOWLEDGE | DEVICE_DRIVER | DEVICE_DRIVER_OK | DEVICE_FEATURES_OK) as u8;
@@ -795,6 +783,7 @@ impl VirtioPciDevice {
             return;
         }
 
+        let bar_idx = usize::from(self.cap_pci_cfg_info.cap.cap.pci_bar);
         let cap_hdr_size = size_of::<VirtioPciCap>();
         if offset < cap_hdr_size {
             let hdr_len = cmp::min(data_len, cap_hdr_size - offset);
@@ -807,7 +796,7 @@ impl VirtioPciDevice {
                     .cap
                     .bar_access_params(0, bar_data.len());
                 if access_len > 0 {
-                    self.read_bar(0, bar_offset, &mut bar_data[..access_len]);
+                    self.read_bar(bar_idx, bar_offset, &mut bar_data[..access_len]);
                 }
             }
         } else {
@@ -817,7 +806,7 @@ impl VirtioPciDevice {
                 .cap
                 .bar_access_params(window_offset, data_len);
             if access_len > 0 {
-                self.read_bar(0, bar_offset, &mut data[..access_len]);
+                self.read_bar(bar_idx, bar_offset, &mut data[..access_len]);
             }
         }
     }
@@ -837,24 +826,26 @@ impl VirtioPciDevice {
             cap_slice[offset..offset + hdr_len].copy_from_slice(&data[..hdr_len]);
 
             if data_len > hdr_len {
+                let bar_idx = usize::from(self.cap_pci_cfg_info.cap.cap.pci_bar);
                 let bar_data = &data[hdr_len..];
                 let (bar_offset, access_len) = self
                     .cap_pci_cfg_info
                     .cap
                     .bar_access_params(0, bar_data.len());
                 if access_len > 0 {
-                    return self.write_bar(0, bar_offset, &bar_data[..access_len]);
+                    return self.write_bar(bar_idx, bar_offset, &bar_data[..access_len]);
                 }
             }
             None
         } else {
+            let bar_idx = usize::from(self.cap_pci_cfg_info.cap.cap.pci_bar);
             let window_offset = offset - cap_hdr_size;
             let (bar_offset, access_len) = self
                 .cap_pci_cfg_info
                 .cap
                 .bar_access_params(window_offset, data_len);
             if access_len > 0 {
-                self.write_bar(0, bar_offset, &data[..access_len])
+                self.write_bar(bar_idx, bar_offset, &data[..access_len])
             } else {
                 None
             }
@@ -1209,8 +1200,16 @@ impl PciDevice for VirtioPciDevice {
         if bar_idx != VIRTIO_CONFIG_BAR_INDEX {
             return Vec::new();
         }
-        self.queue_notifications(base)
-            .map(|(event, addr)| (event, IoEventAddress::Mmio(addr)))
+        let notify_base = base + NOTIFICATION_BAR_OFFSET;
+        self.queue_evts()
+            .iter()
+            .enumerate()
+            .map(|(i, event)| {
+                (
+                    event,
+                    IoEventAddress::Mmio(notify_base + i as u64 * u64::from(NOTIFY_OFF_MULTIPLIER)),
+                )
+            })
             .collect()
     }
 
@@ -1239,7 +1238,10 @@ impl PciDevice for VirtioPciDevice {
         self.configuration.restore_bar_addr(params);
     }
 
-    fn read_bar(&mut self, _base: u64, offset: u64, data: &mut [u8]) {
+    fn read_bar(&mut self, bar_idx: usize, offset: u64, data: &mut [u8]) {
+        if bar_idx != VIRTIO_CONFIG_BAR_INDEX {
+            return;
+        }
         match offset {
             o if o < COMMON_CONFIG_BAR_OFFSET + COMMON_CONFIG_SIZE => {
                 self.common_config
@@ -1279,7 +1281,10 @@ impl PciDevice for VirtioPciDevice {
         }
     }
 
-    fn write_bar(&mut self, base: u64, offset: u64, data: &[u8]) -> Option<Arc<Barrier>> {
+    fn write_bar(&mut self, bar_idx: usize, offset: u64, data: &[u8]) -> Option<Arc<Barrier>> {
+        if bar_idx != VIRTIO_CONFIG_BAR_INDEX {
+            return None;
+        }
         let initial_ready = self.is_driver_ready();
         match offset {
             o if o < COMMON_CONFIG_BAR_OFFSET + COMMON_CONFIG_SIZE => {
@@ -1313,14 +1318,13 @@ impl PciDevice for VirtioPciDevice {
                 // In those cases we must signal the matching queue eventfd ourselves. The virtio
                 // spec explicitly allows driving the device purely through the PCI_CFG window, so
                 // honour a doorbell that arrives this way.
-                let mut signalled = false;
-                for (event, addr) in self.queue_notifications(base) {
-                    if addr == base + offset {
-                        event.write(1).ok();
-                        signalled = true;
-                    }
-                }
-                if !signalled {
+                let notify_offset = o - NOTIFICATION_BAR_OFFSET;
+                let queue_idx = (notify_offset / u64::from(NOTIFY_OFF_MULTIPLIER)) as usize;
+                if notify_offset.is_multiple_of(u64::from(NOTIFY_OFF_MULTIPLIER))
+                    && let Some(event) = self.queue_evts.get(queue_idx)
+                {
+                    event.write(1).ok();
+                } else {
                     debug!("Notification BAR write matched no queue: offset = 0x{o:x}");
                 }
             }

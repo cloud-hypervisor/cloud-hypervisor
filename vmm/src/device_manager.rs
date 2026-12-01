@@ -98,8 +98,8 @@ use libc::{
 use log::{debug, error, info, warn};
 use net_util::MacAddr;
 use pci::{
-    DeviceRelocation, PasidCap, PciBarConfiguration, PciBarRegionType, PciBdf, PciDevice,
-    PciExpressCapability, VfioBar, VfioDmaMapping, VfioPciDevice, VfioUserDmaMapping,
+    DeviceRelocation, NUM_PCI_BARS, PasidCap, PciBarConfiguration, PciBarRegionType, PciBdf,
+    PciDevice, PciExpressCapability, VfioBar, VfioDmaMapping, VfioPciDevice, VfioUserDmaMapping,
     VfioUserPciDevice, VfioUserPciDeviceError,
 };
 use rate_limiter::group;
@@ -713,7 +713,7 @@ impl PciBarManager {
     pub(crate) fn add_device(
         &self,
         device: &dyn PciDevice,
-        bus_device: &Arc<dyn BusDeviceSync>,
+        bar_devices: &[Arc<dyn BusDeviceSync>; NUM_PCI_BARS],
         bars: &[PciBarConfiguration],
     ) -> DeviceManagerResult<()> {
         for bar in bars {
@@ -722,15 +722,16 @@ impl PciBarManager {
                     .register_ioevent(event, &addr, None)
                     .map_err(DeviceManagerError::RegisterIoevent)?;
             }
+            let bus_device = Arc::clone(&bar_devices[bar.idx()]);
             match bar.region_type() {
                 PciBarRegionType::IoRegion => {
                     self.io_bus
-                        .insert(Arc::clone(bus_device), bar.addr(), bar.size())
+                        .insert(bus_device, bar.addr(), bar.size())
                         .map_err(DeviceManagerError::PioInsert)?;
                 }
                 PciBarRegionType::Memory32BitRegion | PciBarRegionType::Memory64BitRegion => {
                     self.mmio_bus
-                        .insert(Arc::clone(bus_device), bar.addr(), bar.size())
+                        .insert(bus_device, bar.addr(), bar.size())
                         .map_err(DeviceManagerError::MmioInsert)?;
                 }
             }
@@ -743,7 +744,7 @@ impl PciBarManager {
     pub(crate) fn remove_device(
         &self,
         device: &dyn PciDevice,
-        bus_device: &dyn BusDeviceSync,
+        bar_devices: &[Arc<dyn BusDeviceSync>; NUM_PCI_BARS],
         resources: &[Resource],
     ) -> DeviceManagerResult<()> {
         for resource in resources {
@@ -756,14 +757,17 @@ impl PciBarManager {
             }
         }
 
-        #[cfg(target_arch = "x86_64")]
-        self.io_bus
-            .remove_by_device(bus_device)
-            .map_err(DeviceManagerError::RemoveDeviceFromIoBus)?;
+        for bar_device in bar_devices {
+            #[cfg(target_arch = "x86_64")]
+            self.io_bus
+                .remove_by_device(bar_device.as_ref())
+                .map_err(DeviceManagerError::RemoveDeviceFromIoBus)?;
 
-        self.mmio_bus
-            .remove_by_device(bus_device)
-            .map_err(DeviceManagerError::RemoveDeviceFromMmioBus)
+            self.mmio_bus
+                .remove_by_device(bar_device.as_ref())
+                .map_err(DeviceManagerError::RemoveDeviceFromMmioBus)?;
+        }
+        Ok(())
     }
 
     // Update the device_tree resources associated with the device
@@ -4866,7 +4870,7 @@ impl DeviceManager {
         bdf: PciBdf,
         bars: Vec<PciBarConfiguration>,
     ) -> DeviceManagerResult<()> {
-        let bus_device = self.pci_segments[segment_id as usize]
+        let bar_devices = self.pci_segments[segment_id as usize]
             .pci_bus
             .lock()
             .unwrap()
@@ -4874,7 +4878,7 @@ impl DeviceManager {
             .map_err(DeviceManagerError::AddPciDevice)?;
 
         self.pci_bar_manager
-            .add_device(&*pci_device.lock().unwrap(), &bus_device, &bars)
+            .add_device(&*pci_device.lock().unwrap(), &bar_devices, &bars)
     }
 
     fn add_vfio_devices(
@@ -5737,17 +5741,17 @@ impl DeviceManager {
                 .map_err(DeviceManagerError::FreePciBars)?;
 
             // Remove the device from the PCI bus
-            let bus_device = self.pci_segments[pci_segment_id as usize]
+            let bar_devices = self.pci_segments[pci_segment_id as usize]
                 .pci_bus
                 .lock()
                 .unwrap()
                 .remove_by_device(&pci_device)
                 .map_err(DeviceManagerError::RemoveDeviceFromPciBus)?;
 
-            if let Some(bus_device) = bus_device {
+            if let Some(bar_devices) = bar_devices {
                 self.pci_bar_manager.remove_device(
                     &*pci_device.lock().unwrap(),
-                    bus_device.as_ref(),
+                    &bar_devices,
                     &pci_bar_resources,
                 )?;
             }

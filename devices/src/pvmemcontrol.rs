@@ -787,11 +787,11 @@ impl PciDevice for PvmemcontrolDevice {
         self.configuration.restore_bar_addr(params);
     }
 
-    fn read_bar(&mut self, _base: u64, offset: u64, data: &mut [u8]) {
+    fn read_bar(&mut self, _bar_idx: usize, offset: u64, data: &mut [u8]) {
         self.handle_guest_read(offset, data);
     }
 
-    fn write_bar(&mut self, _base: u64, offset: u64, data: &[u8]) -> Option<Arc<Barrier>> {
+    fn write_bar(&mut self, _bar_idx: usize, offset: u64, data: &[u8]) -> Option<Arc<Barrier>> {
         self.handle_guest_write(offset, data);
         None
     }

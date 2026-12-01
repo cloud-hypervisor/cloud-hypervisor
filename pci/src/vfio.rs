@@ -1953,17 +1953,6 @@ impl VfioCommon {
         Ok(())
     }
 
-    fn find_region(&self, addr: u64) -> Option<VfioBar> {
-        for region in self.bars.iter() {
-            if addr >= region.start.raw_value()
-                && addr < region.start.unchecked_add(region.length).raw_value()
-            {
-                return Some(region.clone());
-            }
-        }
-        None
-    }
-
     fn is_nvidia_bar0_config_mirror(&self, region_index: u32, offset: u64) -> bool {
         self.vendor_id == VENDOR_NVIDIA
             && region_index == VFIO_PCI_BAR0_REGION_INDEX
@@ -1973,30 +1962,27 @@ impl VfioCommon {
     }
 
     #[cfg(feature = "kvm")]
-    pub(crate) fn is_nvidia_bar0_command_reg_mirror(&self, base: u64, offset: u64) -> bool {
-        if self.vendor_id != VENDOR_NVIDIA {
-            return false;
-        }
-        let addr = base + offset;
-        let Some(region) = self.find_region(addr) else {
+    pub(crate) fn is_nvidia_bar0_command_reg_mirror(&self, bar_idx: usize, offset: u64) -> bool {
+        let Ok(region_index) = u32::try_from(bar_idx) else {
             return false;
         };
-        let region_offset = addr - region.start.raw_value();
-        if !self.is_nvidia_bar0_config_mirror(region.index, region_offset) {
+        if !self.is_nvidia_bar0_config_mirror(region_index, offset) {
             return false;
         }
-        let config_offset = region_offset - NVIDIA_BAR0_CONFIG_MIRROR_OFFSET;
+        let config_offset = offset - NVIDIA_BAR0_CONFIG_MIRROR_OFFSET;
         (config_offset / PCI_CONFIG_REGISTER_SIZE as u64) as usize == COMMAND_REG
     }
 
-    pub(crate) fn read_bar(&mut self, base: u64, offset: u64, data: &mut [u8]) {
-        let addr = base + offset;
-        if let Some(region) = self.find_region(addr) {
-            let offset = addr - region.start.raw_value();
-
-            if self.interrupt.msix_table_accessed(region.index, offset) {
+    pub(crate) fn read_bar(&mut self, bar_idx: usize, offset: u64, data: &mut [u8]) {
+        if let Ok(region_index) = u32::try_from(bar_idx)
+            && self
+                .bars
+                .iter()
+                .any(|r| r.index == region_index && offset < r.length)
+        {
+            if self.interrupt.msix_table_accessed(region_index, offset) {
                 self.interrupt.msix_read_table(offset, data);
-            } else if self.is_nvidia_bar0_config_mirror(region.index, offset) {
+            } else if self.is_nvidia_bar0_config_mirror(region_index, offset) {
                 let config_offset = offset - NVIDIA_BAR0_CONFIG_MIRROR_OFFSET;
                 let reg_idx = (config_offset / PCI_CONFIG_REGISTER_SIZE as u64) as usize;
                 let reg_off = (config_offset % PCI_CONFIG_REGISTER_SIZE as u64) as usize;
@@ -2007,7 +1993,7 @@ impl VfioCommon {
                     data.copy_from_slice(&val[reg_off..reg_off + data.len()]);
                 }
             } else {
-                self.vfio_wrapper.region_read(region.index, offset, data);
+                self.vfio_wrapper.region_read(region_index, offset, data);
             }
         }
 
@@ -2023,21 +2009,23 @@ impl VfioCommon {
 
     pub(crate) fn write_bar(
         &mut self,
-        base: u64,
+        bar_idx: usize,
         offset: u64,
         data: &[u8],
     ) -> Option<Arc<Barrier>> {
-        let addr = base + offset;
-        if let Some(region) = self.find_region(addr) {
-            let offset = addr - region.start.raw_value();
-
+        if let Ok(region_index) = u32::try_from(bar_idx)
+            && self
+                .bars
+                .iter()
+                .any(|r| r.index == region_index && offset < r.length)
+        {
             // If the MSI-X table is written to, we need to update our cache.
-            if self.interrupt.msix_table_accessed(region.index, offset) {
+            if self.interrupt.msix_table_accessed(region_index, offset) {
                 self.interrupt.msix_write_table(offset, data);
                 if let Err(e) = self.update_msix_vectors(Some(offset)) {
                     error!("Could not update MSI-X vectors: {e}");
                 }
-            } else if self.is_nvidia_bar0_config_mirror(region.index, offset) {
+            } else if self.is_nvidia_bar0_config_mirror(region_index, offset) {
                 // Route writes to the NVIDIA BAR0 config space mirror through
                 // write_non_bar_config_register() so config patches, MSI/MSI-X
                 // updates, and shadow synchronization apply consistently, while
@@ -2055,7 +2043,7 @@ impl VfioCommon {
                     self.write_non_bar_config_register(reg_idx, reg_off, data);
                 }
             } else {
-                self.vfio_wrapper.region_write(region.index, offset, data);
+                self.vfio_wrapper.region_write(region_index, offset, data);
             }
         }
 
@@ -3105,18 +3093,20 @@ impl PciDevice for VfioPciDevice {
         self.common.read_config_register(reg_idx)
     }
 
-    fn read_bar(&mut self, base: u64, offset: u64, data: &mut [u8]) {
-        self.common.read_bar(base, offset, data);
+    fn read_bar(&mut self, bar_idx: usize, offset: u64, data: &mut [u8]) {
+        self.common.read_bar(bar_idx, offset, data);
     }
 
-    fn write_bar(&mut self, base: u64, offset: u64, data: &[u8]) -> Option<Arc<Barrier>> {
+    fn write_bar(&mut self, bar_idx: usize, offset: u64, data: &[u8]) -> Option<Arc<Barrier>> {
         #[cfg(feature = "kvm")]
-        let update_dma =
-            self.p2p_dma && self.common.is_nvidia_bar0_command_reg_mirror(base, offset);
+        let update_dma = self.p2p_dma
+            && self
+                .common
+                .is_nvidia_bar0_command_reg_mirror(bar_idx, offset);
         #[cfg(feature = "kvm")]
         let memory_space_enabled = update_dma && self.is_memory_space_enabled();
 
-        let ret = self.common.write_bar(base, offset, data);
+        let ret = self.common.write_bar(bar_idx, offset, data);
 
         #[cfg(feature = "kvm")]
         if update_dma {
@@ -4703,44 +4693,45 @@ mod tests {
 
         // 1. Reading BAR0 + 0x88010 (BAR0 config register) returns the virtualized
         // guest BAR0 GPA (0xc000_0000), not the physical BAR0 (0xdead_0000).
+        let bar0 = VFIO_PCI_BAR0_REGION_INDEX as usize;
         let mut buf = [0u8; 4];
-        common.read_bar(bar0_gpa, 0x88010, &mut buf);
+        common.read_bar(bar0, 0x88010, &mut buf);
         assert_eq!(u32::from_le_bytes(buf), bar0_gpa as u32);
 
         // 2. Reading BAR0 + 0x88050 returns the patched virtual capability value.
-        common.read_bar(bar0_gpa, 0x88050, &mut buf);
+        common.read_bar(bar0, 0x88050, &mut buf);
         assert_eq!(u32::from_le_bytes(buf), 0xcafe_babe);
 
         // 3. Writing to BAR0 + 0x88010 (a BAR register) is ignored and never
         // modifies the virtualized BAR0, physical BAR0 register, or physical BAR0 MMIO.
-        common.write_bar(bar0_gpa, 0x88010, &0xbeef_0000u32.to_le_bytes());
+        common.write_bar(bar0, 0x88010, &0xbeef_0000u32.to_le_bytes());
         assert_eq!(mock.config_dword(0x10), 0xdead_0000);
         assert_eq!(mock.bar0_dword(0x88010), 0xdead_0000);
-        common.read_bar(bar0_gpa, 0x88010, &mut buf);
+        common.read_bar(bar0, 0x88010, &mut buf);
         assert_eq!(u32::from_le_bytes(buf), bar0_gpa as u32);
 
         // 4. Writing to a read-only patched capability at BAR0 + 0x88050 is blocked.
-        common.write_bar(bar0_gpa, 0x88050, &0x1234_5678u32.to_le_bytes());
+        common.write_bar(bar0, 0x88050, &0x1234_5678u32.to_le_bytes());
         assert_eq!(mock.config_dword(0x50), 0);
-        common.read_bar(bar0_gpa, 0x88050, &mut buf);
+        common.read_bar(bar0, 0x88050, &mut buf);
         assert_eq!(u32::from_le_bytes(buf), 0xcafe_babe);
 
         // 5. Writing to a writable non-BAR config register at BAR0 + 0x88040 is
         // routed through write_config_register() to the VFIO config region.
-        common.write_bar(bar0_gpa, 0x88040, &0xabcd_ef01u32.to_le_bytes());
+        common.write_bar(bar0, 0x88040, &0xabcd_ef01u32.to_le_bytes());
         assert_eq!(mock.config_dword(0x40), 0xabcd_ef01);
         assert_eq!(mock.bar0_dword(0x88040), 0);
-        common.read_bar(bar0_gpa, 0x88040, &mut buf);
+        common.read_bar(bar0, 0x88040, &mut buf);
         assert_eq!(u32::from_le_bytes(buf), 0xabcd_ef01);
 
         // 6. Neighboring offsets on the same 64 KiB page (0x80000 and 0x89000)
         // continue to fall through to BAR0 region_read / region_write.
-        common.read_bar(bar0_gpa, 0x80000, &mut buf);
+        common.read_bar(bar0, 0x80000, &mut buf);
         assert_eq!(u32::from_le_bytes(buf), 0x1122_3344);
-        common.read_bar(bar0_gpa, 0x89000, &mut buf);
+        common.read_bar(bar0, 0x89000, &mut buf);
         assert_eq!(u32::from_le_bytes(buf), 0x5566_7788);
 
-        common.write_bar(bar0_gpa, 0x80000, &0x99aa_bbccu32.to_le_bytes());
+        common.write_bar(bar0, 0x80000, &0x99aa_bbccu32.to_le_bytes());
         assert_eq!(mock.bar0_dword(0x80000), 0x99aa_bbcc);
     }
 
@@ -4750,10 +4741,11 @@ mod tests {
         let mut common = test_vfio_common(Arc::clone(&mock), None);
         common.vendor_id = VENDOR_NVIDIA;
 
+        let bar0 = VFIO_PCI_BAR0_REGION_INDEX as usize;
         let bar0_gpa: u64 = 0xc000_0000;
         let bar0_size: u64 = 0x10_0000;
         let bar_cfg = PciBarConfiguration::default()
-            .set_index(VFIO_PCI_BAR0_REGION_INDEX as usize)
+            .set_index(bar0)
             .set_address(bar0_gpa)
             .set_size(bar0_size)
             .set_region_type(PciBarRegionType::Memory32BitRegion)
@@ -4769,11 +4761,12 @@ mod tests {
 
         #[cfg(feature = "kvm")]
         {
-            assert!(common.is_nvidia_bar0_command_reg_mirror(bar0_gpa, 0x88004));
-            assert!(common.is_nvidia_bar0_command_reg_mirror(bar0_gpa, 0x88006));
-            assert!(!common.is_nvidia_bar0_command_reg_mirror(bar0_gpa, 0x88000));
-            assert!(!common.is_nvidia_bar0_command_reg_mirror(bar0_gpa, 0x88008));
-            assert!(!common.is_nvidia_bar0_command_reg_mirror(bar0_gpa, 0x80004));
+            assert!(common.is_nvidia_bar0_command_reg_mirror(bar0, 0x88004));
+            assert!(common.is_nvidia_bar0_command_reg_mirror(bar0, 0x88006));
+            assert!(!common.is_nvidia_bar0_command_reg_mirror(bar0, 0x88000));
+            assert!(!common.is_nvidia_bar0_command_reg_mirror(bar0, 0x88008));
+            assert!(!common.is_nvidia_bar0_command_reg_mirror(bar0, 0x80004));
+            assert!(!common.is_nvidia_bar0_command_reg_mirror(1, 0x88004));
         }
 
         // Queue a pending BAR reprogramming while MSE is disabled.
@@ -4785,7 +4778,7 @@ mod tests {
         // Enabling MSE via the BAR0 config space mirror updates COMMAND_REG in
         // hardware and shadow without silently draining pending_bar_reprogram.
         let cmd = COMMAND_REG_MEMORY_SPACE_MASK as u16;
-        common.write_bar(bar0_gpa, 0x88004, &cmd.to_le_bytes());
+        common.write_bar(bar0, 0x88004, &cmd.to_le_bytes());
         assert_eq!(mock.config_dword(0x04) & 0xffff, u32::from(cmd));
         assert_eq!(
             common.configuration.read_reg(COMMAND_REG) & 0xffff,

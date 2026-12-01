@@ -362,12 +362,12 @@ impl PciDevice for VfioUserPciDevice {
         self.common.read_config_register(reg_idx)
     }
 
-    fn read_bar(&mut self, base: u64, offset: u64, data: &mut [u8]) {
-        self.common.read_bar(base, offset, data);
+    fn read_bar(&mut self, bar_idx: usize, offset: u64, data: &mut [u8]) {
+        self.common.read_bar(bar_idx, offset, data);
     }
 
-    fn write_bar(&mut self, base: u64, offset: u64, data: &[u8]) -> Option<Arc<Barrier>> {
-        self.common.write_bar(base, offset, data)
+    fn write_bar(&mut self, bar_idx: usize, offset: u64, data: &[u8]) -> Option<Arc<Barrier>> {
+        self.common.write_bar(bar_idx, offset, data)
     }
 
     fn move_bar(&mut self, bar_idx: usize, new_base: u64) -> Result<(), io::Error> {

@@ -83,14 +83,10 @@ pub trait PciDevice: Send {
     /// Gets a register from the configuration space.
     /// * `reg_idx` - The index of the config register to read.
     fn read_config_register(&mut self, reg_idx: usize) -> u32;
-    /// Reads from a BAR region mapped into the device.
-    /// * `addr` - The guest address inside the BAR.
-    /// * `data` - Filled with the data from `addr`.
-    fn read_bar(&mut self, _base: u64, _offset: u64, _data: &mut [u8]) {}
-    /// Writes to a BAR region mapped into the device.
-    /// * `addr` - The guest address inside the BAR.
-    /// * `data` - The data to write.
-    fn write_bar(&mut self, _base: u64, _offset: u64, _data: &[u8]) -> Option<Arc<Barrier>> {
+    /// Reads from BAR `bar_idx` at `offset`.
+    fn read_bar(&mut self, _bar_idx: usize, _offset: u64, _data: &mut [u8]) {}
+    /// Writes to BAR `bar_idx` at `offset`.
+    fn write_bar(&mut self, _bar_idx: usize, _offset: u64, _data: &[u8]) -> Option<Arc<Barrier>> {
         None
     }
     /// Returns the eventfds to signal for guest writes to BAR `bar_idx` when
