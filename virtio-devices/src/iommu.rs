@@ -2070,6 +2070,83 @@ mod tests {
         }
     }
 
+    #[test]
+    fn eject_unmaps_only_remaining_backend_ranges() {
+        let mut iommu = new_iommu();
+        iommu.mapping = Arc::new(iommu_mapping(&[]));
+        iommu.mapping.endpoints.write().unwrap().insert(7, 0);
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        for id in [0, 7] {
+            iommu.add_external_mapping(
+                id,
+                Arc::new(UnmapRecorder {
+                    unmaps: Arc::clone(&calls),
+                    id,
+                }),
+            );
+        }
+
+        {
+            let mut backends = iommu.ext_mapping.lock().unwrap();
+            for virt_start in [0x1000, 0x3000] {
+                let request = VirtioIommuReqMap {
+                    domain: 0,
+                    virt_start,
+                    virt_end: virt_start + 0xfff,
+                    phys_start: virt_start + 0x4000,
+                    flags: Mapping::unrestricted_flags(),
+                };
+                let (len, status) =
+                    process_request(VIRTIO_IOMMU_T_MAP, request, &iommu.mapping, &mut backends);
+                len.unwrap();
+                assert_eq!(status, VIRTIO_IOMMU_S_OK);
+            }
+            let request = VirtioIommuReqUnmap {
+                domain: 0,
+                virt_start: 0x1000,
+                virt_end: 0x1fff,
+                ..Default::default()
+            };
+            let (len, status) =
+                process_request(VIRTIO_IOMMU_T_UNMAP, request, &iommu.mapping, &mut backends);
+            len.unwrap();
+            assert_eq!(status, VIRTIO_IOMMU_S_OK);
+        }
+        assert!(iommu.remove_external_mapping(0).unwrap().is_some());
+        assert_eq!(
+            *calls.lock().unwrap(),
+            vec![
+                (0, 0x1000, 0x1000),
+                (7, 0x1000, 0x1000),
+                (0, 0x3000, 0x1000)
+            ]
+        );
+        assert_eq!(remaining_iovas(&iommu.mapping), vec![0x3000]);
+    }
+
+    #[test]
+    fn failed_eject_returns_cleanup_error() {
+        let mut iommu = new_iommu();
+        iommu.add_external_mapping(0, Arc::new(FailingMapping));
+        iommu
+            .ext_mapping
+            .lock()
+            .unwrap()
+            .get_mut(&0)
+            .unwrap()
+            .ranges
+            .insert(0x1000, 0x1000);
+
+        assert!(matches!(
+            iommu.remove_external_mapping(0),
+            Err(ExternalDmaMappingError::Unmap {
+                iova: 0x1000,
+                size: 0x1000,
+                ..
+            })
+        ));
+    }
+
     fn run_unmap(
         virt_start: u64,
         virt_end: u64,
@@ -2173,6 +2250,34 @@ mod tests {
             *calls.lock().unwrap(),
             vec![(0, 0x2000, 0x1000), (0, 0x4000, 0x1000)]
         );
+    }
+
+    #[test]
+    fn unmap_only_removes_whole_tracked_ranges() {
+        let mapping = Arc::new(iommu_mapping(&[(0x1000, 0x4000, 0x1000)]));
+        mapping.endpoints.write().unwrap().insert(7, 0);
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let mut backends = ExternalMappings::new();
+        for (id, size) in [(0, 0x1000), (7, 0x2000)] {
+            let mut backend = ExternalMapping::new(Arc::new(UnmapRecorder {
+                unmaps: Arc::clone(&calls),
+                id,
+            }));
+            backend.map(0x1000, 0x4000, size).unwrap();
+            backends.insert(id, backend);
+        }
+
+        let request = VirtioIommuReqUnmap {
+            domain: 0,
+            virt_start: 0x1000,
+            virt_end: 0x1fff,
+            ..Default::default()
+        };
+        let (len, status) = process_request(VIRTIO_IOMMU_T_UNMAP, request, &mapping, &mut backends);
+        len.unwrap();
+        assert_eq!(status, VIRTIO_IOMMU_S_OK);
+        assert_eq!(*calls.lock().unwrap(), vec![(0, 0x1000, 0x1000)]);
+        assert_eq!(backends[&7].ranges.get(&0x1000), Some(&0x2000));
     }
 
     #[test]
