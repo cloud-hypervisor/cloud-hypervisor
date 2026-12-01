@@ -697,12 +697,56 @@ pub(crate) struct AddressManager {
     pub(crate) io_bus: Arc<Bus>,
     pub(crate) mmio_bus: Arc<Bus>,
     pub(crate) vm: Arc<dyn hypervisor::Vm>,
+}
+
+/// Maps the BARs of PCI devices on the I/O and MMIO buses, and moves them
+/// where the guest programs them.
+pub(crate) struct PciBarManager {
+    allocator: Arc<Mutex<SystemAllocator>>,
+    io_bus: Arc<Bus>,
+    mmio_bus: Arc<Bus>,
+    vm: Arc<dyn hypervisor::Vm>,
     device_tree: Arc<Mutex<DeviceTree>>,
     pci_mmio32_allocators: Box<[Arc<Mutex<AddressAllocator>>]>,
     pci_mmio64_allocators: Box<[Arc<Mutex<AddressAllocator>>]>,
 }
 
-impl AddressManager {
+impl PciBarManager {
+    /// Maps the BARs of a device added to a PCI bus.
+    pub(crate) fn add_device(
+        &self,
+        bus_device: &Arc<dyn BusDeviceSync>,
+        bars: &[PciBarConfiguration],
+    ) -> DeviceManagerResult<()> {
+        for bar in bars {
+            match bar.region_type() {
+                PciBarRegionType::IoRegion => {
+                    self.io_bus
+                        .insert(Arc::clone(bus_device), bar.addr(), bar.size())
+                        .map_err(DeviceManagerError::PioInsert)?;
+                }
+                PciBarRegionType::Memory32BitRegion | PciBarRegionType::Memory64BitRegion => {
+                    self.mmio_bus
+                        .insert(Arc::clone(bus_device), bar.addr(), bar.size())
+                        .map_err(DeviceManagerError::MmioInsert)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Unmaps the BARs of a device removed from a PCI bus.
+    pub(crate) fn remove_device(&self, bus_device: &dyn BusDeviceSync) -> DeviceManagerResult<()> {
+        #[cfg(target_arch = "x86_64")]
+        self.io_bus
+            .remove_by_device(bus_device)
+            .map_err(DeviceManagerError::RemoveDeviceFromIoBus)?;
+
+        self.mmio_bus
+            .remove_by_device(bus_device)
+            .map_err(DeviceManagerError::RemoveDeviceFromMmioBus)
+    }
+
     // Update the device_tree resources associated with the device
     fn update_device_tree(
         &self,
@@ -819,7 +863,7 @@ impl AddressManager {
     }
 }
 
-impl DeviceRelocation for AddressManager {
+impl DeviceRelocation for PciBarManager {
     fn move_bar(
         &self,
         bar_idx: usize,
@@ -988,6 +1032,8 @@ impl AccessPlatform for SevSnpPageAccessProxy {
 pub struct DeviceManager {
     // Manage address space related to devices
     address_manager: Arc<AddressManager>,
+
+    pci_bar_manager: Arc<PciBarManager>,
 
     // Console
     console: Console,
@@ -1318,6 +1364,13 @@ impl DeviceManager {
             io_bus,
             mmio_bus,
             vm: Arc::clone(&vm),
+        });
+
+        let pci_bar_manager = Arc::new(PciBarManager {
+            allocator: Arc::clone(&address_manager.allocator),
+            io_bus: Arc::clone(&address_manager.io_bus),
+            mmio_bus: Arc::clone(&address_manager.mmio_bus),
+            vm: Arc::clone(&vm),
             device_tree: Arc::clone(&device_tree),
             pci_mmio32_allocators,
             pci_mmio64_allocators,
@@ -1349,8 +1402,9 @@ impl DeviceManager {
 
         let mut pci_segments = vec![PciSegment::new_default_segment(
             &address_manager,
-            Arc::clone(&address_manager.pci_mmio32_allocators[0]),
-            Arc::clone(&address_manager.pci_mmio64_allocators[0]),
+            &pci_bar_manager,
+            Arc::clone(&pci_bar_manager.pci_mmio32_allocators[0]),
+            Arc::clone(&pci_bar_manager.pci_mmio64_allocators[0]),
             &reserved_ranges,
             &pci_irq_slots,
             #[cfg(target_arch = "x86_64")]
@@ -1367,8 +1421,9 @@ impl DeviceManager {
                 i as u16,
                 numa_node_id_from_pci_segment_id(&numa_nodes, i as u16),
                 &address_manager,
-                Arc::clone(&address_manager.pci_mmio32_allocators[i]),
-                Arc::clone(&address_manager.pci_mmio64_allocators[i]),
+                &pci_bar_manager,
+                Arc::clone(&pci_bar_manager.pci_mmio32_allocators[i]),
+                Arc::clone(&pci_bar_manager.pci_mmio64_allocators[i]),
                 &reserved_ranges,
                 &pci_irq_slots,
                 state
@@ -1436,6 +1491,7 @@ impl DeviceManager {
 
         let device_manager = DeviceManager {
             address_manager: Arc::clone(&address_manager),
+            pci_bar_manager,
             console: Console::default(),
             interrupt_controller: None,
             #[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
@@ -4805,32 +4861,7 @@ impl DeviceManager {
             .add_device(bdf.device(), pci_device)
             .map_err(DeviceManagerError::AddPciDevice)?;
 
-        self.register_bar_mapping(bus_device, &bars)
-    }
-
-    #[expect(clippy::needless_pass_by_value)]
-    fn register_bar_mapping(
-        &mut self,
-        bus_device: Arc<dyn BusDeviceSync>,
-        bars: &[PciBarConfiguration],
-    ) -> DeviceManagerResult<()> {
-        for bar in bars {
-            match bar.region_type() {
-                PciBarRegionType::IoRegion => {
-                    self.address_manager
-                        .io_bus
-                        .insert(Arc::clone(&bus_device), bar.addr(), bar.size())
-                        .map_err(DeviceManagerError::PioInsert)?;
-                }
-                PciBarRegionType::Memory32BitRegion | PciBarRegionType::Memory64BitRegion => {
-                    self.address_manager
-                        .mmio_bus
-                        .insert(Arc::clone(&bus_device), bar.addr(), bar.size())
-                        .map_err(DeviceManagerError::MmioInsert)?;
-                }
-            }
-        }
-        Ok(())
+        self.pci_bar_manager.add_device(&bus_device, &bars)
     }
 
     fn add_vfio_devices(
@@ -5731,16 +5762,7 @@ impl DeviceManager {
                 .map_err(DeviceManagerError::RemoveDeviceFromPciBus)?;
 
             if let Some(bus_device) = bus_device {
-                #[cfg(target_arch = "x86_64")]
-                // Remove the device from the IO bus
-                self.io_bus()
-                    .remove_by_device(bus_device.as_ref())
-                    .map_err(DeviceManagerError::RemoveDeviceFromIoBus)?;
-
-                // Remove the device from the MMIO bus
-                self.mmio_bus()
-                    .remove_by_device(bus_device.as_ref())
-                    .map_err(DeviceManagerError::RemoveDeviceFromMmioBus)?;
+                self.pci_bar_manager.remove_device(bus_device.as_ref())?;
             }
 
             // Shutdown and remove the underlying virtio-device if present
@@ -6807,6 +6829,12 @@ mod tests {
                 .unwrap()
                 .create_vm(hypervisor::HypervisorVmConfig::default())
                 .unwrap(),
+        });
+        let pci_bar_manager = Arc::new(PciBarManager {
+            allocator: Arc::clone(&address_manager.allocator),
+            io_bus: Arc::clone(&address_manager.io_bus),
+            mmio_bus: Arc::clone(&address_manager.mmio_bus),
+            vm: Arc::clone(&address_manager.vm),
             device_tree: Arc::new(Mutex::new(DeviceTree::new())),
             pci_mmio32_allocators: Box::new([]),
             pci_mmio64_allocators: Box::new([]),
@@ -6815,6 +6843,7 @@ mod tests {
             1,
             0,
             &address_manager,
+            &pci_bar_manager,
             Arc::clone(&allocator),
             Arc::clone(&allocator),
             &[],
@@ -6833,6 +6862,7 @@ mod tests {
 
         let restored = PciSegment::new_default_segment(
             &address_manager,
+            &pci_bar_manager,
             Arc::clone(&allocator),
             allocator,
             &[],
