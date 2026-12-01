@@ -329,8 +329,9 @@ pub struct VmReceiveMigrationData {
     /// Optional VFIO device id to cdev FD pairs, used to substitute each
     /// device's saved path or stale FD in the received VmConfig.
     /// Deprecated: use `external_fds` with VFIO targets instead.
+    // Optional on purpose: unlike a missing list, an empty one reserves the iommufd slot.
     #[serde(default)]
-    pub vfio_fds: Option<Vec<RestoredVfioConfig>>,
+    pub vfio_fds: Option<Box<[RestoredVfioConfig]>>,
     /// Deprecated: use `external_fds` with an IOMMU target instead.
     // Deserialized FDs are discarded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -449,7 +450,7 @@ impl VmReceiveMigrationData {
                             fd: unsafe { take_inherited_fd(fd) }?,
                         })
                     })
-                    .collect::<ConfigResult<Vec<_>>>()
+                    .collect::<ConfigResult<Box<[_]>>>()
             })
             .transpose()?;
         let mut iommufd_fd = parser

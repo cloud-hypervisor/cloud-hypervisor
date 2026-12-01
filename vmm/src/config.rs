@@ -3072,11 +3072,13 @@ pub struct RestoreConfig {
     #[serde(default)]
     pub memory_restore_mode: MemoryRestoreMode,
     /// Deprecated: use `external_fds` with network targets instead.
+    // Optional on purpose: unlike a missing list, an empty one conflicts with `external_fds`.
     #[serde(default)]
-    pub net_fds: Option<Vec<RestoredNetConfig>>,
+    pub net_fds: Option<Box<[RestoredNetConfig]>>,
     /// Deprecated: use `external_fds` with VFIO targets instead.
+    // Optional on purpose: unlike a missing list, an empty one reserves the iommufd slot.
     #[serde(default)]
-    pub vfio_fds: Option<Vec<RestoredVfioConfig>>,
+    pub vfio_fds: Option<Box<[RestoredVfioConfig]>>,
     /// Deprecated: use `external_fds` with an IOMMU target instead.
     // Deserialized FDs are discarded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3180,7 +3182,7 @@ impl RestoreConfig {
                                 .collect::<Result<_>>()?,
                         })
                     })
-                    .collect::<Result<Vec<_>>>()
+                    .collect::<Result<Box<[_]>>>()
             })
             .transpose()?;
         let mut vfio_fds = parser
@@ -3195,7 +3197,7 @@ impl RestoreConfig {
                             fd: unsafe { take_inherited_fd(fd) }?,
                         })
                     })
-                    .collect::<Result<Vec<_>>>()
+                    .collect::<Result<Box<[_]>>>()
             })
             .transpose()?;
         let mut iommufd_fd = parser
