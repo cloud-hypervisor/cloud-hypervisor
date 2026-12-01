@@ -31,7 +31,7 @@ pub use self::configuration::{
     PciNetworkControllerSubclass, PciProgrammingInterface, PciSerialBusSubClass, PciSubclass,
 };
 pub use self::device::{
-    BarReprogrammingParams, DeviceRelocation, Error as PciDeviceError, PciDevice,
+    BarReprogrammingParams, DeviceRelocation, Error as PciDeviceError, PciBarRegion, PciDevice,
     UNASSIGNED_BAR_ADDRESS,
 };
 pub use self::msi::{MsiCap, MsiConfig, msi_num_capable_vectors, msi_num_enabled_vectors};
