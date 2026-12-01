@@ -131,15 +131,8 @@ impl BusDevice for PvPanicDevice {
         self.read_bar(base, offset, data);
     }
 
-    fn write(&mut self, _base: u64, _offset: u64, data: &[u8]) -> Option<Arc<Barrier>> {
-        if data.len() != 1 {
-            debug!("Invalid sized write of pvpanic register: {}", data.len());
-            return None;
-        }
-        let event = self.event_to_string(data[0]);
-        info!("pvpanic got guest event {event}");
-        event!("guest", "panic", "event", &event);
-        None
+    fn write(&mut self, base: u64, offset: u64, data: &[u8]) -> Option<Arc<Barrier>> {
+        self.write_bar(base, offset, data)
     }
 }
 
@@ -249,6 +242,17 @@ impl PciDevice for PvPanicDevice {
             return;
         }
         data[0] = self.events;
+    }
+
+    fn write_bar(&mut self, _base: u64, _offset: u64, data: &[u8]) -> Option<Arc<Barrier>> {
+        if data.len() != 1 {
+            debug!("Invalid sized write of pvpanic register: {}", data.len());
+            return None;
+        }
+        let event = self.event_to_string(data[0]);
+        info!("pvpanic got guest event {event}");
+        event!("guest", "panic", "event", &event);
+        None
     }
 
     fn as_any_mut(&mut self) -> &mut dyn Any {
