@@ -11242,6 +11242,293 @@ mod common_parallel {
     }
 }
 
+#[cfg(not(target_arch = "riscv64"))]
+mod fw_cfg {
+    use crate::*;
+
+    #[test]
+    fn test_fw_cfg_snapshot_restore() {
+        let guest = basic_regular_guest!(JAMMY_IMAGE_NAME);
+        let api_socket = temp_api_path(&guest.tmp_dir);
+        let snapshot_dir = temp_snapshot_dir_path(&guest.tmp_dir);
+        let file = guest.tmp_dir.as_path().join("fw-cfg-item");
+        fs::write(&file, "snapshot contents").unwrap();
+        let mut memory = guest.default_memory_string();
+        if cfg!(target_arch = "x86_64") {
+            memory.push_str(",hotplug_method=virtio-mem,hotplug_size=256M,hotplugged_size=128M");
+        }
+        let mut child = GuestCommand::new(&guest)
+            .args(["--api-socket", &api_socket])
+            .default_cpus()
+            .args(["--memory", &memory])
+            .default_kernel_cmdline()
+            .default_disks()
+            .default_net()
+            .args([
+                "--fw-cfg-config",
+                &format!(
+                    "initramfs=off,items=[name=opt/test,file={}]",
+                    file.display()
+                ),
+            ])
+            .capture_output()
+            .spawn()
+            .unwrap();
+        let read_item = "sudo cat /sys/firmware/qemu_fw_cfg/by_name/opt/test/raw";
+        let r = panic::catch_unwind(|| {
+            guest.wait_vm_boot().unwrap();
+            assert_eq!(guest.ssh_command(read_item).unwrap(), "snapshot contents");
+            #[cfg(target_arch = "x86_64")]
+            guest
+                .ssh_command(
+                    "sudo cp /sys/firmware/qemu_fw_cfg/by_name/etc/e820/raw /tmp/boot-e820",
+                )
+                .unwrap();
+            assert!(remote_command(&api_socket, "pause", None));
+            assert!(remote_command(
+                &api_socket,
+                "snapshot",
+                Some(&format!("file://{snapshot_dir}"))
+            ));
+        });
+        kill_child(&mut child);
+        let output = child.wait_with_output().unwrap();
+        handle_child_output(r, &output);
+
+        let mut child = GuestCommand::new(&guest)
+            .args([
+                "--restore",
+                &format!("source_url=file://{snapshot_dir},resume=on"),
+            ])
+            .capture_output()
+            .spawn()
+            .unwrap();
+        let r = panic::catch_unwind(|| {
+            guest.wait_for_ssh(Duration::from_secs(30)).unwrap();
+            assert_eq!(
+                guest.ssh_command(read_item).unwrap(),
+                "snapshot contents",
+                "Restored fw_cfg content should equal the original content"
+            );
+            #[cfg(target_arch = "x86_64")]
+            ssh_command_ip(
+                "sudo cmp /tmp/boot-e820 /sys/firmware/qemu_fw_cfg/by_name/etc/e820/raw",
+                &guest.network.guest_ip0,
+                1,
+                0,
+            )
+            .unwrap();
+        });
+        kill_child(&mut child);
+        let output = child.wait_with_output().unwrap();
+        handle_child_output(r, &output);
+    }
+
+    #[test]
+    fn test_fw_cfg() {
+        let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
+        let guest = Guest::new(Box::new(disk_config));
+        let mut cmd = GuestCommand::new(&guest);
+
+        let kernel_path = direct_kernel_boot_path();
+        let cmd_line = DIRECT_KERNEL_BOOT_CMDLINE;
+
+        let test_file = guest.tmp_dir.as_path().join("test-file");
+        fs::write(&test_file, "test-file-content").unwrap();
+
+        cmd.args(["--cpus", "boot=4"])
+            .default_memory()
+            .args(["--kernel", kernel_path.to_str().unwrap()])
+            .args(["--cmdline", cmd_line])
+            .default_disks()
+            .default_net()
+            .args([
+                "--fw-cfg-config",
+                &format!(
+                    "initramfs=off,items=[name=opt/org.test/test-file,file={}]",
+                    test_file.to_str().unwrap()
+                ),
+            ])
+            .capture_output();
+
+        let mut child = cmd.spawn().unwrap();
+
+        let r = panic::catch_unwind(|| {
+            guest.wait_vm_boot().unwrap();
+            // Wait a while for guest
+            thread::sleep(Duration::new(3, 0));
+            let result = guest
+                .ssh_command(
+                    "sudo cat /sys/firmware/qemu_fw_cfg/by_name/opt/org.test/test-file/raw",
+                )
+                .unwrap();
+            assert_eq!(result, "test-file-content");
+        });
+
+        kill_child(&mut child);
+        let output = child.wait_with_output().unwrap();
+
+        handle_child_output(r, &output);
+    }
+
+    #[test]
+    #[cfg(target_arch = "aarch64")]
+    fn test_firmware_kernel_boot_disk_hotplug() {
+        let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
+        let guest = Guest::new(Box::new(disk_config));
+        let api_socket = temp_api_path(&guest.tmp_dir);
+        let test_disk_path = guest.tmp_dir.as_path().join("hotplug.raw");
+        File::create(&test_disk_path)
+            .unwrap()
+            .set_len(16 << 20)
+            .unwrap();
+
+        let cmdline = format!("{DIRECT_KERNEL_BOOT_CMDLINE} fw_cfg_kernel_boot=1");
+        let mut child = GuestCommand::new(&guest)
+            .args(["--api-socket", &api_socket])
+            .default_cpus()
+            .default_memory()
+            .args(["--firmware", edk2_path().to_str().unwrap()])
+            .args(["--kernel", direct_kernel_boot_path().to_str().unwrap()])
+            .args(["--cmdline", &cmdline])
+            .args(["--fw-cfg-config", "initramfs=off"])
+            .default_disks()
+            .default_net()
+            .capture_output()
+            .spawn()
+            .unwrap();
+
+        let r = panic::catch_unwind(|| {
+            guest.wait_vm_boot().unwrap();
+
+            guest
+                .ssh_command("grep -qw fw_cfg_kernel_boot=1 /proc/cmdline")
+                .unwrap();
+            guest
+                .ssh_command("test -f /sys/firmware/acpi/tables/DSDT")
+                .unwrap();
+            guest.ssh_command("test ! -e /dev/vdc").unwrap();
+
+            let (cmd_success, cmd_output, cmd_error) = remote_command_w_output(
+                &api_socket,
+                "add-disk",
+                Some(
+                    format!(
+                        "path={},id=test0,readonly=true,image_type=raw",
+                        test_disk_path.to_str().unwrap()
+                    )
+                    .as_str(),
+                ),
+            );
+            assert!(
+                cmd_success,
+                "disk hotplug failed: {}",
+                String::from_utf8_lossy(&cmd_error)
+            );
+            assert!(String::from_utf8_lossy(&cmd_output).contains("\"id\":\"test0\""));
+
+            assert!(wait_until(Duration::from_secs(10), || {
+                guest
+                    .ssh_command("lsblk | grep vdc | grep -c 16M")
+                    .is_ok_and(|s| s.trim().parse::<u32>().unwrap_or_default() == 1)
+            }));
+            guest
+                .ssh_command("sudo dd if=/dev/vdc of=/dev/null bs=1M iflag=direct count=16")
+                .unwrap();
+        });
+
+        kill_child(&mut child);
+        let output = child.wait_with_output().unwrap();
+
+        handle_child_output(r, &output);
+    }
+
+    #[test]
+    fn test_fw_cfg_string() {
+        let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
+        let guest = Guest::new(Box::new(disk_config));
+        let mut cmd = GuestCommand::new(&guest);
+
+        let kernel_path = direct_kernel_boot_path();
+        let cmd_line = DIRECT_KERNEL_BOOT_CMDLINE;
+
+        cmd.args(["--cpus", "boot=4"])
+            .default_memory()
+            .args(["--kernel", kernel_path.to_str().unwrap()])
+            .args(["--cmdline", cmd_line])
+            .default_disks()
+            .default_net()
+            .args([
+                "--fw-cfg-config",
+                "initramfs=off,items=[name=opt/org.test/test-string,string=hello-from-vmm]",
+            ])
+            .capture_output();
+
+        let mut child = cmd.spawn().unwrap();
+
+        let r = panic::catch_unwind(|| {
+            guest.wait_vm_boot().unwrap();
+            thread::sleep(Duration::new(3, 0));
+            let result = guest
+                .ssh_command(
+                    "sudo cat /sys/firmware/qemu_fw_cfg/by_name/opt/org.test/test-string/raw",
+                )
+                .unwrap();
+            assert_eq!(result, "hello-from-vmm");
+        });
+
+        kill_child(&mut child);
+        let output = child.wait_with_output().unwrap();
+
+        handle_child_output(r, &output);
+    }
+
+    #[test]
+    fn test_fw_cfg_firmware_boot() {
+        let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
+        let guest = Guest::new(Box::new(disk_config));
+        let mut cmd = GuestCommand::new(&guest);
+
+        let test_file = guest.tmp_dir.as_path().join("test-file");
+        fs::write(&test_file, "test-file-content").unwrap();
+
+        cmd.args(["--cpus", "boot=4"])
+            .default_memory()
+            .args(["--firmware", edk2_path().to_str().unwrap()])
+            .default_disks()
+            .default_net()
+            .args([
+                "--fw-cfg-config",
+                &format!(
+                    "e820=off,kernel=off,cmdline=off,initramfs=off,\
+                     items=[name=opt/org.test/test-file,file={}]",
+                    test_file.to_str().unwrap()
+                ),
+            ])
+            .capture_output();
+
+        let mut child = cmd.spawn().unwrap();
+
+        let r = panic::catch_unwind(|| {
+            guest.wait_vm_boot().unwrap();
+            thread::sleep(Duration::new(3, 0));
+            let acpi = guest
+                .ssh_command("ls /sys/bus/acpi/devices/ | grep QEMU0002 || echo NONE")
+                .unwrap();
+            eprintln!("fw_cfg ACPI device(s): {acpi}");
+            assert!(
+                acpi.contains("QEMU0002"),
+                "fw_cfg device was not advertised to the guest via ACPI: {acpi}"
+            );
+        });
+
+        kill_child(&mut child);
+        let output = child.wait_with_output().unwrap();
+
+        handle_child_output(r, &output);
+    }
+}
+
 mod dbus_api {
     use crate::*;
 
@@ -16246,292 +16533,5 @@ mod rate_limiter {
         _test_rate_limiter_group_block(false, 2, 1);
         _test_rate_limiter_group_block(false, 1, 2);
         _test_rate_limiter_group_block(false, 2, 2);
-    }
-}
-
-#[cfg(not(target_arch = "riscv64"))]
-mod fw_cfg {
-    use crate::*;
-
-    #[test]
-    fn test_fw_cfg_snapshot_restore() {
-        let guest = basic_regular_guest!(JAMMY_IMAGE_NAME);
-        let api_socket = temp_api_path(&guest.tmp_dir);
-        let snapshot_dir = temp_snapshot_dir_path(&guest.tmp_dir);
-        let file = guest.tmp_dir.as_path().join("fw-cfg-item");
-        fs::write(&file, "snapshot contents").unwrap();
-        let mut memory = guest.default_memory_string();
-        if cfg!(target_arch = "x86_64") {
-            memory.push_str(",hotplug_method=virtio-mem,hotplug_size=256M,hotplugged_size=128M");
-        }
-        let mut child = GuestCommand::new(&guest)
-            .args(["--api-socket", &api_socket])
-            .default_cpus()
-            .args(["--memory", &memory])
-            .default_kernel_cmdline()
-            .default_disks()
-            .default_net()
-            .args([
-                "--fw-cfg-config",
-                &format!(
-                    "initramfs=off,items=[name=opt/test,file={}]",
-                    file.display()
-                ),
-            ])
-            .capture_output()
-            .spawn()
-            .unwrap();
-        let read_item = "sudo cat /sys/firmware/qemu_fw_cfg/by_name/opt/test/raw";
-        let r = panic::catch_unwind(|| {
-            guest.wait_vm_boot().unwrap();
-            assert_eq!(guest.ssh_command(read_item).unwrap(), "snapshot contents");
-            #[cfg(target_arch = "x86_64")]
-            guest
-                .ssh_command(
-                    "sudo cp /sys/firmware/qemu_fw_cfg/by_name/etc/e820/raw /tmp/boot-e820",
-                )
-                .unwrap();
-            assert!(remote_command(&api_socket, "pause", None));
-            assert!(remote_command(
-                &api_socket,
-                "snapshot",
-                Some(&format!("file://{snapshot_dir}"))
-            ));
-        });
-        kill_child(&mut child);
-        let output = child.wait_with_output().unwrap();
-        handle_child_output(r, &output);
-
-        let mut child = GuestCommand::new(&guest)
-            .args([
-                "--restore",
-                &format!("source_url=file://{snapshot_dir},resume=on"),
-            ])
-            .capture_output()
-            .spawn()
-            .unwrap();
-        let r = panic::catch_unwind(|| {
-            guest.wait_for_ssh(Duration::from_secs(30)).unwrap();
-            assert_eq!(
-                guest.ssh_command(read_item).unwrap(),
-                "snapshot contents",
-                "Restored fw_cfg content should equal the original content"
-            );
-            #[cfg(target_arch = "x86_64")]
-            ssh_command_ip(
-                "sudo cmp /tmp/boot-e820 /sys/firmware/qemu_fw_cfg/by_name/etc/e820/raw",
-                &guest.network.guest_ip0,
-                1,
-                0,
-            )
-            .unwrap();
-        });
-        kill_child(&mut child);
-        let output = child.wait_with_output().unwrap();
-        handle_child_output(r, &output);
-    }
-
-    #[test]
-    fn test_fw_cfg() {
-        let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
-        let guest = Guest::new(Box::new(disk_config));
-        let mut cmd = GuestCommand::new(&guest);
-
-        let kernel_path = direct_kernel_boot_path();
-        let cmd_line = DIRECT_KERNEL_BOOT_CMDLINE;
-
-        let test_file = guest.tmp_dir.as_path().join("test-file");
-        fs::write(&test_file, "test-file-content").unwrap();
-
-        cmd.args(["--cpus", "boot=4"])
-            .default_memory()
-            .args(["--kernel", kernel_path.to_str().unwrap()])
-            .args(["--cmdline", cmd_line])
-            .default_disks()
-            .default_net()
-            .args([
-                "--fw-cfg-config",
-                &format!(
-                    "initramfs=off,items=[name=opt/org.test/test-file,file={}]",
-                    test_file.to_str().unwrap()
-                ),
-            ])
-            .capture_output();
-
-        let mut child = cmd.spawn().unwrap();
-
-        let r = panic::catch_unwind(|| {
-            guest.wait_vm_boot().unwrap();
-            // Wait a while for guest
-            thread::sleep(Duration::new(3, 0));
-            let result = guest
-                .ssh_command(
-                    "sudo cat /sys/firmware/qemu_fw_cfg/by_name/opt/org.test/test-file/raw",
-                )
-                .unwrap();
-            assert_eq!(result, "test-file-content");
-        });
-
-        kill_child(&mut child);
-        let output = child.wait_with_output().unwrap();
-
-        handle_child_output(r, &output);
-    }
-
-    #[test]
-    #[cfg(target_arch = "aarch64")]
-    fn test_firmware_kernel_boot_disk_hotplug() {
-        let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
-        let guest = Guest::new(Box::new(disk_config));
-        let api_socket = temp_api_path(&guest.tmp_dir);
-        let test_disk_path = guest.tmp_dir.as_path().join("hotplug.raw");
-        File::create(&test_disk_path)
-            .unwrap()
-            .set_len(16 << 20)
-            .unwrap();
-
-        let cmdline = format!("{DIRECT_KERNEL_BOOT_CMDLINE} fw_cfg_kernel_boot=1");
-        let mut child = GuestCommand::new(&guest)
-            .args(["--api-socket", &api_socket])
-            .default_cpus()
-            .default_memory()
-            .args(["--firmware", edk2_path().to_str().unwrap()])
-            .args(["--kernel", direct_kernel_boot_path().to_str().unwrap()])
-            .args(["--cmdline", &cmdline])
-            .args(["--fw-cfg-config", "initramfs=off"])
-            .default_disks()
-            .default_net()
-            .capture_output()
-            .spawn()
-            .unwrap();
-
-        let r = panic::catch_unwind(|| {
-            guest.wait_vm_boot().unwrap();
-
-            guest
-                .ssh_command("grep -qw fw_cfg_kernel_boot=1 /proc/cmdline")
-                .unwrap();
-            guest
-                .ssh_command("test -f /sys/firmware/acpi/tables/DSDT")
-                .unwrap();
-            guest.ssh_command("test ! -e /dev/vdc").unwrap();
-
-            let (cmd_success, cmd_output, cmd_error) = remote_command_w_output(
-                &api_socket,
-                "add-disk",
-                Some(
-                    format!(
-                        "path={},id=test0,readonly=true,image_type=raw",
-                        test_disk_path.to_str().unwrap()
-                    )
-                    .as_str(),
-                ),
-            );
-            assert!(
-                cmd_success,
-                "disk hotplug failed: {}",
-                String::from_utf8_lossy(&cmd_error)
-            );
-            assert!(String::from_utf8_lossy(&cmd_output).contains("\"id\":\"test0\""));
-
-            assert!(wait_until(Duration::from_secs(10), || {
-                guest
-                    .ssh_command("lsblk | grep vdc | grep -c 16M")
-                    .is_ok_and(|s| s.trim().parse::<u32>().unwrap_or_default() == 1)
-            }));
-            guest
-                .ssh_command("sudo dd if=/dev/vdc of=/dev/null bs=1M iflag=direct count=16")
-                .unwrap();
-        });
-
-        kill_child(&mut child);
-        let output = child.wait_with_output().unwrap();
-
-        handle_child_output(r, &output);
-    }
-
-    #[test]
-    fn test_fw_cfg_string() {
-        let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
-        let guest = Guest::new(Box::new(disk_config));
-        let mut cmd = GuestCommand::new(&guest);
-
-        let kernel_path = direct_kernel_boot_path();
-        let cmd_line = DIRECT_KERNEL_BOOT_CMDLINE;
-
-        cmd.args(["--cpus", "boot=4"])
-            .default_memory()
-            .args(["--kernel", kernel_path.to_str().unwrap()])
-            .args(["--cmdline", cmd_line])
-            .default_disks()
-            .default_net()
-            .args([
-                "--fw-cfg-config",
-                "initramfs=off,items=[name=opt/org.test/test-string,string=hello-from-vmm]",
-            ])
-            .capture_output();
-
-        let mut child = cmd.spawn().unwrap();
-
-        let r = panic::catch_unwind(|| {
-            guest.wait_vm_boot().unwrap();
-            thread::sleep(Duration::new(3, 0));
-            let result = guest
-                .ssh_command(
-                    "sudo cat /sys/firmware/qemu_fw_cfg/by_name/opt/org.test/test-string/raw",
-                )
-                .unwrap();
-            assert_eq!(result, "hello-from-vmm");
-        });
-
-        kill_child(&mut child);
-        let output = child.wait_with_output().unwrap();
-
-        handle_child_output(r, &output);
-    }
-
-    #[test]
-    fn test_fw_cfg_firmware_boot() {
-        let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
-        let guest = Guest::new(Box::new(disk_config));
-        let mut cmd = GuestCommand::new(&guest);
-
-        let test_file = guest.tmp_dir.as_path().join("test-file");
-        fs::write(&test_file, "test-file-content").unwrap();
-
-        cmd.args(["--cpus", "boot=4"])
-            .default_memory()
-            .args(["--firmware", edk2_path().to_str().unwrap()])
-            .default_disks()
-            .default_net()
-            .args([
-                "--fw-cfg-config",
-                &format!(
-                    "e820=off,kernel=off,cmdline=off,initramfs=off,\
-                     items=[name=opt/org.test/test-file,file={}]",
-                    test_file.to_str().unwrap()
-                ),
-            ])
-            .capture_output();
-
-        let mut child = cmd.spawn().unwrap();
-
-        let r = panic::catch_unwind(|| {
-            guest.wait_vm_boot().unwrap();
-            thread::sleep(Duration::new(3, 0));
-            let acpi = guest
-                .ssh_command("ls /sys/bus/acpi/devices/ | grep QEMU0002 || echo NONE")
-                .unwrap();
-            eprintln!("fw_cfg ACPI device(s): {acpi}");
-            assert!(
-                acpi.contains("QEMU0002"),
-                "fw_cfg device was not advertised to the guest via ACPI: {acpi}"
-            );
-        });
-
-        kill_child(&mut child);
-        let output = child.wait_with_output().unwrap();
-
-        handle_child_output(r, &output);
     }
 }
