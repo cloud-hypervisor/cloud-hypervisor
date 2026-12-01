@@ -3008,8 +3008,8 @@ pub struct RestoredNetConfig {
     #[serde(default)]
     pub num_fds: usize,
     // Deserialization keeps the FD count for restore.
-    #[serde(default)]
-    pub fds: Option<Vec<ExternalFd>>,
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub fds: Box<[ExternalFd]>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, Default)]
@@ -3171,14 +3171,13 @@ impl RestoreConfig {
                         Ok(RestoredNetConfig {
                             id,
                             num_fds: fds.len(),
-                            fds: Some(
-                                fds.into_iter()
-                                    .map(|fd| {
-                                        // SAFETY: The caller transfers the inherited descriptors.
-                                        unsafe { take_inherited_fd(fd) }
-                                    })
-                                    .collect::<Result<Vec<_>>>()?,
-                            ),
+                            fds: fds
+                                .into_iter()
+                                .map(|fd| {
+                                    // SAFETY: The caller transfers the inherited descriptors.
+                                    unsafe { take_inherited_fd(fd) }
+                                })
+                                .collect::<Result<_>>()?,
                         })
                     })
                     .collect::<Result<Vec<_>>>()
