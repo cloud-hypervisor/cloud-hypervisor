@@ -15,6 +15,7 @@ use std::{cmp, fs, io, panic, thread};
 use block::formats::qcow::ImageType as QcowImageType;
 use test_infra::*;
 use vmm_sys_util::tempdir::TempDir;
+use vmm_sys_util::tempfile::TempFile;
 use wait_timeout::ChildExt;
 
 use crate::common::QemuImgCommand;
@@ -934,6 +935,15 @@ pub(crate) fn vm_state(api_socket: &str) -> String {
     let state = &info["state"].as_str().unwrap();
 
     state.to_string()
+}
+
+/// Create a file of `size` bytes to back a virtio-pmem device. It is created
+/// in /dev/shm, as guests under MSHV cannot use virtio-pmem devices backed by
+/// shared mappings of files on XFS, which the CI runners use for /tmp.
+pub(crate) fn pmem_backing_file(size: u64) -> TempFile {
+    let file = TempFile::new_in(Path::new("/dev/shm")).unwrap();
+    file.as_file().set_len(size).unwrap();
+    file
 }
 
 pub(crate) fn make_virtio_block_guest(factory: &GuestFactory, image_name: &str) -> Guest {

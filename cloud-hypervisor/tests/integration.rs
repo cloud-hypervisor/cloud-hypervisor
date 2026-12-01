@@ -2628,6 +2628,10 @@ mod common_parallel {
         let guest = Guest::new(Box::new(disk_config));
 
         let kernel_path = direct_kernel_boot_path();
+        let os_disk = guest.disk_config.disk(DiskType::OperatingSystem).unwrap();
+        let size = fs::metadata(&os_disk).unwrap().len();
+        let pmem_file = pmem_backing_file(size);
+        fs::copy(&os_disk, pmem_file.as_path()).unwrap();
 
         let mut child = GuestCommand::new(&guest)
             .default_cpus()
@@ -2637,14 +2641,7 @@ mod common_parallel {
             .default_net()
             .args([
                 "--pmem",
-                format!(
-                    "file={},size={}",
-                    guest.disk_config.disk(DiskType::OperatingSystem).unwrap(),
-                    fs::metadata(guest.disk_config.disk(DiskType::OperatingSystem).unwrap())
-                        .unwrap()
-                        .len()
-                )
-                .as_str(),
+                format!("file={},size={size}", pmem_file.as_path().to_str().unwrap()).as_str(),
             ])
             .args([
                 "--cmdline",
@@ -6213,8 +6210,7 @@ mod common_parallel {
                 0
             );
 
-            let pmem_temp_file = TempFile::new().unwrap();
-            pmem_temp_file.as_file().set_len(128 << 20).unwrap();
+            let pmem_temp_file = pmem_backing_file(128 << 20);
             let (cmd_success, cmd_output, _) = remote_command_w_output(
                 &api_socket,
                 "add-pmem",
@@ -7406,8 +7402,7 @@ mod common_parallel {
         let boot_vcpus = 2;
         let max_vcpus = 4;
 
-        let pmem_temp_file = TempFile::new().unwrap();
-        pmem_temp_file.as_file().set_len(128 << 20).unwrap();
+        let pmem_temp_file = pmem_backing_file(128 << 20);
         Command::new("mkfs.ext4")
             .arg(pmem_temp_file.as_path())
             .output()
@@ -8207,8 +8202,7 @@ mod common_parallel {
         let boot_vcpus = 2;
         let max_vcpus = 4;
         let dest_event_path = temp_event_monitor_path(&guest.tmp_dir);
-        let pmem_temp_file = TempFile::new().unwrap();
-        pmem_temp_file.as_file().set_len(128 << 20).unwrap();
+        let pmem_temp_file = pmem_backing_file(128 << 20);
         Command::new("mkfs.ext4")
             .arg(pmem_temp_file.as_path())
             .output()
@@ -10220,8 +10214,7 @@ mod ivshmem {
         let boot_vcpus = 2;
         let max_vcpus = 4;
 
-        let pmem_temp_file = TempFile::new().unwrap();
-        pmem_temp_file.as_file().set_len(128 << 20).unwrap();
+        let pmem_temp_file = pmem_backing_file(128 << 20);
         Command::new("mkfs.ext4")
             .arg(pmem_temp_file.as_path())
             .output()
@@ -12601,8 +12594,7 @@ mod common_sequential {
         let boot_vcpus = 2;
         let max_vcpus = 4;
 
-        let pmem_temp_file = TempFile::new().unwrap();
-        pmem_temp_file.as_file().set_len(128 << 20).unwrap();
+        let pmem_temp_file = pmem_backing_file(128 << 20);
         Command::new("mkfs.ext4")
             .arg(pmem_temp_file.as_path())
             .output()
@@ -12809,8 +12801,7 @@ mod common_sequential {
         let boot_vcpus = 6;
         let max_vcpus = 12;
 
-        let pmem_temp_file = TempFile::new().unwrap();
-        pmem_temp_file.as_file().set_len(128 << 20).unwrap();
+        let pmem_temp_file = pmem_backing_file(128 << 20);
         Command::new("mkfs.ext4")
             .arg(pmem_temp_file.as_path())
             .output()
@@ -13216,8 +13207,7 @@ mod common_sequential {
         let boot_vcpus = 2;
         let max_vcpus = 4;
 
-        let pmem_temp_file = TempFile::new().unwrap();
-        pmem_temp_file.as_file().set_len(128 << 20).unwrap();
+        let pmem_temp_file = pmem_backing_file(128 << 20);
         Command::new("mkfs.ext4")
             .arg(pmem_temp_file.as_path())
             .output()
