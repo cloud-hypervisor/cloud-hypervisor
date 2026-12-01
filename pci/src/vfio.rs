@@ -42,11 +42,11 @@ use vm_allocator::{
     AddressAllocator, GuestMemory, GuestRegion, GuestRegionError, MemorySlotAllocator,
     SystemAllocator,
 };
+use vm_device::Resource;
 use vm_device::dma_mapping::{ExternalDmaMapping, ExternalDmaMappingError};
 use vm_device::interrupt::{
     InterruptIndex, InterruptManager, InterruptSourceGroup, MsiIrqGroupConfig,
 };
-use vm_device::{BusDevice, Resource};
 use vm_memory::{
     Address, GuestAddress, GuestAddressSpace, GuestMemoryBackend, GuestMemoryRegion, GuestUsize,
 };
@@ -2496,7 +2496,7 @@ impl Snapshottable for VfioCommon {
 }
 
 /// VfioPciDevice represents a VFIO PCI device.
-/// This structure implements the BusDevice and PciDevice traits.
+/// This structure implements the PciDevice trait.
 ///
 /// A VfioPciDevice is bound to a VfioDevice and is also a PCI device.
 /// The VMM creates a VfioDevice, then assigns it to a VfioPciDevice,
@@ -3014,16 +3014,6 @@ impl Drop for VfioPciDevice {
         if self.common.interrupt.intx_in_use() {
             self.common.disable_intx();
         }
-    }
-}
-
-impl BusDevice for VfioPciDevice {
-    fn read(&mut self, base: u64, offset: u64, data: &mut [u8]) {
-        self.read_bar(base, offset, data);
-    }
-
-    fn write(&mut self, base: u64, offset: u64, data: &[u8]) -> Option<Arc<Barrier>> {
-        self.write_bar(base, offset, data)
     }
 }
 
