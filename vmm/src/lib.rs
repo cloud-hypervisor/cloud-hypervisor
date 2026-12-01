@@ -376,8 +376,8 @@ impl Serialize for PciDeviceInfo {
     }
 }
 
-pub fn feature_list() -> Vec<String> {
-    vec![
+pub fn feature_list() -> Box<[String]> {
+    Box::new([
         #[cfg(feature = "dbus_api")]
         "dbus_api".to_string(),
         #[cfg(feature = "dhat-heap")]
@@ -400,7 +400,7 @@ pub fn feature_list() -> Vec<String> {
         "tracing".to_string(),
         #[cfg(feature = "ivshmem")]
         "ivshmem".to_string(),
-    ]
+    ])
 }
 
 #[must_use = "Dropping the handle stops the event monitor"]

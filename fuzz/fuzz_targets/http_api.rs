@@ -230,7 +230,7 @@ impl RequestHandler for StubApiRequestHandler {
             build_version: String::new(),
             version: String::new(),
             pid: 0,
-            features: Vec::new(),
+            features: Box::default(),
         }
     }
 
