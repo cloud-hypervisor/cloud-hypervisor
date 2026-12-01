@@ -52,16 +52,12 @@ pub(crate) struct PciSegment {
     // List of allocated IRQs for each PCI slot.
     pub(crate) pci_irq_slots: [u8; 32],
 
-    // Device memory covered by this segment
     pub(crate) start_of_mem32_area: u64,
     pub(crate) end_of_mem32_area: u64,
 
     pub(crate) start_of_mem64_area: u64,
     pub(crate) end_of_mem64_area: u64,
     reserved_ranges: Vec<Range<u64>>,
-
-    pub(crate) mem32_allocator: Arc<Mutex<AddressAllocator>>,
-    pub(crate) mem64_allocator: Arc<Mutex<AddressAllocator>>,
 }
 
 /// Return the ranges of the inclusive `range` available around the
@@ -102,8 +98,8 @@ impl PciSegment {
         numa_node: u32,
         address_manager: &Arc<AddressManager>,
         pci_bar_manager: &Arc<PciBarManager>,
-        mem32_allocator: Arc<Mutex<AddressAllocator>>,
-        mem64_allocator: Arc<Mutex<AddressAllocator>>,
+        mem32_allocator: &Mutex<AddressAllocator>,
+        mem64_allocator: &Mutex<AddressAllocator>,
         reserved_ranges: &[Range<u64>],
         pci_irq_slots: &[u8; 32],
         state: Option<PciSegmentState>,
@@ -151,8 +147,6 @@ impl PciSegment {
             pci_devices_down: state.pci_devices_down,
             #[cfg(target_arch = "x86_64")]
             pci_config_io: None,
-            mem32_allocator,
-            mem64_allocator,
             start_of_mem32_area,
             end_of_mem32_area,
             start_of_mem64_area,
@@ -182,8 +176,8 @@ impl PciSegment {
     pub(crate) fn new_default_segment(
         address_manager: &Arc<AddressManager>,
         pci_bar_manager: &Arc<PciBarManager>,
-        mem32_allocator: Arc<Mutex<AddressAllocator>>,
-        mem64_allocator: Arc<Mutex<AddressAllocator>>,
+        mem32_allocator: &Mutex<AddressAllocator>,
+        mem64_allocator: &Mutex<AddressAllocator>,
         reserved_ranges: &[Range<u64>],
         pci_irq_slots: &[u8; 32],
         pci_config_io_state: Option<PciConfigIoState>,
@@ -223,8 +217,8 @@ impl PciSegment {
     pub(crate) fn new_default_segment(
         address_manager: &Arc<AddressManager>,
         pci_bar_manager: &Arc<PciBarManager>,
-        mem32_allocator: Arc<Mutex<AddressAllocator>>,
-        mem64_allocator: Arc<Mutex<AddressAllocator>>,
+        mem32_allocator: &Mutex<AddressAllocator>,
+        mem64_allocator: &Mutex<AddressAllocator>,
         reserved_ranges: &[Range<u64>],
         pci_irq_slots: &[u8; 32],
         state: Option<PciSegmentState>,
@@ -309,8 +303,8 @@ impl PciSegment {
     fn new_without_address_manager(
         id: u16,
         numa_node: u32,
-        mem32_allocator: Arc<Mutex<AddressAllocator>>,
-        mem64_allocator: Arc<Mutex<AddressAllocator>>,
+        mem32_allocator: &Mutex<AddressAllocator>,
+        mem64_allocator: &Mutex<AddressAllocator>,
         reserved_ranges: &[Range<u64>],
         pci_irq_slots: &[u8; 32],
         device_reloc: &Arc<dyn DeviceRelocation>,
@@ -345,8 +339,6 @@ impl PciSegment {
             pci_devices_down: 0,
             #[cfg(target_arch = "x86_64")]
             pci_config_io: None,
-            mem32_allocator,
-            mem64_allocator,
             start_of_mem32_area,
             end_of_mem32_area,
             start_of_mem64_area,
@@ -687,20 +679,16 @@ mod tests {
     fn setup_segment(id: u16) -> PciSegment {
         let guest_addr = 0_u64;
         let guest_size = 0x1000_usize;
-        let allocator_1 = Arc::new(Mutex::new(
-            AddressAllocator::new(GuestAddress(guest_addr), guest_size as u64).unwrap(),
-        ));
-        let allocator_2 = Arc::new(Mutex::new(
-            AddressAllocator::new(GuestAddress(guest_addr), guest_size as u64).unwrap(),
-        ));
+        let allocator =
+            Mutex::new(AddressAllocator::new(GuestAddress(guest_addr), guest_size as u64).unwrap());
         let mock_device_reloc: Arc<dyn DeviceRelocation> = Arc::new(MockDeviceRelocation {});
         let arr = [0_u8; 32];
 
         PciSegment::new_without_address_manager(
             id,
             0,
-            allocator_1,
-            allocator_2,
+            &allocator,
+            &allocator,
             &[],
             &arr,
             &mock_device_reloc,
