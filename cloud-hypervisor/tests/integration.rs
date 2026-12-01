@@ -9768,9 +9768,11 @@ mod common_parallel {
             prepare_virtiofsd(&guest.tmp_dir, shared_dir.to_str().unwrap());
 
         let src_api_socket = temp_api_path(&guest.tmp_dir);
+        let src_event_path = temp_event_monitor_path(&guest.tmp_dir);
         // Start the source VM
         let mut src_child = GuestCommand::new(&guest)
             .args(["--api-socket", &src_api_socket])
+            .args(["--event-monitor", format!("path={src_event_path}").as_str()])
             .args(["--cpus", "boot=2"])
             .args(["--memory", "size=512M,shared=on"])
             .default_kernel_cmdline()
@@ -9785,9 +9787,17 @@ mod common_parallel {
             .spawn()
             .unwrap();
 
-        // Start the destination VMs: the VM is migrated twice, source ->
-        // dest -> dest2, because a restored vhost-user device has to stay
-        // migratable.
+        // Start the destination VMs: first an aborted migration to failed_dest,
+        // then source -> dest -> dest2 so both failed-migration recovery and
+        // migrating a restored vhost-user device are exercised.
+        let mut failed_dest_api_socket = temp_api_path(&guest.tmp_dir);
+        failed_dest_api_socket.push_str(".failed_dest");
+        let failed_dest_child = GuestCommand::new(&guest)
+            .args(["--api-socket", &failed_dest_api_socket])
+            .capture_output()
+            .spawn()
+            .unwrap();
+
         let mut dest_api_socket = temp_api_path(&guest.tmp_dir);
         dest_api_socket.push_str(".dest");
         let mut dest_child = GuestCommand::new(&guest)
@@ -9804,9 +9814,11 @@ mod common_parallel {
         // accidentally connect to the old instance.
         let daemon = Arc::new(Mutex::new(daemon_child));
         let stop = Arc::new(AtomicBool::new(false));
+        let hold_respawn = Arc::new(AtomicBool::new(false));
         let monitor = {
             let daemon = Arc::clone(&daemon);
             let stop = Arc::clone(&stop);
+            let hold_respawn = Arc::clone(&hold_respawn);
             let socket_path = virtiofsd_socket_path.clone();
             let shared_dir = shared_dir.to_str().unwrap().to_string();
             thread::spawn(move || {
@@ -9818,7 +9830,9 @@ mod common_parallel {
                     if stop.load(Ordering::SeqCst) {
                         break;
                     }
-                    if matches!(daemon.try_wait(), Ok(Some(_))) {
+                    if !hold_respawn.load(Ordering::SeqCst)
+                        && matches!(daemon.try_wait(), Ok(Some(_)))
+                    {
                         let mut path = dirs::home_dir().unwrap();
                         path.push("workloads");
                         path.push("virtiofsd");
@@ -9870,6 +9884,85 @@ mod common_parallel {
             #[cfg(target_arch = "x86_64")]
             guest.add_test_disk(&src_api_socket);
 
+            // Fail a migration during destination restore, after the source has
+            // saved DEVICE_STATE and released its virtiofsd socket.
+            {
+                let _guard = daemon.lock().unwrap();
+                hold_respawn.store(true, Ordering::SeqCst);
+            }
+            let _ = fs::remove_file(&virtiofsd_socket_path);
+            let reject_listener = UnixListener::bind(&virtiofsd_socket_path).unwrap();
+            let reject = {
+                let socket_path = virtiofsd_socket_path.clone();
+                let hold_respawn = Arc::clone(&hold_respawn);
+                thread::spawn(move || {
+                    let (mut stream, _) = reject_listener.accept().unwrap();
+                    let _ = fs::remove_file(&socket_path);
+                    hold_respawn.store(false, Ordering::SeqCst);
+
+                    let mut requests = [0u8; 24];
+                    stream.read_exact(&mut requests).unwrap();
+                    let mut reply = [0u8; 20];
+                    // Reply to GET_FEATURES (1) with version 1 | REPLY (5),
+                    // payload size 8, and 0 features so restore fails
+                    // immediately without retrying.
+                    reply[0..4].copy_from_slice(&1u32.to_ne_bytes());
+                    reply[4..8].copy_from_slice(&5u32.to_ne_bytes());
+                    reply[8..12].copy_from_slice(&8u32.to_ne_bytes());
+                    stream.write_all(&reply).unwrap();
+                })
+            };
+
+            let failed_migration_socket = String::from(
+                guest
+                    .tmp_dir
+                    .as_path()
+                    .join("live-migration-failed.sock")
+                    .to_str()
+                    .unwrap(),
+            );
+
+            assert!(
+                !start_live_migration(
+                    &failed_migration_socket,
+                    &src_api_socket,
+                    &failed_dest_api_socket,
+                    memfds,
+                    false,
+                    false
+                ),
+                "Migration with an incompatible destination backend should fail."
+            );
+            reject.join().unwrap();
+
+            assert!(wait_for_sequential_events_str(
+                Duration::from_secs(30),
+                &["migration-failed"],
+                &src_event_path
+            ));
+            assert_eq!(vm_state(&src_api_socket), "Running");
+
+            // Uncached reads and writes verify the source reconnected and
+            // restored its FUSE session on the replacement virtiofsd.
+            assert_eq!(
+                guest
+                    .ssh_command("cat mount_dir/migration_test_file")
+                    .unwrap()
+                    .trim(),
+                "pre_migration_data"
+            );
+            guest
+                .ssh_command(
+                    "sudo bash -c 'echo failed_migration_data > mount_dir/failed_migration_file'",
+                )
+                .unwrap();
+            assert_eq!(
+                fs::read_to_string(shared_dir.join("failed_migration_file"))
+                    .unwrap()
+                    .trim(),
+                "failed_migration_data"
+            );
+
             let migration_socket = String::from(
                 guest
                     .tmp_dir
@@ -9903,10 +9996,14 @@ mod common_parallel {
             print_and_panic(
                 src_child,
                 dest_child,
-                None,
+                Some(failed_dest_child),
                 "Error occurred during live-migration with virtio-fs",
             );
         }
+
+        let mut failed_dest_child = failed_dest_child;
+        let _ = failed_dest_child.kill();
+        let _ = failed_dest_child.wait();
 
         let src_exited_ok = wait_until(Duration::from_secs(30), || {
             matches!(src_child.try_wait(), Ok(Some(_)))
@@ -9924,13 +10021,20 @@ mod common_parallel {
         // Post live-migration checks
         let r = panic::catch_unwind(|| {
             // Verify virtiofs still works after migration
-            // Read the file written before migration
+            // Read the files written before and after the failed migration
             assert_eq!(
                 guest
                     .ssh_command("cat mount_dir/migration_test_file")
                     .unwrap()
                     .trim(),
                 "pre_migration_data"
+            );
+            assert_eq!(
+                guest
+                    .ssh_command("cat mount_dir/failed_migration_file")
+                    .unwrap()
+                    .trim(),
+                "failed_migration_data"
             );
 
             // Write a new file after migration
@@ -10048,6 +10152,7 @@ mod common_parallel {
         let _ = dest2_child.kill();
         let dest2_output = dest2_child.wait_with_output().unwrap();
         let _ = fs::remove_file(shared_dir.join("migration_test_file"));
+        let _ = fs::remove_file(shared_dir.join("failed_migration_file"));
         let _ = fs::remove_file(shared_dir.join("post_migration_file"));
         let _ = fs::remove_file(shared_dir.join("second_migration_file"));
 
