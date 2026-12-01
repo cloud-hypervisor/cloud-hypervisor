@@ -99,14 +99,10 @@ impl Blk {
     ) -> Result<Blk> {
         let num_queues = vu_cfg.num_queues;
 
-        let mut vu = VhostUserHandle::connect_vhost_user(
-            false,
-            &vu_cfg.socket,
-            num_queues,
-            false,
-            &exit_evt,
-            |_| Ok(()),
-        )?;
+        let mut vu =
+            VhostUserHandle::connect(false, &vu_cfg.socket, num_queues, false, &exit_evt, |_| {
+                Ok(())
+            })?;
 
         let (
             avail_features,
@@ -119,10 +115,7 @@ impl Blk {
         ) = if let Some(state) = state {
             info!("Restoring vhost-user-block {id}");
 
-            vu.set_protocol_features_vhost_user(
-                state.acked_protocol_features,
-                postcopy_handler.is_some(),
-            )?;
+            vu.set_protocol_features(state.acked_protocol_features, postcopy_handler.is_some())?;
 
             vu.restore_state(&state)?;
 
@@ -162,7 +155,7 @@ impl Blk {
                 | VhostUserProtocolFeatures::DEVICE_STATE
                 | VhostUserProtocolFeatures::BACKEND_REQ;
 
-            let (acked_features, acked_protocol_features) = vu.negotiate_features_vhost_user(
+            let (acked_features, acked_protocol_features) = vu.negotiate_features(
                 avail_features,
                 avail_protocol_features,
                 postcopy_handler.is_some(),

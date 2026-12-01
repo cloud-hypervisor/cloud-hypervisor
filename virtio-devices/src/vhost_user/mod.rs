@@ -375,7 +375,7 @@ impl<S: VhostUserFrontendReqHandler> VhostUserEpollHandler<S> {
 
         let num_queues = u16::try_from(self.queues.len())
             .map_err(|_| EpollHelperError::IoError(io::Error::other(Error::BadQueueNum)))?;
-        match VhostUserHandle::connect_vhost_user(
+        match VhostUserHandle::connect(
             self.server,
             &self.socket_path,
             num_queues,
@@ -385,7 +385,7 @@ impl<S: VhostUserFrontendReqHandler> VhostUserEpollHandler<S> {
                 // Hold the handle lock from sampling memory until the new backend
                 // takes over, so concurrent notifications reach the right connection.
                 let mut current = self.vu.lock().unwrap();
-                vhost_user.reinitialize_vhost_user(
+                vhost_user.reinitialize(
                     self.mem.memory().deref(),
                     &queues,
                     self.virtio_interrupt.as_ref(),
@@ -654,7 +654,7 @@ impl VhostUserCommon {
         let vring_bases = self.vring_bases.take();
         vu.lock()
             .unwrap()
-            .setup_vhost_user(
+            .setup(
                 mem.memory().deref(),
                 &queues,
                 interrupt_cb.as_ref(),
@@ -731,10 +731,10 @@ impl VhostUserCommon {
             error!("Failed to resume paused device during reset: {e:?}");
         }
 
-        // Skip reset_vhost_user if the backend is not connected.
+        // Skip reset if the backend is not connected.
         if !self.disconnected.load(Ordering::Relaxed)
             && let Some(vu) = &self.vu
-            && let Err(e) = vu.lock().unwrap().reset_vhost_user()
+            && let Err(e) = vu.lock().unwrap().reset()
         {
             if e.is_transport_lost() {
                 warn!(
@@ -779,7 +779,7 @@ impl VhostUserCommon {
         }
 
         if let Some(vu) = &self.vu
-            && let Err(e) = vu.lock().unwrap().pause_vhost_user()
+            && let Err(e) = vu.lock().unwrap().pause()
         {
             if e.is_transport_lost() {
                 self.disconnected.store(true, Ordering::Relaxed);
@@ -1011,7 +1011,7 @@ mod tests {
         });
 
         let kill_evt = EventFd::new(libc::EFD_NONBLOCK).unwrap();
-        let vu = VhostUserHandle::connect_vhost_user(
+        let vu = VhostUserHandle::connect(
             false,
             socket_path.to_str().unwrap(),
             1,
@@ -1052,7 +1052,7 @@ mod tests {
         });
 
         let kill_evt = EventFd::new(libc::EFD_NONBLOCK).unwrap();
-        VhostUserHandle::connect_vhost_user(
+        VhostUserHandle::connect(
             false,
             socket_path.to_str().unwrap(),
             1,
@@ -1158,7 +1158,7 @@ mod tests {
         )])
         .unwrap();
         let kill_evt = EventFd::new(libc::EFD_NONBLOCK).unwrap();
-        let mut vu = VhostUserHandle::connect_vhost_user(
+        let mut vu = VhostUserHandle::connect(
             false,
             socket_path.to_str().unwrap(),
             1,
@@ -1178,7 +1178,7 @@ mod tests {
 
         struct BackendReqHandler;
         impl VhostUserFrontendReqHandler for BackendReqHandler {}
-        vu.setup_vhost_user::<BackendReqHandler, _>(
+        vu.setup::<BackendReqHandler, _>(
             &*mem.memory(),
             &[(0, queue, queue_evt.try_clone().unwrap())],
             &NoopVirtioInterrupt {},
@@ -1238,7 +1238,7 @@ mod tests {
         )])
         .unwrap();
         let kill_evt = EventFd::new(libc::EFD_NONBLOCK).unwrap();
-        let mut vu = VhostUserHandle::connect_vhost_user(
+        let mut vu = VhostUserHandle::connect(
             false,
             socket_path.to_str().unwrap(),
             1,
@@ -1249,7 +1249,7 @@ mod tests {
         .unwrap();
         struct BackendReqHandler;
         impl VhostUserFrontendReqHandler for BackendReqHandler {}
-        vu.setup_vhost_user::<BackendReqHandler, _>(
+        vu.setup::<BackendReqHandler, _>(
             &*mem.memory(),
             &[],
             &NoopVirtioInterrupt {},
@@ -1297,13 +1297,13 @@ mod tests {
             });
 
             let kill_evt = EventFd::new(libc::EFD_NONBLOCK).unwrap();
-            let result = VhostUserHandle::connect_vhost_user(
+            let result = VhostUserHandle::connect(
                 false,
                 socket_path.to_str().unwrap(),
                 1,
                 false,
                 &kill_evt,
-                |vu| vu.set_protocol_features_vhost_user(saved, false),
+                |vu| vu.set_protocol_features(saved, false),
             );
             match result {
                 Ok(vu) => {
@@ -1334,7 +1334,7 @@ mod tests {
         });
 
         let kill_evt = EventFd::new(libc::EFD_NONBLOCK).unwrap();
-        let result = VhostUserHandle::connect_vhost_user(
+        let result = VhostUserHandle::connect(
             false,
             socket_path.to_str().unwrap(),
             1,
