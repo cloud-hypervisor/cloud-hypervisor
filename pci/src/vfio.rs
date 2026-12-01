@@ -1296,7 +1296,7 @@ impl VfioCommon {
         }
     }
 
-    pub(crate) fn allocate_bars(
+    pub(crate) fn configure_bars(
         &mut self,
         resources: Option<&[Resource]>,
     ) -> Result<Vec<PciBarConfiguration>, PciDeviceError> {
@@ -3071,11 +3071,11 @@ const NVIDIA_BAR0_CONFIG_MIRROR_OFFSET: u64 = 0x88000;
 const NVIDIA_BAR0_CONFIG_MIRROR_SIZE: u64 = 0x1000;
 
 impl PciDevice for VfioPciDevice {
-    fn allocate_bars(
+    fn configure_bars(
         &mut self,
         resources: Option<Vec<Resource>>,
     ) -> Result<Vec<PciBarConfiguration>, PciDeviceError> {
-        self.common.allocate_bars(resources.as_deref())
+        self.common.configure_bars(resources.as_deref())
     }
 
     fn write_config_register(
