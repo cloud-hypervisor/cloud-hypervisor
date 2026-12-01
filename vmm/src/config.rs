@@ -3086,7 +3086,7 @@ pub struct RestoreConfig {
     #[serde(default)]
     pub clock_restore_mode: hypervisor::SnapshotClockMode,
     #[serde(default)]
-    pub zone_updates: Vec<VmMemoryZoneUpdateData>,
+    pub zone_updates: Box<[VmMemoryZoneUpdateData]>,
     #[serde(default)]
     pub serial: Option<ConsoleOutput>,
     #[serde(default)]
@@ -3211,10 +3211,10 @@ impl RestoreConfig {
             .unwrap_or(Toggle(false))
             .0;
 
-        let zone_updates: Vec<VmMemoryZoneUpdateData> = parser
+        let zone_updates: Box<[VmMemoryZoneUpdateData]> = parser
             .convert::<TupleList<String, u32>>("zone_updates")
             .map_err(Error::ParseRestore)?
-            .map_or(Vec::new(), |v| {
+            .map_or(Box::default(), |v| {
                 v.0.into_iter()
                     .map(|Tuple(id, host_numa_node)| VmMemoryZoneUpdateData { id, host_numa_node })
                     .collect()
@@ -6924,10 +6924,10 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
                 source_url: PathBuf::from("/path/to/snapshot"),
                 resume: true,
                 clock_restore_mode: hypervisor::SnapshotClockMode::Preserve,
-                zone_updates: vec![VmMemoryZoneUpdateData {
+                zone_updates: Box::new([VmMemoryZoneUpdateData {
                     host_numa_node: 1,
                     id: "zone1".to_string(),
-                }],
+                }]),
                 ..Default::default()
             }
         );
@@ -7027,10 +7027,10 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             )
             .unwrap()
             .zone_updates,
-            vec![VmMemoryZoneUpdateData {
+            Box::from([VmMemoryZoneUpdateData {
                     host_numa_node: 1,
                     id: "zone1".to_string(),
-                }],
+                }]),
         );
 
         let config = serde_json::from_str::<RestoreConfig>(
@@ -7165,7 +7165,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             ]
             .into(),
             resume: false,
-            zone_updates: vec![],
+            zone_updates: Box::new([]),
             ..Default::default()
         };
         valid_config.validate(&snapshot_vm_config).unwrap();
@@ -7214,7 +7214,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             prefault: false,
             memory_restore_mode: MemoryRestoreMode::Copy,
             resume: false,
-            zone_updates: vec![],
+            zone_updates: Box::new([]),
             ..Default::default()
         };
         snapshot_vm_config.net = vec![NetConfig {
@@ -7232,7 +7232,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             prefault: true,
             memory_restore_mode: MemoryRestoreMode::OnDemand,
             resume: false,
-            zone_updates: vec![],
+            zone_updates: Box::new([]),
             ..Default::default()
         };
         assert_eq!(
@@ -7242,7 +7242,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
 
         // It is invalid to submit more than one update for a single zone.
         let mut invalid_config_zone_updates = another_valid_config.clone();
-        invalid_config_zone_updates.zone_updates = vec![
+        invalid_config_zone_updates.zone_updates = Box::new([
             VmMemoryZoneUpdateData {
                 id: "id1".to_string(),
                 host_numa_node: 0,
@@ -7251,7 +7251,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
                 id: "id1".to_string(),
                 host_numa_node: 20,
             },
-        ];
+        ]);
         assert_eq!(
             invalid_config_zone_updates.validate(&snapshot_vm_config),
             Err(ValidationError::MultipleMemoryZoneUpdates)
@@ -7259,10 +7259,10 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
 
         // It is invalid to submit an update without referring to a memory zone by specifying an ID.
         let mut invalid_config_zone_updates = another_valid_config.clone();
-        invalid_config_zone_updates.zone_updates = vec![VmMemoryZoneUpdateData {
+        invalid_config_zone_updates.zone_updates = Box::new([VmMemoryZoneUpdateData {
             id: String::new(),
             host_numa_node: 0,
-        }];
+        }]);
         assert_eq!(
             invalid_config_zone_updates.validate(&snapshot_vm_config),
             Err(ValidationError::MemoryZoneUpdatesEmptyId)
@@ -7273,7 +7273,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             prefault: true,
             memory_restore_mode: MemoryRestoreMode::CopyOnWrite,
             resume: false,
-            zone_updates: vec![],
+            zone_updates: Box::new([]),
             ..Default::default()
         };
         assert_eq!(
@@ -7345,7 +7345,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             prefault: false,
             memory_restore_mode: MemoryRestoreMode::Copy,
             resume: false,
-            zone_updates: vec![],
+            zone_updates: Box::new([]),
             external_fds: vec![
                 (vfio_target("vfio0"), vec![fd.clone()]),
                 (Target::Iommu, vec![fd.clone()]),
