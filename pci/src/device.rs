@@ -125,11 +125,7 @@ pub trait DeviceRelocation: Send + Sync {
     /// space. This follows a decision from the software running in the guest.
     fn move_bar(
         &self,
-        bar_idx: usize,
-        old_base: u64,
-        new_base: u64,
-        len: u64,
+        params: &BarReprogrammingParams,
         pci_dev: &mut dyn PciDevice,
-        region_type: PciBarRegionType,
     ) -> result::Result<(), io::Error>;
 }
