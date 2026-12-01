@@ -807,7 +807,7 @@ impl PciDevice for PvmemcontrolDevice {
         self.bdf
     }
 
-    fn allocate_bars(
+    fn configure_bars(
         &mut self,
         resources: Option<Vec<Resource>>,
     ) -> Result<Vec<PciBarConfiguration>, PciDeviceError> {

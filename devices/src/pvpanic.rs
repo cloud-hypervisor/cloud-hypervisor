@@ -139,7 +139,7 @@ impl PciDevice for PvPanicDevice {
         self.configuration.read_reg(reg_idx)
     }
 
-    fn allocate_bars(
+    fn configure_bars(
         &mut self,
         resources: Option<Vec<Resource>>,
     ) -> result::Result<Vec<PciBarConfiguration>, PciDeviceError> {

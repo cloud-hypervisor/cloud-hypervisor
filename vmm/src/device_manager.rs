@@ -317,8 +317,8 @@ pub enum DeviceManagerError {
     #[error("Cannot allocate IRQ")]
     AllocateIrq(#[from] InterruptAllocError),
 
-    #[error("Cannot add PCI BARs")]
-    AllocateBars(#[source] pci::PciDeviceError),
+    #[error("Cannot configure PCI BARs")]
+    ConfigureBars(#[source] pci::PciDeviceError),
 
     /// Cannot map PCI BAR.
     #[error("Cannot map PCI BAR")]
@@ -3889,7 +3889,7 @@ impl DeviceManager {
             self.memory_manager.lock().unwrap().guest_memory(),
         )));
 
-        let (bars, new_resources) = self.allocate_pci_bars(
+        let (bars, new_resources) = self.configure_pci_bars(
             Arc::clone(&pvmemcontrol_device) as Arc<Mutex<dyn PciDevice>>,
             resources,
         )?;
@@ -4685,7 +4685,7 @@ impl DeviceManager {
 
         let vfio_pci_device = Arc::new(Mutex::new(vfio_pci_device));
 
-        let (bars, new_resources) = self.allocate_pci_bars(
+        let (bars, new_resources) = self.configure_pci_bars(
             Arc::clone(&vfio_pci_device) as Arc<Mutex<dyn PciDevice>>,
             resources,
         )?;
@@ -4726,7 +4726,7 @@ impl DeviceManager {
     }
 
     #[expect(clippy::needless_pass_by_value)]
-    fn allocate_pci_bars(
+    fn configure_pci_bars(
         &mut self,
         pci_device: Arc<Mutex<dyn PciDevice>>,
         resources: Option<Vec<Resource>>,
@@ -4734,8 +4734,8 @@ impl DeviceManager {
         let bars = pci_device
             .lock()
             .unwrap()
-            .allocate_bars(resources)
-            .map_err(DeviceManagerError::AllocateBars)?;
+            .configure_bars(resources)
+            .map_err(DeviceManagerError::ConfigureBars)?;
 
         let mut new_resources = Vec::new();
         for bar in &bars {
@@ -4885,12 +4885,12 @@ impl DeviceManager {
 
         let vfio_user_pci_device = Arc::new(Mutex::new(vfio_user_pci_device));
 
-        let (bars, new_resources) = self.allocate_pci_bars(
+        let (bars, new_resources) = self.configure_pci_bars(
             Arc::clone(&vfio_user_pci_device) as Arc<Mutex<dyn PciDevice>>,
             resources,
         )?;
 
-        // Note it is required to call 'allocate_pci_bars()' in advance to have the list of
+        // Note it is required to call 'configure_pci_bars()' in advance to have the list of
         // mmio regions provisioned correctly
         vfio_user_pci_device
             .lock()
@@ -5052,7 +5052,7 @@ impl DeviceManager {
             .map_err(DeviceManagerError::VirtioDevice)?,
         ));
 
-        let (bars, new_resources) = self.allocate_pci_bars(
+        let (bars, new_resources) = self.configure_pci_bars(
             Arc::clone(&virtio_pci_device) as Arc<Mutex<dyn PciDevice>>,
             resources,
         )?;
@@ -5088,7 +5088,7 @@ impl DeviceManager {
 
         let pvpanic_device = Arc::new(Mutex::new(pvpanic_device));
 
-        let (bars, new_resources) = self.allocate_pci_bars(
+        let (bars, new_resources) = self.configure_pci_bars(
             Arc::clone(&pvpanic_device) as Arc<Mutex<dyn PciDevice>>,
             resources,
         )?;
@@ -5162,7 +5162,7 @@ impl DeviceManager {
             devices::IvshmemDevice::new(id.clone(), pci_device_bdf, region, snapshot)
                 .map_err(DeviceManagerError::IvshmemCreate)?,
         ));
-        let (bars, new_resources) = self.allocate_pci_bars(
+        let (bars, new_resources) = self.configure_pci_bars(
             Arc::clone(&ivshmem_device) as Arc<Mutex<dyn PciDevice>>,
             resources,
         )?;

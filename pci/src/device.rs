@@ -50,7 +50,7 @@ pub struct BarReprogrammingParams {
 
 pub trait PciDevice: Send {
     /// Use the saved BAR addresses on restore. Leave new BARs unassigned.
-    fn allocate_bars(
+    fn configure_bars(
         &mut self,
         _resources: Option<Vec<Resource>>,
     ) -> Result<Vec<PciBarConfiguration>> {
