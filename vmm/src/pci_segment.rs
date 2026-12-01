@@ -656,6 +656,7 @@ mod tests {
             &self,
             _params: &pci::BarReprogrammingParams,
             _pci_dev: &mut dyn pci::PciDevice,
+            _bar_bus_device: &Arc<dyn BusDeviceSync>,
         ) -> Result<(), io::Error> {
             Ok(())
         }

@@ -12,7 +12,7 @@ use hypervisor::IoEventAddress;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use vm_allocator::{AddressAllocator, SystemAllocator};
-use vm_device::Resource;
+use vm_device::{BusDeviceSync, Resource};
 use vmm_sys_util::eventfd::EventFd;
 
 use crate::configuration::{self, PciBarRegionType};
@@ -118,14 +118,16 @@ pub trait PciDevice: Send {
     }
 }
 
-/// This trait defines a set of functions which can be triggered whenever a
-/// PCI device is modified in any way.
+/// Base address value indicating an unassigned PCI BAR.
+pub const UNASSIGNED_BAR_ADDRESS: u64 = 0;
+
 pub trait DeviceRelocation: Send + Sync {
-    /// The BAR needs to be moved to a different location in the guest address
-    /// space. This follows a decision from the software running in the guest.
+    /// [`UNASSIGNED_BAR_ADDRESS`] for `old_base` or `new_base` in `params`
+    /// denotes an unassigned BAR.
     fn move_bar(
         &self,
         params: &BarReprogrammingParams,
         pci_dev: &mut dyn PciDevice,
+        bar_bus_device: &Arc<dyn BusDeviceSync>,
     ) -> result::Result<(), io::Error>;
 }

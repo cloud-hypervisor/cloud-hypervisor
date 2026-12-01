@@ -130,12 +130,12 @@ impl BusDeviceSync for PciBarBusDevice {
 
 struct PciBusDevice {
     device: Arc<Mutex<dyn PciDevice>>,
-    bar_devices: [Arc<dyn BusDeviceSync>; NUM_PCI_BARS],
+    bar_bus_devices: [Arc<dyn BusDeviceSync>; NUM_PCI_BARS],
 }
 
 impl PciBusDevice {
     fn new(device: Arc<Mutex<dyn PciDevice>>) -> Self {
-        let bar_devices = array::from_fn(|bar_idx| {
+        let bar_bus_devices = array::from_fn(|bar_idx| {
             Arc::new(PciBarBusDevice {
                 device: Arc::clone(&device),
                 bar_idx,
@@ -143,7 +143,7 @@ impl PciBusDevice {
         });
         Self {
             device,
-            bar_devices,
+            bar_bus_devices,
         }
     }
 }
@@ -187,10 +187,10 @@ impl PciBus {
         device_id: u8,
         device: Arc<Mutex<dyn PciDevice>>,
     ) -> Result<[Arc<dyn BusDeviceSync>; NUM_PCI_BARS]> {
-        let bus_device = PciBusDevice::new(device);
-        let bar_devices = bus_device.bar_devices.clone();
-        self.devices.insert(device_id, bus_device);
-        Ok(bar_devices)
+        let pci_bus_device = PciBusDevice::new(device);
+        let bar_bus_devices = pci_bus_device.bar_bus_devices.clone();
+        self.devices.insert(device_id, pci_bus_device);
+        Ok(bar_bus_devices)
     }
 
     /// Returns whether the device occupying this slot supports removal.
@@ -199,7 +199,7 @@ impl PciBus {
     pub fn is_device_removable(&self, device_id: u8) -> Option<bool> {
         self.devices
             .get(&device_id)
-            .map(|bus_device| bus_device.device.lock().unwrap().is_removable())
+            .map(|pci_bus_device| pci_bus_device.device.lock().unwrap().is_removable())
     }
 
     /// Removes a device from the bus and returns the bus devices through which
@@ -208,13 +208,12 @@ impl PciBus {
         &mut self,
         device: &Arc<Mutex<dyn PciDevice>>,
     ) -> Result<Option<[Arc<dyn BusDeviceSync>; NUM_PCI_BARS]>> {
-        let device_id = self
-            .devices
-            .iter()
-            .find_map(|(id, bus_device)| Arc::ptr_eq(&bus_device.device, device).then_some(*id));
+        let device_id = self.devices.iter().find_map(|(id, pci_bus_device)| {
+            Arc::ptr_eq(&pci_bus_device.device, device).then_some(*id)
+        });
         Ok(device_id
             .and_then(|id| self.devices.remove(&id))
-            .map(|bus_device| bus_device.bar_devices))
+            .map(|pci_bus_device| pci_bus_device.bar_bus_devices))
     }
 
     /// Reserves a PCI device ID on the bus, marking it as in-use so
@@ -308,14 +307,25 @@ impl PciBus {
         let mut device = d.device.lock().unwrap();
 
         let (bar_reprogram, ret) = device.write_config_register(register, offset, data);
-        self.apply_bar_reprogramming(device.deref_mut(), &bar_reprogram);
+        self.apply_bar_reprogramming(device.deref_mut(), &d.bar_bus_devices, &bar_reprogram);
 
         ret
     }
 
-    fn apply_bar_reprogramming(&self, device: &mut dyn PciDevice, bars: &[BarReprogrammingParams]) {
+    fn apply_bar_reprogramming(
+        &self,
+        device: &mut dyn PciDevice,
+        bar_bus_devices: &[Arc<dyn BusDeviceSync>; NUM_PCI_BARS],
+        bars: &[BarReprogrammingParams],
+    ) {
         for bar in bars {
-            if let Err(e) = self.device_reloc.move_bar(bar, device) {
+            let bar_idx = bar
+                .bar_idx
+                .expect("bar_idx is set on detection and on restore");
+            if let Err(e) = self
+                .device_reloc
+                .move_bar(bar, device, &bar_bus_devices[bar_idx])
+            {
                 // Rollback the changes from detect_bar_reprogramming().
                 warn!(
                     "Failed moving device BAR: {e}: 0x{:x}->0x{:x}(0x{:x}), keeping old BAR",
@@ -615,6 +625,7 @@ mod tests {
             &self,
             _params: &BarReprogrammingParams,
             _pci_dev: &mut dyn PciDevice,
+            _bar_bus_device: &Arc<dyn BusDeviceSync>,
         ) -> Result<(), io::Error> {
             Ok(())
         }

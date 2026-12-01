@@ -32,6 +32,7 @@ pub use self::configuration::{
 };
 pub use self::device::{
     BarReprogrammingParams, DeviceRelocation, Error as PciDeviceError, PciDevice,
+    UNASSIGNED_BAR_ADDRESS,
 };
 pub use self::msi::{MsiCap, MsiConfig, msi_num_capable_vectors, msi_num_enabled_vectors};
 pub use self::msix::{
