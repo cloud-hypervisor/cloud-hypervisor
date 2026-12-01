@@ -24,7 +24,9 @@ use uuid::Uuid;
 use vm_allocator::AddressAllocator;
 use vm_device::BusDeviceSync;
 
-use crate::device_manager::{AddressManager, DeviceManagerError, DeviceManagerResult};
+use crate::device_manager::{
+    AddressManager, DeviceManagerError, DeviceManagerResult, PciBarManager,
+};
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(crate) struct PciSegmentState {
@@ -99,6 +101,7 @@ impl PciSegment {
         id: u16,
         numa_node: u32,
         address_manager: &Arc<AddressManager>,
+        pci_bar_manager: &Arc<PciBarManager>,
         mem32_allocator: Arc<Mutex<AddressAllocator>>,
         mem64_allocator: Arc<Mutex<AddressAllocator>>,
         reserved_ranges: &[Range<u64>],
@@ -109,7 +112,7 @@ impl PciSegment {
         let pci_root = (id == 0).then(|| PciRoot::new(None));
         let pci_bus = Arc::new(Mutex::new(PciBus::new(
             pci_root,
-            Arc::clone(address_manager) as Arc<dyn DeviceRelocation>,
+            Arc::clone(pci_bar_manager) as Arc<dyn DeviceRelocation>,
         )));
 
         let pci_config_mmio = Arc::new(Mutex::new(PciConfigMmio::new(Arc::clone(&pci_bus))));
@@ -175,8 +178,10 @@ impl PciSegment {
     }
 
     #[cfg(target_arch = "x86_64")]
+    #[expect(clippy::too_many_arguments)]
     pub(crate) fn new_default_segment(
         address_manager: &Arc<AddressManager>,
+        pci_bar_manager: &Arc<PciBarManager>,
         mem32_allocator: Arc<Mutex<AddressAllocator>>,
         mem64_allocator: Arc<Mutex<AddressAllocator>>,
         reserved_ranges: &[Range<u64>],
@@ -188,6 +193,7 @@ impl PciSegment {
             0,
             0,
             address_manager,
+            pci_bar_manager,
             mem32_allocator,
             mem64_allocator,
             reserved_ranges,
@@ -216,6 +222,7 @@ impl PciSegment {
     #[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
     pub(crate) fn new_default_segment(
         address_manager: &Arc<AddressManager>,
+        pci_bar_manager: &Arc<PciBarManager>,
         mem32_allocator: Arc<Mutex<AddressAllocator>>,
         mem64_allocator: Arc<Mutex<AddressAllocator>>,
         reserved_ranges: &[Range<u64>],
@@ -226,6 +233,7 @@ impl PciSegment {
             0,
             0,
             address_manager,
+            pci_bar_manager,
             mem32_allocator,
             mem64_allocator,
             reserved_ranges,
@@ -293,9 +301,9 @@ impl PciSegment {
 
     #[cfg(test)]
     /// Creates a PciSegment without the need for an [`AddressManager`]
-    /// for testing purpose.
+    /// or a [`PciBarManager`] for testing purpose.
     ///
-    /// An [`AddressManager`] would otherwise be required to create
+    /// A [`PciBarManager`] would otherwise be required to create
     /// [`PciBus`] instances. Instead, we use any struct that implements
     /// [`DeviceRelocation`] to instantiate a [`PciBus`].
     fn new_without_address_manager(
