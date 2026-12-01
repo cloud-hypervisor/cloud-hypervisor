@@ -1141,6 +1141,12 @@ impl PciConfiguration {
         self.drain_pending_bar_reprogram()
     }
 
+    pub(crate) fn has_pending_bar_reprogram(&self, bar_idx: usize) -> bool {
+        self.pending_bar_reprogram
+            .iter()
+            .any(|param| param.bar_idx == Some(bar_idx))
+    }
+
     // Return the pending BAR moves whose address space decoding is enabled
     pub(crate) fn drain_pending_bar_reprogram(&mut self) -> Vec<BarReprogrammingParams> {
         if self.pending_bar_reprogram.is_empty() {
