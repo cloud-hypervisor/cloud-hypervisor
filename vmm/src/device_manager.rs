@@ -85,7 +85,6 @@ use devices::smmuv3::{SMMU_V3_MMIO_PAGE_SIZE, SMMU_V3_MMIO_SIZE, Smmuv3Interrupt
 use devices::tpm;
 use devices::{AcpiNotificationFlags, acpi, interrupt_controller, legacy, pvpanic};
 use event_monitor::event;
-use hypervisor::IoEventAddress;
 #[cfg(target_arch = "aarch64")]
 use hypervisor::arch::aarch64::regs::{AARCH64_GIC_MAINT_IRQ, AARCH64_PMU_IRQ};
 #[cfg(feature = "kvm")]
@@ -113,9 +112,7 @@ use tracer::trace_scoped;
 use vfio_ioctls::VfioIommufd;
 use vfio_ioctls::{VfioContainer, VfioDevice, VfioDeviceFd, VfioOps};
 use virtio_devices::block::Error as VirtioBlockError;
-use virtio_devices::transport::{
-    VIRTIO_CONFIG_BAR_INDEX, VirtioPciDevice, VirtioPciDeviceActivator, VirtioTransport,
-};
+use virtio_devices::transport::{VirtioPciDevice, VirtioPciDeviceActivator};
 use virtio_devices::vhost_user::{PostcopyHandler, VhostUserConfig};
 use virtio_devices::{
     AccessPlatformMapping, Block, Endpoint, IommuMapping, VdpaDmaMapping, VirtioMemMappingSource,
@@ -715,10 +712,16 @@ impl PciBarManager {
     /// Maps the BARs of a device added to a PCI bus.
     pub(crate) fn add_device(
         &self,
+        device: &dyn PciDevice,
         bar_bus_devices: &[Arc<dyn BusDeviceSync>; NUM_PCI_BARS],
         bars: &[PciBarConfiguration],
     ) -> DeviceManagerResult<()> {
         for bar in bars {
+            for (event, addr) in device.ioeventfds(bar.idx(), bar.addr()) {
+                self.vm
+                    .register_ioevent(event, &addr, None)
+                    .map_err(DeviceManagerError::RegisterIoevent)?;
+            }
             let bar_bus_device = Arc::clone(&bar_bus_devices[bar.idx()]);
             match bar.region_type() {
                 PciBarRegionType::IoRegion => {
@@ -736,11 +739,24 @@ impl PciBarManager {
         Ok(())
     }
 
-    /// Unmaps the BARs of a device removed from a PCI bus.
+    /// Unmaps the BARs of a device removed from a PCI bus, given its BAR
+    /// resources.
     pub(crate) fn remove_device(
         &self,
+        device: &dyn PciDevice,
         bar_bus_devices: &[Arc<dyn BusDeviceSync>; NUM_PCI_BARS],
+        resources: &[Resource],
     ) -> DeviceManagerResult<()> {
+        for resource in resources {
+            if let Resource::PciBar { index, base, .. } = resource {
+                for (event, addr) in device.ioeventfds(*index, *base) {
+                    self.vm
+                        .unregister_ioevent(event, &addr)
+                        .map_err(DeviceManagerError::UnRegisterIoevent)?;
+                }
+            }
+        }
+
         for bar_bus_device in bar_bus_devices {
             #[cfg(target_arch = "x86_64")]
             self.io_bus
@@ -848,30 +864,21 @@ impl PciBarManager {
         old_base: u64,
         new_base: u64,
     ) -> result::Result<(), io::Error> {
-        let any_dev = pci_dev.as_any_mut();
-        if let Some(virtio_pci_dev) = any_dev.downcast_ref::<VirtioPciDevice>()
-            && bar_idx == VIRTIO_CONFIG_BAR_INDEX
-        {
-            for (event, addr) in virtio_pci_dev.ioeventfds(old_base) {
-                let io_addr = IoEventAddress::Mmio(addr);
-                self.vm.unregister_ioevent(event, &io_addr).map_err(|e| {
-                    io::Error::other(format!(
-                        "failed to unregister ioevent: {}",
-                        flatten_error_chain_to_string(&e)
-                    ))
-                })?;
-            }
-            for (event, addr) in virtio_pci_dev.ioeventfds(new_base) {
-                let io_addr = IoEventAddress::Mmio(addr);
-                self.vm
-                    .register_ioevent(event, &io_addr, None)
-                    .map_err(|e| {
-                        io::Error::other(format!(
-                            "failed to register ioevent: {}",
-                            flatten_error_chain_to_string(&e)
-                        ))
-                    })?;
-            }
+        for (event, addr) in pci_dev.ioeventfds(bar_idx, old_base) {
+            self.vm.unregister_ioevent(event, &addr).map_err(|e| {
+                io::Error::other(format!(
+                    "failed to unregister ioevent: {}",
+                    flatten_error_chain_to_string(&e)
+                ))
+            })?;
+        }
+        for (event, addr) in pci_dev.ioeventfds(bar_idx, new_base) {
+            self.vm.register_ioevent(event, &addr, None).map_err(|e| {
+                io::Error::other(format!(
+                    "failed to register ioevent: {}",
+                    flatten_error_chain_to_string(&e)
+                ))
+            })?;
         }
 
         pci_dev.move_bar(bar_idx, new_base)
@@ -4873,10 +4880,11 @@ impl DeviceManager {
             .pci_bus
             .lock()
             .unwrap()
-            .add_device(bdf.device(), pci_device)
+            .add_device(bdf.device(), Arc::clone(&pci_device))
             .map_err(DeviceManagerError::AddPciDevice)?;
 
-        self.pci_bar_manager.add_device(&bar_bus_devices, &bars)
+        self.pci_bar_manager
+            .add_device(&*pci_device.lock().unwrap(), &bar_bus_devices, &bars)
     }
 
     fn add_vfio_devices(
@@ -5167,19 +5175,6 @@ impl DeviceManager {
             pci_segment_id,
             resources,
         )?;
-
-        let bar_addr = bars
-            .iter()
-            .find(|bar| bar.idx() == VIRTIO_CONFIG_BAR_INDEX)
-            .unwrap()
-            .addr();
-        for (event, addr) in virtio_pci_device.lock().unwrap().ioeventfds(bar_addr) {
-            let io_addr = IoEventAddress::Mmio(addr);
-            self.address_manager
-                .vm
-                .register_ioevent(event, &io_addr, None)
-                .map_err(DeviceManagerError::RegisterIoevent)?;
-        }
 
         // Update the device tree with correct resource information.
         node.resources = new_resources;
@@ -5675,23 +5670,6 @@ impl DeviceManager {
                 }
                 PciDeviceHandle::Virtio(virtio_pci_device) => {
                     let dev = virtio_pci_device.lock().unwrap();
-                    let config_bar_idx = VIRTIO_CONFIG_BAR_INDEX;
-                    let bar_addr = pci_bar_resources.iter().find_map(|r| match r {
-                        Resource::PciBar { index, base, .. } if *index == config_bar_idx => {
-                            Some(*base)
-                        }
-                        _ => None,
-                    });
-                    if let Some(bar_addr) = bar_addr {
-                        for (event, addr) in dev.ioeventfds(bar_addr) {
-                            let io_addr = IoEventAddress::Mmio(addr);
-                            self.address_manager
-                                .vm
-                                .unregister_ioevent(event, &io_addr)
-                                .map_err(DeviceManagerError::UnRegisterIoevent)?;
-                        }
-                    }
-
                     if let Some(dma_handler) = dev.dma_handler()
                         && !iommu_attached
                     {
@@ -5782,7 +5760,11 @@ impl DeviceManager {
                 .map_err(DeviceManagerError::RemoveDeviceFromPciBus)?;
 
             if let Some(bar_bus_devices) = bar_bus_devices {
-                self.pci_bar_manager.remove_device(&bar_bus_devices)?;
+                self.pci_bar_manager.remove_device(
+                    &*pci_device.lock().unwrap(),
+                    &bar_bus_devices,
+                    &pci_bar_resources,
+                )?;
             }
 
             // Shutdown and remove the underlying virtio-device if present
