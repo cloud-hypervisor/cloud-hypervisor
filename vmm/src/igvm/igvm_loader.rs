@@ -460,7 +460,7 @@ pub(crate) fn load_igvm(
                          * Guest kernels will calculate EBX themselves using the 0xD
                          * subfunctions corresponding to the individual XSAVE areas, so only
                          * encode the base XSAVE size in the initial leaves, corresponding
-                         * to the initial XCR0=1 state. (https://tinyurl.com/qemu-cpuid)
+                         * to the initial XCR0=1 state.
                          */
                         if new_cp.entries[i].eax_in == 0xd
                             && (new_cp.entries[i].ecx_in == 0x0 || new_cp.entries[i].ecx_in == 0x1)
