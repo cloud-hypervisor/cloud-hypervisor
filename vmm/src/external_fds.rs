@@ -123,7 +123,7 @@ impl From<RestoredNetConfig> for Entry {
             target: Target::Net { id: value.id },
             expected_fds: value.num_fds,
             // `RestoredNetConfig` may contain valid file descriptors if passed via CLI.
-            received_fds: value.fds.unwrap_or_default(),
+            received_fds: value.fds.into_vec(),
         }
     }
 }
@@ -1055,35 +1055,35 @@ pub(crate) mod tests {
         let restored_net_config1 = RestoredNetConfig {
             id: "net1".to_owned(),
             num_fds: 1,
-            fds: None,
+            fds: Box::default(),
         };
         let fds2 = vec![ExternalFd::default(), fd.clone()];
         let restored_net_config2 = RestoredNetConfig {
             id: "net2".to_owned(),
             num_fds: 1,
-            fds: Some(fds2.clone()),
+            fds: fds2.clone().into(),
         };
         let fds3 = vec![fd, ExternalFd::default()];
         let restored_net_config3 = RestoredNetConfig {
             id: "net3".to_owned(),
             num_fds: 10,
-            fds: Some(fds3.clone()),
+            fds: fds3.clone().into(),
         };
         let fds4 = vec![ExternalFd::default(), test_fd().into(), test_fd().into()];
         let restored_net_config4 = RestoredNetConfig {
             id: "net4".to_owned(),
             num_fds: 3,
-            fds: Some(fds4.clone()),
+            fds: fds4.clone().into(),
         };
         let restored_net_config5 = RestoredNetConfig {
             id: "net5".to_owned(),
             num_fds: 3,
-            fds: None,
+            fds: Box::default(),
         };
         let restored_net_config6 = RestoredNetConfig {
             id: "net6".to_owned(),
             num_fds: 0,
-            fds: None,
+            fds: Box::default(),
         };
         let mut external_fds = ExternalFds::default();
         external_fds.import_restored_net_configs(&mut Some(vec![
@@ -1433,12 +1433,12 @@ pub(crate) mod tests {
                 RestoredNetConfig {
                     id: "net1".to_string(),
                     num_fds: 1,
-                    fds: Some(vec![ExternalFd::default()]),
+                    fds: Box::new([ExternalFd::default()]),
                 },
                 RestoredNetConfig {
                     id: "net2".to_string(),
                     num_fds: 5,
-                    fds: Some(vec![test_fd().into()]),
+                    fds: Box::new([test_fd().into()]),
                 },
             ]),
             vfio_fds: Some(vec![
