@@ -18,7 +18,6 @@ use net_util::MacAddr;
 use test_infra::*;
 use vmm::vm_config::SocketType;
 use vmm_sys_util::tempdir::TempDir;
-use vmm_sys_util::tempfile::TempFile;
 use wait_timeout::ChildExt;
 
 use crate::common::QemuImgCommand;
@@ -1171,8 +1170,7 @@ pub(crate) fn test_virtio_pmem(discard_writes: bool, specify_size: bool) {
     let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
     let guest = Guest::new(Box::new(disk_config));
 
-    let pmem_temp_file = TempFile::new().unwrap();
-    pmem_temp_file.as_file().set_len(128 << 20).unwrap();
+    let pmem_temp_file = pmem_backing_file(128 << 20);
 
     Command::new("mkfs.ext4")
         .arg(pmem_temp_file.as_path())
