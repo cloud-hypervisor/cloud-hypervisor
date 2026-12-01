@@ -198,7 +198,7 @@ impl ExternalFds {
     /// Imports [`RestoredNetConfig`] into `Self`.
     pub(crate) fn import_restored_net_configs(
         &mut self,
-        restored_net_configs: &mut Option<Vec<RestoredNetConfig>>,
+        restored_net_configs: &mut Option<Box<[RestoredNetConfig]>>,
     ) {
         if let Some(restored_net_configs) = mem::take(restored_net_configs) {
             self.external_fds
@@ -210,7 +210,7 @@ impl ExternalFds {
     /// Imports [`RestoredVfioConfig`] into `Self`.
     pub(crate) fn import_restored_vfio_configs(
         &mut self,
-        restored_vfio_configs: &mut Option<Vec<RestoredVfioConfig>>,
+        restored_vfio_configs: &mut Option<Box<[RestoredVfioConfig]>>,
     ) {
         if let Some(restored_vfio_configs) = mem::take(restored_vfio_configs) {
             self.external_fds
@@ -1086,14 +1086,14 @@ pub(crate) mod tests {
             fds: Box::default(),
         };
         let mut external_fds = ExternalFds::default();
-        external_fds.import_restored_net_configs(&mut Some(vec![
+        external_fds.import_restored_net_configs(&mut Some(Box::new([
             restored_net_config1,
             restored_net_config2,
             restored_net_config3,
             restored_net_config4,
             restored_net_config5,
             restored_net_config6,
-        ]));
+        ])));
         assert_eq!(
             external_fds.entries(),
             vec![
@@ -1119,10 +1119,10 @@ pub(crate) mod tests {
             fd: fd.clone(),
         };
         let mut external_fds = ExternalFds::default();
-        external_fds.import_restored_vfio_configs(&mut Some(vec![
+        external_fds.import_restored_vfio_configs(&mut Some(Box::new([
             restored_vfio_config1,
             restored_vfio_config2,
-        ]));
+        ])));
         assert_eq!(
             external_fds.entries(),
             vec![
@@ -1349,7 +1349,7 @@ pub(crate) mod tests {
         }
 
         let vm_receive_migration_data = VmReceiveMigrationData {
-            vfio_fds: Some(vec![
+            vfio_fds: Some(Box::new([
                 RestoredVfioConfig {
                     id: "vfio1".to_owned(),
                     fd: test_fd().into(),
@@ -1358,7 +1358,7 @@ pub(crate) mod tests {
                     id: "vfio2".to_owned(),
                     fd: test_fd().into(),
                 },
-            ]),
+            ])),
             iommufd_fd: test_fd().into(),
             ..Default::default()
         };
@@ -1429,7 +1429,7 @@ pub(crate) mod tests {
         }
 
         let restore_config = RestoreConfig {
-            net_fds: Some(vec![
+            net_fds: Some(Box::new([
                 RestoredNetConfig {
                     id: "net1".to_string(),
                     num_fds: 1,
@@ -1440,8 +1440,8 @@ pub(crate) mod tests {
                     num_fds: 5,
                     fds: Box::new([test_fd().into()]),
                 },
-            ]),
-            vfio_fds: Some(vec![
+            ])),
+            vfio_fds: Some(Box::new([
                 RestoredVfioConfig {
                     id: "vfio1".to_owned(),
                     fd: test_fd().into(),
@@ -1450,7 +1450,7 @@ pub(crate) mod tests {
                     id: "vfio2".to_owned(),
                     fd: test_fd().into(),
                 },
-            ]),
+            ])),
             iommufd_fd: test_fd().into(),
             ..Default::default()
         };
