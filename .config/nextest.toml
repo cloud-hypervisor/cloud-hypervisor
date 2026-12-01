@@ -23,7 +23,7 @@ filter = 'test(common_sequential::)'
 threads-required = 'num-test-threads'
 
 [[profile.common_tests.overrides]]
-filter = 'test(/test_live_(migration|upgrade)_balloon/)'
+filter = 'test(/test_live_(migration|upgrade)_(balloon|numa)/)'
 # Run them one at a time alongside the other tests, starting them first as
 # together they take several minutes.
 test-group = 'large_live_migration'
