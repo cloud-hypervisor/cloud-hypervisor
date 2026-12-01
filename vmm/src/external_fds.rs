@@ -78,7 +78,7 @@ struct Entry {
     target: Target,
     expected_fds: usize,
     #[serde(skip)]
-    received_fds: Vec<ExternalFd>,
+    received_fds: Box<[ExternalFd]>,
 }
 
 impl Entry {
@@ -94,7 +94,7 @@ impl Entry {
         }
     }
 
-    fn take_fds(&mut self) -> Vec<ExternalFd> {
+    fn take_fds(&mut self) -> Box<[ExternalFd]> {
         mem::take(&mut self.received_fds)
     }
 
@@ -102,7 +102,7 @@ impl Entry {
         &self.received_fds
     }
 
-    fn new(target: Target, files: Vec<ExternalFd>) -> Self {
+    fn new(target: Target, files: Box<[ExternalFd]>) -> Self {
         Self {
             target,
             expected_fds: files.len(),
@@ -123,7 +123,7 @@ impl From<RestoredNetConfig> for Entry {
             target: Target::Net { id: value.id },
             expected_fds: value.num_fds,
             // `RestoredNetConfig` may contain valid file descriptors if passed via CLI.
-            received_fds: value.fds.into_vec(),
+            received_fds: value.fds,
         }
     }
 }
@@ -135,7 +135,7 @@ impl From<RestoredVfioConfig> for Entry {
             target: Target::Vfio { id: value.id },
             expected_fds: 1,
             // `RestoredVfioConfig` may contain valid file descriptors if passed via CLI.
-            received_fds: vec![value.fd],
+            received_fds: Box::new([value.fd]),
         }
     }
 }
@@ -166,10 +166,10 @@ impl ExternalFds {
     }
 
     #[cfg(test)]
-    pub(crate) fn entries(&self) -> Vec<(&Target, usize, &Vec<ExternalFd>)> {
+    pub(crate) fn entries(&self) -> Vec<(&Target, usize, &[ExternalFd])> {
         self.external_fds
             .iter()
-            .map(|entry| (&entry.target, entry.expected_fds, &entry.received_fds))
+            .map(|entry| (&entry.target, entry.expected_fds, &*entry.received_fds))
             .collect()
     }
 
@@ -234,7 +234,7 @@ impl ExternalFds {
         let entry = Entry {
             target: Target::Iommu,
             expected_fds: 1,
-            received_fds: vec![mem::take(iommufd_fd)],
+            received_fds: Box::new([mem::take(iommufd_fd)]),
         };
         self.external_fds.insert(0, entry);
     }
@@ -256,7 +256,7 @@ impl ExternalFds {
                             // SAFETY: The caller transfers ownership of the inherited CLI descriptors.
                             unsafe { config::take_inherited_fd(fd) }
                         })
-                        .collect::<Result<Vec<_>, _>>()?;
+                        .collect::<Result<_, _>>()?;
                     Ok(Entry::new(target, fds))
                 })
                 .collect::<Result<Vec<_>, _>>()?,
@@ -269,7 +269,7 @@ impl From<Vec<(Target, Vec<ExternalFd>)>> for ExternalFds {
     fn from(value: Vec<(Target, Vec<ExternalFd>)>) -> Self {
         let external_fds = value
             .into_iter()
-            .map(|(target, fds)| Entry::new(target, fds))
+            .map(|(target, fds)| Entry::new(target, fds.into()))
             .collect();
         Self { external_fds }
     }
@@ -581,7 +581,7 @@ impl UpdateFdsComponent for NetConfig {
             return Ok(());
         };
 
-        self.fds = received_fds.take_fds().into_boxed_slice();
+        self.fds = received_fds.take_fds();
 
         Ok(())
     }
@@ -644,7 +644,8 @@ impl UpdateFdsComponent for DeviceConfig {
 
         self.fd = received_fds
             .take_fds()
-            .pop()
+            .into_iter()
+            .next()
             .expect("Should be checked during validation");
         self.path = None;
 
@@ -687,7 +688,8 @@ impl UpdateFdsComponent for PlatformConfig {
         if let Some(mut received_fds) = external_fds.take_entry(&Target::Iommu) {
             self.iommufd_fd = received_fds
                 .take_fds()
-                .pop()
+                .into_iter()
+                .next()
                 .expect("Should be checked during validation");
         }
 
@@ -837,8 +839,14 @@ pub(crate) mod tests {
         let serialized = serde_json::to_string(&Dummy {
             external_fds: ExternalFds {
                 external_fds: vec![
-                    Entry::new(net_target("1"), vec![test_fd().into(), test_fd().into()]),
-                    Entry::new(net_target("2"), vec![test_fd().into(), test_fd().into()]),
+                    Entry::new(
+                        net_target("1"),
+                        Box::new([test_fd().into(), test_fd().into()]),
+                    ),
+                    Entry::new(
+                        net_target("2"),
+                        Box::new([test_fd().into(), test_fd().into()]),
+                    ),
                 ],
             },
         })
@@ -858,12 +866,12 @@ pub(crate) mod tests {
                     Entry {
                         target: net_target("1"),
                         expected_fds: 2,
-                        received_fds: vec![],
+                        received_fds: Box::new([]),
                     },
                     Entry {
                         target: net_target("2"),
                         expected_fds: 2,
-                        received_fds: vec![],
+                        received_fds: Box::new([]),
                     },
                 ]
             }
@@ -872,7 +880,7 @@ pub(crate) mod tests {
 
     #[test]
     fn external_fds_entry_update() {
-        let mut entry = Entry::new(Target::Iommu, vec![test_fd().into()]);
+        let mut entry = Entry::new(Target::Iommu, Box::new([test_fd().into()]));
         let mut files = vec![test_fd(), test_fd()];
         let file_raw = files[0].as_raw_fd();
         let trailing_file_raw = files[1].as_raw_fd();
@@ -889,7 +897,7 @@ pub(crate) mod tests {
             Target::Net {
                 id: "net1".to_owned(),
             },
-            fds.clone(),
+            fds.clone().into(),
         );
         let file = test_fd();
 
@@ -898,7 +906,7 @@ pub(crate) mod tests {
             entry.update_from_scm_rights(&mut files),
             Err(ScmRightsError::TooFewFds)
         );
-        assert_eq!(entry.received_fds, fds);
+        assert_eq!(*entry.received_fds, fds);
         assert_eq!(files.len(), 1);
     }
 
@@ -908,10 +916,10 @@ pub(crate) mod tests {
         let mut entry = Entry {
             target: Target::Iommu,
             expected_fds: 1,
-            received_fds: vec![fd.clone()],
+            received_fds: Box::new([fd.clone()]),
         };
 
-        assert_eq!(entry.take_fds(), vec![fd]);
+        assert_eq!(*entry.take_fds(), [fd]);
         assert!(entry.fds().is_empty());
         assert_eq!(entry.expected_fds(), 1);
     }
@@ -925,7 +933,7 @@ pub(crate) mod tests {
         let expected = Entry {
             target: target.clone(),
             expected_fds: 3,
-            received_fds: fds,
+            received_fds: fds.into(),
         };
 
         assert!(!external_fds.is_empty());
@@ -976,8 +984,11 @@ pub(crate) mod tests {
     fn scm_rights_external_fds() {
         let mut external_fds = ExternalFds {
             external_fds: vec![
-                Entry::new(Target::Iommu, vec![test_fd().into()]),
-                Entry::new(net_target("net1"), vec![test_fd().into(), test_fd().into()]),
+                Entry::new(Target::Iommu, Box::new([test_fd().into()])),
+                Entry::new(
+                    net_target("net1"),
+                    Box::new([test_fd().into(), test_fd().into()]),
+                ),
             ],
         };
         let files = vec![test_fd(), test_fd(), test_fd()];
@@ -1006,10 +1017,13 @@ pub(crate) mod tests {
             external_fds: vec![
                 Entry::new(
                     net_target("net1"),
-                    vec![test_fd().into(), test_fd().into(), test_fd().into()],
+                    Box::new([test_fd().into(), test_fd().into(), test_fd().into()]),
                 ),
-                Entry::new(net_target("net2"), vec![]),
-                Entry::new(net_target("net3"), vec![test_fd().into(), test_fd().into()]),
+                Entry::new(net_target("net2"), Box::new([])),
+                Entry::new(
+                    net_target("net3"),
+                    Box::new([test_fd().into(), test_fd().into()]),
+                ),
             ],
         };
         let files = vec![test_fd(), test_fd(), test_fd(), test_fd(), test_fd()];
@@ -1040,7 +1054,7 @@ pub(crate) mod tests {
         );
 
         let mut external_fds = ExternalFds {
-            external_fds: vec![Entry::new(Target::Iommu, vec![test_fd().into()])],
+            external_fds: vec![Entry::new(Target::Iommu, Box::new([test_fd().into()]))],
         };
         let files = vec![test_fd(), test_fd()];
         assert_eq!(
@@ -1097,12 +1111,12 @@ pub(crate) mod tests {
         assert_eq!(
             external_fds.entries(),
             vec![
-                (&net_target("net1"), 1, &vec![]),
+                (&net_target("net1"), 1, &[][..]),
                 (&net_target("net2"), 1, &fds2),
                 (&net_target("net3"), 10, &fds3),
                 (&net_target("net4"), 3, &fds4),
-                (&net_target("net5"), 3, &vec![]),
-                (&net_target("net6"), 0, &vec![]),
+                (&net_target("net5"), 3, &[]),
+                (&net_target("net6"), 0, &[]),
             ]
         );
     }
@@ -1126,8 +1140,8 @@ pub(crate) mod tests {
         assert_eq!(
             external_fds.entries(),
             vec![
-                (&vfio_target("vfio1"), 1, &vec![ExternalFd::default()]),
-                (&vfio_target("vfio2"), 1, &vec![fd]),
+                (&vfio_target("vfio1"), 1, &[ExternalFd::default()][..]),
+                (&vfio_target("vfio2"), 1, &[fd]),
             ]
         );
     }
@@ -1140,7 +1154,7 @@ pub(crate) mod tests {
         external_fds.import_restored_iommufd_fd(&mut ExternalFd::default(), true);
         assert_eq!(
             external_fds.entries(),
-            vec![(&Target::Iommu, 1, &vec![ExternalFd::default()])]
+            vec![(&Target::Iommu, 1, &[ExternalFd::default()][..])]
         );
 
         let fd: ExternalFd = test_fd().into();
@@ -1148,7 +1162,7 @@ pub(crate) mod tests {
         let mut external_fds = ExternalFds::default();
         external_fds.import_restored_iommufd_fd(&mut imported_fd, false);
         assert!(imported_fd.is_none());
-        assert_eq!(external_fds.entries(), vec![(&Target::Iommu, 1, &vec![fd])]);
+        assert_eq!(external_fds.entries(), vec![(&Target::Iommu, 1, &[fd][..])]);
     }
 
     #[test]

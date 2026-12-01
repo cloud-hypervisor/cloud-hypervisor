@@ -6884,8 +6884,8 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             RestoreConfig {
                 source_url: PathBuf::from("/path/to/snapshot"),
                 external_fds: vec![
-                    (net_target("net0"), nets[0].2.clone()),
-                    (net_target("net1"), nets[1].2.clone()),
+                    (net_target("net0"), nets[0].2.to_vec()),
+                    (net_target("net1"), nets[1].2.to_vec()),
                 ]
                 .into(),
                 ..Default::default()
@@ -6956,9 +6956,9 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             RestoreConfig {
                 source_url: PathBuf::from("/path/to/snapshot"),
                 external_fds: vec![
-                    (vfio_target("vfio0"), entries[0].2.clone()),
-                    (vfio_target("vfio1"), entries[1].2.clone()),
-                    (Target::Iommu, entries[2].2.clone()),
+                    (vfio_target("vfio0"), entries[0].2.to_vec()),
+                    (vfio_target("vfio1"), entries[1].2.to_vec()),
+                    (Target::Iommu, entries[2].2.to_vec()),
                 ]
                 .into(),
                 ..Default::default()
