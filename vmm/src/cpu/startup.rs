@@ -107,7 +107,7 @@ impl CpuManager {
         vcpu_thread_barrier: Arc<Barrier>,
         vcpu_seccomp_filter: Arc<BpfProgram>,
         inserting: bool,
-    ) -> Result<()> {
+    ) -> Result<thread::JoinHandle<()>> {
         let reset_evt = self.reset_evt.try_clone().map_err(Error::EventFdClone)?;
         let exit_evt = self.exit_evt.try_clone().map_err(Error::EventFdClone)?;
         let guest_exit_evt = self
@@ -173,56 +173,53 @@ impl CpuManager {
 
         debug!("Starting vCPU: cpu_id = {vcpu_id}");
 
-        let handle = Some(
-            thread::Builder::new()
-                .name(format!("vcpu{vcpu_id}"))
-                .spawn(move || {
-                    // Schedule the thread to run on the expected CPU set
-                    if let Some(cpuset) = cpuset.as_ref()
-                        && let Err(e) = set_vcpu_affinity(cpuset)
-                    {
-                        error!("Failed scheduling the vCPU {vcpu_id} on the expected CPU set: {e}");
-                        return;
-                    }
+        let handle = thread::Builder::new()
+            .name(format!("vcpu{vcpu_id}"))
+            .spawn(move || {
+                // Schedule the thread to run on the expected CPU set
+                if let Some(cpuset) = cpuset.as_ref()
+                    && let Err(e) = set_vcpu_affinity(cpuset)
+                {
+                    error!("Failed scheduling the vCPU {vcpu_id} on the expected CPU set: {e}");
+                    return;
+                }
 
-                    if !initialize_core_scheduling(
-                        vcpu_id,
-                        core_scheduling,
-                        &core_scheduling_group_leader,
-                    ) {
-                        return;
-                    }
+                if !initialize_core_scheduling(
+                    vcpu_id,
+                    core_scheduling,
+                    &core_scheduling_group_leader,
+                ) {
+                    return;
+                }
 
-                    // Apply seccomp filter for vcpu thread.
-                    if !vcpu_seccomp_filter.is_empty()
-                        && let Err(e) =
-                            apply_filter(&vcpu_seccomp_filter).map_err(Error::ApplySeccompFilter)
-                    {
-                        error!(
-                            "Error applying seccomp filter: {}",
-                            flatten_error_chain_to_string(&e)
-                        );
-                        return;
-                    }
+                // Apply seccomp filter for vcpu thread.
+                if !vcpu_seccomp_filter.is_empty()
+                    && let Err(e) =
+                        apply_filter(&vcpu_seccomp_filter).map_err(Error::ApplySeccompFilter)
+                {
+                    error!(
+                        "Error applying seccomp filter: {}",
+                        flatten_error_chain_to_string(&e)
+                    );
+                    return;
+                }
 
-                    extern "C" fn handle_signal(_: i32, _: *mut siginfo_t, _: *mut c_void) {}
-                    // This uses an async signal safe handler to kill the vcpu handles.
-                    register_signal_handler(SIGRTMIN(), handle_signal)
-                        .expect("Failed to register vcpu signal handler");
-                    // Block until all CPUs are ready.
-                    vcpu_thread_barrier.wait();
+                extern "C" fn handle_signal(_: i32, _: *mut siginfo_t, _: *mut c_void) {}
+                // This uses an async signal safe handler to kill the vcpu handles.
+                register_signal_handler(SIGRTMIN(), handle_signal)
+                    .expect("Failed to register vcpu signal handler");
+                // Block until all CPUs are ready.
+                vcpu_thread_barrier.wait();
 
-                    run_loop.run();
-                })
-                .map_err(Error::VcpuSpawn)?,
-        );
+                run_loop.run();
+            })
+            .map_err(Error::VcpuSpawn)?;
 
         // On hot plug calls into this function entry_point is None. It is for
         // those hotplug CPU additions that we need to set the inserting flag.
-        vcpu_state.handle = handle;
         vcpu_state.inserting = inserting;
 
-        Ok(())
+        Ok(handle)
     }
 
     /// Start up as many vCPUs threads as needed to reach `desired_vcpus`
@@ -266,7 +263,7 @@ impl CpuManager {
             for vcpu_id in present_vcpus..desired_vcpus {
                 let vcpu = Arc::clone(&self.vcpus[vcpu_id as usize]);
                 let mut states = self.vcpu_states.lock().unwrap();
-                self.start_vcpu(
+                let handle = self.start_vcpu(
                     vcpu,
                     vcpu_id,
                     &mut states[vcpu_id as usize],
@@ -274,6 +271,7 @@ impl CpuManager {
                     Arc::clone(&vcpu_seccomp_filter),
                     inserting,
                 )?;
+                states[vcpu_id as usize].handle = Some(handle);
             }
         }
 
@@ -305,7 +303,7 @@ impl CpuManager {
                 if active {
                     let mut states = self.vcpu_states.lock().unwrap();
                     let vcpu_state = &mut states[id];
-                    self.start_vcpu(
+                    let handle = self.start_vcpu(
                         Arc::clone(&self.vcpus[id]),
                         id as u32,
                         vcpu_state,
@@ -313,6 +311,7 @@ impl CpuManager {
                         Arc::clone(&seccomp_filter),
                         vcpu_state.inserting,
                     )?;
+                    vcpu_state.handle = Some(handle);
                 }
             }
             barrier.wait();
