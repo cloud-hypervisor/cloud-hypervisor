@@ -13,14 +13,6 @@ The `fw_cfg` device serves as a generic information channel between the VMM and 
 *   Pass custom configuration files or data blobs (e.g., attestation data, SEV-SNP launch secrets) to the guest.
 *   Supply an E820 memory map to the guest.
 
-## Enabling `fw_cfg`
-
-The `fw_cfg` device requires the `fw_cfg` feature at build time. It is not
-enabled by default or in the release binaries:
-
-```bash
-cargo build --features fw_cfg
-```
 
 ## Firmware-Assisted Direct Kernel Boot
 
