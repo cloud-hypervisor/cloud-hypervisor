@@ -206,7 +206,7 @@ impl Bus {
 
         for (key, value) in device_list.iter() {
             let value = value.upgrade().unwrap();
-            if ptr::eq(Arc::as_ptr(&value), device) {
+            if ptr::addr_eq(Arc::as_ptr(&value), device) {
                 remove_key_list.push(*key);
             }
         }
