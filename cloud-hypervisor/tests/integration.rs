@@ -11240,13 +11240,9 @@ mod common_parallel {
         let output = child.wait_with_output().unwrap();
         handle_child_output(r, &output);
     }
-}
-
-#[cfg(not(target_arch = "riscv64"))]
-mod fw_cfg {
-    use crate::*;
 
     #[test]
+    #[cfg(not(target_arch = "riscv64"))]
     fn test_fw_cfg_snapshot_restore() {
         let guest = basic_regular_guest!(JAMMY_IMAGE_NAME);
         let api_socket = temp_api_path(&guest.tmp_dir);
@@ -11325,6 +11321,7 @@ mod fw_cfg {
     }
 
     #[test]
+    #[cfg(not(target_arch = "riscv64"))]
     fn test_fw_cfg() {
         let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
         let guest = Guest::new(Box::new(disk_config));
@@ -11444,6 +11441,7 @@ mod fw_cfg {
     }
 
     #[test]
+    #[cfg(not(target_arch = "riscv64"))]
     fn test_fw_cfg_string() {
         let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
         let guest = Guest::new(Box::new(disk_config));
@@ -11484,6 +11482,7 @@ mod fw_cfg {
     }
 
     #[test]
+    #[cfg(not(target_arch = "riscv64"))]
     fn test_fw_cfg_firmware_boot() {
         let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
         let guest = Guest::new(Box::new(disk_config));
