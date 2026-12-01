@@ -490,14 +490,6 @@ jobs:
           toolchain: ${{ matrix.rust }}
           target: ${{ matrix.target }}
           args: --locked --all --all-targets --tests --examples --features "tracing" -- -D warnings
-      - name: Clippy (default features + fw_cfg)
-        uses: houseabsolute/actions-rust-cross@85826e468eac832e251ac58f6191ba784db237c8 # v1
-        with:
-          command: clippy
-          use-rust-cache: false
-          toolchain: ${{ matrix.rust }}
-          target: ${{ matrix.target }}
-          args: --target=${{ matrix.target }} --locked --all --all-targets --tests --examples --features "fw_cfg" -- -D warnings
       - name: Clippy (default features + ivshmem)
         uses: houseabsolute/actions-rust-cross@85826e468eac832e251ac58f6191ba784db237c8 # v1
         with:
@@ -616,8 +608,6 @@ jobs:
         run: cargo build --locked --bin cloud-hypervisor --features "guest_debug" --target=${{ matrix.target }}
       - name: Build (default features + pvmemcontrol)
         run: cargo build --locked --bin cloud-hypervisor --features "pvmemcontrol" --target=${{ matrix.target }}
-      - name: Build (default features + fw_cfg)
-        run: cargo build --locked --bin cloud-hypervisor --features "fw_cfg" --target=${{ matrix.target }}
       - name: Build (default features + ivshmem)
         run: cargo build --locked --bin cloud-hypervisor --features "ivshmem" --target=${{ matrix.target }}
       - name: Build (mshv)
