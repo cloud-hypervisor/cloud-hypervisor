@@ -99,8 +99,8 @@ use log::{debug, error, info, warn};
 use net_util::MacAddr;
 use pci::{
     BarReprogrammingParams, DeviceRelocation, NUM_PCI_BARS, PasidCap, PciBarConfiguration,
-    PciBarRegionType, PciBdf, PciDevice, PciExpressCapability, VfioBar, VfioDmaMapping,
-    VfioPciDevice, VfioUserDmaMapping, VfioUserPciDevice, VfioUserPciDeviceError,
+    PciBarRegionType, PciBdf, PciDevice, PciExpressCapability, UNASSIGNED_BAR_ADDRESS, VfioBar,
+    VfioDmaMapping, VfioPciDevice, VfioUserDmaMapping, VfioUserPciDevice, VfioUserPciDeviceError,
 };
 use rate_limiter::group;
 use rate_limiter::group::RateLimiterGroup;
@@ -127,7 +127,7 @@ use vm_device::dma_mapping::{ExternalDmaMapping, ExternalDmaMappingError};
 use vm_device::interrupt::{
     InterruptIndex, InterruptManager, InterruptRemapping, LegacyIrqGroupConfig, MsiIrqGroupConfig,
 };
-use vm_device::{Bus, BusDevice, BusDeviceSync, Resource};
+use vm_device::{Bus, BusDevice, BusDeviceSync, PciBarType, Resource};
 #[cfg(target_arch = "x86_64")]
 use vm_memory::GuestMemoryBackend;
 use vm_memory::guest_memory::FileOffset;
@@ -716,7 +716,10 @@ impl PciBarManager {
         bar_bus_devices: &[Arc<dyn BusDeviceSync>; NUM_PCI_BARS],
         bars: &[PciBarConfiguration],
     ) -> DeviceManagerResult<()> {
-        for bar in bars {
+        for bar in bars
+            .iter()
+            .filter(|bar| bar.addr() != UNASSIGNED_BAR_ADDRESS)
+        {
             for (event, addr) in device.ioeventfds(bar.idx(), bar.addr()) {
                 self.vm
                     .register_ioevent(event, &addr, None)
@@ -748,25 +751,34 @@ impl PciBarManager {
         resources: &[Resource],
     ) -> DeviceManagerResult<()> {
         for resource in resources {
-            if let Resource::PciBar { index, base, .. } = resource {
+            if let Resource::PciBar {
+                index, base, type_, ..
+            } = resource
+                && *base != UNASSIGNED_BAR_ADDRESS
+            {
                 for (event, addr) in device.ioeventfds(*index, *base) {
                     self.vm
                         .unregister_ioevent(event, &addr)
                         .map_err(DeviceManagerError::UnRegisterIoevent)?;
                 }
+
+                let bar_bus_device = bar_bus_devices[*index].as_ref();
+                match type_ {
+                    PciBarType::Io => {
+                        #[cfg(target_arch = "x86_64")]
+                        self.io_bus
+                            .remove_by_device(bar_bus_device)
+                            .map_err(DeviceManagerError::RemoveDeviceFromIoBus)?;
+                    }
+                    PciBarType::Mmio32 | PciBarType::Mmio64 => {
+                        self.mmio_bus
+                            .remove_by_device(bar_bus_device)
+                            .map_err(DeviceManagerError::RemoveDeviceFromMmioBus)?;
+                    }
+                }
             }
         }
 
-        for bar_bus_device in bar_bus_devices {
-            #[cfg(target_arch = "x86_64")]
-            self.io_bus
-                .remove_by_device(bar_bus_device.as_ref())
-                .map_err(DeviceManagerError::RemoveDeviceFromIoBus)?;
-
-            self.mmio_bus
-                .remove_by_device(bar_bus_device.as_ref())
-                .map_err(DeviceManagerError::RemoveDeviceFromMmioBus)?;
-        }
         Ok(())
     }
 
@@ -805,9 +817,31 @@ impl PciBarManager {
         Ok(())
     }
 
+    fn update_bus_range(
+        &self,
+        bus: &Bus,
+        bar_bus_device: &Arc<dyn BusDeviceSync>,
+        old_base: u64,
+        new_base: u64,
+        len: u64,
+    ) -> result::Result<(), io::Error> {
+        match (old_base, new_base) {
+            (UNASSIGNED_BAR_ADDRESS, UNASSIGNED_BAR_ADDRESS) => Ok(()),
+            (UNASSIGNED_BAR_ADDRESS, _) => bus.insert(Arc::clone(bar_bus_device), new_base, len),
+            (_, UNASSIGNED_BAR_ADDRESS) => bus.remove(old_base, len),
+            _ => bus.update_range(old_base, len, new_base, len),
+        }
+        .map_err(|e| {
+            io::Error::other(format!(
+                "Cannot move BAR address range from {old_base:#x} to {new_base:#x}: {e}"
+            ))
+        })
+    }
+
     fn update_io_range(
         &self,
         allocator: &mut SystemAllocator,
+        bar_bus_device: &Arc<dyn BusDeviceSync>,
         old_base: u64,
         new_base: u64,
         len: u64,
@@ -826,14 +860,13 @@ impl PciBarManager {
             )));
         }
 
-        self.io_bus
-            .update_range(old_base, len, new_base, len)
-            .map_err(io::Error::other)
+        self.update_bus_range(&self.io_bus, bar_bus_device, old_base, new_base, len)
     }
 
     fn update_mmio_range(
         &self,
         allocator: &mut AddressAllocator,
+        bar_bus_device: &Arc<dyn BusDeviceSync>,
         old_base: u64,
         new_base: u64,
         len: u64,
@@ -852,9 +885,7 @@ impl PciBarManager {
             )));
         }
 
-        self.mmio_bus
-            .update_range(old_base, len, new_base, len)
-            .map_err(io::Error::other)
+        self.update_bus_range(&self.mmio_bus, bar_bus_device, old_base, new_base, len)
     }
 
     fn update_device(
@@ -864,24 +895,43 @@ impl PciBarManager {
         old_base: u64,
         new_base: u64,
     ) -> result::Result<(), io::Error> {
-        for (event, addr) in pci_dev.ioeventfds(bar_idx, old_base) {
-            self.vm.unregister_ioevent(event, &addr).map_err(|e| {
-                io::Error::other(format!(
-                    "failed to unregister ioevent: {}",
-                    flatten_error_chain_to_string(&e)
-                ))
-            })?;
+        pci_dev.move_bar(bar_idx, new_base)?;
+
+        if old_base != UNASSIGNED_BAR_ADDRESS {
+            for (event, addr) in pci_dev.ioeventfds(bar_idx, old_base) {
+                if let Err(e) = self.vm.unregister_ioevent(event, &addr) {
+                    let _ = pci_dev.move_bar(bar_idx, old_base);
+                    return Err(io::Error::other(format!(
+                        "failed to unregister ioevent: {}",
+                        flatten_error_chain_to_string(&e)
+                    )));
+                }
+            }
         }
-        for (event, addr) in pci_dev.ioeventfds(bar_idx, new_base) {
-            self.vm.register_ioevent(event, &addr, None).map_err(|e| {
-                io::Error::other(format!(
-                    "failed to register ioevent: {}",
-                    flatten_error_chain_to_string(&e)
-                ))
-            })?;
+        if new_base == UNASSIGNED_BAR_ADDRESS {
+            return Ok(());
         }
 
-        pci_dev.move_bar(bar_idx, new_base)
+        let new_events = pci_dev.ioeventfds(bar_idx, new_base);
+        for (i, (event, addr)) in new_events.iter().enumerate() {
+            if let Err(e) = self.vm.register_ioevent(event, addr, None) {
+                for (event, addr) in &new_events[..i] {
+                    let _ = self.vm.unregister_ioevent(event, addr);
+                }
+                if old_base != UNASSIGNED_BAR_ADDRESS {
+                    for (event, addr) in pci_dev.ioeventfds(bar_idx, old_base) {
+                        let _ = self.vm.register_ioevent(event, &addr, None);
+                    }
+                }
+                let _ = pci_dev.move_bar(bar_idx, old_base);
+                return Err(io::Error::other(format!(
+                    "failed to register ioevent: {}",
+                    flatten_error_chain_to_string(&e)
+                )));
+            }
+        }
+
+        Ok(())
     }
 }
 
@@ -890,6 +940,7 @@ impl DeviceRelocation for PciBarManager {
         &self,
         params: &BarReprogrammingParams,
         pci_dev: &mut dyn PciDevice,
+        bar_bus_device: &Arc<dyn BusDeviceSync>,
     ) -> result::Result<(), io::Error> {
         let bar_idx = params
             .bar_idx
@@ -910,7 +961,7 @@ impl DeviceRelocation for PciBarManager {
         match region_type {
             PciBarRegionType::IoRegion => {
                 sys_allocator = self.allocator.lock().unwrap();
-                self.update_io_range(&mut sys_allocator, old_base, new_base, len)?;
+                self.update_io_range(&mut sys_allocator, bar_bus_device, old_base, new_base, len)?;
             }
             PciBarRegionType::Memory32BitRegion | PciBarRegionType::Memory64BitRegion => {
                 let pci_mmio_allocators = if region_type == PciBarRegionType::Memory32BitRegion {
@@ -921,7 +972,13 @@ impl DeviceRelocation for PciBarManager {
                 pci_mmio_allocator = pci_mmio_allocators[usize::from(pci_dev.bdf().segment())]
                     .lock()
                     .unwrap();
-                self.update_mmio_range(&mut pci_mmio_allocator, old_base, new_base, len)?;
+                self.update_mmio_range(
+                    &mut pci_mmio_allocator,
+                    bar_bus_device,
+                    old_base,
+                    new_base,
+                    len,
+                )?;
             }
         }
 
