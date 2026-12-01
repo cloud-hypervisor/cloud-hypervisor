@@ -74,8 +74,6 @@ impl PciRoot {
     }
 }
 
-impl BusDevice for PciRoot {}
-
 impl PciDevice for PciRoot {
     fn write_config_register(
         &mut self,

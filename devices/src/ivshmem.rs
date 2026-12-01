@@ -17,7 +17,7 @@ use pci::{
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use vm_allocator::{AddressAllocator, GuestRegion, SystemAllocator};
-use vm_device::{BusDevice, Resource};
+use vm_device::Resource;
 use vm_memory::{Address, GuestAddress, GuestMemoryRegion};
 use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
 
@@ -156,16 +156,6 @@ impl IvshmemDevice {
             iv_position: self._iv_position,
             doorbell: self._doorbell,
         }
-    }
-}
-
-impl BusDevice for IvshmemDevice {
-    fn read(&mut self, base: u64, offset: u64, data: &mut [u8]) {
-        self.read_bar(base, offset, data);
-    }
-
-    fn write(&mut self, base: u64, offset: u64, data: &[u8]) -> Option<Arc<Barrier>> {
-        self.write_bar(base, offset, data)
     }
 }
 

@@ -29,7 +29,7 @@ use vm_device::dma_mapping::ExternalDmaMapping;
 use vm_device::interrupt::{
     InterruptIndex, InterruptManager, InterruptSourceGroup, MsiIrqGroupConfig,
 };
-use vm_device::{BusDevice, PciBarType, Resource};
+use vm_device::{PciBarType, Resource};
 use vm_memory::{Address, GuestAddress, GuestAddressSpace, GuestMemoryRegion};
 use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
 use vm_virtio::AccessPlatform;
@@ -1374,16 +1374,6 @@ impl PciDevice for VirtioPciDevice {
 
     fn is_removable(&self) -> bool {
         self.device.lock().unwrap().is_removable()
-    }
-}
-
-impl BusDevice for VirtioPciDevice {
-    fn read(&mut self, base: u64, offset: u64, data: &mut [u8]) {
-        self.read_bar(base, offset, data);
-    }
-
-    fn write(&mut self, base: u64, offset: u64, data: &[u8]) -> Option<Arc<Barrier>> {
-        self.write_bar(base, offset, data)
     }
 }
 
