@@ -315,15 +315,7 @@ impl PciBus {
 
     fn apply_bar_reprogramming(&self, device: &mut dyn PciDevice, bars: &[BarReprogrammingParams]) {
         for bar in bars {
-            if let Err(e) = self.device_reloc.move_bar(
-                bar.bar_idx
-                    .expect("bar_idx is set on detection and on restore"),
-                bar.old_base,
-                bar.new_base,
-                bar.len,
-                device,
-                bar.region_type,
-            ) {
+            if let Err(e) = self.device_reloc.move_bar(bar, device) {
                 // Rollback the changes from detect_bar_reprogramming().
                 warn!(
                     "Failed moving device BAR: {e}: 0x{:x}->0x{:x}(0x{:x}), keeping old BAR",
@@ -613,7 +605,6 @@ mod tests {
     use std::{assert_matches, io};
 
     use super::*;
-    use crate::configuration::PciBarRegionType;
 
     #[derive(Debug)]
     /// Helper struct that mocks the implementation of DeviceRelocation
@@ -622,12 +613,8 @@ mod tests {
     impl DeviceRelocation for MockDeviceRelocation {
         fn move_bar(
             &self,
-            _bar_idx: usize,
-            _old_base: u64,
-            _new_base: u64,
-            _len: u64,
+            _params: &BarReprogrammingParams,
             _pci_dev: &mut dyn PciDevice,
-            _region_type: PciBarRegionType,
         ) -> Result<(), io::Error> {
             Ok(())
         }
