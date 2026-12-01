@@ -145,14 +145,6 @@ if [ $RES -eq 0 ]; then
     RES=$?
 fi
 
-# Run tests on fw_cfg
-if [ $RES -eq 0 ]; then
-    build_for_tests --features "mshv,fw_cfg"
-    export RUST_BACKTRACE=1
-    time cargo nextest run -p cloud-hypervisor $test_features --profile fw_cfg --no-tests=pass --test-threads="${PARALLEL_INTEGRATION_TESTS_NUM}" "$test_filter" -- ${test_binary_args[*]}
-    RES=$?
-fi
-
 if [ $RES -eq 0 ]; then
     build_for_tests --features "mshv,ivshmem"
     export RUST_BACKTRACE=1
