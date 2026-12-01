@@ -98,9 +98,9 @@ use libc::{
 use log::{debug, error, info, warn};
 use net_util::MacAddr;
 use pci::{
-    DeviceRelocation, NUM_PCI_BARS, PasidCap, PciBarConfiguration, PciBarRegionType, PciBdf,
-    PciDevice, PciExpressCapability, VfioBar, VfioDmaMapping, VfioPciDevice, VfioUserDmaMapping,
-    VfioUserPciDevice, VfioUserPciDeviceError,
+    BarReprogrammingParams, DeviceRelocation, NUM_PCI_BARS, PasidCap, PciBarConfiguration,
+    PciBarRegionType, PciBdf, PciDevice, PciExpressCapability, VfioBar, VfioDmaMapping,
+    VfioPciDevice, VfioUserDmaMapping, VfioUserPciDevice, VfioUserPciDeviceError,
 };
 use rate_limiter::group;
 use rate_limiter::group::RateLimiterGroup;
@@ -882,13 +882,19 @@ impl PciBarManager {
 impl DeviceRelocation for PciBarManager {
     fn move_bar(
         &self,
-        bar_idx: usize,
-        old_base: u64,
-        new_base: u64,
-        len: u64,
+        params: &BarReprogrammingParams,
         pci_dev: &mut dyn PciDevice,
-        region_type: PciBarRegionType,
     ) -> result::Result<(), io::Error> {
+        let bar_idx = params
+            .bar_idx
+            .expect("bar_idx is set on detection and on restore");
+        let BarReprogrammingParams {
+            old_base,
+            new_base,
+            len,
+            region_type,
+            ..
+        } = *params;
         // Keep the allocator locked until the BAR has fully moved, so a
         // concurrent allocation (e.g. a hotplug) cannot get the old range
         // while the device still uses it.
