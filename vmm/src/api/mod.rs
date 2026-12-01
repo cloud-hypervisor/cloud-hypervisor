@@ -337,7 +337,7 @@ pub struct VmReceiveMigrationData {
     pub iommufd_fd: ExternalFd,
     /// Optional memory zone update data
     #[serde(default)]
-    pub zone_updates: Vec<VmMemoryZoneUpdateData>,
+    pub zone_updates: Box<[VmMemoryZoneUpdateData]>,
     /// Enable the background thread for faulting all remaining pages.
     #[serde(default = "default_receive_migration_background_fetch_pages")]
     pub background_fetch_pages: bool,
@@ -460,10 +460,10 @@ impl VmReceiveMigrationData {
             .transpose()?
             .unwrap_or_default();
 
-        let zone_updates: Vec<VmMemoryZoneUpdateData> = parser
+        let zone_updates: Box<[VmMemoryZoneUpdateData]> = parser
             .convert::<TupleList<String, u32>>("zone_updates")
             .map_err(VmReceiveMigrationConfigError::ParseError)?
-            .map_or(Vec::new(), |v| {
+            .map_or(Box::default(), |v| {
                 v.0.into_iter()
                     .map(|Tuple(id, host_numa_node)| VmMemoryZoneUpdateData { id, host_numa_node })
                     .collect()
@@ -2335,7 +2335,7 @@ mod tests {
                 tls_dir: None,
                 vfio_fds: None,
                 iommufd_fd: Default::default(),
-                zone_updates: vec![],
+                zone_updates: Box::new([]),
                 background_fetch_pages: true,
                 serial: None,
                 console: None,
@@ -2379,7 +2379,7 @@ mod tests {
                 tls_dir: Some(tls_dir_path),
                 vfio_fds: None,
                 iommufd_fd: Default::default(),
-                zone_updates: vec![],
+                zone_updates: Box::new([]),
                 background_fetch_pages: true,
                 serial: Some(ConsoleOutput::Tcp {
                     tcp: TcpConsoleConfig {
