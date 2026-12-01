@@ -17,9 +17,9 @@ use vm_allocator::{
     AddressAllocator, GuestMemoryNotification, GuestRegion, GuestRegionError, MemorySlotAllocator,
     SystemAllocator,
 };
+use vm_device::Resource;
 use vm_device::dma_mapping::{ExternalDmaMapping, ExternalDmaMappingError};
 use vm_device::interrupt::{InterruptManager, InterruptSourceGroup, MsiIrqGroupConfig};
-use vm_device::{BusDevice, Resource};
 use vm_memory::{Address, GuestAddress, GuestAddressSpace, GuestMemoryBackend, GuestMemoryRegion};
 use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
 use vmm_sys_util::eventfd::EventFd;
@@ -214,16 +214,6 @@ impl VfioUserPciDevice {
         for mmio_region in &mut self.common.bars {
             mmio_region.bar_memory_regions.clear();
         }
-    }
-}
-
-impl BusDevice for VfioUserPciDevice {
-    fn read(&mut self, base: u64, offset: u64, data: &mut [u8]) {
-        self.read_bar(base, offset, data);
-    }
-
-    fn write(&mut self, base: u64, offset: u64, data: &[u8]) -> Option<Arc<Barrier>> {
-        self.write_bar(base, offset, data)
     }
 }
 

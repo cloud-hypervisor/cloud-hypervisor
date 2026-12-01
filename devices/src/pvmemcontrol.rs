@@ -18,7 +18,7 @@ use pci::{
 use thiserror::Error;
 use vm_allocator::page_size::get_page_size;
 use vm_allocator::{AddressAllocator, GuestMemory, SystemAllocator};
-use vm_device::{BusDevice, Resource};
+use vm_device::Resource;
 use vm_memory::{
     Address, Bytes, GuestAddress, GuestAddressSpace, GuestMemoryBackend, GuestMemoryError,
     GuestMemoryRegion, VolatileMemory,
@@ -903,16 +903,6 @@ impl Snapshottable for PvmemcontrolDevice {
         snapshot.add_snapshot(self.configuration.id(), self.configuration.snapshot()?);
 
         Ok(snapshot)
-    }
-}
-
-impl BusDevice for PvmemcontrolDevice {
-    fn read(&mut self, base: u64, offset: u64, data: &mut [u8]) {
-        self.read_bar(base, offset, data);
-    }
-
-    fn write(&mut self, base: u64, offset: u64, data: &[u8]) -> Option<Arc<Barrier>> {
-        self.write_bar(base, offset, data)
     }
 }
 
