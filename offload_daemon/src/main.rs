@@ -522,7 +522,7 @@ fn serve_page_faults(stream: &mut UnixStream, slots: &[OnDemandSlot]) -> Result<
         let req = match Request::read_from(stream) {
             Ok(r) => r,
             Err(e) => {
-                info!("Serve loop: socket closed after {served} PageFault(s) ({e:?})");
+                info!("Serve loop: socket closed after {served} PageFault(s) ({e})");
                 return Ok(());
             }
         };
