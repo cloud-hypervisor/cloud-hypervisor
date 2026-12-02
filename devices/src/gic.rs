@@ -5,7 +5,7 @@
 use std::sync::{Arc, Mutex};
 use std::{io, result};
 
-use anyhow::anyhow;
+use anyhow::Context;
 use arch::layout;
 use hypervisor::arch::aarch64::gic::{GicState, Vgic, VgicConfig};
 use vm_device::interrupt::{
@@ -172,9 +172,12 @@ impl Snapshottable for Gic {
 impl Pausable for Gic {
     fn pause(&mut self) -> result::Result<(), MigratableError> {
         // Flush tables to guest RAM
-        self.vgic.lock().unwrap().save_data_tables().map_err(|e| {
-            MigratableError::Pause(anyhow!("Could not save GICv3ITS GIC pending tables {e:?}",))
-        })?;
+        self.vgic
+            .lock()
+            .unwrap()
+            .save_data_tables()
+            .context("Could not save GICv3ITS GIC pending tables")
+            .map_err(MigratableError::Pause)?;
         Ok(())
     }
 }

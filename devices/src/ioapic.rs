@@ -282,7 +282,7 @@ impl Ioapic {
                 // The entry must be updated through the interrupt source
                 // group.
                 if let Err(e) = self.update_entry(index, true) {
-                    error!("Failed updating IOAPIC entry: {e:?}");
+                    error!("Failed updating IOAPIC entry: {e}");
                 }
                 // Store the information this IRQ is now being used.
                 self.used_entries[index] = true;

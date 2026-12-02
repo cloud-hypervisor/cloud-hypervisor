@@ -42,7 +42,7 @@ impl BusDevice for DebugConsole {
     fn write(&mut self, _base: u64, _offset: u64, data: &[u8]) -> Option<Arc<Barrier>> {
         if let Err(e) = self.out.write_all(data) {
             // unlikely
-            error!("debug-console: failed writing data: {e:?}");
+            error!("debug-console: failed writing data: {e}");
         }
         None
     }

@@ -505,7 +505,7 @@ impl BusDevice for Tpm {
                         && (self.regs[CRB_CTRL_START as usize] & CRB_START_INVOKE != 0)
                         && let Err(e) = self.emulator.cancel_cmd()
                     {
-                        error!("Failed to run cancel command. Error: {e:?}");
+                        error!("Failed to run cancel command: {e}");
                     }
                 }
                 CRB_CTRL_START => {
