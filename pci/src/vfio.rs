@@ -1018,7 +1018,7 @@ impl VfioCommon {
                         })();
                         if let Err(rollback) = rollback {
                             // Continuing would leave the BAR with inconsistent mappings.
-                            error!("FATAL: Failed to restore BAR mapping: {rollback:?}");
+                            error!("FATAL: Failed to restore BAR mapping: {rollback}");
                             process::exit(1);
                         }
                     }

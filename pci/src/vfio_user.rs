@@ -511,7 +511,7 @@ where
         if region.file_offset().is_some() {
             let gpa = region.start_addr().raw_value();
             if let Err(e) = self.map(gpa, gpa, region.len()) {
-                error!("FATAL: vfio-user: {e:?}");
+                error!("FATAL: vfio-user: {e}");
                 process::exit(1);
             }
         }
@@ -521,7 +521,7 @@ where
         if region.file_offset().is_some()
             && let Err(e) = self.unmap(region.start_addr().raw_value(), region.len())
         {
-            error!("FATAL: vfio-user: {e:?}");
+            error!("FATAL: vfio-user: {e}");
             process::exit(1);
         }
     }
