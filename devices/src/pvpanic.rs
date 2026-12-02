@@ -226,7 +226,7 @@ impl PciDevice for PvPanicDevice {
         self.configuration.restore_bar_addr(params);
     }
 
-    fn read_bar(&mut self, _base: u64, _offset: u64, data: &mut [u8]) {
+    fn read_bar(&mut self, _bar_idx: usize, _offset: u64, data: &mut [u8]) {
         if data.len() != 1 {
             debug!("Invalid sized read of pvpanic register: {}", data.len());
             return;
@@ -234,7 +234,7 @@ impl PciDevice for PvPanicDevice {
         data[0] = self.events;
     }
 
-    fn write_bar(&mut self, _base: u64, _offset: u64, data: &[u8]) -> Option<Arc<Barrier>> {
+    fn write_bar(&mut self, _bar_idx: usize, _offset: u64, data: &[u8]) -> Option<Arc<Barrier>> {
         if data.len() != 1 {
             debug!("Invalid sized write of pvpanic register: {}", data.len());
             return None;

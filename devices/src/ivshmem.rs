@@ -71,7 +71,6 @@ pub struct IvshmemDevice {
 
     // PCI configuration registers.
     configuration: PciConfiguration,
-    bar_regions: Vec<PciBarConfiguration>,
 
     region_size: u64,
     region: Option<GuestRegion>,
@@ -120,7 +119,6 @@ impl IvshmemDevice {
                 id,
                 bdf,
                 configuration,
-                bar_regions: vec![],
                 _interrupt_mask: s.interrupt_mask,
                 _interrupt_status: Arc::new(AtomicU32::new(s.interrupt_status)),
                 _iv_position: s.iv_position,
@@ -133,7 +131,6 @@ impl IvshmemDevice {
                 id,
                 bdf,
                 configuration,
-                bar_regions: vec![],
                 _interrupt_mask: 0,
                 _interrupt_status: Arc::new(AtomicU32::new(0)),
                 _iv_position: 0,
@@ -243,7 +240,6 @@ impl PciDevice for IvshmemDevice {
 
         bars.push(bar0);
         bars.push(data_bar);
-        self.bar_regions = bars.clone();
 
         Ok(bars)
     }
@@ -274,28 +270,19 @@ impl PciDevice for IvshmemDevice {
         self.configuration.read_reg(reg_idx)
     }
 
-    fn read_bar(&mut self, base: u64, offset: u64, _data: &mut [u8]) {
-        debug!("read base {base:x} offset {offset}");
+    fn read_bar(&mut self, bar_idx: usize, offset: u64, _data: &mut [u8]) {
+        debug!("read bar {bar_idx} offset {offset}");
 
-        let mut bar_idx = 0;
-        for (idx, bar) in self.bar_regions.iter().enumerate() {
-            if bar.addr() == base {
-                bar_idx = idx;
-            }
-        }
         match bar_idx {
             // BAR0 reads as zero for ivshmem-plain.
-            0 => {}
-            // bar 2
-            1 => debug!("Unexpected read ivshmem memory idx: {offset}"),
-            _ => {
-                debug!("Invalid bar_idx: {bar_idx}");
-            }
+            IVSHMEM_BAR0_IDX => {}
+            IVSHMEM_DATA_BAR_IDX => debug!("Unexpected read ivshmem memory idx: {offset}"),
+            _ => debug!("Invalid bar_idx: {bar_idx}"),
         }
     }
 
-    fn write_bar(&mut self, base: u64, offset: u64, _data: &[u8]) -> Option<Arc<Barrier>> {
-        debug!("write base {base:x} offset {offset}");
+    fn write_bar(&mut self, bar_idx: usize, offset: u64, _data: &[u8]) -> Option<Arc<Barrier>> {
+        debug!("write bar {bar_idx} offset {offset}");
         debug!("Unexpected write ivshmem memory idx: {offset}");
         None
     }
@@ -321,11 +308,6 @@ impl PciDevice for IvshmemDevice {
                     error!("Failed to restore the shared memory mapping: {e}");
                 }
                 return Err(io::Error::other(e));
-            }
-        }
-        for bar in self.bar_regions.iter_mut() {
-            if bar.idx() == bar_idx {
-                *bar = bar.set_address(new_base);
             }
         }
 

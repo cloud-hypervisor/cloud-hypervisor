@@ -109,15 +109,22 @@ impl PciDevice for PciRoot {
 /// Forwards accesses on the I/O and MMIO buses to one BAR of a PCI device.
 struct PciBarBusDevice {
     device: Arc<Mutex<dyn PciDevice>>,
+    bar_idx: usize,
 }
 
 impl BusDeviceSync for PciBarBusDevice {
-    fn read(&self, base: u64, offset: u64, data: &mut [u8]) {
-        self.device.lock().unwrap().read_bar(base, offset, data);
+    fn read(&self, _base: u64, offset: u64, data: &mut [u8]) {
+        self.device
+            .lock()
+            .unwrap()
+            .read_bar(self.bar_idx, offset, data);
     }
 
-    fn write(&self, base: u64, offset: u64, data: &[u8]) -> Option<Arc<Barrier>> {
-        self.device.lock().unwrap().write_bar(base, offset, data)
+    fn write(&self, _base: u64, offset: u64, data: &[u8]) -> Option<Arc<Barrier>> {
+        self.device
+            .lock()
+            .unwrap()
+            .write_bar(self.bar_idx, offset, data)
     }
 }
 
@@ -128,9 +135,10 @@ struct PciBusDevice {
 
 impl PciBusDevice {
     fn new(device: Arc<Mutex<dyn PciDevice>>) -> Self {
-        let bar_devices = array::from_fn(|_| {
+        let bar_devices = array::from_fn(|bar_idx| {
             Arc::new(PciBarBusDevice {
                 device: Arc::clone(&device),
+                bar_idx,
             }) as Arc<dyn BusDeviceSync>
         });
         Self {
