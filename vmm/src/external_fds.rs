@@ -7,8 +7,8 @@
 
 use std::collections::BTreeSet;
 use std::fs::File;
-use std::mem;
 use std::str::FromStr;
+use std::{fmt, mem};
 
 use option_parser::{Tuple, TupleList};
 use serde::{Deserialize, Serialize};
@@ -25,6 +25,17 @@ pub enum Target {
     Net { id: String },
     Vfio { id: String },
     Iommu,
+}
+
+// Same syntax as the `external_fds` option, to name targets in errors.
+impl fmt::Display for Target {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Target::Net { id } => write!(f, "net({id})"),
+            Target::Vfio { id } => write!(f, "vfio({id})"),
+            Target::Iommu => write!(f, "iommu"),
+        }
+    }
 }
 
 /// Errors parsing [`Target`].
@@ -413,7 +424,7 @@ impl ScmRights for ExternalFds {
 pub enum UpdateFdsError {
     /// Mismatch between number of expected and actual file descriptor.
     #[error(
-        "Mismatch between number of expected and actual file descriptor for \"{target:?}\": actual: {actual}, expected: {expected}"
+        "Mismatch between number of expected and actual file descriptor for {target}: actual: {actual}, expected: {expected}"
     )]
     FdAmountMismatch {
         target: Target,
@@ -421,19 +432,22 @@ pub enum UpdateFdsError {
         actual: usize,
     },
     /// Target didn't expect file descriptors.
-    #[error("{0:?} didn't expect file descriptors")]
+    #[error("{0} didn't expect file descriptors")]
     UnexpectedFds(Target),
     /// Target without id expected file descriptors.
     #[error("Target without id expected file descriptors")]
     MissingId,
     /// Missing file descriptors for target.
-    #[error("Missing file descriptors for {0:?}")]
+    #[error("Missing file descriptors for {0}")]
     MissingFds(Target),
     /// Unused file descriptors.
-    #[error("File descriptors were unused for: {0:?}")]
+    #[error(
+        "File descriptors were unused for: {}",
+        .0.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
+    )]
     SuperfluousFds(Vec<Target>),
     /// Duplicate entry.
-    #[error("Duplicate entry for {0:?}")]
+    #[error("Duplicate entry for {0}")]
     DuplicatedTargetEntry(Target),
     /// VFIO file descriptors require an IOMMU file descriptor.
     #[error("VFIO file descriptors require an IOMMU file descriptor")]
@@ -754,6 +768,7 @@ pub(crate) mod tests {
             ("vfio(foo)", vfio_target("foo")),
             ("iommu", Target::Iommu),
         ] {
+            assert_eq!(expected.to_string(), input);
             assert_eq!(Target::from_str(input), Ok(expected), "{input}");
         }
 
