@@ -20,7 +20,7 @@ use std::os::unix::io::{AsRawFd, RawFd};
 use std::sync::{Arc, Mutex, Weak};
 use std::{io, result};
 
-use anyhow::anyhow;
+use anyhow::{Context, anyhow};
 use event_monitor::event;
 use log::{error, info, warn};
 use seccompiler::SeccompAction;
@@ -118,6 +118,8 @@ pub enum Error {
     InvalidRequest,
     #[error("Resize invalid argument")]
     ResizeError(#[source] anyhow::Error),
+    #[error("Failed to signal guest about resize")]
+    SignalGuestResize(#[source] io::Error),
     #[error("Invalid configuration")]
     ValidateError(#[source] anyhow::Error),
     #[error("Failed discarding memory range")]
@@ -514,7 +516,7 @@ impl MemEpollHandler {
         }
 
         if !plug && let Err(e) = self.discard_memory_range(offset, size) {
-            error!("failed discarding memory range: {e:?}");
+            error!("failed discarding memory range: {e}");
             return VIRTIO_MEM_RESP_ERROR;
         }
 
@@ -536,8 +538,8 @@ impl MemEpollHandler {
                 for handler in &handlers {
                     if let Err(e) = handler.map(gpa, gpa, config.block_size) {
                         error!(
-                            "Failed DMA mapping addr 0x{:x} size 0x{:x}: {:?}",
-                            gpa, config.block_size, e
+                            "Failed DMA mapping addr 0x{gpa:x} size 0x{:x}: {e}",
+                            config.block_size
                         );
                         return VIRTIO_MEM_RESP_ERROR;
                     }
@@ -550,7 +552,7 @@ impl MemEpollHandler {
         } else {
             for handler in &handlers {
                 if let Err(e) = handler.unmap(addr, size) {
-                    error!("Failed DMA unmapping addr 0x{addr:x} size 0x{size:x}: {e:?}");
+                    error!("Failed DMA unmapping addr 0x{addr:x} size 0x{size:x}: {e}");
                     return VIRTIO_MEM_RESP_ERROR;
                 }
             }
@@ -564,7 +566,7 @@ impl MemEpollHandler {
     fn unplug_all(&mut self) -> u16 {
         let mut config = self.config.lock().unwrap();
         if let Err(e) = self.discard_memory_range(0, config.region_size) {
-            error!("failed discarding memory range: {e:?}");
+            error!("failed discarding memory range: {e}");
             return VIRTIO_MEM_RESP_ERROR;
         }
 
@@ -583,8 +585,8 @@ impl MemEpollHandler {
                     for handler in &handlers {
                         if let Err(e) = handler.unmap(gpa, config.block_size) {
                             error!(
-                                "Failed DMA unmapping addr 0x{:x} size 0x{:x}: {:?}",
-                                gpa, config.block_size, e
+                                "Failed DMA unmapping addr 0x{gpa:x} size 0x{:x}: {e}",
+                                config.block_size
                             );
                             return VIRTIO_MEM_RESP_ERROR;
                         }
@@ -629,7 +631,7 @@ impl MemEpollHandler {
 
     fn signal(&self, int_type: VirtioInterruptType) -> result::Result<(), DeviceError> {
         self.interrupt_cb.trigger(int_type).map_err(|e| {
-            error!("Failed to signal used queue: {e:?}");
+            error!("Failed to signal used queue: {e}");
             DeviceError::FailedSignalingUsedQueue(e)
         })
     }
@@ -693,17 +695,19 @@ impl EpollHelperHandler for MemEpollHandler {
         let ev_type = event.data as u16;
         match ev_type {
             QUEUE_AVAIL_EVENT => {
-                self.queue_evt.read().map_err(|e| {
-                    EpollHelperError::HandleEvent(anyhow!("Failed to get queue event: {e:?}"))
-                })?;
+                self.queue_evt
+                    .read()
+                    .context("Failed to get queue event")
+                    .map_err(EpollHelperError::HandleEvent)?;
 
-                let needs_notification = self.process_queue().map_err(|e| {
-                    EpollHelperError::HandleEvent(anyhow!("Failed to process queue : {e:?}"))
-                })?;
+                let needs_notification = self
+                    .process_queue()
+                    .context("Failed to process queue")
+                    .map_err(EpollHelperError::HandleEvent)?;
                 if needs_notification {
-                    self.signal(VirtioInterruptType::Queue(0)).map_err(|e| {
-                        EpollHelperError::HandleEvent(anyhow!("Failed to signal used queue: {e:?}"))
-                    })?;
+                    self.signal(VirtioInterruptType::Queue(0))
+                        .context("Failed to signal used queue")
+                        .map_err(EpollHelperError::HandleEvent)?;
                 }
             }
             _ => {
@@ -789,11 +793,7 @@ impl Mem {
             };
 
             if initial_size != 0 {
-                config.resize(initial_size).map_err(|e| {
-                    io::Error::other(format!(
-                        "Failed to resize virtio-mem configuration to {initial_size}: {e:?}"
-                    ))
-                })?;
+                config.resize(initial_size).map_err(io::Error::other)?;
             }
 
             if let Some(node_id) = numa_node_id {
@@ -803,9 +803,7 @@ impl Mem {
 
             // Make sure the virtio-mem configuration complies with the
             // specification.
-            config.validate().map_err(|e| {
-                io::Error::other(format!("Invalid virtio-mem configuration: {e:?}"))
-            })?;
+            config.validate().map_err(io::Error::other)?;
 
             (avail_features, 0, config, false)
         };
@@ -841,15 +839,11 @@ impl Mem {
 
     pub fn resize(&mut self, size: u64) -> result::Result<(), Error> {
         let mut config = self.config.lock().unwrap();
-        config.resize(size).map_err(|e| {
-            Error::ResizeError(anyhow!("Failed to update virtio configuration: {e:?}"))
-        })?;
+        config.resize(size)?;
 
         self.common
             .trigger_interrupt(VirtioInterruptType::Config)
-            .map_err(|e| {
-                Error::ResizeError(anyhow!("Failed to signal the guest about resize: {e:?}"))
-            })
+            .map_err(Error::SignalGuestResize)
     }
 
     /// Register a weak reference and map any already plugged blocks.
@@ -980,10 +974,9 @@ impl VirtioDevice for Mem {
                 .discard_memory_range(range.gpa, range.length)
                 .map_err(|e| {
                     error!(
-                        "failed discarding memory range [0x{:x}-0x{:x}]: {:?}",
+                        "failed discarding memory range [0x{:x}-0x{:x}]: {e}",
                         range.gpa,
                         range.gpa + range.length - 1,
-                        e
                     );
                     ActivateError::BadActivate
                 })?;
