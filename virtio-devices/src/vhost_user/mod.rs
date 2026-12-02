@@ -25,6 +25,7 @@ use vm_memory::mmap::MmapRegionError;
 use vm_memory::{Address, GuestAddressSpace, GuestMemoryBackend};
 use vm_migration::protocol::MemoryRangeTable;
 use vm_migration::{MigratableError, Pausable, Snapshot};
+use vmm_sys_util::epoll::{ControlOperation, Epoll, EpollEvent, EventSet};
 use vmm_sys_util::eventfd::EventFd;
 use vu_common_ctrl::VhostUserHandle;
 
@@ -95,6 +96,10 @@ pub enum Error {
     VhostUserGetQueueMaxNum(#[source] VhostError),
     #[error("Get protocol features failed")]
     VhostUserGetProtocolFeatures(#[source] VhostError),
+    #[error("Get shmem config failed")]
+    VhostUserGetShmemConfig(#[source] VhostError),
+    #[error("Invalid shared memory region count: {0}")]
+    BadShmemRegionCount(u32),
     #[error("Backend does not support protocol features {0:#x}")]
     UnsupportedProtocolFeatures(u64),
     #[error("Backend does not support VHOST_USER_F_PROTOCOL_FEATURES")]
@@ -141,6 +146,8 @@ pub enum Error {
     VhostUserMemoryRegion(#[source] MmapError),
     #[error("Failed to create the frontend request handler from backend")]
     FrontendReqHandlerCreation(#[source] VhostUserError),
+    #[error("Failed handling backend request")]
+    BackendReqHandler(#[source] VhostUserError),
     #[error("Set backend request fd failed")]
     VhostUserSetBackendRequestFd(#[source] vhost::Error),
     #[error("Add memory region failed")]
@@ -243,6 +250,7 @@ impl Error {
             Error::VhostUserGetFeatures(e)
             | Error::VhostUserGetQueueMaxNum(e)
             | Error::VhostUserGetProtocolFeatures(e)
+            | Error::VhostUserGetShmemConfig(e)
             | Error::VhostUserGetVringBase(e)
             | Error::VhostUserSetOwner(e)
             | Error::VhostUserSetFeatures(e)
@@ -267,7 +275,9 @@ impl Error {
             | Error::VhostUserSetLogBase(e)
             | Error::VhostUserSetDeviceStateFd(e)
             | Error::VhostUserCheckDeviceState(e) => vhost_error_is_transport_lost(e),
-            Error::FrontendReqHandlerCreation(e) => vhost_user_error_is_transport_lost(e),
+            Error::FrontendReqHandlerCreation(e) | Error::BackendReqHandler(e) => {
+                vhost_user_error_is_transport_lost(e)
+            }
             _ => false,
         }
     }
@@ -519,6 +529,8 @@ pub struct VhostUserState<C> {
     pub vring_bases: Option<Vec<u64>>,
     #[serde(default)]
     pub backend_state: Option<Vec<u8>>,
+    #[serde(default)]
+    pub shmem_sizes: Vec<u64>,
 }
 
 impl<C> VhostUserState<C> {
@@ -572,6 +584,48 @@ impl GuestMemoryNotification for VhostUserMemoryNotifier {
     }
 }
 
+/// Drain any backend requests already queued on `backend_req_handler` without
+/// blocking.
+///
+/// On warm snapshot restore (`VHOST_USER_PROTOCOL_F_DEVICE_STATE`), a backend
+/// may send `VHOST_USER_BACKEND_SHMEM_MAP` immediately while handling
+/// `SET_BACKEND_REQ_FD` inside `setup_vhost_user`, while vCPUs are still
+/// paused. Draining those queued requests synchronously before spawning the
+/// worker thread guarantees the hypervisor BAR memory slots are installed
+/// before vCPUs resume and access pre-snapshot mappings.
+fn drain_pending_backend_requests<T: VhostUserFrontendReqHandler>(
+    backend_req_handler: &mut FrontendReqHandler<T>,
+) -> Result<()> {
+    let epoll = Epoll::new().map_err(Error::EpollCreate)?;
+    epoll
+        .ctl(
+            ControlOperation::Add,
+            backend_req_handler.as_raw_fd(),
+            EpollEvent::new(EventSet::IN, 0),
+        )
+        .map_err(Error::EpollCtl)?;
+
+    let mut events = [EpollEvent::default(); 1];
+    loop {
+        let count = match epoll.wait(0, &mut events) {
+            Ok(count) => count,
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => {
+                error!("Failed polling vhost-user backend request fd: {e}");
+                return Err(Error::EpollWait(e));
+            }
+        };
+        if count == 0 || !events[0].event_set().contains(EventSet::IN) {
+            break;
+        }
+        backend_req_handler
+            .handle_request()
+            .map_err(Error::BackendReqHandler)?;
+    }
+
+    Ok(())
+}
+
 pub struct VhostUserCommon {
     pub virtio_common: VirtioCommon,
     pub vu: Option<Arc<Mutex<VhostUserHandle>>>,
@@ -617,7 +671,7 @@ impl VhostUserCommon {
         queues: &[(u16, Queue, EventFd)],
         interrupt_cb: Arc<dyn VirtioInterrupt>,
         acked_features: u64,
-        backend_req_handler: Option<FrontendReqHandler<T>>,
+        mut backend_req_handler: Option<FrontendReqHandler<T>>,
         kill_evt: EventFd,
         pause_evt: EventFd,
         restoring: bool,
@@ -685,6 +739,11 @@ impl VhostUserCommon {
                 vring_bases.as_deref(),
             )
             .map_err(ActivateError::VhostUserSetup)?;
+
+        if let Some(backend_req_handler) = backend_req_handler.as_mut() {
+            drain_pending_backend_requests(backend_req_handler)
+                .map_err(ActivateError::VhostUserSetup)?;
+        }
 
         let resume_evt = EventFd::new(libc::EFD_NONBLOCK).map_err(ActivateError::CreateEventFd)?;
         self.resume_evt = Some(
@@ -1028,7 +1087,7 @@ impl VhostUserCommon {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::io::{Read, Write};
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::{assert_matches, thread};
@@ -1043,7 +1102,7 @@ mod tests {
     use crate::vsock::tests::NoopVirtioInterrupt;
     use crate::{GuestMemory, MmapRegion, VIRTIO_F_ACCESS_PLATFORM, VirtioDevice};
 
-    fn read_request(stream: &mut UnixStream, expected_request: FrontendReq) -> Vec<u8> {
+    pub(super) fn read_request(stream: &mut UnixStream, expected_request: FrontendReq) -> Vec<u8> {
         let mut header = [0u8; 12];
         stream.read_exact(&mut header).unwrap();
         assert_eq!(
@@ -1056,7 +1115,7 @@ mod tests {
         payload
     }
 
-    fn write_reply(stream: &mut UnixStream, request: FrontendReq, value: u64) {
+    pub(super) fn write_reply(stream: &mut UnixStream, request: FrontendReq, value: u64) {
         let mut reply = Vec::with_capacity(20);
         reply.extend_from_slice(&u32::from(request).to_ne_bytes());
         reply.extend_from_slice(&(VhostUserHeaderFlag::REPLY.bits() | 1).to_ne_bytes());
@@ -1164,12 +1223,11 @@ mod tests {
                     );
                 });
 
-                let mut device = GenericVhostUser::new(
+                let (mut device, _) = GenericVhostUser::new(
                     "test".to_string(),
                     socket_path.to_str().unwrap(),
                     vec![256],
                     vm_virtio::VirtioDeviceType::Fs as u32,
-                    None,
                     SeccompAction::Allow,
                     EventFd::new(libc::EFD_NONBLOCK).unwrap(),
                     enabled,
