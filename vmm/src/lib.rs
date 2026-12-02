@@ -437,7 +437,10 @@ pub fn start_event_monitor_thread(
                 apply_filter(&seccomp_filter)
                     .map_err(Error::ApplySeccompFilter)
                     .inspect_err(|e| {
-                        error!("Error applying seccomp filter: {e:?}");
+                        error!(
+                            "Error applying seccomp filter: {}",
+                            flatten_error_chain_to_string(e)
+                        );
                         exit_event.write(1).ok();
                     })?;
             }
@@ -447,7 +450,10 @@ pub fn start_event_monitor_thread(
                     .restrict_self()
                     .map_err(Error::ApplyLandlock)
                     .inspect_err(|e| {
-                        error!("Error applying landlock to event monitor thread: {e:?}");
+                        error!(
+                            "Error applying landlock to event monitor thread: {}",
+                            flatten_error_chain_to_string(e)
+                        );
                         exit_event.write(1).ok();
                     })?;
             }
@@ -883,7 +889,10 @@ impl Vmm {
                             if !signal_handler_seccomp_filter.is_empty() && let Err(e) = apply_filter(&signal_handler_seccomp_filter)
                                     .map_err(Error::ApplySeccompFilter)
                                 {
-                                    error!("Error applying seccomp filter: {e:?}");
+                                    error!(
+                                        "Error applying seccomp filter: {}",
+                                        flatten_error_chain_to_string(&e)
+                                    );
                                     exit_evt.write(1).ok();
                                     return;
                                 }
@@ -892,12 +901,18 @@ impl Vmm {
                                 match Landlock::new() {
                                     Ok(landlock) => {
                                         let _ = landlock.restrict_self().map_err(Error::ApplyLandlock).map_err(|e| {
-                                            error!("Error applying Landlock to signal handler thread: {e:?}");
+                                            error!(
+                                                "Error applying Landlock to signal handler thread: {}",
+                                                flatten_error_chain_to_string(&e)
+                                            );
                                             exit_evt.write(1).ok();
                                         });
                                     }
                                     Err(e) => {
-                                        error!("Error creating Landlock object: {e:?}");
+                                        error!(
+                                            "Error creating Landlock object: {}",
+                                            flatten_error_chain_to_string(&e)
+                                        );
                                         exit_evt.write(1).ok();
                                     }
                                 }
@@ -1275,10 +1290,11 @@ impl Vmm {
                 fault_stream,
                 &self.exit_evt,
             )
-            .map_err(|e| {
+            .inspect_err(|_| {
                 config_data.connections.cleanup().ok();
-                MigratableError::MigrateReceive(anyhow!("start_postcopy_serving: {e:?}"))
-            })?;
+            })
+            .context("Failed to start postcopy serving")
+            .map_err(MigratableError::MigrateReceive)?;
         }
 
         // The fault connection is in hand, so stop the accept thread.
@@ -1359,9 +1375,9 @@ impl Vmm {
             &vm_migration_config.common_cpuid,
         )?;
 
-        update_memory_zones(zone_updates, &vm_migration_config.vm_config).map_err(|e| {
-            MigratableError::MigrateReceive(anyhow!("Error updating memory zones: {e:?}"))
-        })?;
+        update_memory_zones(zone_updates, &vm_migration_config.vm_config)
+            .context("Error updating memory zones")
+            .map_err(MigratableError::MigrateReceive)?;
 
         let config = Arc::clone(&vm_migration_config.vm_config);
         self.vm_config = Some(vm_migration_config.vm_config);
@@ -1396,7 +1412,8 @@ impl Vmm {
         let vm = Vm::create_hypervisor_vm(self.hypervisor.as_ref(), (&*vm_config).into()).map_err(
             |e| {
                 MigratableError::MigrateReceive(anyhow!(
-                    "Error creating hypervisor VM from snapshot: {e:?}"
+                    "Error creating hypervisor VM from snapshot: {}",
+                    flatten_error_chain_to_string(&e)
                 ))
             },
         )?;
@@ -1512,7 +1529,10 @@ impl Vmm {
                 None,
             )
             .map_err(|e| {
-                MigratableError::MigrateReceive(anyhow!("Error creating VM from snapshot: {e:?}"))
+                MigratableError::MigrateReceive(anyhow!(
+                    "Error creating VM from snapshot: {}",
+                    flatten_error_chain_to_string(&e)
+                ))
             })?;
 
             // Create VM
@@ -2664,7 +2684,7 @@ impl RequestHandler for Vmm {
                 }
 
                 update_memory_zones(&restore_cfg.zone_updates, &vm_config).map_err(|e| {
-                    error!("VM Restore failed: {e:?}");
+                    error!("VM Restore failed: {}", flatten_error_chain_to_string(&e));
                     VmError::ApplyMemoryZoneUpdate(e)
                 })?;
 
@@ -2683,7 +2703,7 @@ impl RequestHandler for Vmm {
                     }
                 })
                 .map_err(|e| {
-                    error!("VM Restore failed: {e:?}");
+                    error!("VM Restore failed: {}", flatten_error_chain_to_string(&e));
                     if let Err(e) = self.vm_delete() {
                         return e;
                     }
@@ -2918,7 +2938,12 @@ impl RequestHandler for Vmm {
         match self.vm {
             VmOwnership::Owned(ref mut vm) => vm
                 .resize(desired_vcpus, desired_ram, desired_balloon)
-                .inspect_err(|e| error!("Error when resizing VM: {e:?}")),
+                .inspect_err(|e| {
+                    error!(
+                        "Error when resizing VM: {}",
+                        flatten_error_chain_to_string(e)
+                    );
+                }),
             VmOwnership::Migration { .. } => Err(VmError::VmMigrating),
             VmOwnership::None => {
                 let mut config = self.vm_config.as_ref().unwrap().lock().unwrap();
@@ -2968,8 +2993,12 @@ impl RequestHandler for Vmm {
 
         match self.vm {
             VmOwnership::Owned(ref mut vm) => {
-                vm.resize_zone(&id, desired_ram)
-                    .inspect_err(|e| error!("Error when resizing zone: {e:?}"))?;
+                vm.resize_zone(&id, desired_ram).inspect_err(|e| {
+                    error!(
+                        "Error when resizing zone: {}",
+                        flatten_error_chain_to_string(e)
+                    );
+                })?;
                 Ok(())
             }
             VmOwnership::Migration { .. } => Err(VmError::VmMigrating),
@@ -3006,7 +3035,10 @@ impl RequestHandler for Vmm {
         match self.vm {
             VmOwnership::Owned(ref mut vm) => {
                 let info = vm.add_device(device_cfg).inspect_err(|e| {
-                    error!("Error when adding new device to the VM: {e:?}");
+                    error!(
+                        "Error when adding new device to the VM: {}",
+                        flatten_error_chain_to_string(e)
+                    );
                 })?;
                 serde_json::to_vec(&info)
                     .map(Some)
@@ -3038,7 +3070,10 @@ impl RequestHandler for Vmm {
         match self.vm {
             VmOwnership::Owned(ref mut vm) => {
                 let info = vm.add_user_device(device_cfg).inspect_err(|e| {
-                    error!("Error when adding new user device to the VM: {e:?}");
+                    error!(
+                        "Error when adding new user device to the VM: {}",
+                        flatten_error_chain_to_string(e)
+                    );
                 })?;
                 serde_json::to_vec(&info)
                     .map(Some)
@@ -3057,8 +3092,12 @@ impl RequestHandler for Vmm {
     fn vm_remove_device(&mut self, id: String) -> result::Result<(), VmError> {
         match self.vm {
             VmOwnership::Owned(ref mut vm) => {
-                vm.remove_device(&id)
-                    .inspect_err(|e| error!("Error when removing device from the VM: {e:?}"))?;
+                vm.remove_device(&id).inspect_err(|e| {
+                    error!(
+                        "Error when removing device from the VM: {}",
+                        flatten_error_chain_to_string(e)
+                    );
+                })?;
                 Ok(())
             }
             VmOwnership::Migration { .. } => Err(VmError::VmMigrating),
@@ -3090,7 +3129,10 @@ impl RequestHandler for Vmm {
         match self.vm {
             VmOwnership::Owned(ref mut vm) => {
                 let info = vm.add_disk(disk_cfg).inspect_err(|e| {
-                    error!("Error when adding new disk to the VM: {e:?}");
+                    error!(
+                        "Error when adding new disk to the VM: {}",
+                        flatten_error_chain_to_string(e)
+                    );
                 })?;
                 serde_json::to_vec(&info)
                     .map(Some)
@@ -3119,7 +3161,10 @@ impl RequestHandler for Vmm {
         match self.vm {
             VmOwnership::Owned(ref mut vm) => {
                 let info = vm.add_fs(fs_cfg).inspect_err(|e| {
-                    error!("Error when adding new fs to the VM: {e:?}");
+                    error!(
+                        "Error when adding new fs to the VM: {}",
+                        flatten_error_chain_to_string(e)
+                    );
                 })?;
                 serde_json::to_vec(&info)
                     .map(Some)
@@ -3155,7 +3200,10 @@ impl RequestHandler for Vmm {
                 let info = vm
                     .add_generic_vhost_user(generic_vhost_user_cfg)
                     .inspect_err(|e| {
-                        error!("Error when adding new generic vhost-user device to the VM: {e:?}");
+                        error!(
+                            "Error when adding new generic vhost-user device to the VM: {}",
+                            flatten_error_chain_to_string(e)
+                        );
                     })?;
                 serde_json::to_vec(&info)
                     .map(Some)
@@ -3184,7 +3232,10 @@ impl RequestHandler for Vmm {
         match self.vm {
             VmOwnership::Owned(ref mut vm) => {
                 let info = vm.add_pmem(pmem_cfg).inspect_err(|e| {
-                    error!("Error when adding new pmem device to the VM: {e:?}");
+                    error!(
+                        "Error when adding new pmem device to the VM: {}",
+                        flatten_error_chain_to_string(e)
+                    );
                 })?;
                 serde_json::to_vec(&info)
                     .map(Some)
@@ -3213,7 +3264,10 @@ impl RequestHandler for Vmm {
         match self.vm {
             VmOwnership::Owned(ref mut vm) => {
                 let info = vm.add_net(net_cfg).inspect_err(|e| {
-                    error!("Error when adding new network device to the VM: {e:?}");
+                    error!(
+                        "Error when adding new network device to the VM: {}",
+                        flatten_error_chain_to_string(e)
+                    );
                 })?;
                 serde_json::to_vec(&info)
                     .map(Some)
@@ -3242,7 +3296,10 @@ impl RequestHandler for Vmm {
         match self.vm {
             VmOwnership::Owned(ref mut vm) => {
                 let info = vm.add_vdpa(vdpa_cfg).inspect_err(|e| {
-                    error!("Error when adding new vDPA device to the VM: {e:?}");
+                    error!(
+                        "Error when adding new vDPA device to the VM: {}",
+                        flatten_error_chain_to_string(e)
+                    );
                 })?;
                 serde_json::to_vec(&info)
                     .map(Some)
@@ -3276,7 +3333,10 @@ impl RequestHandler for Vmm {
         match self.vm {
             VmOwnership::Owned(ref mut vm) => {
                 let info = vm.add_vsock(vsock_cfg).inspect_err(|e| {
-                    error!("Error when adding new vsock device to the VM: {e:?}");
+                    error!(
+                        "Error when adding new vsock device to the VM: {}",
+                        flatten_error_chain_to_string(e)
+                    );
                 })?;
                 serde_json::to_vec(&info)
                     .map(Some)
@@ -3296,7 +3356,10 @@ impl RequestHandler for Vmm {
         match self.vm {
             VmOwnership::Owned(ref mut vm) => {
                 let info = vm.counters().inspect_err(|e| {
-                    error!("Error when getting counters from the VM: {e:?}");
+                    error!(
+                        "Error when getting counters from the VM: {}",
+                        flatten_error_chain_to_string(e)
+                    );
                 })?;
                 serde_json::to_vec(&info)
                     .map(Some)
