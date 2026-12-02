@@ -11,14 +11,14 @@ use std::{io, result};
 use log::{debug, error};
 use pci::{
     BarReprogrammingParams, PCI_CONFIGURATION_ID, PciBarConfiguration, PciBarPrefetchable,
-    PciBarRegionType, PciBdf, PciClassCode, PciConfiguration, PciDevice, PciDeviceError,
-    PciHeaderType, PciSubclass,
+    PciBarRegion, PciBarRegionType, PciBdf, PciClassCode, PciConfiguration, PciDevice,
+    PciDeviceError, PciHeaderType, PciSubclass, UNASSIGNED_BAR_ADDRESS,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use vm_allocator::{AddressAllocator, GuestRegion, SystemAllocator};
+use vm_allocator::{AddressAllocator, SystemAllocator};
 use vm_device::Resource;
-use vm_memory::{Address, GuestAddress, GuestMemoryRegion};
+use vm_memory::{Address, GuestAddress};
 use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
 
 const IVSHMEM_BAR0_IDX: usize = 0;
@@ -73,7 +73,7 @@ pub struct IvshmemDevice {
     configuration: PciConfiguration,
 
     region_size: u64,
-    region: Option<GuestRegion>,
+    region: Option<PciBarRegion>,
 }
 
 #[derive(Serialize, Deserialize, Default, Clone)]
@@ -142,7 +142,7 @@ impl IvshmemDevice {
         Ok(device)
     }
 
-    pub fn set_region(&mut self, region: GuestRegion) {
+    pub fn set_region(&mut self, region: PciBarRegion) {
         self.region = Some(region);
     }
 
@@ -293,21 +293,12 @@ impl PciDevice for IvshmemDevice {
                 .region
                 .as_mut()
                 .ok_or_else(|| io::Error::other(IvshmemError::MissingMemoryRegion))?;
-            let old_address = region.start_addr();
-            let was_registered = region.is_registered();
-            if let Err(e) = region.move_guest_address(GuestAddress(new_base)) {
-                // The BAR stays where it was, so map the memory there again.
-                let restored = region.move_guest_address(old_address).and_then(|()| {
-                    if was_registered && !region.is_registered() {
-                        region.register()
-                    } else {
-                        Ok(())
-                    }
-                });
-                if let Err(e) = restored {
-                    error!("Failed to restore the shared memory mapping: {e}");
-                }
-                return Err(io::Error::other(e));
+            if new_base == UNASSIGNED_BAR_ADDRESS {
+                region.unassign().map_err(io::Error::other)?;
+            } else {
+                region
+                    .assign(GuestAddress(new_base))
+                    .map_err(io::Error::other)?;
             }
         }
 
