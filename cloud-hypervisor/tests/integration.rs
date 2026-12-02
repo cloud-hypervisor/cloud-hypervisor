@@ -7712,6 +7712,8 @@ mod common_parallel {
         timeout_s: Option<u64>,
         timeout_strategy: Option<TimeoutStrategy>,
         dest_console_update: Option<String>,
+        /// Value of the `external_fds` option of `receive-migration`.
+        dest_external_fds: Option<String>,
     }
 
     fn start_live_migration_tcp_with_flags(
@@ -7775,6 +7777,9 @@ mod common_parallel {
         }
         if let Some(console_update) = &options.dest_console_update {
             receive_arg.push_str(&format!(",{console_update}"));
+        }
+        if let Some(external_fds) = &options.dest_external_fds {
+            receive_arg.push_str(&format!(",external_fds={external_fds}"));
         }
 
         // Start the 'receive-migration' command on the destination
@@ -9215,6 +9220,157 @@ mod common_parallel {
     #[test]
     fn test_live_migration_tcp_tls_only_receiver() {
         _test_live_migration_tcp_tls_one_sided(TlsOnlyOn::Receiver);
+    }
+
+    // A management stack opens the tap on the destination and passes the FDs
+    // to `receive-migration`. Here both VMMs share one tap, and once the source
+    // exits, the guest is only reachable through the queues of the destination.
+    #[test]
+    fn test_live_migration_tcp_net_fds() {
+        let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
+        let guest = Guest::new(Box::new(disk_config));
+        let net_id = "net123";
+        // A multi-queue tap can be opened again while the source uses it.
+        let num_queue_pairs: usize = 2;
+        // use a name that does not conflict with tap dev created from other tests
+        let tap_name = "chtap997";
+        let open_taps = || {
+            net_util::open_tap(
+                Some(tap_name),
+                Some(IpAddr::V4(guest.network.host_ip0.parse().unwrap())),
+                None,
+                None,
+                None,
+                num_queue_pairs,
+                Some(libc::O_RDWR | libc::O_NONBLOCK),
+            )
+            .unwrap()
+        };
+        let fd_list = |taps: &[net_util::Tap]| {
+            taps.iter()
+                .map(|tap| tap.as_raw_fd().to_string())
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+
+        let src_api_socket = temp_api_path(&guest.tmp_dir);
+        // CH inherits the FDs, so ours close right after the spawn.
+        let mut src_child = {
+            let taps = open_taps();
+            GuestCommand::new(&guest)
+                .args(["--cpus", &format!("boot={num_queue_pairs}")])
+                .default_memory()
+                .default_kernel_cmdline()
+                .default_disks()
+                .args([
+                    "--net",
+                    &format!(
+                        "id={net_id},fd=[{}],mac={},num_queues={}",
+                        fd_list(&taps),
+                        guest.network.guest_mac0,
+                        num_queue_pairs * 2
+                    ),
+                ])
+                .args(["--api-socket", &src_api_socket])
+                .capture_output()
+                .spawn()
+                .unwrap()
+        };
+
+        let mut dest_api_socket = temp_api_path(&guest.tmp_dir);
+        dest_api_socket.push_str(".dest");
+        let dest_event_path = temp_event_monitor_path(&guest.tmp_dir);
+        let mut dest_child = GuestCommand::new(&guest)
+            .args(["--api-socket", &dest_api_socket])
+            .args(["--event-monitor", &format!("path={dest_event_path}")])
+            .capture_output()
+            .spawn()
+            .unwrap();
+
+        let r = panic::catch_unwind(|| {
+            guest.wait_vm_boot().unwrap();
+
+            // ch-remote inherits these and sends them to the destination.
+            let dest_taps = open_taps();
+
+            // ch-remote always sends as many FDs as it lists, so ask the API
+            // directly for all FDs and send only one.
+            let body = serde_json::json!({
+                "receiver_url": "tcp:0.0.0.0:0",
+                "external_fds": [{
+                    "target": { "Net": { "id": net_id } },
+                    "expected_fds": num_queue_pairs,
+                }],
+            });
+            let mut socket = UnixStream::connect(&dest_api_socket).unwrap();
+            let result = api_client::simple_api_command_with_fds(
+                &mut socket,
+                "PUT",
+                "receive-migration",
+                Some(&body.to_string()),
+                &[dest_taps[0].as_raw_fd()],
+            );
+            let Err(api_client::Error::ServerResponse(_, Some(errors))) = result else {
+                panic!("receive-migration should fail with an error body: {result:?}");
+            };
+            let errors: Vec<String> = serde_json::from_str(&errors).unwrap();
+            assert_eq!(
+                errors,
+                [
+                    "Error from SCM_RIGHTS file descriptors".to_owned(),
+                    format!("File descriptor count mismatch for net({net_id}) x{num_queue_pairs}"),
+                    format!("Expected {num_queue_pairs}, received 1"),
+                ]
+            );
+
+            // The rejected request leaves the destination ready for a retry.
+            assert!(
+                start_live_migration_tcp_with_flags(
+                    &src_api_socket,
+                    &dest_api_socket,
+                    &dest_event_path,
+                    NonZeroU32::new(1).unwrap(),
+                    &SendMigrationOptions {
+                        dest_external_fds: Some(format!(
+                            "[net({net_id})@[{}]]",
+                            fd_list(&dest_taps)
+                        )),
+                        ..Default::default()
+                    },
+                ),
+                "Unsuccessful command: 'send-migration' or 'receive-migration'."
+            );
+        });
+        if r.is_err() {
+            print_and_panic(
+                src_child,
+                dest_child,
+                None,
+                "Error occurred during live-migration",
+            );
+        }
+
+        let src_exited_ok = wait_until(Duration::from_secs(30), || {
+            matches!(src_child.try_wait(), Ok(Some(_)))
+        }) && src_child.try_wait().unwrap().is_some_and(|s| s.success());
+        if !src_exited_ok {
+            print_and_panic(
+                src_child,
+                dest_child,
+                None,
+                "Source VM was not terminated successfully.",
+            );
+        }
+
+        let r = panic::catch_unwind(|| {
+            // Only the queues of the destination are left.
+            assert_eq!(attached_tap_queues(tap_name), num_queue_pairs);
+            assert_eq!(guest.get_cpu_count().unwrap(), num_queue_pairs as u32);
+        });
+
+        kill_child(&mut dest_child);
+        let dest_output = dest_child.wait_with_output().unwrap();
+        handle_child_output(r, &dest_output);
     }
 
     const CONSOLE_MARKER: &str = "new-console-output-marker";
