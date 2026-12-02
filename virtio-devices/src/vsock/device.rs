@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::{fs, io, result};
 
-use anyhow::anyhow;
+use anyhow::{Context, anyhow};
 use event_monitor::event;
 use log::{debug, error, info, warn};
 use seccompiler::SeccompAction;
@@ -118,7 +118,7 @@ where
         self.interrupt_cb
             .trigger(VirtioInterruptType::Queue(queue_index))
             .map_err(|e| {
-                error!("Failed to signal used queue: {e:?}");
+                error!("Failed to signal used queue: {e}");
                 DeviceError::FailedSignalingUsedQueue(e)
             })
     }
@@ -151,7 +151,7 @@ where
                                 .set_flags(0);
                             if let Err(error) = self.backend.write().unwrap().send_pkt(&pkt) {
                                 warn!(
-                                    "vsock: failed to reset unnegotiated SEQPACKET connection: {error:?}"
+                                    "vsock: failed to reset unnegotiated SEQPACKET connection: {error}"
                                 );
                             }
                             self.queues[0].go_to_previous_position();
@@ -163,7 +163,7 @@ where
                             Err(err) => {
                                 warn!(
                                     "vsock: Error writing packet header to guest memory: \
-                                     {err:?}. Discarding the package."
+                                     {err}. Discarding the package."
                                 );
                                 0
                             }
@@ -176,7 +176,7 @@ where
                     }
                 }
                 Err(e) => {
-                    warn!("vsock: RX queue error: {e:?}");
+                    warn!("vsock: RX queue error: {e}");
                     0
                 }
             };
@@ -195,13 +195,14 @@ where
         if !self.backend_parked && !self.backend.read().unwrap().has_pending_rx() {
             return Ok(());
         }
-        let (used, starved) = self.process_rx().map_err(|e| {
-            EpollHelperError::HandleEvent(anyhow!("Failed to process RX queue: {e:?}"))
-        })?;
+        let (used, starved) = self
+            .process_rx()
+            .context("Failed to process RX queue")
+            .map_err(EpollHelperError::HandleEvent)?;
         if used {
-            self.signal_used_queue(0).map_err(|e| {
-                EpollHelperError::HandleEvent(anyhow!("Failed to signal used RX queue: {e:?}"))
-            })?;
+            self.signal_used_queue(0)
+                .context("Failed to signal used RX queue")
+                .map_err(EpollHelperError::HandleEvent)?;
         }
         if starved != self.backend_parked {
             let evset = if starved {
@@ -212,7 +213,7 @@ where
             let fd = self.backend.read().unwrap().get_polled_fd();
             match helper.mod_event_custom(fd, BACKEND_EVENT, evset) {
                 Ok(()) => self.backend_parked = starved,
-                Err(e) => warn!("vsock: failed to update backend polling: {e:?}"),
+                Err(e) => warn!("vsock: failed to update backend polling: {e}"),
             }
         }
         Ok(())
@@ -233,7 +234,7 @@ where
             ) {
                 Ok(pkt) => pkt,
                 Err(e) => {
-                    error!("vsock: error reading TX packet: {e:?}");
+                    error!("vsock: error reading TX packet: {e}");
                     self.queues[1]
                         .add_used(desc_chain.memory(), desc_chain.head_index(), 0)
                         .map_err(Error::QueueAddUsed)?;
@@ -299,9 +300,10 @@ where
         match ev_type {
             RX_QUEUE_EVENT => {
                 debug!("vsock: RX queue event");
-                self.queue_evts[0].read().map_err(|e| {
-                    EpollHelperError::HandleEvent(anyhow!("Failed to get RX queue event: {e:?}"))
-                })?;
+                self.queue_evts[0]
+                    .read()
+                    .context("Failed to get RX queue event")
+                    .map_err(EpollHelperError::HandleEvent)?;
                 if self.backend_parked {
                     self.backend.write().unwrap().notify(epoll::Events::EPOLLIN);
                 }
@@ -309,22 +311,22 @@ where
             }
             TX_QUEUE_EVENT => {
                 debug!("vsock: TX queue event");
-                self.queue_evts[1].read().map_err(|e| {
-                    EpollHelperError::HandleEvent(anyhow!("Failed to get TX queue event: {e:?}"))
-                })?;
+                self.queue_evts[1]
+                    .read()
+                    .context("Failed to get TX queue event")
+                    .map_err(EpollHelperError::HandleEvent)?;
                 if self.backend_parked {
                     self.backend.write().unwrap().notify(epoll::Events::EPOLLIN);
                 }
 
-                let needs_notification = self.process_tx().map_err(|e| {
-                    EpollHelperError::HandleEvent(anyhow!("Failed to process TX queue: {e:?}"))
-                })?;
+                let needs_notification = self
+                    .process_tx()
+                    .context("Failed to process TX queue")
+                    .map_err(EpollHelperError::HandleEvent)?;
                 if needs_notification {
-                    self.signal_used_queue(1).map_err(|e| {
-                        EpollHelperError::HandleEvent(anyhow!(
-                            "Failed to signal used TX queue: {e:?}"
-                        ))
-                    })?;
+                    self.signal_used_queue(1)
+                        .context("Failed to signal used TX queue")
+                        .map_err(EpollHelperError::HandleEvent)?;
                 }
 
                 // The backend may have queued up responses to the packets we sent during TX queue
@@ -334,9 +336,10 @@ where
             }
             EVT_QUEUE_EVENT => {
                 debug!("vsock: EVT queue event");
-                self.queue_evts[2].read().map_err(|e| {
-                    EpollHelperError::HandleEvent(anyhow!("Failed to get EVT queue event: {e:?}"))
-                })?;
+                self.queue_evts[2]
+                    .read()
+                    .context("Failed to get EVT queue event")
+                    .map_err(EpollHelperError::HandleEvent)?;
             }
             BACKEND_EVENT => {
                 debug!("vsock: backend event");
@@ -346,15 +349,14 @@ where
                 // In particular, if `self.backend.send_pkt()` halted the TX queue processing (by
                 // returning an error) at some point in the past, now is the time to try walking the
                 // TX queue again.
-                let needs_notification = self.process_tx().map_err(|e| {
-                    EpollHelperError::HandleEvent(anyhow!("Failed to process TX queue: {e:?}"))
-                })?;
+                let needs_notification = self
+                    .process_tx()
+                    .context("Failed to process TX queue")
+                    .map_err(EpollHelperError::HandleEvent)?;
                 if needs_notification {
-                    self.signal_used_queue(1).map_err(|e| {
-                        EpollHelperError::HandleEvent(anyhow!(
-                            "Failed to signal used TX queue: {e:?}"
-                        ))
-                    })?;
+                    self.signal_used_queue(1)
+                        .context("Failed to signal used TX queue")
+                        .map_err(EpollHelperError::HandleEvent)?;
                 }
                 self.rx_and_park(helper)?;
             }

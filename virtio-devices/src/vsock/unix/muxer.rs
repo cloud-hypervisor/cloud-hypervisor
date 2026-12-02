@@ -489,7 +489,7 @@ impl VsockMuxer {
                         self.add_listener(stream.as_raw_fd(), EpollListener::LocalStream(stream))
                     })
                     .unwrap_or_else(|err| {
-                        warn!("vsock: unable to accept local connection: {err:?}");
+                        warn!("vsock: unable to accept local connection: {err}");
                     });
             }
 
@@ -546,7 +546,7 @@ impl VsockMuxer {
                         )
                     })
                     .unwrap_or_else(|err| {
-                        info!("vsock: error adding local-init connection: {err:?}");
+                        info!("vsock: error adding local-init connection: {err}");
                     });
                 }
             }
@@ -739,7 +739,7 @@ impl VsockMuxer {
                 epoll::Event::new(epoll::Events::empty(), 0),
             )
             .unwrap_or_else(|err| {
-                warn!("vosck muxer: error removing epoll listener for fd {fd:?}: {err:?}");
+                warn!("vsock muxer: error removing epoll listener for fd {fd}: {err}");
             });
         }
 
@@ -854,7 +854,7 @@ impl VsockMuxer {
                     }
                     Err(err) => {
                         conn.kill();
-                        warn!("vsock: unable to ack host connection: {err:?}");
+                        warn!("vsock: unable to ack host connection: {err}");
                     }
                 }
             }
@@ -901,8 +901,8 @@ impl VsockMuxer {
                         // words" and all that, so let's just kill it with fire, and walk away.
                         self.kill_connection(key);
                         error!(
-                            "vsock: error updating epoll listener for (lp={}, pp={}): {:?}",
-                            key.local_port, key.peer_port, err
+                            "vsock: error updating epoll listener for (lp={}, pp={}): {err}",
+                            key.local_port, key.peer_port
                         );
                     });
                 }
@@ -919,8 +919,8 @@ impl VsockMuxer {
                 .unwrap_or_else(|err| {
                     self.kill_connection(key);
                     error!(
-                        "vsock: error updating epoll listener for (lp={}, pp={}): {:?}",
-                        key.local_port, key.peer_port, err
+                        "vsock: error updating epoll listener for (lp={}, pp={}): {err}",
+                        key.local_port, key.peer_port
                     );
                 });
             }

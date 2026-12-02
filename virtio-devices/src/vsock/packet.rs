@@ -252,7 +252,7 @@ fn volatile_error_to_io(err: VolatileMemoryError) -> io::Error {
 }
 
 fn vsock_error_to_io(err: &VsockError) -> io::Error {
-    io::Error::new(ErrorKind::InvalidInput, format!("{err:?}"))
+    io::Error::new(ErrorKind::InvalidInput, err.to_string())
 }
 
 /// The vsock packet, implemented as a wrapper over a virtq descriptor chain:
