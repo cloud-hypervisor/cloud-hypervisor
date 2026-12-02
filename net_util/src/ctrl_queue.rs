@@ -171,7 +171,7 @@ impl CtrlQueue {
                                 self.curr_queue_pairs.store(queue_pairs, Ordering::Release);
                             })
                             .inspect_err(|e| {
-                                error!("Error setting the number of tap queues: {e:?}");
+                                error!("Error setting the number of tap queues: {e}");
                             })
                             .is_ok()
                     };
@@ -222,7 +222,7 @@ impl CtrlQueue {
                             info!("Reprogramming tap offload with features: {features}");
                             tap.set_offload(virtio_features_to_tap_offload(features))
                                 .map_err(|e| {
-                                    error!("Error programming tap offload: {e:?}");
+                                    error!("Error programming tap offload: {e}");
                                     ok = false;
                                 })
                                 .ok();
