@@ -23,7 +23,7 @@ use thiserror::Error;
 use virtio_queue::{Queue, QueueT};
 use vm_memory::{Bytes, GuestAddressSpace, guest_memory};
 use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
-use vm_virtio::checked_descriptor::DescriptorChainExt;
+use vm_virtio::checked_descriptor::QueueExt;
 use vmm_sys_util::eventfd::EventFd;
 
 use super::{
@@ -83,9 +83,8 @@ impl WatchdogEpollHandler {
     fn process_queue(&mut self) -> result::Result<bool, Error> {
         let queue = &mut self.queue;
         let mut used_descs = false;
-        while let Some(mut desc_chain) = queue.pop_descriptor_chain(self.mem.memory()) {
-            let mut descs = desc_chain.checked_iter(None);
-            let desc = descs
+        while let Some(mut desc_chain) = queue.pop_checked_chain(self.mem.memory(), None) {
+            let desc = desc_chain
                 .next()
                 .ok_or(Error::DescriptorChainTooShort)?
                 .map_err(|_| Error::InvalidDescriptor)?;
