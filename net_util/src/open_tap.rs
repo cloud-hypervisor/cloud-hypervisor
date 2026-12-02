@@ -4,7 +4,7 @@
 
 use std::net::IpAddr;
 use std::path::Path;
-use std::{fs, io, num, result};
+use std::result;
 
 use log::warn;
 use thiserror::Error;
@@ -13,14 +13,6 @@ use super::{MacAddr, Tap, TapError, vnet_hdr_len};
 
 #[derive(Error, Debug)]
 pub enum Error {
-    #[error("Failed to convert an hexadecimal string into an integer")]
-    ConvertHexStringToInt(#[source] num::ParseIntError),
-    #[error("Error related to the multiqueue support (no support TAP side)")]
-    MultiQueueNoTapSupport,
-    #[error("Error related to the multiqueue support (no support device side)")]
-    MultiQueueNoDeviceSupport,
-    #[error("Failed to read the TAP flags from sysfs")]
-    ReadSysfsTunFlags(#[source] io::Error),
     #[error("Open tap device failed")]
     TapOpen(#[source] TapError),
     #[error("Setting tap IP and/or netmask failed")]
@@ -36,30 +28,6 @@ pub enum Error {
 }
 
 type Result<T> = result::Result<T, Error>;
-
-fn check_mq_support(if_name: &Option<&str>, queue_pairs: usize) -> Result<()> {
-    if let Some(tap_name) = if_name {
-        let mq = queue_pairs > 1;
-        let path = format!("/sys/class/net/{tap_name}/tun_flags");
-        // interface does not exist, check is not required
-        if !Path::new(&path).exists() {
-            return Ok(());
-        }
-        // TUNSETIFF refuses a mismatch too, so a denied read is not fatal.
-        let tun_flags_str = match fs::read_to_string(path) {
-            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return Ok(()),
-            r => r.map_err(Error::ReadSysfsTunFlags)?,
-        };
-        let tun_flags = i32::from_str_radix(tun_flags_str.trim().trim_start_matches("0x"), 16)
-            .map_err(Error::ConvertHexStringToInt)?;
-        if (tun_flags & libc::IFF_MULTI_QUEUE != 0) && !mq {
-            return Err(Error::MultiQueueNoDeviceSupport);
-        } else if (tun_flags & libc::IFF_MULTI_QUEUE == 0) && mq {
-            return Err(Error::MultiQueueNoTapSupport);
-        }
-    }
-    Ok(())
-}
 
 /// Opens a Tap device and configures it.
 ///
@@ -119,13 +87,6 @@ pub fn open_tap(
     let mut taps: Vec<Tap> = Vec::new();
     let mut ifname: String = String::new();
 
-    // In case the tap interface already exists, check if the number of
-    // queues is appropriate. The tap might not support multiqueue while
-    // the number of queues indicates the user expects multiple queues, or
-    // on the contrary, the tap might support multiqueue while the number
-    // of queues indicates the user doesn't expect multiple queues.
-    check_mq_support(&if_name, num_rx_q)?;
-
     for i in 0..num_rx_q {
         let tap: Tap;
         if i == 0 {
@@ -144,4 +105,20 @@ pub fn open_tap(
         taps.push(tap);
     }
     Ok(taps)
+}
+
+#[cfg(all(test, devcli_testenv))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_open_multiqueue_tap_with_single_queue_pair() {
+        let tap = Tap::new(2).unwrap();
+        let if_name = tap.if_name_as_str().to_string();
+
+        let taps = open_tap(Some(&if_name), None, None, None, None, 1, None).unwrap();
+
+        assert_eq!(taps.len(), 1);
+        assert_eq!(taps[0].if_name_as_str(), if_name);
+    }
 }

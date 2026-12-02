@@ -213,7 +213,22 @@ impl Tap {
 
         // SAFETY: ioctl is safe since we call it with a valid tap fd and check the return
         // value.
-        let ret = unsafe { ioctl_with_mut_ref(&tuntap, libc::TUNSETIFF as c_ulong, &mut ifreq) };
+        let mut ret =
+            unsafe { ioctl_with_mut_ref(&tuntap, libc::TUNSETIFF as c_ulong, &mut ifreq) };
+        if ret < 0
+            && num_queue_pairs == 1
+            && IoError::last_os_error().raw_os_error() == Some(libc::EINVAL)
+        {
+            // A multi-queue TAP also accepts a single queue pair, but TUNSETIFF
+            // requires IFF_MULTI_QUEUE to match the existing interface.
+            // SAFETY: ifru_flags is the active union field for TUNSETIFF.
+            unsafe {
+                ifreq.ifr_ifru.ifru_flags |= libc::IFF_MULTI_QUEUE as c_short;
+            }
+            // SAFETY: ioctl is safe since we call it with a valid tap fd and
+            // check the return value.
+            ret = unsafe { ioctl_with_mut_ref(&tuntap, libc::TUNSETIFF as c_ulong, &mut ifreq) };
+        }
         if ret < 0 {
             return Err(Error::ConfigureTap(IoError::last_os_error()));
         }
