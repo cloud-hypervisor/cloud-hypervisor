@@ -35,6 +35,7 @@ use thiserror::Error;
 use vm_memory::{GuestAddress, GuestMemoryError};
 use vmm_sys_util::eventfd;
 
+use crate::util::flatten_error_chain_to_string;
 use crate::{GuestMemory, cpu, vm};
 
 type ArchUsize = u64;
@@ -222,7 +223,10 @@ impl MultiThreadBase for GdbStub {
                 Err(TargetError::NonFatal)
             }
             Err(e) => {
-                error!("Failed to request ReadRegs: {e:?}");
+                error!(
+                    "Failed to request ReadRegs: {}",
+                    flatten_error_chain_to_string(&e)
+                );
                 Err(TargetError::NonFatal)
             }
         }
@@ -239,7 +243,10 @@ impl MultiThreadBase for GdbStub {
         ) {
             Ok(_) => Ok(()),
             Err(e) => {
-                error!("Failed to request WriteRegs: {e:?}");
+                error!(
+                    "Failed to request WriteRegs: {}",
+                    flatten_error_chain_to_string(&e)
+                );
                 Err(TargetError::NonFatal)
             }
         }
@@ -266,7 +273,10 @@ impl MultiThreadBase for GdbStub {
                 Err(TargetError::NonFatal)
             }
             Err(e) => {
-                error!("Failed to request ReadMem: {e:?}");
+                error!(
+                    "Failed to request ReadMem: {}",
+                    flatten_error_chain_to_string(&e)
+                );
                 Err(TargetError::NonFatal)
             }
         }
@@ -284,7 +294,10 @@ impl MultiThreadBase for GdbStub {
         ) {
             Ok(_) => Ok(()),
             Err(e) => {
-                error!("Failed to request WriteMem: {e:?}");
+                error!(
+                    "Failed to request WriteMem: {}",
+                    flatten_error_chain_to_string(&e)
+                );
                 Err(TargetError::NonFatal)
             }
         }
@@ -302,7 +315,10 @@ impl MultiThreadBase for GdbStub {
                 Ok(())
             }
             Ok(s) => Err(format!("Unexpected response for ActiveVcpus: {s:?}")),
-            Err(e) => Err(format!("Failed to request ActiveVcpus: {e:?}")),
+            Err(e) => Err(format!(
+                "Failed to request ActiveVcpus: {}",
+                flatten_error_chain_to_string(&e)
+            )),
         }
     }
 
@@ -316,7 +332,10 @@ impl MultiThreadResume for GdbStub {
     fn resume(&mut self) -> Result<(), Self::Error> {
         match self.vm_request(GdbRequestPayload::Resume, 0) {
             Ok(_) => Ok(()),
-            Err(e) => Err(format!("Failed to resume the target: {e:?}")),
+            Err(e) => Err(format!(
+                "Failed to resume the target: {}",
+                flatten_error_chain_to_string(&e)
+            )),
         }
     }
 
@@ -327,7 +346,10 @@ impl MultiThreadResume for GdbStub {
                     self.single_step = false;
                 }
                 Err(e) => {
-                    return Err(format!("Failed to request SetSingleStep: {e:?}"));
+                    return Err(format!(
+                        "Failed to request SetSingleStep: {}",
+                        flatten_error_chain_to_string(&e)
+                    ));
                 }
             }
         }
@@ -344,7 +366,10 @@ impl MultiThreadResume for GdbStub {
         }
         match self.vm_request(GdbRequestPayload::Resume, tid_to_cpuid(tid)) {
             Ok(_) => Ok(()),
-            Err(e) => Err(format!("Failed to resume the target: {e:?}")),
+            Err(e) => Err(format!(
+                "Failed to resume the target: {}",
+                flatten_error_chain_to_string(&e)
+            )),
         }
     }
 
@@ -370,13 +395,19 @@ impl MultiThreadSingleStep for GdbStub {
                     self.single_step = true;
                 }
                 Err(e) => {
-                    return Err(format!("Failed to request SetSingleStep: {e:?}"));
+                    return Err(format!(
+                        "Failed to request SetSingleStep: {}",
+                        flatten_error_chain_to_string(&e)
+                    ));
                 }
             }
         }
         match self.vm_request(GdbRequestPayload::Resume, tid_to_cpuid(tid)) {
             Ok(_) => Ok(()),
-            Err(e) => Err(format!("Failed to resume the target: {e:?}")),
+            Err(e) => Err(format!(
+                "Failed to resume the target: {}",
+                flatten_error_chain_to_string(&e)
+            )),
         }
     }
 }
@@ -409,7 +440,10 @@ impl HwBreakpoint for GdbStub {
         match self.vm_request(payload, 0) {
             Ok(_) => Ok(true),
             Err(e) => {
-                error!("Failed to request SetHwBreakPoint: {e:?}");
+                error!(
+                    "Failed to request SetHwBreakPoint: {}",
+                    flatten_error_chain_to_string(&e)
+                );
                 Err(TargetError::NonFatal)
             }
         }
@@ -428,7 +462,10 @@ impl HwBreakpoint for GdbStub {
         match self.vm_request(payload, 0) {
             Ok(_) => Ok(true),
             Err(e) => {
-                error!("Failed to request SetHwBreakPoint: {e:?}");
+                error!(
+                    "Failed to request SetHwBreakPoint: {}",
+                    flatten_error_chain_to_string(&e)
+                );
                 Err(TargetError::NonFatal)
             }
         }
@@ -493,7 +530,10 @@ impl run_blocking::BlockingEventLoop for GdbEventLoop {
         target
             .vm_request(GdbRequestPayload::Pause, 0)
             .map_err(|e| {
-                error!("Failed to pause the target: {e:?}");
+                error!(
+                    "Failed to pause the target: {}",
+                    flatten_error_chain_to_string(&e)
+                );
                 "Failed to pause the target"
             })?;
         Ok(Some(MultiThreadStopReason::Signal(Signal::SIGINT)))
@@ -528,17 +568,26 @@ pub(crate) fn gdb_thread(mut gdbstub: GdbStub, path: &path::Path) {
                 info!("GDB client has disconnected. Running...");
 
                 if let Err(e) = gdbstub.vm_request(GdbRequestPayload::SetSingleStep(false), 0) {
-                    error!("Failed to disable single step: {e:?}");
+                    error!(
+                        "Failed to disable single step: {}",
+                        flatten_error_chain_to_string(&e)
+                    );
                 }
 
                 if let Err(e) =
                     gdbstub.vm_request(GdbRequestPayload::SetHwBreakPoint(Vec::new()), 0)
                 {
-                    error!("Failed to remove breakpoints: {e:?}");
+                    error!(
+                        "Failed to remove breakpoints: {}",
+                        flatten_error_chain_to_string(&e)
+                    );
                 }
 
                 if let Err(e) = gdbstub.vm_request(GdbRequestPayload::Resume, 0) {
-                    error!("Failed to resume the VM: {e:?}");
+                    error!(
+                        "Failed to resume the VM: {}",
+                        flatten_error_chain_to_string(&e)
+                    );
                 }
             }
             _ => {
