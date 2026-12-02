@@ -804,14 +804,22 @@ impl AddressManager {
             for (event, addr) in virtio_pci_dev.ioeventfds(old_base) {
                 let io_addr = IoEventAddress::Mmio(addr);
                 self.vm.unregister_ioevent(event, &io_addr).map_err(|e| {
-                    io::Error::other(format!("failed to unregister ioevent: {e:?}"))
+                    io::Error::other(format!(
+                        "failed to unregister ioevent: {}",
+                        flatten_error_chain_to_string(&e)
+                    ))
                 })?;
             }
             for (event, addr) in virtio_pci_dev.ioeventfds(new_base) {
                 let io_addr = IoEventAddress::Mmio(addr);
                 self.vm
                     .register_ioevent(event, &io_addr, None)
-                    .map_err(|e| io::Error::other(format!("failed to register ioevent: {e:?}")))?;
+                    .map_err(|e| {
+                        io::Error::other(format!(
+                            "failed to register ioevent: {}",
+                            flatten_error_chain_to_string(&e)
+                        ))
+                    })?;
             }
         }
 
@@ -6647,7 +6655,10 @@ impl BusDevice for DeviceManager {
                 while slot_bitmap > 0 {
                     let slot_id = slot_bitmap.trailing_zeros();
                     if let Err(e) = self.eject_device(self.selected_segment as u16, slot_id as u8) {
-                        error!("Failed ejecting device {slot_id}: {e:?}");
+                        error!(
+                            "Failed ejecting device {slot_id}: {}",
+                            flatten_error_chain_to_string(&e)
+                        );
                     }
                     slot_bitmap &= !(1 << slot_id);
                 }
