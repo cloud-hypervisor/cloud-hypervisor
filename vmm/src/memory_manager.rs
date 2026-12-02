@@ -108,6 +108,7 @@ pub(crate) struct UffdRegistry {
     added_uffd_evt: EventFd,
     stopped: EventFd,
     ranges: Box<[UffdRange]>,
+    uffd_requires_minor_mode: bool,
 }
 
 impl UffdRegistry {
@@ -186,10 +187,34 @@ impl PostcopyHandler for UffdRegistry {
                     range.host_addr + range.length
                 )));
             };
+
+            // Faults on `fd` are at the addresses where its process maps
+            // guest memory, so translate the handler ranges to those
+            let host_addr = region.backend_addr + (range.host_addr - region.host_addr);
+
+            // Normally, the vhost user protocol has a postcopy dance, where the
+            // backends gives us their uffd (that's already done at this point),
+            // then they register the regions themselves. However, there are two
+            // problems with that:
+            // - The specs doesn't specify exactly when the backend should
+            //   register such region.
+            // - The specs doesn't have a way to communicate to the backend
+            //   which UFFD mode to register.
+            //
+            // However, we need to have the backends register MINOR fault when
+            // our memory backing requires it. Fortunately, we have a trick to
+            // make that happen: when registering a region with UFFD, if it has
+            // already been registered, only new modes are added, else it's a
+            // noop. This means we can register the regions ourselves with
+            // MISSING|MINOR, regardless of when the backend registers MISSING mode.
+            uffd::register(
+                fd.as_fd(),
+                host_addr,
+                range.length,
+                self.uffd_requires_minor_mode,
+            )?;
             ranges.push(UffdRange {
-                // Faults on `fd` are at the addresses where its process maps
-                // guest memory, so translate the handler ranges to those
-                host_addr: region.backend_addr + (range.host_addr - region.host_addr),
+                host_addr,
                 ..range.clone()
             });
         }
@@ -1476,11 +1501,15 @@ impl MemoryManager {
         );
 
         let ranges = Box::from(uffd.ranges());
+        let uffd_requires_minor_mode = sources
+            .iter()
+            .any(|(source, _)| source.requires_uffd_minor_mode());
         let uffd_registry = Arc::new(UffdRegistry {
             uffds: Mutex::new(vec![(VMM_UFFD_ID.to_string(), Arc::new(uffd))]),
             added_uffd_evt: EventFd::new(libc::EFD_NONBLOCK).map_err(Error::EventFdFail)?,
             stopped: EventFd::new(libc::EFD_NONBLOCK).map_err(Error::EventFdFail)?,
             ranges,
+            uffd_requires_minor_mode,
         });
         let pages = Arc::new(pages);
 
