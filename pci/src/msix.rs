@@ -243,13 +243,13 @@ impl MsixConfig {
                         table_entry.masked(),
                         true,
                     ) {
-                        error!("Failed updating vector: {e:?}");
+                        error!("Failed updating vector: {e}");
                     }
                 }
             } else if old_enabled || !old_masked {
                 debug!("MSI-X disabled for device 0x{:x}", self.devid);
                 if let Err(e) = self.interrupt_source_group.disable() {
-                    error!("Failed disabling irq_fd: {e:?}");
+                    error!("Failed disabling irq_fd: {e}");
                 }
             }
         }
@@ -406,7 +406,7 @@ impl MsixConfig {
                 table_entry.masked(),
                 true,
             ) {
-                error!("Failed updating vector: {e:?}");
+                error!("Failed updating vector: {e}");
             }
         }
 
