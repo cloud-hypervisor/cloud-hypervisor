@@ -4,17 +4,15 @@
 
 //! Centralized descriptor buffer validation for virtio devices.
 //!
-//! This module provides [`CheckedDescriptorIter`], an iterator adapter over
-//! [`DescriptorChain`] that validates each descriptor's buffer range against
-//! guest memory before yielding it. Any descriptor whose translated
-//! `(addr, len)` range is not fully backed by guest RAM is rejected, so the
-//! device never performs I/O against memory the guest does not actually own.
+//! [`QueueExt::pop_checked_chain`] and [`DescriptorChainExt::checked_iter`]
+//! yield descriptors after translating each nonempty buffer's address and
+//! checking its range against guest memory.
 
 use std::ops::Deref;
 
 use log::warn;
-use virtio_queue::DescriptorChain;
 use virtio_queue::desc::split::Descriptor;
+use virtio_queue::{DescriptorChain, Queue, QueueT};
 use vm_memory::{GuestAddress, GuestMemoryBackend};
 
 use crate::{AccessPlatform, AccessType, Translatable};
@@ -181,6 +179,68 @@ where
         }
     }
 }
+
+/// A popped descriptor chain that yields an error once and stops if
+/// validation rejects a descriptor.
+pub struct CheckedDescriptorChain<'a, M> {
+    chain: DescriptorChain<M>,
+    access_platform: Option<&'a dyn AccessPlatform>,
+    done: bool,
+}
+
+impl<M> CheckedDescriptorChain<'_, M>
+where
+    M: Deref,
+    M::Target: GuestMemoryBackend,
+{
+    pub fn head_index(&self) -> u16 {
+        self.chain.head_index()
+    }
+
+    pub fn memory(&self) -> &M::Target {
+        self.chain.memory()
+    }
+}
+
+impl<M> Iterator for CheckedDescriptorChain<'_, M>
+where
+    M: Deref,
+    M::Target: GuestMemoryBackend,
+{
+    type Item = Result<CheckedDescriptor, GuestAddress>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.done {
+            return None;
+        }
+
+        let result = self.chain.checked_iter(self.access_platform).next()?;
+        self.done = result.is_err();
+        Some(result)
+    }
+}
+
+/// Checked descriptor chain access for a virtio queue.
+pub trait QueueExt: QueueT {
+    /// Pop one chain and validate its descriptors as they are consumed.
+    fn pop_checked_chain<'a, M>(
+        &mut self,
+        memory: M,
+        access_platform: Option<&'a dyn AccessPlatform>,
+    ) -> Option<CheckedDescriptorChain<'a, M>>
+    where
+        M: Clone + Deref,
+        M::Target: GuestMemoryBackend,
+    {
+        Some(CheckedDescriptorChain {
+            chain: self.pop_descriptor_chain(memory)?,
+            access_platform,
+            done: false,
+        })
+    }
+}
+
+impl QueueExt for Queue {}
 
 #[cfg(test)]
 mod tests {
@@ -441,6 +501,35 @@ mod tests {
             .expect("translated descriptor must be Ok");
         assert_eq!(desc.addr().0, gpa);
         assert_eq!(desc.len(), LEN);
+    }
+
+    #[test]
+    fn popped_chain_stops_at_first_validation_error() {
+        const GVA: u64 = 0x1_0000_0000;
+        let (_mem, mem_atomic, mut queue) = setup_vq_chain(
+            128 * 1024,
+            &[
+                (GVA, 8, 0),
+                (GVA + 0x2_0000, 8, 0),
+                (GVA, 8, 0),
+                (GVA, 8, 0),
+            ],
+        );
+        let ap = OffsetTranslator {
+            gva_base: GVA,
+            gpa_base: 0x4000,
+        };
+        let mut chain = queue
+            .pop_checked_chain(mem_atomic.memory(), Some(&ap))
+            .unwrap();
+        assert_eq!(chain.next().unwrap().unwrap().addr(), GuestAddress(0x4000));
+        assert_eq!(chain.next().unwrap().unwrap_err(), GuestAddress(0x2_4000));
+        assert!(chain.next().is_none());
+
+        queue
+            .add_used(chain.memory(), chain.head_index(), 0)
+            .unwrap();
+        assert!(queue.pop_checked_chain(mem_atomic.memory(), None).is_none());
     }
 
     /// AccessPlatform stub that always fails translation.
