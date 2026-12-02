@@ -7,17 +7,19 @@
 use std::any::Any;
 use std::collections::HashMap;
 use std::ops::DerefMut;
-use std::result;
 use std::sync::{Arc, Barrier, Mutex};
+use std::{array, result};
 
 use log::warn;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use vm_device::BusDevice;
+use vm_device::{BusDevice, BusDeviceSync};
 use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
 
 use crate::PciBdf;
-use crate::configuration::{PciBridgeSubclass, PciClassCode, PciConfiguration, PciHeaderType};
+use crate::configuration::{
+    NUM_PCI_BARS, PciBridgeSubclass, PciClassCode, PciConfiguration, PciHeaderType,
+};
 use crate::device::{BarReprogrammingParams, DeviceRelocation, PciDevice};
 
 /// Denotes the PCI device ID of a bus' root bridge device.
@@ -106,6 +108,40 @@ impl PciDevice for PciRoot {
     }
 }
 
+/// Forwards accesses on the I/O and MMIO buses to one BAR of a PCI device.
+struct PciBarBusDevice {
+    device: Arc<Mutex<dyn PciDevice>>,
+}
+
+impl BusDeviceSync for PciBarBusDevice {
+    fn read(&self, base: u64, offset: u64, data: &mut [u8]) {
+        self.device.lock().unwrap().read_bar(base, offset, data);
+    }
+
+    fn write(&self, base: u64, offset: u64, data: &[u8]) -> Option<Arc<Barrier>> {
+        self.device.lock().unwrap().write_bar(base, offset, data)
+    }
+}
+
+struct PciBusDevice {
+    device: Arc<Mutex<dyn PciDevice>>,
+    bar_devices: [Arc<dyn BusDeviceSync>; NUM_PCI_BARS],
+}
+
+impl PciBusDevice {
+    fn new(device: Arc<Mutex<dyn PciDevice>>) -> Self {
+        let bar_devices = array::from_fn(|_| {
+            Arc::new(PciBarBusDevice {
+                device: Arc::clone(&device),
+            }) as Arc<dyn BusDeviceSync>
+        });
+        Self {
+            device,
+            bar_devices,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DeviceIdState {
     Free,
@@ -115,18 +151,19 @@ enum DeviceIdState {
 
 pub struct PciBus {
     /// Devices attached to this bus.
-    devices: HashMap<u8, Arc<Mutex<dyn PciDevice>>>,
+    devices: HashMap<u8, PciBusDevice>,
     device_reloc: Arc<dyn DeviceRelocation>,
     device_ids: [DeviceIdState; NUM_DEVICE_IDS as usize],
 }
 
 impl PciBus {
     pub fn new(pci_root: Option<PciRoot>, device_reloc: Arc<dyn DeviceRelocation>) -> Self {
-        let mut devices: HashMap<u8, Arc<Mutex<dyn PciDevice>>> = HashMap::new();
+        let mut devices = HashMap::new();
         let mut device_ids = [DeviceIdState::Free; NUM_DEVICE_IDS as usize];
 
         if let Some(pci_root) = pci_root {
-            devices.insert(PCI_ROOT_DEVICE_ID, Arc::new(Mutex::new(pci_root)));
+            let device: Arc<Mutex<dyn PciDevice>> = Arc::new(Mutex::new(pci_root));
+            devices.insert(PCI_ROOT_DEVICE_ID, PciBusDevice::new(device));
             device_ids[PCI_ROOT_DEVICE_ID as usize] = DeviceIdState::Allocated;
         }
 
@@ -137,9 +174,17 @@ impl PciBus {
         }
     }
 
-    pub fn add_device(&mut self, device_id: u8, device: Arc<Mutex<dyn PciDevice>>) -> Result<()> {
-        self.devices.insert(device_id, device);
-        Ok(())
+    /// Adds a device to the bus and returns the bus devices through which its
+    /// BARs are accessed.
+    pub fn add_device(
+        &mut self,
+        device_id: u8,
+        device: Arc<Mutex<dyn PciDevice>>,
+    ) -> Result<[Arc<dyn BusDeviceSync>; NUM_PCI_BARS]> {
+        let bus_device = PciBusDevice::new(device);
+        let bar_devices = bus_device.bar_devices.clone();
+        self.devices.insert(device_id, bus_device);
+        Ok(bar_devices)
     }
 
     /// Returns whether the device occupying this slot supports removal.
@@ -148,12 +193,22 @@ impl PciBus {
     pub fn is_device_removable(&self, device_id: u8) -> Option<bool> {
         self.devices
             .get(&device_id)
-            .map(|device| device.lock().unwrap().is_removable())
+            .map(|bus_device| bus_device.device.lock().unwrap().is_removable())
     }
 
-    pub fn remove_by_device(&mut self, device: &Arc<Mutex<dyn PciDevice>>) -> Result<()> {
-        self.devices.retain(|_, dev| !Arc::ptr_eq(dev, device));
-        Ok(())
+    /// Removes a device from the bus and returns the bus devices through which
+    /// its BARs were accessed.
+    pub fn remove_by_device(
+        &mut self,
+        device: &Arc<Mutex<dyn PciDevice>>,
+    ) -> Result<Option<[Arc<dyn BusDeviceSync>; NUM_PCI_BARS]>> {
+        let device_id = self
+            .devices
+            .iter()
+            .find_map(|(id, bus_device)| Arc::ptr_eq(&bus_device.device, device).then_some(*id));
+        Ok(device_id
+            .and_then(|id| self.devices.remove(&id))
+            .map(|bus_device| bus_device.bar_devices))
     }
 
     /// Reserves a PCI device ID on the bus, marking it as in-use so
@@ -244,7 +299,7 @@ impl PciBus {
         data: &[u8],
     ) -> Option<Arc<Barrier>> {
         let d = self.devices.get(&device_id)?;
-        let mut device = d.lock().unwrap();
+        let mut device = d.device.lock().unwrap();
 
         let (bar_reprogram, ret) = device.write_config_register(register, offset, data);
         self.apply_bar_reprogramming(device.deref_mut(), &bar_reprogram);
@@ -320,7 +375,7 @@ impl PciConfigIo {
             .devices
             .get(&(device as u8))
             .map_or(0xffff_ffff, |d| {
-                d.lock().unwrap().read_config_register(register)
+                d.device.lock().unwrap().read_config_register(register)
             })
     }
 
@@ -447,7 +502,7 @@ impl PciConfigMmio {
             .devices
             .get(&(device as u8))
             .map_or(0xffff_ffff, |d| {
-                d.lock().unwrap().read_config_register(register)
+                d.device.lock().unwrap().read_config_register(register)
             })
     }
 
