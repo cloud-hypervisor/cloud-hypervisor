@@ -723,7 +723,7 @@ impl VhostUserHandle {
 
                         if !retryable {
                             error!(
-                                "Failed connecting to vhost-user backend for socket {socket_path}: {err:?}"
+                                "Failed connecting to vhost-user backend for socket {socket_path}: {err}"
                             );
                             return Err(Error::VhostUserConnect(err));
                         }

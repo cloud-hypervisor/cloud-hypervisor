@@ -64,14 +64,14 @@ impl VhostUserFrontendReqHandler for BackendReqHandler {
     fn handle_config_change(&self) -> io::Result<u64> {
         let mut vu = self.vu.lock().unwrap();
         let config = get_block_config(&mut vu, self.num_queues).map_err(|e| {
-            error!("Failed to refresh vhost-user-blk configuration: {e:?}");
+            error!("Failed to refresh vhost-user-blk configuration: {e}");
             io::Error::other(e)
         })?;
         *self.config.lock().unwrap() = config;
         self.interrupt_cb
             .trigger(VirtioInterruptType::Config)
             .map_err(|e| {
-                error!("Failed to signal vhost-user-blk config change: {e:?}");
+                error!("Failed to signal vhost-user-blk config change: {e}");
                 io::Error::other(e)
             })?;
         Ok(0)
@@ -280,7 +280,7 @@ impl VirtioDevice for Blk {
 
             if let Err(e) = result {
                 error!(
-                    "Failed setting vhost-user-blk configuration for socket {} at offset 0x{offset:x} with length {}: {e:?}",
+                    "Failed setting vhost-user-blk configuration for socket {} at offset 0x{offset:x} with length {}: {e}",
                     self.vu_common.socket_path,
                     data.len()
                 );
