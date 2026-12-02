@@ -501,7 +501,7 @@ impl FwCfg {
             .write(buf.as_bytes(), GuestAddress(address));
         match r {
             Err(e) => {
-                error!("fw_cfg: dma read error: {e:x?}");
+                error!("fw_cfg: dma read error: {e}");
                 Err(ErrorKind::InvalidInput.into())
             }
             Ok(size) => Ok(size as u32),
@@ -555,7 +555,7 @@ impl FwCfg {
         {
             Ok(()) => access,
             Err(e) => {
-                error!("fw_cfg: invalid address of dma access {dma_address:#x}: {e:?}");
+                error!("fw_cfg: invalid address of dma access {dma_address:#x}: {e}");
                 return;
             }
         };
@@ -581,14 +581,14 @@ impl FwCfg {
         };
         let mut access_resp = AccessControl(0);
         if let Err(e) = ret {
-            error!("fw_cfg: dma operation {dma_access:x?}: {e:x?}");
+            error!("fw_cfg: dma operation {dma_access:x?}: {e}");
             access_resp.set_error(true);
         }
         if let Err(e) = self.memory.memory().write_slice(
             &access_resp.0.to_be_bytes(),
             GuestAddress(dma_address + offset_of!(FwCfgDmaAccess, control_be) as u64),
         ) {
-            error!("fw_cfg: finishing dma: {e:?}");
+            error!("fw_cfg: finishing dma: {e}");
         }
     }
 

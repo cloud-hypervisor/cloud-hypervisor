@@ -753,7 +753,7 @@ impl PvmemcontrolDevice {
                             .ok_or(Error::InvalidConnection(conn.command))
                     })
                     .map_or_else(
-                        |err| warn!("{err:?}"),
+                        |err| warn!("{err}"),
                         |gpa| self.handle_pvmemcontrol_request(gpa),
                     );
             }
