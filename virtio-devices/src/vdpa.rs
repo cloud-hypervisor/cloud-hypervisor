@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::{io, process, result};
 
-use anyhow::anyhow;
+use anyhow::{Context, anyhow};
 use event_monitor::event;
 use log::{debug, error, info, warn};
 use serde::{Deserialize, Serialize};
@@ -466,7 +466,7 @@ impl VirtioDevice for Vdpa {
         // Backend reset failures are logged but don't skip local cleanup:
         // reset must converge to fresh state regardless of backend state.
         if let Err(e) = self.reset_vdpa() {
-            error!("Failed to reset vhost-vdpa: {e:?}");
+            error!("Failed to reset vhost-vdpa: {e}");
         }
 
         event!("vdpa", "reset", "id", &self.id);
@@ -526,9 +526,12 @@ impl Snapshottable for Vdpa {
             )));
         }
 
-        let snapshot = Snapshot::new_from_state(&self.state().map_err(|e| {
-            MigratableError::Snapshot(anyhow!("Error snapshotting vDPA device: {e:?}"))
-        })?)?;
+        let snapshot = Snapshot::new_from_state(
+            &self
+                .state()
+                .context("Error snapshotting vDPA device")
+                .map_err(MigratableError::Snapshot)?,
+        )?;
 
         // Force the vhost handler to be dropped in order to close the vDPA
         // file. This will ensure the device can be accessed if the VM is
@@ -556,9 +559,10 @@ impl Migratable for Vdpa {
             let vhost = self.vhost.as_ref().ok_or_else(|| {
                 MigratableError::StartMigration(anyhow!("Missing vDPA device to suspend"))
             })?;
-            vhost.suspend().map_err(|e| {
-                MigratableError::StartMigration(anyhow!("Error suspending vDPA device: {e:?}"))
-            })?;
+            vhost
+                .suspend()
+                .context("Error suspending vDPA device")
+                .map_err(MigratableError::StartMigration)?;
             self.migrating = true;
             Ok(())
         } else {
@@ -662,14 +666,14 @@ where
     fn region_added(&self, region: &GuestRegion) {
         let gpa = region.start_addr().raw_value();
         if let Err(e) = self.map(gpa, gpa, region.len()) {
-            error!("FATAL: vDPA: {e:?}");
+            error!("FATAL: vDPA: {e}");
             process::exit(1);
         }
     }
 
     fn region_removed(&self, region: &GuestRegion) {
         if let Err(e) = self.unmap(region.start_addr().raw_value(), region.len()) {
-            error!("FATAL: vDPA: {e:?}");
+            error!("FATAL: vDPA: {e}");
             process::exit(1);
         }
     }

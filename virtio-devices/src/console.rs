@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::{cmp, io, result};
 
-use anyhow::anyhow;
+use anyhow::{Context, anyhow};
 use event_monitor::event;
 use libc::{EFD_NONBLOCK, TIOCGWINSZ};
 use log::{error, info, warn};
@@ -311,7 +311,7 @@ impl ConsoleEpollHandler {
         self.interrupt_cb
             .trigger(VirtioInterruptType::Queue(queue_index))
             .map_err(|e| {
-                error!("Failed to signal used queue: {e:?}");
+                error!("Failed to signal used queue: {e}");
                 DeviceError::FailedSignalingUsedQueue(e)
             })
     }
@@ -368,8 +368,7 @@ impl ConsoleEpollHandler {
                 return Ok(());
             }
             pty_write_out.store(true, Ordering::Release);
-            out.flush()
-                .map_err(|e| anyhow!("Failed to flush PTY: {e:?}"))
+            out.flush().context("Failed to flush PTY")
         } else {
             Ok(())
         }
@@ -405,51 +404,52 @@ impl EpollHelperHandler for ConsoleEpollHandler {
 
         match ev_type {
             INPUT_QUEUE_EVENT => {
-                self.input_queue_evt.read().map_err(|e| {
-                    EpollHelperError::HandleEvent(anyhow!("Failed to get queue event: {e:?}"))
-                })?;
-                let needs_notification = self.process_input_queue().map_err(|e| {
-                    EpollHelperError::HandleEvent(anyhow!("Failed to process input queue : {e:?}"))
-                })?;
+                self.input_queue_evt
+                    .read()
+                    .context("Failed to get queue event")
+                    .map_err(EpollHelperError::HandleEvent)?;
+                let needs_notification = self
+                    .process_input_queue()
+                    .context("Failed to process input queue")
+                    .map_err(EpollHelperError::HandleEvent)?;
                 if needs_notification {
-                    self.signal_used_queue(0).map_err(|e| {
-                        EpollHelperError::HandleEvent(anyhow!("Failed to signal used queue: {e:?}"))
-                    })?;
+                    self.signal_used_queue(0)
+                        .context("Failed to signal used queue")
+                        .map_err(EpollHelperError::HandleEvent)?;
                 }
             }
             OUTPUT_QUEUE_EVENT => {
-                self.output_queue_evt.read().map_err(|e| {
-                    EpollHelperError::HandleEvent(anyhow!("Failed to get queue event: {e:?}"))
-                })?;
-                let needs_notification = self.process_output_queue().map_err(|e| {
-                    EpollHelperError::HandleEvent(anyhow!("Failed to process output queue : {e:?}"))
-                })?;
+                self.output_queue_evt
+                    .read()
+                    .context("Failed to get queue event")
+                    .map_err(EpollHelperError::HandleEvent)?;
+                let needs_notification = self
+                    .process_output_queue()
+                    .context("Failed to process output queue")
+                    .map_err(EpollHelperError::HandleEvent)?;
                 if needs_notification {
-                    self.signal_used_queue(1).map_err(|e| {
-                        EpollHelperError::HandleEvent(anyhow!("Failed to signal used queue: {e:?}"))
-                    })?;
+                    self.signal_used_queue(1)
+                        .context("Failed to signal used queue")
+                        .map_err(EpollHelperError::HandleEvent)?;
                 }
             }
             CONFIG_EVENT => {
-                self.config_evt.read().map_err(|e| {
-                    EpollHelperError::HandleEvent(anyhow!("Failed to get config event: {e:?}"))
-                })?;
+                self.config_evt
+                    .read()
+                    .context("Failed to get config event")
+                    .map_err(EpollHelperError::HandleEvent)?;
                 self.interrupt_cb
                     .trigger(VirtioInterruptType::Config)
-                    .map_err(|e| {
-                        EpollHelperError::HandleEvent(anyhow!(
-                            "Failed to signal console driver: {e:?}"
-                        ))
-                    })?;
+                    .context("Failed to signal console driver")
+                    .map_err(EpollHelperError::HandleEvent)?;
             }
             RESIZE_EVENT => {
                 self.resize_pipe
                     .as_ref()
                     .unwrap()
                     .read_exact(&mut [0])
-                    .map_err(|e| {
-                        EpollHelperError::HandleEvent(anyhow!("Failed to get resize event: {e:?}"))
-                    })?;
+                    .context("Failed to get resize event")
+                    .map_err(EpollHelperError::HandleEvent)?;
                 self.resizer.update_console_size();
             }
             SOCKET_EVENT => {
@@ -511,17 +511,14 @@ impl EpollHelperHandler for ConsoleEpollHandler {
                         self.in_buffer.lock().unwrap().extend(&input[..count]);
                     }
 
-                    let needs_notification = self.process_input_queue().map_err(|e| {
-                        EpollHelperError::HandleEvent(anyhow!(
-                            "Failed to process input queue : {e:?}"
-                        ))
-                    })?;
+                    let needs_notification = self
+                        .process_input_queue()
+                        .context("Failed to process input queue")
+                        .map_err(EpollHelperError::HandleEvent)?;
                     if needs_notification {
-                        self.signal_used_queue(0).map_err(|e| {
-                            EpollHelperError::HandleEvent(anyhow!(
-                                "Failed to signal used queue: {e:?}"
-                            ))
-                        })?;
+                        self.signal_used_queue(0)
+                            .context("Failed to signal used queue")
+                            .map_err(EpollHelperError::HandleEvent)?;
                     }
                 }
                 if self.endpoint.is_pty() {
@@ -791,7 +788,7 @@ impl VirtioDevice for Console {
         if self.common.feature_acked(VIRTIO_CONSOLE_F_SIZE)
             && let Err(e) = interrupt_cb.trigger(VirtioInterruptType::Config)
         {
-            error!("Failed to signal console driver: {e:?}");
+            error!("Failed to signal console driver: {e}");
         }
 
         let (kill_evt, pause_evt) = self.common.dup_eventfds()?;
