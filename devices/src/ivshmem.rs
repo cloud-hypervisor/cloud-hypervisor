@@ -16,14 +16,14 @@ use pci::{
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use vm_allocator::{AddressAllocator, SystemAllocator};
+use vm_allocator::{AddressAllocator, GuestRegion, SystemAllocator};
 use vm_device::Resource;
 use vm_memory::{Address, GuestAddress};
 use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
 
 const IVSHMEM_BAR0_IDX: usize = 0;
 const IVSHMEM_BAR1_IDX: usize = 1;
-pub const IVSHMEM_DATA_BAR_IDX: usize = 2;
+const IVSHMEM_DATA_BAR_IDX: usize = 2;
 
 const IVSHMEM_VENDOR_ID: u16 = 0x1af4;
 const IVSHMEM_DEVICE_ID: u16 = 0x1110;
@@ -38,8 +38,6 @@ pub enum IvshmemError {
     RetrievePciConfigurationState(#[source] MigratableError),
     #[error("Failed to retrieve IvshmemDeviceState")]
     RetrieveIvshmemDeviceStateState(#[source] MigratableError),
-    #[error("Missing memory region")]
-    MissingMemoryRegion,
 }
 
 #[derive(Copy, Clone)]
@@ -72,8 +70,7 @@ pub struct IvshmemDevice {
     // PCI configuration registers.
     configuration: PciConfiguration,
 
-    region_size: u64,
-    region: Option<PciBarRegion>,
+    region: PciBarRegion,
 }
 
 #[derive(Serialize, Deserialize, Default, Clone)]
@@ -88,9 +85,10 @@ impl IvshmemDevice {
     pub fn new(
         id: String,
         bdf: PciBdf,
-        region_size: u64,
+        region: GuestRegion,
         snapshot: Option<&Snapshot>,
     ) -> Result<Self, IvshmemError> {
+        let region = PciBarRegion::new(region);
         let pci_configuration_state = vm_migration::state_from_id(snapshot, PCI_CONFIGURATION_ID)
             .map_err(IvshmemError::RetrievePciConfigurationState)?;
 
@@ -123,8 +121,7 @@ impl IvshmemDevice {
                 _interrupt_status: Arc::new(AtomicU32::new(s.interrupt_status)),
                 _iv_position: s.iv_position,
                 _doorbell: s.doorbell,
-                region_size,
-                region: None,
+                region,
             }
         } else {
             IvshmemDevice {
@@ -135,15 +132,10 @@ impl IvshmemDevice {
                 _interrupt_status: Arc::new(AtomicU32::new(0)),
                 _iv_position: 0,
                 _doorbell: 0,
-                region_size,
-                region: None,
+                region,
             }
         };
         Ok(device)
-    }
-
-    pub fn set_region(&mut self, region: PciBarRegion) {
-        self.region = Some(region);
     }
 
     fn state(&self) -> IvshmemDeviceState {
@@ -215,7 +207,7 @@ impl PciDevice for IvshmemDevice {
         // BAR1 holds MSI-X table and PBA (only ivshmem-doorbell).
 
         // The data BAR maps the shared memory object
-        let data_bar_size = self.region_size;
+        let data_bar_size = self.region.len();
         let data_bar_alignment = if restoring { None } else { Some(data_bar_size) };
         let data_bar_addr = mmio64_allocator
             .allocate(data_bar_addr, data_bar_size, data_bar_alignment)
@@ -289,14 +281,10 @@ impl PciDevice for IvshmemDevice {
 
     fn move_bar(&mut self, bar_idx: usize, new_base: u64) -> io::Result<()> {
         if bar_idx == IVSHMEM_DATA_BAR_IDX {
-            let region = self
-                .region
-                .as_mut()
-                .ok_or_else(|| io::Error::other(IvshmemError::MissingMemoryRegion))?;
             if new_base == UNASSIGNED_BAR_ADDRESS {
-                region.unassign().map_err(io::Error::other)?;
+                self.region.unassign().map_err(io::Error::other)?;
             } else {
-                region
+                self.region
                     .assign(GuestAddress(new_base))
                     .map_err(io::Error::other)?;
             }
