@@ -65,10 +65,10 @@ use crate::msi::{Error as MsiError, MSI_CONFIG_ID, MsiConfigState};
 use crate::msix::{Error as MsixError, MaybeMutInterruptSourceGroup, MsixConfigState};
 use crate::{
     BarReprogrammingParams, MSIX_CONFIG_ID, MSIX_TABLE_ENTRY_SIZE, MsiCap, MsiConfig, MsixCap,
-    MsixConfig, PCI_CONFIGURATION_ID, PciBarConfiguration, PciBarPrefetchable, PciBarRegionType,
-    PciBdf, PciCapabilityId, PciClassCode, PciConfiguration, PciDevice, PciDeviceError,
-    PciExpressCapability, PciExpressCapabilityId, PciHeaderType, PciSubclass,
-    msi_num_capable_vectors,
+    MsixConfig, PCI_CONFIGURATION_ID, PciBarConfiguration, PciBarPrefetchable, PciBarRegion,
+    PciBarRegionType, PciBdf, PciCapabilityId, PciClassCode, PciConfiguration, PciDevice,
+    PciDeviceError, PciExpressCapability, PciExpressCapabilityId, PciHeaderType, PciSubclass,
+    UNASSIGNED_BAR_ADDRESS, msi_num_capable_vectors,
 };
 
 pub(crate) const VFIO_COMMON_ID: &str = "vfio_common";
@@ -87,11 +87,7 @@ pub(crate) fn find_alignment(len: usize) -> usize {
 
 #[derive(Debug, Error)]
 pub enum VfioPciError {
-    #[error("BAR address overflows: base={base:#x}, offset={offset:#x}")]
-    BarAddressOverflow { base: u64, offset: u64 },
-    #[error("BAR range overflows: address={address:#x}, size={size:#x}")]
-    BarRangeOverflow { address: u64, size: u64 },
-    #[error("Failed to move BAR memory region")]
+    #[error("Failed to update BAR memory region")]
     MoveBarMemoryRegion(#[source] GuestRegionError),
     #[error("Failed to unmap peer to peer DMA")]
     DmaUnmap(#[source] vfio_ioctls::VfioError),
@@ -102,8 +98,6 @@ pub enum VfioPciError {
         #[source]
         source: io::Error,
     },
-    #[error("Failed to create user memory region")]
-    CreateUserMemoryRegion(#[source] GuestRegionError),
     #[error(
         "Failed to DMA map region {region} of device {path:?} (guest BDF {bdf}) at {iova:#x} with size {size:#x}"
     )]
@@ -369,8 +363,7 @@ impl Interrupt {
 }
 
 pub(crate) struct VfioBarMemoryRegion {
-    pub offset: u64,
-    pub region: Arc<Mutex<GuestRegion>>,
+    pub region: Arc<Mutex<PciBarRegion>>,
     pub p2p_mapping: Option<VfioP2pMapping>,
 }
 
@@ -387,24 +380,14 @@ pub(crate) struct VfioP2pMapping {
 }
 
 impl VfioBarMemoryRegion {
-    pub(crate) fn move_region(&mut self, new_address: u64) -> Result<(), GuestRegionError> {
-        self.region
-            .lock()
-            .unwrap()
-            .move_guest_address(GuestAddress(new_address))
+    #[cfg(feature = "kvm")]
+    fn guest_address(&self) -> Option<GuestAddress> {
+        self.region.lock().unwrap().guest_address()
     }
 
-    pub(crate) fn start(&self) -> u64 {
-        self.region.lock().unwrap().start_addr().raw_value()
-    }
-
+    #[cfg(feature = "kvm")]
     pub(crate) fn size(&self) -> usize {
         self.region.lock().unwrap().size()
-    }
-
-    #[cfg(test)]
-    fn host_address(&self) -> *mut u8 {
-        self.region.lock().unwrap().as_ptr()
     }
 
     fn p2p_mapped(&self) -> bool {
@@ -418,7 +401,7 @@ impl VfioBarMemoryRegion {
             return Ok(());
         };
         let region = self.region.lock().unwrap();
-        p2p_mapping.map_for_p2p(&region, self.offset)
+        p2p_mapping.map_for_p2p(&region)
     }
 
     fn unmap_p2p(&mut self) -> Result<(), vfio_ioctls::VfioError> {
@@ -428,13 +411,104 @@ impl VfioBarMemoryRegion {
         let region = self.region.lock().unwrap();
         p2p_mapping.unmap_p2p(&region)
     }
+
+    /// Map or relocate this BAR area at `bar_address` and keep its peer-to-peer
+    /// (P2P) DMA IOMMU mapping in sync.
+    ///
+    /// Any active P2P mapping is torn down before moving the guest mapping and
+    /// re-created at the new address only when `map_p2p` is set. If a later
+    /// step fails, the previous guest and P2P mappings are restored; a failed
+    /// rollback exits because continuing would leave guest and IOMMU mappings
+    /// out of sync.
+    fn assign(&mut self, bar_address: GuestAddress, map_p2p: bool) -> Result<(), VfioPciError> {
+        let old_bar_address = self.region.lock().unwrap().bar_address();
+        let was_p2p_mapped = self.p2p_mapped();
+
+        self.unmap_p2p().map_err(VfioPciError::DmaUnmap)?;
+
+        let assigned = self.region.lock().unwrap().assign(bar_address);
+        assigned
+            .inspect_err(|_| {
+                if was_p2p_mapped {
+                    self.map_for_p2p().unwrap_or_else(|rollback| {
+                        error!(
+                            "FATAL: Failed to restore BAR P2P mapping: {:#}",
+                            anyhow!(rollback)
+                        );
+                        process::exit(1);
+                    });
+                }
+            })
+            .map_err(VfioPciError::MoveBarMemoryRegion)?;
+
+        if !map_p2p {
+            return Ok(());
+        }
+
+        let Err(e) = self.map_for_p2p() else {
+            return Ok(());
+        };
+
+        let restored = {
+            let mut region = self.region.lock().unwrap();
+            match old_bar_address {
+                Some(address) => region.assign(address),
+                None => region.unassign(),
+            }
+        };
+
+        restored
+            .map_err(VfioPciError::MoveBarMemoryRegion)
+            .and_then(|()| {
+                if was_p2p_mapped {
+                    self.map_for_p2p()
+                } else {
+                    Ok(())
+                }
+            })
+            .unwrap_or_else(|rollback| {
+                error!(
+                    "FATAL: Failed to restore BAR mapping: {:#}",
+                    anyhow!(rollback)
+                );
+                process::exit(1);
+            });
+
+        Err(e)
+    }
+
+    /// Tear down any P2P DMA mapping and remove this BAR area from guest
+    /// address space, restoring the P2P mapping if unassigning fails.
+    fn unassign(&mut self) -> Result<(), VfioPciError> {
+        let was_p2p_mapped = self.p2p_mapped();
+        self.unmap_p2p().map_err(VfioPciError::DmaUnmap)?;
+
+        let unassigned = self.region.lock().unwrap().unassign();
+        unassigned
+            .inspect_err(|_| {
+                if was_p2p_mapped {
+                    self.map_for_p2p().unwrap_or_else(|rollback| {
+                        error!(
+                            "FATAL: Failed to restore BAR P2P mapping: {:#}",
+                            anyhow!(rollback)
+                        );
+                        process::exit(1);
+                    });
+                }
+            })
+            .map_err(VfioPciError::MoveBarMemoryRegion)
+    }
 }
 
 impl VfioP2pMapping {
-    #[cfg_attr(not(feature = "kvm"), expect(unused_variables))]
-    fn map_for_p2p(&mut self, region: &GuestRegion, offset: u64) -> Result<(), VfioPciError> {
-        let iova = region.start_addr().raw_value();
+    fn map_for_p2p(&mut self, region: &PciBarRegion) -> Result<(), VfioPciError> {
+        let iova = region
+            .guest_address()
+            .expect("P2P mapping requires an assigned BAR")
+            .raw_value();
         let length = region.size();
+        #[cfg(feature = "kvm")]
+        let offset = region.bar_offset();
         let region_index = self.region_index;
         let bdf = self.bdf;
 
@@ -503,10 +577,13 @@ impl VfioP2pMapping {
         Ok(())
     }
 
-    fn unmap_p2p(&mut self, region: &GuestRegion) -> Result<(), vfio_ioctls::VfioError> {
+    fn unmap_p2p(&mut self, region: &PciBarRegion) -> Result<(), vfio_ioctls::VfioError> {
         if self.mapped {
-            self.vfio_ops
-                .vfio_dma_unmap(region.start_addr().raw_value(), region.size())?;
+            let iova = region
+                .guest_address()
+                .expect("mapped P2P region must have a guest address")
+                .raw_value();
+            self.vfio_ops.vfio_dma_unmap(iova, region.size())?;
             self.mapped = false;
         }
         Ok(())
@@ -531,7 +608,7 @@ impl VfioBarRegion {
 /// Shared mappable regions of a VFIO BAR exposed for peer-to-peer DMA lookups.
 #[derive(Clone)]
 pub struct VfioBar {
-    regions: Vec<Arc<Mutex<GuestRegion>>>,
+    regions: Vec<Arc<Mutex<PciBarRegion>>>,
 }
 
 impl VfioBar {
@@ -559,7 +636,10 @@ unsafe impl VfioBarRange for Vec<VfioBar> {
     fn find_user_address(&self, guest_address: u64, size: u64) -> Option<*mut u8> {
         for region in self.iter().flat_map(|bar| bar.regions.iter()) {
             let mapping = region.lock().unwrap();
-            let start = mapping.start_addr().raw_value();
+            let Some(start) = mapping.guest_address() else {
+                continue;
+            };
+            let start = start.raw_value();
             let len = mapping.len();
             // See if the guest address is inside the region.
             let Some(offset_from_start) = guest_address.checked_sub(start) else {
@@ -972,84 +1052,45 @@ impl VfioCommon {
     }
 
     pub(crate) fn move_bar(&mut self, bar_idx: usize, new_base: u64) -> Result<(), VfioPciError> {
+        let new_address = (new_base != UNASSIGNED_BAR_ADDRESS).then_some(GuestAddress(new_base));
         for region in &mut self.bars {
             if region.index as usize != bar_idx || region.start == GuestAddress(new_base) {
                 continue;
             }
-            let moves = region
+            let old_address =
+                (region.start.raw_value() != UNASSIGNED_BAR_ADDRESS).then_some(region.start);
+            let was_mapped: Vec<_> = region
                 .bar_memory_regions
                 .iter()
-                .map(|bar_memory_region| {
-                    let new_address = new_base.checked_add(bar_memory_region.offset).ok_or(
-                        VfioPciError::BarAddressOverflow {
-                            base: new_base,
-                            offset: bar_memory_region.offset,
-                        },
-                    )?;
-                    let size = bar_memory_region.size() as u64;
-                    new_address
-                        .checked_add(size)
-                        .ok_or(VfioPciError::BarRangeOverflow {
-                            address: new_address,
-                            size,
-                        })?;
-                    Ok((
-                        bar_memory_region.start(),
-                        new_address,
-                        bar_memory_region.p2p_mapped(),
-                    ))
-                })
-                .collect::<Result<Vec<_>, VfioPciError>>()?;
-            for (i, &(_, new_address, map_p2p)) in moves.iter().enumerate() {
+                .map(VfioBarMemoryRegion::p2p_mapped)
+                .collect();
+            for (i, &p2p_was_mapped) in was_mapped.iter().enumerate() {
                 let bar_memory_region = &mut region.bar_memory_regions[i];
-                let result = (|| {
-                    bar_memory_region
-                        .unmap_p2p()
-                        .map_err(VfioPciError::DmaUnmap)?;
-                    bar_memory_region
-                        .move_region(new_address)
-                        .map_err(VfioPciError::MoveBarMemoryRegion)?;
-                    if map_p2p {
-                        bar_memory_region.map_for_p2p()?;
-                    }
-                    Ok(())
-                })();
+                let map_p2p = if old_address.is_some() {
+                    p2p_was_mapped
+                } else {
+                    bar_memory_region.p2p_mapping.is_some()
+                };
+                let result = match new_address {
+                    Some(address) => bar_memory_region.assign(address, map_p2p),
+                    None => bar_memory_region.unassign(),
+                };
                 if let Err(e) = result {
-                    for (bar_memory_region, &(old_address, _, was_mapped)) in region
-                        .bar_memory_regions[..=i]
+                    for (bar_memory_region, &p2p_was_mapped) in region.bar_memory_regions[..i]
                         .iter_mut()
-                        .zip(&moves[..=i])
+                        .zip(&was_mapped[..i])
                         .rev()
                     {
-                        if bar_memory_region.start() == old_address
-                            && bar_memory_region.p2p_mapped() == was_mapped
-                            && bar_memory_region.region.lock().unwrap().is_registered()
-                        {
-                            continue;
-                        }
-                        let rollback: Result<(), VfioPciError> = (|| {
-                            bar_memory_region
-                                .unmap_p2p()
-                                .map_err(VfioPciError::DmaUnmap)?;
-                            bar_memory_region
-                                .move_region(old_address)
-                                .map_err(VfioPciError::MoveBarMemoryRegion)?;
-                            {
-                                let mapping = bar_memory_region.region.lock().unwrap();
-                                if !mapping.is_registered() {
-                                    mapping
-                                        .register()
-                                        .map_err(VfioPciError::CreateUserMemoryRegion)?;
-                                }
-                            }
-                            if was_mapped {
-                                bar_memory_region.map_for_p2p()?;
-                            }
-                            Ok(())
-                        })();
+                        let rollback = match old_address {
+                            Some(address) => bar_memory_region.assign(address, p2p_was_mapped),
+                            None => bar_memory_region.unassign(),
+                        };
                         if let Err(rollback) = rollback {
                             // Continuing would leave the BAR with inconsistent mappings.
-                            error!("FATAL: Failed to restore BAR mapping: {rollback}");
+                            error!(
+                                "FATAL: Failed to restore BAR mapping: {:#}",
+                                anyhow!(rollback)
+                            );
                             process::exit(1);
                         }
                     }
@@ -2901,7 +2942,7 @@ impl VfioPciDevice {
                         vm_memory::FileOffset::new(file.into(), offset),
                         size,
                         find_alignment(size),
-                        GuestAddress(region.start.0 + area.offset),
+                        GuestAddress(UNASSIGNED_BAR_ADDRESS),
                         prot,
                         Arc::clone(&self.vm),
                         Arc::clone(&self.memory_slot_allocator),
@@ -2911,12 +2952,11 @@ impl VfioPciDevice {
                         VfioPciError::MmapArea
                     })?;
 
-                    mapping
-                        .register()
-                        .map_err(VfioPciError::CreateUserMemoryRegion)?;
                     let mut bar_memory_region = VfioBarMemoryRegion {
-                        offset: area.offset,
-                        region: Arc::new(Mutex::new(mapping)),
+                        region: Arc::new(Mutex::new(PciBarRegion::with_bar_offset(
+                            mapping,
+                            area.offset,
+                        ))),
                         p2p_mapping: map_p2p.then(|| VfioP2pMapping {
                             #[cfg(feature = "kvm")]
                             device: Arc::clone(&self.device),
@@ -2929,10 +2969,8 @@ impl VfioPciDevice {
                             dma_buf: None,
                         }),
                     };
-                    // Map the MMIO BAR into the host IOMMU address space via VfioOps
-                    // Only needed if p2p_dma is enabled.
-                    if map_p2p {
-                        bar_memory_region.map_for_p2p()?;
+                    if region.start.raw_value() != UNASSIGNED_BAR_ADDRESS {
+                        bar_memory_region.assign(region.start, map_p2p)?;
                     }
                     region.bar_memory_regions.push(bar_memory_region);
                 }
@@ -2971,7 +3009,10 @@ impl VfioPciDevice {
 
         for mmio_region in self.common.bars.iter_mut() {
             for bar_memory_region in mmio_region.bar_memory_regions.iter_mut() {
-                let iova = bar_memory_region.start();
+                let Some(guest_address) = bar_memory_region.guest_address() else {
+                    continue;
+                };
+                let iova = guest_address.raw_value();
                 let length = bar_memory_region.size() as u64;
                 let Some(p2p_mapping) = &mut bar_memory_region.p2p_mapping else {
                     continue;
@@ -3360,12 +3401,14 @@ where
 #[cfg(test)]
 mod tests {
     use std::assert_matches;
+    #[cfg(feature = "kvm")]
     use std::env::temp_dir;
     use std::sync::Mutex;
     #[cfg(feature = "kvm")]
     use std::sync::atomic::AtomicU32;
 
     use vm_device::interrupt::InterruptSourceConfig;
+    #[cfg(feature = "kvm")]
     use vmm_sys_util::tempfile::TempFile;
 
     use super::*;
@@ -3393,42 +3436,9 @@ mod tests {
         assert_eq!(find_alignment(2 * ONE_GIB), ONE_GIB);
     }
 
-    #[test]
-    fn move_region_preserves_backing() {
-        let mut region = sparse_mmio_regions().remove(0);
-        let entry = &mut region.bar_memory_regions[0];
-        let mapping = Arc::clone(&entry.region);
-        let host_address = entry.host_address();
-        let size = entry.size();
-        let slot = entry.region.lock().unwrap().slot();
-
-        for address in [10 * get_page_size(), get_page_size()] {
-            entry.move_region(address).unwrap();
-            assert_eq!(mapping.lock().unwrap().start_addr(), GuestAddress(address));
-            assert_eq!(entry.host_address(), host_address);
-            assert_eq!(entry.size(), size);
-            assert_eq!(entry.region.lock().unwrap().slot(), slot);
-            assert!(!entry.region.lock().unwrap().is_registered());
-        }
-    }
-
-    #[test]
-    fn move_region_rejects_overflow_without_changing_mapping() {
-        let mut region = sparse_mmio_regions().remove(0);
-        let entry = &mut region.bar_memory_regions[0];
-        let host_address = entry.host_address();
-        let old_address = entry.region.lock().unwrap().start_addr();
-
-        assert!(entry.move_region(u64::MAX).is_err());
-        assert_eq!(entry.host_address(), host_address);
-        let mapping = entry.region.try_lock().unwrap();
-        assert_eq!(mapping.start_addr(), old_address);
-        assert!(!mapping.is_registered());
-    }
-
+    /// A BAR at address zero with two unregistered areas.
     #[cfg(feature = "kvm")]
-    #[test]
-    fn move_registered_region_keeps_slot_after_failed_relocation() {
+    fn unassigned_sparse_bar() -> VfioBarRegion {
         let page_size = get_page_size();
         let vm = hypervisor::new()
             .unwrap()
@@ -3438,55 +3448,83 @@ mod tests {
             Arc::new(AtomicU32::new(0)),
             Arc::new(Mutex::new(Vec::new())),
         ));
-        let mut regions = Vec::new();
-        for address in [page_size, 2 * page_size] {
-            let mapping = GuestRegion::from_mmap(
-                vm_memory::MmapRegion::new(page_size as usize).unwrap(),
-                GuestAddress(address),
-                Arc::clone(&vm),
-                Arc::clone(&slot_allocator),
-                false,
-                false,
-                false,
-                hypervisor::MemoryVisibility::Shared,
-            )
-            .unwrap();
-            mapping.register().unwrap();
-            regions.push(VfioBarMemoryRegion {
-                offset: 0,
-                region: Arc::new(Mutex::new(mapping)),
+        let regions = [0, 2 * page_size]
+            .into_iter()
+            .map(|offset| VfioBarMemoryRegion {
+                region: Arc::new(Mutex::new(PciBarRegion::with_bar_offset(
+                    GuestRegion::from_mmap(
+                        vm_memory::MmapRegion::new(page_size as usize).unwrap(),
+                        GuestAddress(UNASSIGNED_BAR_ADDRESS),
+                        Arc::clone(&vm),
+                        Arc::clone(&slot_allocator),
+                        false,
+                        false,
+                        false,
+                        hypervisor::MemoryVisibility::Shared,
+                    )
+                    .unwrap(),
+                    offset,
+                ))),
                 p2p_mapping: None,
-            });
+            })
+            .collect();
+        VfioBarRegion {
+            start: GuestAddress(UNASSIGNED_BAR_ADDRESS),
+            length: 4 * page_size,
+            type_: PciBarRegionType::Memory32BitRegion,
+            index: 0,
+            bar_memory_regions: regions,
         }
-        let slots = regions
-            .iter()
-            .map(|entry| entry.region.lock().unwrap().slot().unwrap())
-            .collect::<Vec<_>>();
-        let host_addresses = regions
-            .iter()
-            .map(VfioBarMemoryRegion::host_address)
-            .collect::<Vec<_>>();
+    }
 
-        regions[0].move_region(4 * page_size).unwrap();
-        assert_eq!(regions[0].start(), 4 * page_size);
-        assert!(regions[0].region.lock().unwrap().is_registered());
+    #[cfg(feature = "kvm")]
+    #[test]
+    fn dma_lookup_skips_unassigned_bars() {
+        let page_size = get_page_size();
+        let mut common = test_vfio_common(Arc::new(DefaultVfio), None);
+        common.bars.push(unassigned_sparse_bar());
+        let lookup_regions = common.mmio_regions();
+        assert!(
+            lookup_regions
+                .find_user_address(UNASSIGNED_BAR_ADDRESS, page_size)
+                .is_none()
+        );
+    }
 
-        // KVM rejects the second mapping at the first mapping's new address.
-        regions[1].move_region(4 * page_size).unwrap_err();
-        assert_eq!(regions[1].start(), 2 * page_size);
-        assert!(!regions[1].region.lock().unwrap().is_registered());
+    #[cfg(feature = "kvm")]
+    #[test]
+    fn move_bar_maps_areas_only_while_assigned() {
+        let page_size = get_page_size();
+        let mut common = test_vfio_common(Arc::new(DefaultVfio), None);
+        common.bars.push(unassigned_sparse_bar());
+        let lookup_regions = common.mmio_regions();
 
-        // A failed replacement reserves the slot for explicit restoration.
-        regions[1].move_region(2 * page_size).unwrap();
-        regions[1].region.lock().unwrap().register().unwrap();
-        regions[0].move_region(page_size).unwrap();
-        for (i, entry) in regions.iter().enumerate() {
-            assert_eq!(entry.start(), (i as u64 + 1) * page_size);
-            assert_eq!(entry.host_address(), host_addresses[i]);
+        let base = 16 * page_size;
+        common.move_bar(0, base).unwrap();
+        assert_eq!(common.bars[0].start, GuestAddress(base));
+        for entry in common.bars[0].bar_memory_regions.iter() {
             let mapping = entry.region.lock().unwrap();
-            assert_eq!(mapping.slot(), Some(slots[i]));
-            assert!(mapping.is_registered());
+            assert_eq!(mapping.bar_address(), Some(GuestAddress(base)));
+            assert_eq!(
+                mapping.guest_address(),
+                Some(GuestAddress(base + mapping.bar_offset()))
+            );
         }
+        assert!(lookup_regions.find_user_address(base, page_size).is_some());
+        assert!(
+            lookup_regions
+                .find_user_address(base + 2 * page_size, page_size)
+                .is_some()
+        );
+
+        common.move_bar(0, UNASSIGNED_BAR_ADDRESS).unwrap();
+        assert_eq!(common.bars[0].start, GuestAddress(UNASSIGNED_BAR_ADDRESS));
+        for entry in common.bars[0].bar_memory_regions.iter() {
+            let mapping = entry.region.lock().unwrap();
+            assert_eq!(mapping.bar_address(), None);
+            assert_eq!(mapping.guest_address(), None);
+        }
+        assert!(lookup_regions.find_user_address(base, page_size).is_none());
     }
 
     #[cfg(feature = "kvm")]
@@ -3501,11 +3539,25 @@ mod tests {
             Arc::new(AtomicU32::new(0)),
             Arc::new(Mutex::new(Vec::new())),
         ));
+        let blocker = GuestRegion::from_mmap(
+            vm_memory::MmapRegion::new(page_size as usize).unwrap(),
+            GuestAddress(6 * page_size),
+            Arc::clone(&vm),
+            Arc::clone(&slot_allocator),
+            false,
+            false,
+            false,
+            hypervisor::MemoryVisibility::Shared,
+        )
+        .unwrap();
+        // The second area will collide with this slot after the first moves.
+        blocker.register().unwrap();
+
         let mut regions = Vec::new();
-        for address in [page_size, 3 * page_size, 6 * page_size] {
+        for offset in [0, 2 * page_size] {
             let mapping = GuestRegion::from_mmap(
                 vm_memory::MmapRegion::new(page_size as usize).unwrap(),
-                GuestAddress(address),
+                GuestAddress(UNASSIGNED_BAR_ADDRESS),
                 Arc::clone(&vm),
                 Arc::clone(&slot_allocator),
                 false,
@@ -3514,15 +3566,13 @@ mod tests {
                 hypervisor::MemoryVisibility::Shared,
             )
             .unwrap();
-            mapping.register().unwrap();
+            let mut region = PciBarRegion::with_bar_offset(mapping, offset);
+            region.assign(GuestAddress(page_size)).unwrap();
             regions.push(VfioBarMemoryRegion {
-                offset: address - page_size,
-                region: Arc::new(Mutex::new(mapping)),
+                region: Arc::new(Mutex::new(region)),
                 p2p_mapping: None,
             });
         }
-        // The second area will collide with this slot after the first moves.
-        let _blocker = regions.pop().unwrap();
         let slots: Vec<_> = regions
             .iter()
             .map(|entry| entry.region.lock().unwrap().slot().unwrap())
@@ -3541,11 +3591,13 @@ mod tests {
 
         assert_eq!(common.bars[0].start, GuestAddress(page_size));
         for (i, entry) in common.bars[0].bar_memory_regions.iter().enumerate() {
-            let address = page_size + entry.offset;
             let mapping = entry.region.lock().unwrap();
-            assert_eq!(mapping.start_addr(), GuestAddress(address));
+            assert_eq!(mapping.bar_address(), Some(GuestAddress(page_size)));
+            assert_eq!(
+                mapping.guest_address(),
+                Some(GuestAddress(page_size + mapping.bar_offset()))
+            );
             assert_eq!(mapping.slot(), Some(slots[i]));
-            assert!(mapping.is_registered());
         }
         assert!(
             lookup_regions
@@ -3564,57 +3616,50 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "kvm")]
     fn sparse_mmio_regions() -> Vec<VfioBarRegion> {
         let page_size = get_page_size();
+        let vm = hypervisor::new()
+            .unwrap()
+            .create_vm(hypervisor::HypervisorVmConfig::default())
+            .unwrap();
+        let slot_allocator = Arc::new(MemorySlotAllocator::new(
+            Arc::new(AtomicU32::new(0)),
+            Arc::new(Mutex::new(Vec::new())),
+        ));
         let file =
             TempFile::new_with_prefix(temp_dir().join("cloud-hypervisor-vfio-sparse-")).unwrap();
         file.as_file().set_len(2 * page_size).unwrap();
 
-        let mapping_a = Arc::new(Mutex::new(
-            vm_memory::GuestRegionMmap::from_range(
-                GuestAddress(page_size),
+        let make_area = |file_offset, bar_offset| {
+            let region = GuestRegion::from_file(
+                vm_memory::FileOffset::new(file.as_file().try_clone().unwrap(), file_offset),
                 page_size as usize,
-                Some(vm_memory::FileOffset::new(
-                    file.as_file().try_clone().unwrap(),
-                    0,
-                )),
-            )
-            .unwrap()
-            .into(),
-        ));
-        let mapping_b = Arc::new(Mutex::new(
-            vm_memory::GuestRegionMmap::from_range(
-                GuestAddress(3 * page_size),
                 page_size as usize,
-                Some(vm_memory::FileOffset::new(
-                    file.as_file().try_clone().unwrap(),
-                    page_size,
-                )),
+                GuestAddress(UNASSIGNED_BAR_ADDRESS),
+                libc::PROT_READ | libc::PROT_WRITE,
+                Arc::clone(&vm),
+                Arc::clone(&slot_allocator),
             )
-            .unwrap()
-            .into(),
-        ));
+            .unwrap();
+            let mut bar_region = PciBarRegion::with_bar_offset(region, bar_offset);
+            bar_region.assign(GuestAddress(page_size)).unwrap();
+            VfioBarMemoryRegion {
+                region: Arc::new(Mutex::new(bar_region)),
+                p2p_mapping: None,
+            }
+        };
 
         vec![VfioBarRegion {
             start: GuestAddress(page_size),
             length: 4 * page_size,
             type_: PciBarRegionType::Memory32BitRegion,
             index: 0,
-            bar_memory_regions: vec![
-                VfioBarMemoryRegion {
-                    offset: 0,
-                    region: mapping_a,
-                    p2p_mapping: None,
-                },
-                VfioBarMemoryRegion {
-                    offset: 2 * page_size,
-                    region: mapping_b,
-                    p2p_mapping: None,
-                },
-            ],
+            bar_memory_regions: vec![make_area(0, 0), make_area(page_size, 2 * page_size)],
         }]
     }
 
+    #[cfg(feature = "kvm")]
     #[test]
     fn dma_range_must_fit_single_mmap_area() {
         let page_size = get_page_size();
@@ -3633,6 +3678,7 @@ mod tests {
         assert!(regions.find_user_address(guest_addr, page_size).is_none());
     }
 
+    #[cfg(feature = "kvm")]
     #[test]
     fn dma_lookup_through_cloned_bar_tracks_relocation() {
         let page_size = get_page_size();
