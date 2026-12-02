@@ -503,7 +503,7 @@ mod tests {
             for error in errors {
                 assert_matches!(
                     &error,
-                    fdo::Error::Failed(message) if message.contains("Less file descriptors provided than expected"),
+                    fdo::Error::Failed(message) if message.contains("File descriptor count mismatch"),
                     "{error}"
                 );
             }
