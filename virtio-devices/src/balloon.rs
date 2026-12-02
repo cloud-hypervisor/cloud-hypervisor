@@ -37,7 +37,7 @@ use vm_memory::{
 };
 use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
 use vm_virtio::AccessPlatform;
-use vm_virtio::checked_descriptor::DescriptorChainExt;
+use vm_virtio::checked_descriptor::{CheckedDescriptorChain, QueueExt};
 use vmm_sys_util::eventfd::{EFD_NONBLOCK, EventFd};
 use zerocopy::little_endian::{U16 as Le16, U64 as Le64};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
@@ -406,27 +406,20 @@ impl BalloonEpollHandler {
     fn process_queue(&mut self, queue_index: u16) -> result::Result<(), Error> {
         let mut used_descs = false;
         let page_size = get_page_size();
-        while let Some(mut desc_chain) =
-            self.queues[queue_index as usize].pop_descriptor_chain(self.mem.memory())
+        let memory = &*self.mem.memory();
+        while let Some(mut desc_chain) = self.queues[queue_index as usize]
+            .pop_checked_chain(memory, self.access_platform.as_deref())
         {
             let data_chunk_size = size_of::<u32>();
             let mut inflate_addresses = SmallVec::new();
             let mut pending = None;
-            let results: SmallVec<[_; 4]> = desc_chain
-                .checked_iter(self.access_platform.as_deref())
-                .collect();
-            let memory = desc_chain.memory();
             let release = |range: Range<u64>| {
                 let len = (range.end - range.start) as usize;
                 if let Err(e) = Self::release_memory_range(memory, GuestAddress(range.start), len) {
                     warn!("Failed to release ballooned memory range: {e}");
                 }
             };
-            for result in results {
-                let desc = match result {
-                    Ok(d) => d,
-                    Err(_) => break,
-                };
+            while let Some(Ok(desc)) = desc_chain.next() {
                 if desc.is_write_only() {
                     warn!("Skipping device-writable descriptor on inflate/deflate queue");
                     continue;
@@ -500,17 +493,15 @@ impl BalloonEpollHandler {
     }
 
     fn parse_stats_descriptor<M>(
-        desc_chain: &mut virtio_queue::DescriptorChain<M>,
-        access_platform: Option<&dyn AccessPlatform>,
+        desc_chain: &mut CheckedDescriptorChain<'_, M>,
     ) -> BalloonStatsResult
     where
         M: Deref,
         M::Target: GuestMemoryBackend,
     {
-        let results: SmallVec<[_; 4]> = desc_chain.checked_iter(access_platform).collect();
         let mut data = Vec::new();
 
-        for result in results {
+        while let Some(result) = desc_chain.next() {
             let desc =
                 result.map_err(|addr| BalloonStatsError::InvalidDescriptor(addr.raw_value()))?;
             if desc.is_write_only() {
@@ -545,12 +536,13 @@ impl BalloonEpollHandler {
             }
             stats_handler.queue_index
         };
-        let Some(mut desc_chain) = self.queues[queue_index].pop_descriptor_chain(self.mem.memory())
+        let Some(mut desc_chain) = self.queues[queue_index]
+            .pop_checked_chain(self.mem.memory(), self.access_platform.as_deref())
         else {
             return Ok(());
         };
         let descriptor_index = desc_chain.head_index();
-        let stats = Self::parse_stats_descriptor(&mut desc_chain, self.access_platform.as_deref());
+        let stats = Self::parse_stats_descriptor(&mut desc_chain);
 
         let stats_handler = self.stats_handler.as_mut().unwrap();
         match stats {
@@ -604,17 +596,10 @@ impl BalloonEpollHandler {
     ) -> result::Result<(), Error> {
         let page_size = get_page_size();
         let mut used_descs = false;
-        while let Some(mut desc_chain) =
-            self.queues[queue_index].pop_descriptor_chain(self.mem.memory())
+        while let Some(mut desc_chain) = self.queues[queue_index]
+            .pop_checked_chain(self.mem.memory(), self.access_platform.as_deref())
         {
-            let results: SmallVec<[_; 4]> = desc_chain
-                .checked_iter(self.access_platform.as_deref())
-                .collect();
-            for result in results {
-                let desc = match result {
-                    Ok(d) => d,
-                    Err(_) => break,
-                };
+            while let Some(Ok(desc)) = desc_chain.next() {
                 if !desc.is_write_only() {
                     warn!("Skipping device-readable descriptor on reporting queue");
                     continue;
