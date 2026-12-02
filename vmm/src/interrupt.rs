@@ -18,6 +18,8 @@ use vm_device::interrupt::{
 };
 use vmm_sys_util::eventfd::EventFd;
 
+use crate::util::flatten_error_chain_to_string;
+
 /// Reuse std::io::Result to simplify interoperability among crates.
 type Result<T> = io::Result<T>;
 
@@ -359,7 +361,13 @@ impl InterruptSourceGroup for LegacyUserspaceInterruptGroup {
             .lock()
             .unwrap()
             .service_irq(self.irq as usize)
-            .map_err(|e| io::Error::other(format!("failed to inject IRQ #{}: {e:?}", self.irq)))
+            .map_err(|e| {
+                io::Error::other(format!(
+                    "failed to inject IRQ #{}: {}",
+                    self.irq,
+                    flatten_error_chain_to_string(&e)
+                ))
+            })
     }
 
     fn update(
