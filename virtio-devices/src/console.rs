@@ -18,13 +18,12 @@ use log::{error, info, warn};
 use seccompiler::SeccompAction;
 use serde::{Deserialize, Serialize};
 use serial_buffer::{SerialBuffer, SocketConsole};
-use smallvec::SmallVec;
 use thiserror::Error;
 use virtio_queue::{Queue, QueueT};
 use vm_memory::{Bytes, GuestAddressSpace};
 use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
 use vm_virtio::AccessPlatform;
-use vm_virtio::checked_descriptor::DescriptorChainExt;
+use vm_virtio::checked_descriptor::QueueExt;
 use vmm_sys_util::eventfd::EventFd;
 use zerocopy::{FromBytes, Immutable, IntoBytes};
 
@@ -223,20 +222,14 @@ impl ConsoleEpollHandler {
             return Ok(false);
         }
 
-        while let Some(mut desc_chain) = recv_queue.pop_descriptor_chain(self.mem.memory()) {
+        while let Some(mut desc_chain) =
+            recv_queue.pop_checked_chain(self.mem.memory(), self.access_platform.as_deref())
+        {
             let mut total_len = 0;
 
-            // Validate all descriptors upfront so we never partially fill
-            // buffers for a chain that turns out to be invalid.
-            let descs: SmallVec<[_; 4]> = desc_chain
-                .checked_iter(self.access_platform.as_deref())
-                .collect::<Result<_, _>>()
-                .unwrap_or_default();
-
-            for desc in &descs {
-                if in_buffer.is_empty() {
-                    break;
-                }
+            while !in_buffer.is_empty()
+                && let Some(Ok(desc)) = desc_chain.next()
+            {
                 if !desc.is_write_only() {
                     warn!("Skipping device-readable descriptor on receiveq");
                     continue;
@@ -275,15 +268,10 @@ impl ConsoleEpollHandler {
         let trans_queue = &mut self.output_queue; //transmitq
         let mut used_descs = false;
 
-        while let Some(mut desc_chain) = trans_queue.pop_descriptor_chain(self.mem.memory()) {
-            let results: SmallVec<[_; 4]> = desc_chain
-                .checked_iter(self.access_platform.as_deref())
-                .collect();
-            for result in results {
-                let desc = match result {
-                    Ok(d) => d,
-                    Err(_) => break,
-                };
+        while let Some(mut desc_chain) =
+            trans_queue.pop_checked_chain(self.mem.memory(), self.access_platform.as_deref())
+        {
+            while let Some(Ok(desc)) = desc_chain.next() {
                 if desc.is_write_only() {
                     warn!("Skipping device-writable descriptor on transmitq");
                     continue;
