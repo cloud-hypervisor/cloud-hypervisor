@@ -11,9 +11,7 @@ use std::ptr;
 use std::sync::{Arc, Mutex};
 use std::{fs, io, result};
 
-#[cfg(target_arch = "x86_64")]
-use anyhow::Context;
-use anyhow::anyhow;
+use anyhow::{Context, anyhow};
 #[cfg(target_arch = "x86_64")]
 use arc_swap::ArcSwap;
 #[cfg(feature = "sev_snp")]
@@ -426,7 +424,7 @@ impl hypervisor::Hypervisor for MshvHypervisor {
             Ok(ipa) => ipa.try_into().unwrap(),
             #[expect(clippy::panic, reason = "the host must report its IPA limit")]
             Err(e) => {
-                panic!("Failed to get host IPA limit: {e:?}");
+                panic!("Failed to get host IPA limit: {e}");
             }
         }
     }
@@ -1266,9 +1264,7 @@ impl cpu::Vcpu for MshvVcpu {
 
             Err(e) => match e.errno() {
                 libc::EAGAIN | libc::EINTR => Ok(cpu::VmExit::Ignore),
-                _ => Err(cpu::HypervisorCpuError::RunVcpu(anyhow!(
-                    "VCPU error {e:?}"
-                ))),
+                _ => Err(cpu::HypervisorCpuError::RunVcpu(e.into())),
             },
         }
     }
@@ -1769,7 +1765,7 @@ impl MshvVm {
     pub fn set_partition_property(&self, code: u32, value: u64) -> anyhow::Result<()> {
         self.fd
             .set_partition_property(code, value)
-            .map_err(|e| anyhow!("Failed to set partition property: {e:?}"))
+            .context("Failed to set partition property")
     }
 }
 
@@ -2267,7 +2263,7 @@ impl vm::Vm for MshvVm {
     #[cfg(target_arch = "aarch64")]
     fn create_vgic(&self, config: &VgicConfig) -> vm::Result<Arc<Mutex<dyn Vgic>>> {
         let gic_device = MshvGicV2M::new(self, config)
-            .map_err(|e| vm::HypervisorVmError::CreateVgic(anyhow!("Vgic error {e:?}")))?;
+            .map_err(|e| vm::HypervisorVmError::CreateVgic(e.into()))?;
 
         // Register GICD address with the hypervisor
         self.fd
