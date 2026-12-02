@@ -16,6 +16,7 @@ use std::{cmp, io, result, thread};
 use anyhow::anyhow;
 use libc::EFD_NONBLOCK;
 use log::{error, info, warn};
+use pci::PciBarRegion;
 use seccompiler::SeccompAction;
 use virtio_bindings::virtio_config::VIRTIO_F_ACCESS_PLATFORM;
 use virtio_queue::Queue;
@@ -27,8 +28,7 @@ use crate::epoll_helper::EpollHelperError;
 use crate::seccomp_filters::Thread;
 use crate::thread_helper::spawn_virtio_thread;
 use crate::{
-    ActivateError, ActivateResult, Error, GuestMemory, GuestRegion, PauseCommon,
-    VIRTIO_F_RING_INDIRECT_DESC,
+    ActivateError, ActivateResult, Error, GuestMemory, PauseCommon, VIRTIO_F_RING_INDIRECT_DESC,
 };
 
 #[derive(Debug)]
@@ -58,7 +58,7 @@ pub struct VirtioSharedMemory {
 
 #[derive(Clone)]
 pub struct VirtioSharedMemoryList {
-    pub mapping: Arc<Mutex<GuestRegion>>,
+    pub mapping: Arc<Mutex<PciBarRegion>>,
     pub region_list: Vec<VirtioSharedMemory>,
 }
 
