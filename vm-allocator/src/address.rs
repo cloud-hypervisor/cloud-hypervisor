@@ -11,12 +11,16 @@ use std::collections::btree_map::BTreeMap;
 use std::result;
 
 use log::debug;
+use thiserror::Error;
 use vm_memory::{Address, GuestAddress, GuestUsize};
 
-#[derive(Debug)]
+#[derive(Debug, Error)]
 pub(crate) enum Error {
+    #[error("Address range overflows")]
     Overflow,
+    #[error("Address range overlaps an existing allocation")]
     Overlap,
+    #[error("Address is not aligned")]
     UnalignedAddress,
 }
 
@@ -186,7 +190,7 @@ impl AddressAllocator {
                 Ok(addr) => addr,
                 Err(e) => {
                     debug!(
-                        "Cannot allocate address range at {:#x} with size {size:#x}: {e:?}",
+                        "Cannot allocate address range at {:#x} with size {size:#x}: {e}",
                         req_address.0
                     );
                     return None;
