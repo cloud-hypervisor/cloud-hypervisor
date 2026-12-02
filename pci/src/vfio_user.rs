@@ -29,8 +29,8 @@ use crate::vfio::{
     find_alignment,
 };
 use crate::{
-    BarReprogrammingParams, PciBarConfiguration, PciBdf, PciDevice, PciDeviceError, PciSubclass,
-    VfioPciError,
+    BarReprogrammingParams, PciBarConfiguration, PciBarRegion, PciBdf, PciDevice, PciDeviceError,
+    PciSubclass, UNASSIGNED_BAR_ADDRESS, VfioPciError,
 };
 
 pub struct VfioUserPciDevice {
@@ -185,20 +185,21 @@ impl VfioUserPciDevice {
                         vm_memory::FileOffset::from_arc(Arc::clone(file_offset.arc()), offset),
                         size,
                         find_alignment(size),
-                        GuestAddress(mmio_region.start.0 + s.offset),
+                        GuestAddress(UNASSIGNED_BAR_ADDRESS),
                         prot,
                         Arc::clone(&self.vm),
                         Arc::clone(&self.memory_slot_allocator),
                     )
                     .map_err(|e| VfioUserPciDeviceError::Other(io::Error::other(e)))?;
-                    mapping
-                        .register()
-                        .map_err(VfioUserPciDeviceError::MapRegionGuest)?;
-                    let mapping = Arc::new(Mutex::new(mapping));
+                    let mut bar_region = PciBarRegion::with_bar_offset(mapping, s.offset);
+                    if mmio_region.start.raw_value() != UNASSIGNED_BAR_ADDRESS {
+                        bar_region
+                            .assign(mmio_region.start)
+                            .map_err(VfioUserPciDeviceError::MapRegionGuest)?;
+                    }
 
                     let bar_memory_region = VfioBarMemoryRegion {
-                        offset: s.offset,
-                        region: mapping,
+                        region: Arc::new(Mutex::new(bar_region)),
                         p2p_mapping: None,
                     };
 
