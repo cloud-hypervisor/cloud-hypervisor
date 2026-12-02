@@ -30,6 +30,7 @@ use crate::api::{
 use crate::config::RestoreConfig;
 use crate::external_fds::{ExternalFds, ScmRights, UpdateFdsComponent};
 use crate::seccomp_filters::{Thread, get_seccomp_filter};
+use crate::util::flatten_error_chain_to_string;
 use crate::{DeviceConfig, Error as VmmError, NetConfig, Result as VmmResult, VmConfig};
 
 pub type DBusApiShutdownChannels = (async_channel::Sender<()>, mpsc::Receiver<()>);
@@ -79,7 +80,7 @@ impl DBusApi {
     fn clone_api_notifier(&self) -> Result<EventFd> {
         self.api_notifier
             .try_clone()
-            .map_err(|err| fdo::Error::IOError(format!("{err:?}")))
+            .map_err(|err| fdo::Error::IOError(err.to_string()))
     }
 
     async fn vm_action<Action: ApiAction<ResponseBody = Option<Body>>>(
@@ -384,10 +385,12 @@ pub fn start_dbus_thread(
             if !api_seccomp_filter.is_empty() {
                 apply_filter(&api_seccomp_filter)
                     .map_err(VmmError::ApplySeccompFilter)
-                    .map_err(|e| {
-                        error!("Error applying seccomp filter: {e:?}");
+                    .inspect_err(|e| {
+                        error!(
+                            "Error applying seccomp filter: {}",
+                            flatten_error_chain_to_string(e)
+                        );
                         exit_evt.write(1).ok();
-                        e
                     })?;
             }
 

@@ -414,10 +414,12 @@ fn start_http_thread(
             if !api_seccomp_filter.is_empty() {
                 apply_filter(&api_seccomp_filter)
                     .map_err(VmmError::ApplySeccompFilter)
-                    .map_err(|e| {
-                        error!("Error applying seccomp filter: {e:?}");
+                    .inspect_err(|e| {
+                        error!(
+                            "Error applying seccomp filter: {}",
+                            flatten_error_chain_to_string(e)
+                        );
                         exit_evt.write(1).ok();
-                        e
                     })?;
             }
 
@@ -426,10 +428,12 @@ fn start_http_thread(
                     .map_err(VmmError::CreateLandlock)?
                     .restrict_self()
                     .map_err(VmmError::ApplyLandlock)
-                    .map_err(|e| {
-                        error!("Error applying landlock to http-server thread: {e:?}");
+                    .inspect_err(|e| {
+                        error!(
+                            "Error applying landlock to http-server thread: {}",
+                            flatten_error_chain_to_string(e)
+                        );
                         exit_evt.write(1).ok();
-                        e
                     })?;
             }
 
