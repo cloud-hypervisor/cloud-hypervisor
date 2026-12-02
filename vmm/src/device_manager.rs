@@ -67,7 +67,7 @@ use devices::iommu::iommufd::Error as IommufdIommuError;
 #[cfg(target_arch = "aarch64")]
 use devices::iommu::iommufd::Smmuv3Iommufd;
 #[cfg(feature = "ivshmem")]
-use devices::ivshmem::{IVSHMEM_DATA_BAR_IDX, IvshmemError};
+use devices::ivshmem::IvshmemError;
 #[cfg(target_arch = "aarch64")]
 use devices::legacy::Pl011;
 #[cfg(any(target_arch = "x86_64", target_arch = "riscv64"))]
@@ -99,9 +99,8 @@ use log::{debug, error, info, warn};
 use net_util::MacAddr;
 use pci::{
     BarReprogrammingParams, DeviceRelocation, NUM_PCI_BARS, PasidCap, PciBarConfiguration,
-    PciBarRegion, PciBarRegionType, PciBdf, PciDevice, PciExpressCapability,
-    UNASSIGNED_BAR_ADDRESS, VfioBar, VfioDmaMapping, VfioPciDevice, VfioUserDmaMapping,
-    VfioUserPciDevice, VfioUserPciDeviceError,
+    PciBarRegionType, PciBdf, PciDevice, PciExpressCapability, UNASSIGNED_BAR_ADDRESS, VfioBar,
+    VfioDmaMapping, VfioPciDevice, VfioUserDmaMapping, VfioUserPciDevice, VfioUserPciDeviceError,
 };
 use rate_limiter::group;
 use rate_limiter::group::RateLimiterGroup;
@@ -5320,26 +5319,6 @@ impl DeviceManager {
         )?;
         let snapshot = snapshot_from_id(snapshot, id.as_str());
 
-        let ivshmem_device = Arc::new(Mutex::new(
-            devices::IvshmemDevice::new(
-                id.clone(),
-                pci_device_bdf,
-                ivshmem_cfg.size as u64,
-                snapshot,
-            )
-            .map_err(DeviceManagerError::IvshmemCreate)?,
-        ));
-        let (bars, new_resources) = self.allocate_pci_bars(
-            Arc::clone(&ivshmem_device) as Arc<Mutex<dyn PciDevice>>,
-            pci_segment_id,
-            resources,
-        )?;
-
-        let start_addr = bars
-            .iter()
-            .find(|bar| bar.idx() == IVSHMEM_DATA_BAR_IDX)
-            .unwrap()
-            .addr();
         let mapping = MemoryManager::create_ram_region_raw(
             &Some(ivshmem_cfg.path.clone()),
             0,
@@ -5364,13 +5343,15 @@ impl DeviceManager {
             hypervisor::MemoryVisibility::Shared,
         )
         .map_err(DeviceManagerError::RegisterGuestRegion)?;
-        let mut region = PciBarRegion::new(region);
-        if start_addr != UNASSIGNED_BAR_ADDRESS {
-            region
-                .assign(GuestAddress(start_addr))
-                .map_err(DeviceManagerError::RegisterGuestRegion)?;
-        }
-        ivshmem_device.lock().unwrap().set_region(region);
+        let ivshmem_device = Arc::new(Mutex::new(
+            devices::IvshmemDevice::new(id.clone(), pci_device_bdf, region, snapshot)
+                .map_err(DeviceManagerError::IvshmemCreate)?,
+        ));
+        let (bars, new_resources) = self.allocate_pci_bars(
+            Arc::clone(&ivshmem_device) as Arc<Mutex<dyn PciDevice>>,
+            pci_segment_id,
+            resources,
+        )?;
 
         let mut node = device_node!(id, ivshmem_device);
         node.resources = new_resources;
