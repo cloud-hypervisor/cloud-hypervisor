@@ -789,7 +789,7 @@ impl vm::Vm for KvmVm {
     /// Creates a virtual GIC device.
     fn create_vgic(&self, config: &VgicConfig) -> vm::Result<Arc<Mutex<dyn Vgic>>> {
         let gic_device = KvmGicV3Its::new(self, config)
-            .map_err(|e| vm::HypervisorVmError::CreateVgic(anyhow!("Vgic error {e:?}")))?;
+            .map_err(|e| vm::HypervisorVmError::CreateVgic(e.into()))?;
         Ok(Arc::new(Mutex::new(gic_device)))
     }
 
@@ -797,7 +797,7 @@ impl vm::Vm for KvmVm {
     /// Creates a virtual AIA device.
     fn create_vaia(&self, config: &VaiaConfig) -> vm::Result<Arc<Mutex<dyn Vaia>>> {
         let aia_device = KvmAiaImsics::new(self, config)
-            .map_err(|e| vm::HypervisorVmError::CreateVaia(anyhow!("Vaia error {e:?}")))?;
+            .map_err(|e| vm::HypervisorVmError::CreateVaia(e.into()))?;
         Ok(Arc::new(Mutex::new(aia_device)))
     }
 
@@ -2488,11 +2488,9 @@ impl cpu::Vcpu for KvmVcpu {
                 ))),
             },
 
-            Err(ref e) => match e.errno() {
+            Err(e) => match e.errno() {
                 libc::EAGAIN | libc::EINTR => Ok(cpu::VmExit::Ignore),
-                _ => Err(cpu::HypervisorCpuError::RunVcpu(anyhow!(
-                    "VCPU error {e:?}"
-                ))),
+                _ => Err(cpu::HypervisorCpuError::RunVcpu(e.into())),
             },
         }
     }
