@@ -153,7 +153,7 @@ impl VhostUserBlkThread {
                         .write_slice(status.as_bytes(), status_addr)
                     {
                         warn!(
-                            "vhost-user-blk: failed to write status to 0x{:x}: {e:?}",
+                            "vhost-user-blk: failed to write status to 0x{:x}: {e}",
                             status_addr.0
                         );
                         0
@@ -163,14 +163,14 @@ impl VhostUserBlkThread {
                 }
                 (Ok(_), None) => unreachable!("parse() returns the status address with a request"),
                 (Err(err), status_addr) => {
-                    error!("failed to parse available descriptor chain: {err:?}");
+                    error!("failed to parse available descriptor chain: {err}");
                     if let Some(status_addr) = status_addr
                         && let Err(e) = desc_chain
                             .memory()
                             .write_slice((VIRTIO_BLK_S_IOERR as u8).as_bytes(), status_addr)
                     {
                         info!(
-                            "vhost-user-blk: failed to write status to 0x{:x}: {e:?}",
+                            "vhost-user-blk: failed to write status to 0x{:x}: {e}",
                             status_addr.0
                         );
                     }
@@ -183,7 +183,7 @@ impl VhostUserBlkThread {
                     .get_queue_mut()
                     .add_used(desc_chain.memory(), desc_chain.head_index(), len)
             {
-                error!("vhost-user-blk: add_used failed: {e:?}");
+                error!("vhost-user-blk: add_used failed: {e}");
                 // Stop processing this batch — the queue is in a bad state.
                 break;
             }
@@ -204,7 +204,7 @@ impl VhostUserBlkThread {
                     false
                 }
                 Err(e) => {
-                    error!("vhost-user-blk: needs_notification failed: {e:?}");
+                    error!("vhost-user-blk: needs_notification failed: {e}");
                     // Just signal — the guest can re-check.
                     true
                 }
@@ -215,7 +215,7 @@ impl VhostUserBlkThread {
         };
 
         if needs_signalling && let Err(e) = vring.signal_used_queue() {
-            error!("vhost-user-blk: signal_used_queue failed: {e:?}");
+            error!("vhost-user-blk: signal_used_queue failed: {e}");
         }
 
         used_descs
@@ -412,7 +412,7 @@ impl VhostUserBackendMut for VhostUserBlkBackend {
                             .get_queue_mut()
                             .enable_notification(self.mem.memory().deref())
                         {
-                            error!("vhost-user-blk: enable_notification failed: {e:?}");
+                            error!("vhost-user-blk: enable_notification failed: {e}");
                             break;
                         }
                         if !thread.process_queue(&mut vring) {
@@ -563,7 +563,7 @@ pub fn start_block_backend(backend_command: &str) {
     let backend_config = match VhostUserBlkBackendConfig::parse(backend_command) {
         Ok(config) => config,
         Err(e) => {
-            println!("Failed parsing parameters {e:?}");
+            println!("Failed parsing parameters: {e}");
             process::exit(1);
         }
     };
@@ -581,7 +581,7 @@ pub fn start_block_backend(backend_command: &str) {
     ) {
         Ok(backend) => Arc::new(RwLock::new(backend)),
         Err(e) => {
-            error!("Failed to create vhost-user-block backend: {e:?}");
+            error!("Failed to create vhost-user-block backend: {e}");
             process::exit(1);
         }
     };
@@ -591,7 +591,7 @@ pub fn start_block_backend(backend_command: &str) {
     let mut listener = match Listener::new(&backend_config.socket, true) {
         Ok(listener) => listener,
         Err(e) => {
-            error!("Failed to listen on vhost-user-block socket: {e:?}");
+            error!("Failed to listen on vhost-user-block socket: {e}");
             process::exit(1);
         }
     };
@@ -601,7 +601,7 @@ pub fn start_block_backend(backend_command: &str) {
     {
         Ok(daemon) => daemon,
         Err(e) => {
-            error!("Failed to create vhost-user-block daemon: {e:?}");
+            error!("Failed to create vhost-user-block daemon: {e}");
             process::exit(1);
         }
     };
@@ -609,17 +609,17 @@ pub fn start_block_backend(backend_command: &str) {
     debug!("blk_daemon is created!\n");
 
     if let Err(e) = blk_daemon.start(&mut listener) {
-        error!("Failed to start daemon for vhost-user-block with error: {e:?}\n");
+        error!("Failed to start daemon for vhost-user-block with error: {e}\n");
         process::exit(1);
     }
 
     if let Err(e) = blk_daemon.wait() {
-        error!("Error from the main thread: {e:?}");
+        error!("Error from the main thread: {e}");
     }
 
     for thread in blk_backend.read().unwrap().threads.iter() {
         if let Err(e) = thread.lock().unwrap().kill_evt.write(1) {
-            error!("Error shutting down worker thread: {e:?}");
+            error!("Error shutting down worker thread: {e}");
         }
     }
 }
