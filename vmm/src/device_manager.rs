@@ -99,8 +99,9 @@ use log::{debug, error, info, warn};
 use net_util::MacAddr;
 use pci::{
     BarReprogrammingParams, DeviceRelocation, NUM_PCI_BARS, PasidCap, PciBarConfiguration,
-    PciBarRegionType, PciBdf, PciDevice, PciExpressCapability, UNASSIGNED_BAR_ADDRESS, VfioBar,
-    VfioDmaMapping, VfioPciDevice, VfioUserDmaMapping, VfioUserPciDevice, VfioUserPciDeviceError,
+    PciBarRegion, PciBarRegionType, PciBdf, PciDevice, PciExpressCapability,
+    UNASSIGNED_BAR_ADDRESS, VfioBar, VfioDmaMapping, VfioPciDevice, VfioUserDmaMapping,
+    VfioUserPciDevice, VfioUserPciDeviceError,
 };
 use rate_limiter::group;
 use rate_limiter::group::RateLimiterGroup;
@@ -5352,7 +5353,7 @@ impl DeviceManager {
         .map_err(DeviceManagerError::MemoryManager)?;
         let region = GuestRegion::from_mmap(
             mapping,
-            GuestAddress(start_addr),
+            GuestAddress(UNASSIGNED_BAR_ADDRESS),
             Arc::clone(&self.address_manager.vm),
             Arc::clone(self.memory_manager.lock().unwrap().memory_slot_allocator()),
             false,
@@ -5361,9 +5362,12 @@ impl DeviceManager {
             hypervisor::MemoryVisibility::Shared,
         )
         .map_err(DeviceManagerError::RegisterGuestRegion)?;
-        region
-            .register()
-            .map_err(DeviceManagerError::RegisterGuestRegion)?;
+        let mut region = PciBarRegion::new(region);
+        if start_addr != UNASSIGNED_BAR_ADDRESS {
+            region
+                .assign(GuestAddress(start_addr))
+                .map_err(DeviceManagerError::RegisterGuestRegion)?;
+        }
         ivshmem_device.lock().unwrap().set_region(region);
 
         let mut node = device_node!(id, ivshmem_device);
