@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use std::{io, mem, result, thread};
 
-use anyhow::anyhow;
+use anyhow::{Context, anyhow};
 use block::async_io::AsyncIo;
 use block::disk_file::AsyncFullDiskFile;
 use block::error::BlockError;
@@ -303,7 +303,7 @@ impl BlockEpollHandler {
             };
 
             if let Err(e) = Self::check_request(self.acked_features, &request) {
-                warn!("Request check failed: {request:x?} {e:?}");
+                warn!("Request check failed: {request:x?} {e}");
                 desc_chain
                     .memory()
                     .write_slice((VIRTIO_BLK_S_IOERR as u8).as_bytes(), status_addr)
@@ -381,7 +381,7 @@ impl BlockEpollHandler {
                 let status = match result {
                     Ok(_) => VIRTIO_BLK_S_OK,
                     Err(e) => {
-                        warn!("Request failed: {request:x?} {e:?}");
+                        warn!("Request failed: {request:x?} {e}");
                         e.status() as u32
                     }
                 };
@@ -420,7 +420,7 @@ impl BlockEpollHandler {
                 Err(e) => {
                     // If batch submission fails, report VIRTIO_BLK_S_IOERR for all requests.
                     for (user_data, request, status_addr) in batch_inflight_requests {
-                        warn!("Request failed with batch submission: {request:x?} {e:?}");
+                        warn!("Request failed with batch submission: {request:x?} {e}");
                         let desc_index = user_data;
                         let mem = self.mem.memory();
                         mem.write_slice((VIRTIO_BLK_S_IOERR as u8).as_bytes(), status_addr)
@@ -443,13 +443,12 @@ impl BlockEpollHandler {
         if self
             .queue
             .needs_notification(self.mem.memory().deref())
-            .map_err(|e| {
-                EpollHelperError::HandleEvent(anyhow!("Failed to check needs_notification: {e:?}"))
-            })?
+            .context("Failed to check needs_notification")
+            .map_err(EpollHelperError::HandleEvent)?
         {
-            self.signal_used_queue().map_err(|e| {
-                EpollHelperError::HandleEvent(anyhow!("Failed to signal used queue: {e:?}"))
-            })?;
+            self.signal_used_queue()
+                .context("Failed to signal used queue")
+                .map_err(EpollHelperError::HandleEvent)?;
         }
 
         Ok(())
@@ -541,8 +540,7 @@ impl BlockEpollHandler {
 
             let (status, len) = if result < 0 {
                 warn!(
-                    "Request failed: {:x?} {:?}",
-                    request,
+                    "Request failed: {request:x?} {}",
                     io::Error::from_raw_os_error(-result)
                 );
                 (VIRTIO_BLK_S_IOERR as u8, 1)
@@ -669,7 +667,7 @@ impl BlockEpollHandler {
         self.interrupt_cb
             .trigger(VirtioInterruptType::Queue(self.queue_index))
             .map_err(|e| {
-                error!("Failed to signal used queue: {e:?}");
+                error!("Failed to signal used queue: {e}");
                 DeviceError::FailedSignalingUsedQueue(e)
             })
     }
@@ -727,9 +725,10 @@ impl EpollHelperHandler for BlockEpollHandler {
         let ev_type = event.data as u16;
         match ev_type {
             QUEUE_AVAIL_EVENT => {
-                self.queue_evt.read().map_err(|e| {
-                    EpollHelperError::HandleEvent(anyhow!("Failed to get queue event: {e:?}"))
-                })?;
+                self.queue_evt
+                    .read()
+                    .context("Failed to get queue event")
+                    .map_err(EpollHelperError::HandleEvent)?;
 
                 let rate_limit_reached = self.rate_limiter.as_ref().is_some_and(|r| r.is_blocked());
 
@@ -739,12 +738,14 @@ impl EpollHelperHandler for BlockEpollHandler {
                 }
             }
             COMPLETION_EVENT => {
-                self.disk_image.notifier().read().map_err(|e| {
-                    EpollHelperError::HandleEvent(anyhow!("Failed to get queue event: {e:?}"))
-                })?;
+                self.disk_image
+                    .notifier()
+                    .read()
+                    .context("Failed to get queue event")
+                    .map_err(EpollHelperError::HandleEvent)?;
 
                 if let Err(e) = self.process_queue_complete() {
-                    warn!("Failed to process queue (complete): {e:?}");
+                    warn!("Failed to process queue (complete): {e}");
                 }
 
                 self.try_signal_used_queue()?;
@@ -760,11 +761,10 @@ impl EpollHelperHandler for BlockEpollHandler {
                 if let Some(rate_limiter) = &mut self.rate_limiter {
                     // Upon rate limiter event, call the rate limiter handler
                     // and restart processing the queue.
-                    rate_limiter.event_handler().map_err(|e| {
-                        EpollHelperError::HandleEvent(anyhow!(
-                            "Failed to process rate limiter event: {e:?}"
-                        ))
-                    })?;
+                    rate_limiter
+                        .event_handler()
+                        .context("Failed to process rate limiter event")
+                        .map_err(EpollHelperError::HandleEvent)?;
 
                     self.process_queue_submit_and_signal()?;
                 } else {

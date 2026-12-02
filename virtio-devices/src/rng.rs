@@ -9,7 +9,7 @@ use std::os::unix::io::AsRawFd;
 use std::sync::Arc;
 use std::{io, result};
 
-use anyhow::anyhow;
+use anyhow::{Context, anyhow};
 use event_monitor::event;
 use log::{error, info, warn};
 use seccompiler::SeccompAction;
@@ -103,7 +103,7 @@ impl RngEpollHandler {
         self.interrupt_cb
             .trigger(VirtioInterruptType::Queue(0))
             .map_err(|e| {
-                error!("Failed to signal used queue: {e:?}");
+                error!("Failed to signal used queue: {e}");
                 DeviceError::FailedSignalingUsedQueue(e)
             })
     }
@@ -126,16 +126,18 @@ impl EpollHelperHandler for RngEpollHandler {
         let ev_type = event.data as u16;
         match ev_type {
             QUEUE_AVAIL_EVENT => {
-                self.queue_evt.read().map_err(|e| {
-                    EpollHelperError::HandleEvent(anyhow!("Failed to get queue event: {e:?}"))
-                })?;
-                let needs_notification = self.process_queue().map_err(|e| {
-                    EpollHelperError::HandleEvent(anyhow!("Failed to process queue : {e:?}"))
-                })?;
+                self.queue_evt
+                    .read()
+                    .context("Failed to get queue event")
+                    .map_err(EpollHelperError::HandleEvent)?;
+                let needs_notification = self
+                    .process_queue()
+                    .context("Failed to process queue")
+                    .map_err(EpollHelperError::HandleEvent)?;
                 if needs_notification {
-                    self.signal_used_queue().map_err(|e| {
-                        EpollHelperError::HandleEvent(anyhow!("Failed to signal used queue: {e:?}"))
-                    })?;
+                    self.signal_used_queue()
+                        .context("Failed to signal used queue")
+                        .map_err(EpollHelperError::HandleEvent)?;
                 }
             }
             _ => {

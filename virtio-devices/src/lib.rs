@@ -236,6 +236,6 @@ pub(crate) fn mark_device_needs_reset(
     device_status.fetch_or(DEVICE_NEEDS_RESET as u8, Ordering::SeqCst);
 
     if let Err(e) = interrupt_cb.trigger(self::VirtioInterruptType::Config) {
-        log::error!("Failed to signal config interrupt: {e:?}");
+        log::error!("Failed to signal config interrupt: {e}");
     }
 }

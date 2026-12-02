@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use std::{ptr, result};
 
-use anyhow::anyhow;
+use anyhow::{Context, anyhow};
 use event_monitor::event;
 use log::{error, info};
 use seccompiler::SeccompAction;
@@ -121,7 +121,7 @@ impl WatchdogEpollHandler {
         self.interrupt_cb
             .trigger(VirtioInterruptType::Queue(0))
             .map_err(|e| {
-                error!("Failed to signal used queue: {e:?}");
+                error!("Failed to signal used queue: {e}");
                 DeviceError::FailedSignalingUsedQueue(e)
             })
     }
@@ -145,17 +145,19 @@ impl EpollHelperHandler for WatchdogEpollHandler {
         let ev_type = event.data as u16;
         match ev_type {
             QUEUE_AVAIL_EVENT => {
-                self.queue_evt.read().map_err(|e| {
-                    EpollHelperError::HandleEvent(anyhow!("Failed to get queue event: {e:?}"))
-                })?;
+                self.queue_evt
+                    .read()
+                    .context("Failed to get queue event")
+                    .map_err(EpollHelperError::HandleEvent)?;
 
-                let needs_notification = self.process_queue().map_err(|e| {
-                    EpollHelperError::HandleEvent(anyhow!("Failed to process queue : {e:?}"))
-                })?;
+                let needs_notification = self
+                    .process_queue()
+                    .context("Failed to process queue")
+                    .map_err(EpollHelperError::HandleEvent)?;
                 if needs_notification {
-                    self.signal_used_queue().map_err(|e| {
-                        EpollHelperError::HandleEvent(anyhow!("Failed to signal used queue: {e:?}"))
-                    })?;
+                    self.signal_used_queue()
+                        .context("Failed to signal used queue")
+                        .map_err(EpollHelperError::HandleEvent)?;
                 }
             }
             TIMER_EXPIRED_EVENT => {
@@ -419,7 +421,8 @@ impl Pausable for Watchdog {
     fn pause(&mut self) -> result::Result<(), MigratableError> {
         info!("Watchdog paused - disabling timer");
         timerfd_setup(&self.timer, 0)
-            .map_err(|e| MigratableError::Pause(anyhow!("Error clearing timer: {e:?}")))?;
+            .context("Error clearing timer")
+            .map_err(MigratableError::Pause)?;
         self.common.pause()
     }
 
@@ -436,7 +439,9 @@ impl Pausable for Watchdog {
             };
             #[cfg(not(fuzzing))]
             let setup = timerfd_setup(&self.timer, WATCHDOG_TIMER_INTERVAL);
-            setup.map_err(|e| MigratableError::Resume(anyhow!("Error setting timer: {e:?}")))?;
+            setup
+                .context("Error setting timer")
+                .map_err(MigratableError::Resume)?;
         }
         self.common.resume()
     }

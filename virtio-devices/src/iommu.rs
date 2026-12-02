@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::{io, result};
 
-use anyhow::anyhow;
+use anyhow::{Context, anyhow};
 use event_monitor::event;
 use log::{debug, error, info, warn};
 use seccompiler::SeccompAction;
@@ -672,7 +672,7 @@ impl Request {
                                 && let Err(e) = pmap.unmap(req.virt_start, size)
                             {
                                 warn!(
-                                    "Failed to roll back external DMA mapping for endpoint {ep}: {e:?}"
+                                    "Failed to roll back external DMA mapping for endpoint {ep}: {e}"
                                 );
                             }
                         }
@@ -853,7 +853,7 @@ impl Request {
                 let Some(status) = e.status() else {
                     return Err(e);
                 };
-                warn!("Failed to process virtio-iommu request: {e:?}");
+                warn!("Failed to process virtio-iommu request: {e}");
                 status
             }
         };
@@ -956,7 +956,7 @@ impl IommuEpollHandler {
             ) {
                 Ok(len) => len as u32,
                 Err(e) => {
-                    warn!("Failed to parse virtio-iommu request: {e:?}");
+                    warn!("Failed to parse virtio-iommu request: {e}");
                     0
                 }
             };
@@ -975,7 +975,7 @@ impl IommuEpollHandler {
         self.interrupt_cb
             .trigger(VirtioInterruptType::Queue(queue_index))
             .map_err(|e| {
-                error!("Failed to signal used queue: {e:?}");
+                error!("Failed to signal used queue: {e}");
                 DeviceError::FailedSignalingUsedQueue(e)
             })
     }
@@ -998,19 +998,19 @@ impl EpollHelperHandler for IommuEpollHandler {
         let ev_type = event.data as u16;
         match ev_type {
             REQUEST_Q_EVENT => {
-                self.request_queue_evt.read().map_err(|e| {
-                    EpollHelperError::HandleEvent(anyhow!("Failed to get queue event: {e:?}"))
-                })?;
+                self.request_queue_evt
+                    .read()
+                    .context("Failed to get queue event")
+                    .map_err(EpollHelperError::HandleEvent)?;
 
-                let needs_notification = self.request_queue().map_err(|e| {
-                    EpollHelperError::HandleEvent(anyhow!(
-                        "Failed to process request queue : {e:?}"
-                    ))
-                })?;
+                let needs_notification = self
+                    .request_queue()
+                    .context("Failed to process request queue")
+                    .map_err(EpollHelperError::HandleEvent)?;
                 if needs_notification {
-                    self.signal_used_queue(0).map_err(|e| {
-                        EpollHelperError::HandleEvent(anyhow!("Failed to signal used queue: {e:?}"))
-                    })?;
+                    self.signal_used_queue(0)
+                        .context("Failed to signal used queue")
+                        .map_err(EpollHelperError::HandleEvent)?;
                 }
             }
             _ => {
