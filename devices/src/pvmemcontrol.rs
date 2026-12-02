@@ -7,7 +7,7 @@ use std::any::Any;
 use std::collections::HashMap;
 use std::ffi::CString;
 use std::os::unix::io::AsRawFd;
-use std::sync::{Arc, Barrier, RwLock};
+use std::sync::{Arc, Barrier};
 use std::{fmt, io, mem, ptr, result};
 
 use log::{debug, warn};
@@ -18,7 +18,7 @@ use pci::{
 use thiserror::Error;
 use vm_allocator::page_size::get_page_size;
 use vm_allocator::{AddressAllocator, GuestMemory, SystemAllocator};
-use vm_device::{BusDeviceSync, Resource};
+use vm_device::{BusDevice, Resource};
 use vm_memory::{
     Address, Bytes, GuestAddress, GuestAddressSpace, GuestMemoryBackend, GuestMemoryError,
     GuestMemoryRegion, VolatileMemory,
@@ -307,22 +307,47 @@ enum PvmemcontrolState {
 }
 
 pub struct PvmemcontrolDevice {
+    id: String,
+    bdf: PciBdf,
+    configuration: PciConfiguration,
+    bar_regions: Vec<PciBarConfiguration>,
+    mem: GuestMemory,
     transport: PvmemcontrolTransport,
     state: PvmemcontrolState,
 }
 
 impl PvmemcontrolDevice {
-    fn new(transport: PvmemcontrolTransport, state: PvmemcontrolState) -> Self {
-        PvmemcontrolDevice { transport, state }
+    pub fn new(id: String, bdf: PciBdf, mem: GuestMemory) -> Self {
+        let configuration = PciConfiguration::new(
+            PVMEMCONTROL_VENDOR_ID,
+            PVMEMCONTROL_DEVICE_ID,
+            0x1,
+            PciClassCode::BaseSystemPeripheral,
+            &PvmemcontrolSubclass::Other,
+            None,
+            PciHeaderType::Device,
+            PVMEMCONTROL_SUBSYSTEM_VENDOR_ID,
+            PVMEMCONTROL_SUBSYSTEM_ID,
+            None,
+            None,
+        );
+        let (transport, state) = Self::error_state();
+        PvmemcontrolDevice {
+            id,
+            bdf,
+            configuration,
+            bar_regions: Vec::new(),
+            mem,
+            transport,
+            state,
+        }
     }
-}
 
-impl PvmemcontrolDevice {
     fn register_percpu_buf(
         guest_memory: &GuestMemory,
         mut state: PercpuInitState,
         PvmemcontrolTransportRegister { buf_phys_addr }: PvmemcontrolTransportRegister,
-    ) -> Self {
+    ) -> (PvmemcontrolTransport, PvmemcontrolState) {
         // access to this address is checked
         let buf_phys_addr = GuestAddress(buf_phys_addr.into());
         if !guest_memory.memory().check_range(
@@ -330,10 +355,7 @@ impl PvmemcontrolDevice {
             size_of::<PvmemcontrolResp>().max(size_of::<PvmemcontrolReq>()),
         ) {
             warn!("guest sent invalid phys addr {:#x}", buf_phys_addr.0);
-            return PvmemcontrolDevice::new(
-                PvmemcontrolTransport::error(),
-                PvmemcontrolState::Broken,
-            );
+            return Self::error_state();
         }
 
         let conn = {
@@ -343,10 +365,7 @@ impl PvmemcontrolDevice {
                 next_conn = next_conn.next();
                 if next_conn == state.next_conn {
                     warn!("connections exhausted");
-                    return PvmemcontrolDevice::new(
-                        PvmemcontrolTransport::error(),
-                        PvmemcontrolState::Broken,
-                    );
+                    return Self::error_state();
                 }
             }
             next_conn
@@ -357,56 +376,58 @@ impl PvmemcontrolDevice {
         // inform guest of the connection
         let response = PvmemcontrolTransport::register_response(conn.command);
 
-        PvmemcontrolDevice::new(response, PvmemcontrolState::PercpuInit(state))
+        (response, PvmemcontrolState::PercpuInit(state))
     }
 
-    fn reset() -> Self {
-        PvmemcontrolDevice::new(
+    fn reset_state() -> (PvmemcontrolTransport, PvmemcontrolState) {
+        (
             PvmemcontrolTransport::ack(),
             PvmemcontrolState::PercpuInit(PercpuInitState::new()),
         )
     }
 
-    fn error() -> Self {
-        PvmemcontrolDevice::new(PvmemcontrolTransport::error(), PvmemcontrolState::Broken)
+    fn error_state() -> (PvmemcontrolTransport, PvmemcontrolState) {
+        (PvmemcontrolTransport::error(), PvmemcontrolState::Broken)
     }
 
-    fn ready(PercpuInitState { port_buf_map, .. }: PercpuInitState) -> Self {
-        PvmemcontrolDevice::new(
+    fn ready_state(
+        PercpuInitState { port_buf_map, .. }: PercpuInitState,
+    ) -> (PvmemcontrolTransport, PvmemcontrolState) {
+        (
             PvmemcontrolTransport::ack(),
             PvmemcontrolState::Ready(port_buf_map),
         )
     }
 
-    fn run_command(&mut self, guest_memory: &GuestMemory, command: PvmemcontrolTransportCommand) {
+    fn run_command(&mut self, command: PvmemcontrolTransportCommand) {
         let state = mem::replace(&mut self.state, PvmemcontrolState::Broken);
 
-        *self = match command {
-            PvmemcontrolTransportCommand::Reset => Self::reset(),
+        (self.transport, self.state) = match command {
+            PvmemcontrolTransportCommand::Reset => Self::reset_state(),
             PvmemcontrolTransportCommand::Register => {
                 if let PvmemcontrolState::PercpuInit(state) = state {
-                    Self::register_percpu_buf(guest_memory, state, self.transport.as_register())
+                    Self::register_percpu_buf(&self.mem, state, self.transport.as_register())
                 } else {
                     debug!("received register without reset");
-                    Self::error()
+                    Self::error_state()
                 }
             }
             PvmemcontrolTransportCommand::Ready => {
                 if let PvmemcontrolState::PercpuInit(state) = state {
-                    Self::ready(state)
+                    Self::ready_state(state)
                 } else {
                     debug!("received ready without reset");
-                    Self::error()
+                    Self::error_state()
                 }
             }
-            PvmemcontrolTransportCommand::Disconnect => Self::error(),
+            PvmemcontrolTransportCommand::Disconnect => Self::error_state(),
             PvmemcontrolTransportCommand::Ack => {
                 debug!("received ack as command");
-                Self::error()
+                Self::error_state()
             }
             PvmemcontrolTransportCommand::Error => {
                 debug!("received error as command");
-                Self::error()
+                Self::error_state()
             }
         }
     }
@@ -439,21 +460,7 @@ impl PvmemcontrolDevice {
             _ => None,
         }
     }
-}
 
-pub struct PvmemcontrolBusDevice {
-    mem: GuestMemory,
-    dev: RwLock<PvmemcontrolDevice>,
-}
-
-pub struct PvmemcontrolPciDevice {
-    id: String,
-    bdf: PciBdf,
-    configuration: PciConfiguration,
-    bar_regions: Vec<PciBarConfiguration>,
-}
-
-impl PvmemcontrolBusDevice {
     /// f is called with the host address of `range_base` and only when
     /// [`range_base`, `range_base` + `range_len`) is present in the guest
     fn operate_on_memory_range<F>(&self, addr: u64, length: u64, f: F) -> result::Result<(), Error>
@@ -715,13 +722,13 @@ impl PvmemcontrolBusDevice {
         }
     }
 
-    fn handle_guest_write(&self, offset: u64, data: &[u8]) {
+    fn handle_guest_write(&mut self, offset: u64, data: &[u8]) {
         if offset as usize != mem::offset_of!(PvmemcontrolTransport, command) {
             if data.len() != 4 && data.len() != 8 {
                 debug!("guest write is not 4 or 8 bytes long");
                 return;
             }
-            self.dev.write().unwrap().write_transport(offset, data);
+            self.write_transport(offset, data);
             return;
         }
         let data = if data.len() == 4 {
@@ -738,14 +745,11 @@ impl PvmemcontrolBusDevice {
         let command = PvmemcontrolTransportCommand::try_from(data_cmd);
 
         match command {
-            Ok(command) => self.dev.write().unwrap().run_command(&self.mem, command),
+            Ok(command) => self.run_command(command),
             Err(_) => {
                 GuestConnection::try_from(data_cmd)
                     .and_then(|conn| {
-                        self.dev
-                            .read()
-                            .unwrap()
-                            .find_connection(conn)
+                        self.find_connection(conn)
                             .ok_or(Error::InvalidConnection(conn.command))
                     })
                     .map_or_else(
@@ -757,43 +761,11 @@ impl PvmemcontrolBusDevice {
     }
 
     fn handle_guest_read(&self, offset: u64, data: &mut [u8]) {
-        self.dev.read().unwrap().read_transport(offset, data);
+        self.read_transport(offset, data);
     }
 }
 
-impl PvmemcontrolDevice {
-    pub fn make_device(
-        id: String,
-        bdf: PciBdf,
-        mem: GuestMemory,
-    ) -> (PvmemcontrolPciDevice, PvmemcontrolBusDevice) {
-        let dev = RwLock::new(PvmemcontrolDevice::error());
-        let configuration = PciConfiguration::new(
-            PVMEMCONTROL_VENDOR_ID,
-            PVMEMCONTROL_DEVICE_ID,
-            0x1,
-            PciClassCode::BaseSystemPeripheral,
-            &PvmemcontrolSubclass::Other,
-            None,
-            PciHeaderType::Device,
-            PVMEMCONTROL_SUBSYSTEM_VENDOR_ID,
-            PVMEMCONTROL_SUBSYSTEM_ID,
-            None,
-            None,
-        );
-        (
-            PvmemcontrolPciDevice {
-                id,
-                bdf,
-                configuration,
-                bar_regions: Vec::new(),
-            },
-            PvmemcontrolBusDevice { mem, dev },
-        )
-    }
-}
-
-impl PciDevice for PvmemcontrolPciDevice {
+impl PciDevice for PvmemcontrolDevice {
     fn write_config_register(
         &mut self,
         reg_idx: usize,
@@ -813,6 +785,15 @@ impl PciDevice for PvmemcontrolPciDevice {
 
     fn restore_bar_addr(&mut self, params: &BarReprogrammingParams) {
         self.configuration.restore_bar_addr(params);
+    }
+
+    fn read_bar(&mut self, _base: u64, offset: u64, data: &mut [u8]) {
+        self.handle_guest_read(offset, data);
+    }
+
+    fn write_bar(&mut self, _base: u64, offset: u64, data: &[u8]) -> Option<Arc<Barrier>> {
+        self.handle_guest_write(offset, data);
+        None
     }
 
     fn as_any_mut(&mut self) -> &mut dyn Any {
@@ -900,7 +881,7 @@ impl PciDevice for PvmemcontrolPciDevice {
     }
 }
 
-impl Pausable for PvmemcontrolPciDevice {
+impl Pausable for PvmemcontrolDevice {
     fn pause(&mut self) -> result::Result<(), MigratableError> {
         Ok(())
     }
@@ -910,7 +891,7 @@ impl Pausable for PvmemcontrolPciDevice {
     }
 }
 
-impl Snapshottable for PvmemcontrolPciDevice {
+impl Snapshottable for PvmemcontrolDevice {
     fn id(&self) -> String {
         self.id.clone()
     }
@@ -925,19 +906,18 @@ impl Snapshottable for PvmemcontrolPciDevice {
     }
 }
 
-impl Transportable for PvmemcontrolPciDevice {}
-impl Migratable for PvmemcontrolPciDevice {}
-
-impl BusDeviceSync for PvmemcontrolBusDevice {
-    fn read(&self, _base: u64, offset: u64, data: &mut [u8]) {
-        self.handle_guest_read(offset, data);
+impl BusDevice for PvmemcontrolDevice {
+    fn read(&mut self, base: u64, offset: u64, data: &mut [u8]) {
+        self.read_bar(base, offset, data);
     }
 
-    fn write(&self, _base: u64, offset: u64, data: &[u8]) -> Option<Arc<Barrier>> {
-        self.handle_guest_write(offset, data);
-        None
+    fn write(&mut self, base: u64, offset: u64, data: &[u8]) -> Option<Arc<Barrier>> {
+        self.write_bar(base, offset, data)
     }
 }
+
+impl Transportable for PvmemcontrolDevice {}
+impl Migratable for PvmemcontrolDevice {}
 
 #[cfg(test)]
 mod tests {
@@ -989,10 +969,7 @@ mod tests {
             Some(FileOffset::new(file.try_clone().unwrap(), 0)),
         )])
         .unwrap();
-        let dev = PvmemcontrolBusDevice {
-            mem,
-            dev: RwLock::new(PvmemcontrolDevice::error()),
-        };
+        let dev = PvmemcontrolDevice::new("test".to_string(), 0.into(), mem);
 
         // A range starting in guest RAM but running past the region end.
         dev.process_request(FunctionCode::Dontneed, 0, 2 * REGION_SIZE as u64, 0)
@@ -1007,7 +984,12 @@ mod tests {
     // carries no payload must read back as zeros around the command word.
     #[test]
     fn empty_transport_reads_back_zeroed() {
-        for dev in [PvmemcontrolDevice::reset(), PvmemcontrolDevice::error()] {
+        let mem = GuestMemory::from_ranges(&[(GuestAddress(0), 0x1000)]).unwrap();
+        let mut reset_dev = PvmemcontrolDevice::new("test".to_string(), 0.into(), mem.clone());
+        reset_dev.run_command(PvmemcontrolTransportCommand::Reset);
+        let error_dev = PvmemcontrolDevice::new("test".to_string(), 0.into(), mem);
+
+        for dev in [reset_dev, error_dev] {
             let mut data = [0xffu8; PVMEMCONTROL_DEVICE_MMIO_SIZE as usize];
             dev.read_transport(0, &mut data);
 

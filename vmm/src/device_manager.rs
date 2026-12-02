@@ -78,7 +78,7 @@ use devices::legacy::{
     fw_cfg::{FW_CFG_ADDRESS_BASE, FW_CFG_ADDRESS_WIDTH},
 };
 #[cfg(feature = "pvmemcontrol")]
-use devices::pvmemcontrol::{self, PvmemcontrolBusDevice, PvmemcontrolPciDevice};
+use devices::pvmemcontrol;
 #[cfg(all(target_arch = "aarch64", feature = "kvm"))]
 use devices::smmuv3::{SMMU_V3_MMIO_PAGE_SIZE, SMMU_V3_MMIO_SIZE, Smmuv3Interrupts};
 #[cfg(not(target_arch = "riscv64"))]
@@ -1118,12 +1118,6 @@ pub struct DeviceManager {
     // GPIO device for AArch64
     gpio_device: Option<Arc<Mutex<legacy::Gpio>>>,
 
-    #[cfg(feature = "pvmemcontrol")]
-    pvmemcontrol_devices: Option<(
-        Arc<PvmemcontrolBusDevice>,
-        Arc<Mutex<PvmemcontrolPciDevice>>,
-    )>,
-
     // pvpanic device
     pvpanic_device: Option<Arc<Mutex<devices::PvPanicDevice>>>,
 
@@ -1488,8 +1482,6 @@ impl DeviceManager {
             virtio_mem_devices: Vec::new(),
             #[cfg(target_arch = "aarch64")]
             gpio_device: None,
-            #[cfg(feature = "pvmemcontrol")]
-            pvmemcontrol_devices: None,
             pvpanic_device: None,
             force_access_platform,
             boot_id_list,
@@ -1627,10 +1619,7 @@ impl DeviceManager {
         #[cfg(feature = "pvmemcontrol")]
         {
             if self.config.lock().unwrap().pvmemcontrol.is_some() {
-                let (pvmemcontrol_bus_device, pvmemcontrol_pci_device) =
-                    self.make_pvmemcontrol_device()?;
-                self.pvmemcontrol_devices =
-                    Some((pvmemcontrol_bus_device, pvmemcontrol_pci_device));
+                self.make_pvmemcontrol_device()?;
             }
         }
 
@@ -3911,12 +3900,7 @@ impl DeviceManager {
     }
 
     #[cfg(feature = "pvmemcontrol")]
-    fn make_pvmemcontrol_device(
-        &mut self,
-    ) -> DeviceManagerResult<(
-        Arc<PvmemcontrolBusDevice>,
-        Arc<Mutex<PvmemcontrolPciDevice>>,
-    )> {
+    fn make_pvmemcontrol_device(&mut self) -> DeviceManagerResult<()> {
         let id = String::from(PVMEMCONTROL_DEVICE_NAME);
         let pci_segment_id = 0x0_u16;
 
@@ -3924,23 +3908,19 @@ impl DeviceManager {
             self.pci_resources(&id, pci_segment_id, None)?;
 
         info!("Creating pvmemcontrol device: id = {id}");
-        let (pvmemcontrol_pci_device, pvmemcontrol_bus_device) =
-            pvmemcontrol::PvmemcontrolDevice::make_device(
-                id.clone(),
-                pci_device_bdf,
-                self.memory_manager.lock().unwrap().guest_memory(),
-            );
-
-        let pvmemcontrol_pci_device = Arc::new(Mutex::new(pvmemcontrol_pci_device));
-        let pvmemcontrol_bus_device = Arc::new(pvmemcontrol_bus_device);
+        let pvmemcontrol_device = Arc::new(Mutex::new(pvmemcontrol::PvmemcontrolDevice::new(
+            id.clone(),
+            pci_device_bdf,
+            self.memory_manager.lock().unwrap().guest_memory(),
+        )));
 
         let (bars, new_resources) = self.allocate_pci_bars(
-            Arc::clone(&pvmemcontrol_pci_device) as Arc<Mutex<dyn PciDevice>>,
+            Arc::clone(&pvmemcontrol_device) as Arc<Mutex<dyn PciDevice>>,
             pci_segment_id,
             resources,
         )?;
 
-        let mut node = device_node!(id, pvmemcontrol_pci_device);
+        let mut node = device_node!(id, pvmemcontrol_device);
 
         node.resources = new_resources;
         node.pci_bdf = Some(pci_device_bdf);
@@ -3949,14 +3929,12 @@ impl DeviceManager {
         self.device_tree.lock().unwrap().insert(id, node);
 
         self.commit_pci_device(
-            Arc::clone(&pvmemcontrol_bus_device) as Arc<dyn BusDeviceSync>,
-            Arc::clone(&pvmemcontrol_pci_device) as Arc<Mutex<dyn PciDevice>>,
+            Arc::clone(&pvmemcontrol_device) as Arc<dyn BusDeviceSync>,
+            pvmemcontrol_device,
             pci_segment_id,
             pci_device_bdf,
             bars,
-        )?;
-
-        Ok((pvmemcontrol_bus_device, pvmemcontrol_pci_device))
+        )
     }
 
     fn make_virtio_balloon_devices(
