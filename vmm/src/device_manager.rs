@@ -99,8 +99,8 @@ use libc::{
 use log::{debug, error, info, warn};
 use net_util::MacAddr;
 use pci::{
-    DeviceRelocation, PasidCap, PciBarConfiguration, PciBarRegionType, PciBdf, PciDevice,
-    PciExpressCapability, VfioBar, VfioDmaMapping, VfioPciDevice, VfioUserDmaMapping,
+    DeviceRelocation, NUM_PCI_BARS, PasidCap, PciBarConfiguration, PciBarRegionType, PciBdf,
+    PciDevice, PciExpressCapability, VfioBar, VfioDmaMapping, VfioPciDevice, VfioUserDmaMapping,
     VfioUserPciDevice, VfioUserPciDeviceError,
 };
 use rate_limiter::group;
@@ -3928,13 +3928,7 @@ impl DeviceManager {
 
         self.device_tree.lock().unwrap().insert(id, node);
 
-        self.commit_pci_device(
-            Arc::clone(&pvmemcontrol_device) as Arc<dyn BusDeviceSync>,
-            pvmemcontrol_device,
-            pci_segment_id,
-            pci_device_bdf,
-            bars,
-        )
+        self.commit_pci_device(pvmemcontrol_device, pci_segment_id, pci_device_bdf, bars)
     }
 
     fn make_virtio_balloon_devices(
@@ -4753,13 +4747,7 @@ impl DeviceManager {
         self.device_id_to_bdf
             .insert(vfio_name.clone(), pci_device_bdf);
 
-        self.commit_pci_device(
-            Arc::clone(&vfio_pci_device) as Arc<dyn BusDeviceSync>,
-            vfio_pci_device,
-            pci_segment_id,
-            pci_device_bdf,
-            bars,
-        )?;
+        self.commit_pci_device(vfio_pci_device, pci_segment_id, pci_device_bdf, bars)?;
 
         Ok((pci_device_bdf, vfio_name))
     }
@@ -4805,44 +4793,39 @@ impl DeviceManager {
     #[expect(clippy::needless_pass_by_value)]
     fn commit_pci_device(
         &mut self,
-        bus_device: Arc<dyn BusDeviceSync>,
         pci_device: Arc<Mutex<dyn PciDevice>>,
         segment_id: u16,
         bdf: PciBdf,
         bars: Vec<PciBarConfiguration>,
     ) -> DeviceManagerResult<()> {
-        self.bus_devices.push(Arc::clone(&bus_device));
-
-        self.register_bar_mapping(bus_device, &bars)?;
-
-        self.pci_segments[segment_id as usize]
+        let bar_devices = self.pci_segments[segment_id as usize]
             .pci_bus
             .lock()
             .unwrap()
             .add_device(bdf.device(), pci_device)
             .map_err(DeviceManagerError::AddPciDevice)?;
 
-        Ok(())
+        self.register_bar_mapping(&bar_devices, &bars)
     }
 
-    #[expect(clippy::needless_pass_by_value)]
     fn register_bar_mapping(
         &mut self,
-        bus_device: Arc<dyn BusDeviceSync>,
+        bar_devices: &[Arc<dyn BusDeviceSync>; NUM_PCI_BARS],
         bars: &[PciBarConfiguration],
     ) -> DeviceManagerResult<()> {
         for bar in bars {
+            let bus_device = Arc::clone(&bar_devices[bar.idx()]);
             match bar.region_type() {
                 PciBarRegionType::IoRegion => {
                     self.address_manager
                         .io_bus
-                        .insert(Arc::clone(&bus_device), bar.addr(), bar.size())
+                        .insert(bus_device, bar.addr(), bar.size())
                         .map_err(DeviceManagerError::PioInsert)?;
                 }
                 PciBarRegionType::Memory32BitRegion | PciBarRegionType::Memory64BitRegion => {
                     self.address_manager
                         .mmio_bus
-                        .insert(Arc::clone(&bus_device), bar.addr(), bar.size())
+                        .insert(bus_device, bar.addr(), bar.size())
                         .map_err(DeviceManagerError::MmioInsert)?;
                 }
             }
@@ -4998,13 +4981,7 @@ impl DeviceManager {
         self.device_id_to_bdf
             .insert(vfio_user_name.clone(), pci_device_bdf);
 
-        self.commit_pci_device(
-            Arc::clone(&vfio_user_pci_device) as Arc<dyn BusDeviceSync>,
-            vfio_user_pci_device,
-            pci_segment_id,
-            pci_device_bdf,
-            bars,
-        )?;
+        self.commit_pci_device(vfio_user_pci_device, pci_segment_id, pci_device_bdf, bars)?;
 
         Ok((pci_device_bdf, vfio_user_name))
     }
@@ -5165,13 +5142,7 @@ impl DeviceManager {
         node.pci_device_handle = Some(PciDeviceHandle::Virtio(Arc::clone(&virtio_pci_device)));
         self.device_tree.lock().unwrap().insert(id, node);
 
-        self.commit_pci_device(
-            Arc::clone(&virtio_pci_device) as Arc<dyn BusDeviceSync>,
-            virtio_pci_device,
-            pci_segment_id,
-            pci_device_bdf,
-            bars,
-        )?;
+        self.commit_pci_device(virtio_pci_device, pci_segment_id, pci_device_bdf, bars)?;
 
         Ok(pci_device_bdf)
     }
@@ -5210,7 +5181,6 @@ impl DeviceManager {
         self.device_tree.lock().unwrap().insert(id, node);
 
         self.commit_pci_device(
-            Arc::clone(&pvpanic_device) as Arc<dyn BusDeviceSync>,
             Arc::clone(&pvpanic_device) as Arc<Mutex<dyn PciDevice>>,
             pci_segment_id,
             pci_device_bdf,
@@ -5299,7 +5269,6 @@ impl DeviceManager {
         self.device_tree.lock().unwrap().insert(id, node);
 
         self.commit_pci_device(
-            Arc::clone(&ivshmem_device) as Arc<dyn BusDeviceSync>,
             Arc::clone(&ivshmem_device) as Arc<Mutex<dyn PciDevice>>,
             pci_segment_id,
             pci_device_bdf,
@@ -5638,99 +5607,94 @@ impl DeviceManager {
         // Release local device references before removing the node that owns
         // their DMA handler.
         {
-            let (pci_device, bus_device, virtio_device, remove_dma_handler) =
-                match pci_device_handle {
-                    PciDeviceHandle::Vfio {
-                        device: vfio_pci_device,
-                        ..
-                    } => {
-                        // Remove this device's MMIO regions from the DeviceManager's
-                        // mmio_regions list. The shared backing identifies each BAR
-                        // even when its guest address changes.
-                        let device_regions = vfio_pci_device.lock().unwrap().mmio_regions();
-                        let mut mmio_regions = self.mmio_regions.lock().unwrap();
-                        for device_region in &device_regions {
-                            mmio_regions.retain(|x| !x.has_matching_mappings(device_region));
-                        }
-
-                        (
-                            Arc::clone(&vfio_pci_device) as Arc<Mutex<dyn PciDevice>>,
-                            Arc::clone(&vfio_pci_device) as Arc<dyn BusDeviceSync>,
-                            None as Option<Arc<Mutex<dyn virtio_devices::VirtioDevice>>>,
-                            false,
-                        )
+            let (pci_device, virtio_device, remove_dma_handler) = match pci_device_handle {
+                PciDeviceHandle::Vfio {
+                    device: vfio_pci_device,
+                    ..
+                } => {
+                    // Remove this device's MMIO regions from the DeviceManager's
+                    // mmio_regions list. The shared backing identifies each BAR
+                    // even when its guest address changes.
+                    let device_regions = vfio_pci_device.lock().unwrap().mmio_regions();
+                    let mut mmio_regions = self.mmio_regions.lock().unwrap();
+                    for device_region in &device_regions {
+                        mmio_regions.retain(|x| !x.has_matching_mappings(device_region));
                     }
-                    PciDeviceHandle::Virtio(virtio_pci_device) => {
-                        let dev = virtio_pci_device.lock().unwrap();
-                        let config_bar_idx = VIRTIO_CONFIG_BAR_INDEX;
-                        let bar_addr = pci_bar_resources.iter().find_map(|r| match r {
-                            Resource::PciBar { index, base, .. } if *index == config_bar_idx => {
-                                Some(*base)
-                            }
-                            _ => None,
-                        });
-                        if let Some(bar_addr) = bar_addr {
-                            for (event, addr) in dev.ioeventfds(bar_addr) {
-                                let io_addr = IoEventAddress::Mmio(addr);
-                                self.address_manager
-                                    .vm
-                                    .unregister_ioevent(event, &io_addr)
-                                    .map_err(DeviceManagerError::UnRegisterIoevent)?;
-                            }
-                        }
 
-                        if let Some(dma_handler) = dev.dma_handler()
-                            && !iommu_attached
-                        {
-                            for zone in self.memory_manager.lock().unwrap().memory_zones().values()
-                            {
-                                for region in zone.regions() {
-                                    let iova = region.start_addr().0;
-                                    let size = region.len();
-                                    dma_handler
-                                        .unmap(iova, size)
-                                        .map_err(DeviceManagerError::VirtioDmaUnmap)?;
-                                }
-                            }
+                    (
+                        Arc::clone(&vfio_pci_device) as Arc<Mutex<dyn PciDevice>>,
+                        None as Option<Arc<Mutex<dyn virtio_devices::VirtioDevice>>>,
+                        false,
+                    )
+                }
+                PciDeviceHandle::Virtio(virtio_pci_device) => {
+                    let dev = virtio_pci_device.lock().unwrap();
+                    let config_bar_idx = VIRTIO_CONFIG_BAR_INDEX;
+                    let bar_addr = pci_bar_resources.iter().find_map(|r| match r {
+                        Resource::PciBar { index, base, .. } if *index == config_bar_idx => {
+                            Some(*base)
                         }
-
-                        (
-                            Arc::clone(&virtio_pci_device) as Arc<Mutex<dyn PciDevice>>,
-                            Arc::clone(&virtio_pci_device) as Arc<dyn BusDeviceSync>,
-                            Some(dev.virtio_device()),
-                            dev.dma_handler().is_some() && !iommu_attached,
-                        )
+                        _ => None,
+                    });
+                    if let Some(bar_addr) = bar_addr {
+                        for (event, addr) in dev.ioeventfds(bar_addr) {
+                            let io_addr = IoEventAddress::Mmio(addr);
+                            self.address_manager
+                                .vm
+                                .unregister_ioevent(event, &io_addr)
+                                .map_err(DeviceManagerError::UnRegisterIoevent)?;
+                        }
                     }
-                    PciDeviceHandle::VfioUser {
-                        device: vfio_user_pci_device,
-                        dma_mapping,
-                    } => {
+
+                    if let Some(dma_handler) = dev.dma_handler()
+                        && !iommu_attached
+                    {
                         for zone in self.memory_manager.lock().unwrap().memory_zones().values() {
                             for region in zone.regions() {
-                                if region.file_offset().is_none() {
-                                    continue;
-                                }
-                                // On error, log, but continue so the loop below removing the mapping from
-                                // the devices runs.
-                                if let Err(e) =
-                                    dma_mapping.unmap(region.start_addr().raw_value(), region.len())
-                                {
-                                    warn!(
-                                        "vfio-user dma_unmap failed during eject: {}",
-                                        flatten_error_chain_to_string(&e)
-                                    );
-                                }
+                                let iova = region.start_addr().0;
+                                let size = region.len();
+                                dma_handler
+                                    .unmap(iova, size)
+                                    .map_err(DeviceManagerError::VirtioDmaUnmap)?;
                             }
                         }
-
-                        (
-                            Arc::clone(&vfio_user_pci_device) as Arc<Mutex<dyn PciDevice>>,
-                            Arc::clone(&vfio_user_pci_device) as Arc<dyn BusDeviceSync>,
-                            None as Option<Arc<Mutex<dyn virtio_devices::VirtioDevice>>>,
-                            true,
-                        )
                     }
-                };
+
+                    (
+                        Arc::clone(&virtio_pci_device) as Arc<Mutex<dyn PciDevice>>,
+                        Some(dev.virtio_device()),
+                        dev.dma_handler().is_some() && !iommu_attached,
+                    )
+                }
+                PciDeviceHandle::VfioUser {
+                    device: vfio_user_pci_device,
+                    dma_mapping,
+                } => {
+                    for zone in self.memory_manager.lock().unwrap().memory_zones().values() {
+                        for region in zone.regions() {
+                            if region.file_offset().is_none() {
+                                continue;
+                            }
+                            // On error, log, but continue so the loop below removing the mapping from
+                            // the devices runs.
+                            if let Err(e) =
+                                dma_mapping.unmap(region.start_addr().raw_value(), region.len())
+                            {
+                                warn!(
+                                    "vfio-user dma_unmap failed during eject: {}",
+                                    flatten_error_chain_to_string(&e)
+                                );
+                            }
+                        }
+                    }
+
+                    (
+                        Arc::clone(&vfio_user_pci_device) as Arc<Mutex<dyn PciDevice>>,
+                        None as Option<Arc<Mutex<dyn virtio_devices::VirtioDevice>>>,
+                        true,
+                    )
+                }
+            };
 
             self.msi_interrupt_manager
                 .unregister_remapping(pci_device_bdf.into());
@@ -5764,28 +5728,27 @@ impl DeviceManager {
                 .map_err(DeviceManagerError::FreePciBars)?;
 
             // Remove the device from the PCI bus
-            self.pci_segments[pci_segment_id as usize]
+            let bar_devices = self.pci_segments[pci_segment_id as usize]
                 .pci_bus
                 .lock()
                 .unwrap()
                 .remove_by_device(&pci_device)
                 .map_err(DeviceManagerError::RemoveDeviceFromPciBus)?;
 
-            #[cfg(target_arch = "x86_64")]
-            // Remove the device from the IO bus
-            self.io_bus()
-                .remove_by_device(bus_device.as_ref())
-                .map_err(DeviceManagerError::RemoveDeviceFromIoBus)?;
+            if let Some(bar_devices) = bar_devices {
+                for bar_device in &bar_devices {
+                    #[cfg(target_arch = "x86_64")]
+                    // Remove the device from the IO bus
+                    self.io_bus()
+                        .remove_by_device(bar_device.as_ref())
+                        .map_err(DeviceManagerError::RemoveDeviceFromIoBus)?;
 
-            // Remove the device from the MMIO bus
-            self.mmio_bus()
-                .remove_by_device(bus_device.as_ref())
-                .map_err(DeviceManagerError::RemoveDeviceFromMmioBus)?;
-
-            // Remove the device from the list of BusDevice held by the
-            // DeviceManager.
-            self.bus_devices
-                .retain(|dev| !Arc::ptr_eq(dev, &bus_device));
+                    // Remove the device from the MMIO bus
+                    self.mmio_bus()
+                        .remove_by_device(bar_device.as_ref())
+                        .map_err(DeviceManagerError::RemoveDeviceFromMmioBus)?;
+                }
+            }
 
             // Shutdown and remove the underlying virtio-device if present
             if let Some(virtio_device) = virtio_device {
