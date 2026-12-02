@@ -88,7 +88,7 @@ impl UringDataIo {
         // in `in_flight` until the CQE is consumed.
         if let Err(e) = unsafe { sq.push(entry) } {
             self.in_flight.remove(&user_data);
-            return Err(io::Error::other(format!("Submission queue is full: {e:?}")));
+            return Err(io::Error::other(e));
         }
         sq.sync();
 
@@ -187,7 +187,7 @@ impl UringDataIo {
         for op in remaining {
             completions.complete(AsyncIoCompletion::from_operation(op, -libc::EAGAIN));
         }
-        warn!("io_uring submission queue became full after capacity check: {error:?}");
+        warn!("io_uring submission queue became full after capacity check: {error}");
     }
 
     fn build_entry(fd: RawFd, op: &AsyncIoOperation) -> squeue::Entry {
