@@ -412,7 +412,7 @@ pub fn start_net_backend(backend_command: &str) {
     let backend_config = match VhostUserNetBackendConfig::parse(backend_command) {
         Ok(config) => config,
         Err(e) => {
-            error!("Failed parsing parameters {e:?}");
+            error!("Failed parsing parameters: {e}");
             process::exit(1);
         }
     };
@@ -434,7 +434,7 @@ pub fn start_net_backend(backend_command: &str) {
     ) {
         Ok(backend) => Arc::new(RwLock::new(backend)),
         Err(e) => {
-            error!("Failed to create vhost-user-net backend: {e:?}");
+            error!("Failed to create vhost-user-net backend: {e}");
             process::exit(1);
         }
     };
@@ -446,7 +446,7 @@ pub fn start_net_backend(backend_command: &str) {
     ) {
         Ok(daemon) => daemon,
         Err(e) => {
-            error!("Failed to create vhost-user-net daemon: {e:?}");
+            error!("Failed to create vhost-user-net daemon: {e}");
             process::exit(1);
         }
     };
@@ -473,22 +473,22 @@ pub fn start_net_backend(backend_command: &str) {
         match Listener::new(&backend_config.socket, true) {
             Ok(mut listener) => net_daemon.start(&mut listener),
             Err(e) => {
-                error!("Failed to listen on vhost-user-net socket: {e:?}");
+                error!("Failed to listen on vhost-user-net socket: {e}");
                 process::exit(1);
             }
         }
     } {
-        error!("failed to start daemon for vhost-user-net with error: {e:?}");
+        error!("failed to start daemon for vhost-user-net with error: {e}");
         process::exit(1);
     }
 
     if let Err(e) = net_daemon.wait() {
-        error!("Error from the main thread: {e:?}");
+        error!("Error from the main thread: {e}");
     }
 
     for thread in net_backend.read().unwrap().threads.iter() {
         if let Err(e) = thread.lock().unwrap().kill_evt.write(1) {
-            error!("Error shutting down worker thread: {e:?}");
+            error!("Error shutting down worker thread: {e}");
         }
     }
 }
