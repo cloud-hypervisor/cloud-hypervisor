@@ -14,7 +14,6 @@ sev_snp = []
 [dependencies]
 hypervisor = { path = "../hypervisor" }
 libc = { workspace = true }
-linux-loader = { workspace = true, features = ["elf"] }
 log = { workspace = true }
 serde = { workspace = true, features = ["derive", "rc", "std"] }
 serde_json = { workspace = true }
@@ -32,6 +31,9 @@ zerocopy = { workspace = true, features = ["derive"] }
 [dev-dependencies]
 proptest = { version = "1.0.0", default-features = false, features = ["std"] }
 vmm-sys-util = { workspace = true }
+
+[target.'cfg(target_arch = "x86_64")'.dependencies]
+linux-loader = { workspace = true, features = ["elf"] }
 
 [target.'cfg(target_arch = "aarch64")'.dependencies]
 crc-any = { workspace = true, features = ["std"] }
