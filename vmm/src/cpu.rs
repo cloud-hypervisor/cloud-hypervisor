@@ -24,7 +24,7 @@ use std::{any, cmp, hint, io, panic, result, thread, time};
 use acpi_tables::pptt::{CacheNodeBuilder, CacheType, PPTT, ProcessorNode};
 use acpi_tables::sdt::Sdt;
 use acpi_tables::{Aml, aml};
-use anyhow::anyhow;
+use anyhow::{Context, anyhow};
 #[cfg(target_arch = "aarch64")]
 use arch::aarch64::cache::{CacheTopologyInfo, read_cache_topology};
 #[cfg(target_arch = "x86_64")]
@@ -97,6 +97,7 @@ use crate::gdb::{Debuggable, DebuggableError, get_raw_tid};
 #[cfg(all(feature = "sev_snp", feature = "mshv"))]
 use crate::igvm::HV_PAGE_SIZE;
 use crate::seccomp_filters::{Thread, get_seccomp_filter};
+use crate::util::flatten_error_chain_to_string;
 #[cfg(target_arch = "x86_64")]
 use crate::vm::physical_bits;
 use crate::vm_config::{CoreScheduling, CpusConfig};
@@ -197,7 +198,7 @@ pub enum Error {
     ApplySeccompFilter(#[source] seccompiler::Error),
 
     #[error("Error starting vCPU after restore")]
-    StartRestoreVcpu(#[source] anyhow::Error),
+    StartRestoreVcpu(#[source] Box<Error>),
 
     #[cfg(target_arch = "aarch64")]
     #[error("Error initializing PMU")]
@@ -711,7 +712,8 @@ impl Snapshottable for Vcpu {
         let saved_state = self
             .vcpu
             .state()
-            .map_err(|e| MigratableError::Snapshot(anyhow!("Could not get vCPU state {e:?}")))?;
+            .context("Could not get vCPU state")
+            .map_err(MigratableError::Snapshot)?;
 
         Ok(Snapshot::from_data(SnapshotData::new_from_state(
             &saved_state,
@@ -721,18 +723,23 @@ impl Snapshottable for Vcpu {
 
 impl Vcpu {
     fn restore(&self, snapshot: &Snapshot) -> result::Result<(), MigratableError> {
-        let state: CpuState = snapshot.to_state().map_err(|e| {
-            MigratableError::Restore(anyhow!("Could not get vCPU state from snapshot {e:?}"))
-        })?;
+        let state: CpuState = snapshot
+            .to_state()
+            .context("Could not get vCPU state from snapshot")
+            .map_err(MigratableError::Restore)?;
 
         #[cfg(target_arch = "aarch64")]
         self.finalize(state.pre_finalize_regs()).map_err(|e| {
-            MigratableError::Restore(anyhow!("Could not finalize vCPU state: {e:?}"))
+            MigratableError::Restore(anyhow!(
+                "Could not finalize vCPU state: {}",
+                flatten_error_chain_to_string(&e)
+            ))
         })?;
 
         self.vcpu
             .set_state(&state)
-            .map_err(|e| MigratableError::Restore(anyhow!("Could not set the vCPU state {e:?}")))
+            .context("Could not set the vCPU state")
+            .map_err(MigratableError::Restore)
     }
 }
 
@@ -1299,9 +1306,7 @@ impl CpuManager {
                         CoreScheduling::Vcpu => {
                             // Each vCPU gets its own unique cookie
                             if let Err(e) = core_scheduling_create() {
-                                error!(
-                                    "Failed to enable core scheduling for vCPU {vcpu_id}: {e:?}"
-                                );
+                                error!("Failed to enable core scheduling for vCPU {vcpu_id}: {e}");
                                 return;
                             }
                         }
@@ -1311,7 +1316,7 @@ impl CpuManager {
                             // share from when more vCPUs are hotplugged.
                             if vcpu_id == 0 {
                                 if let Err(e) = core_scheduling_create() {
-                                    error!("Failed to create core scheduling cookie: {e:?}");
+                                    error!("Failed to create core scheduling cookie: {e}");
                                     // This will force the loop in the other threads to break out
                                     let _ = core_scheduling_group_leader.set(Err(()));
                                     return;
@@ -1332,7 +1337,7 @@ impl CpuManager {
                                 if let Err(e) = core_scheduling_share_from(leader_tid) {
                                     error!(
                                         "Failed to share core scheduling cookie \
-                                         to vCPU {vcpu_id}: {e:?}"
+                                         to vCPU {vcpu_id}: {e}"
                                     );
                                     return;
                                 }
@@ -1353,7 +1358,10 @@ impl CpuManager {
                         && let Err(e) =
                             apply_filter(&vcpu_seccomp_filter).map_err(Error::ApplySeccompFilter)
                     {
-                        error!("Error applying seccomp filter: {e:?}");
+                        error!(
+                            "Error applying seccomp filter: {}",
+                            flatten_error_chain_to_string(&e)
+                        );
                         return;
                     }
 
@@ -1477,7 +1485,10 @@ impl CpuManager {
                                 },
 
                                 Err(e) => {
-                                    error!("VCPU generated error: {:?}", Error::VcpuRun(e));
+                                    error!(
+                                        "VCPU generated error: {}",
+                                        flatten_error_chain_to_string(&Error::VcpuRun(e))
+                                    );
                                     vcpu_run_interrupted.store(true, Ordering::SeqCst);
                                     exit_evt.write(1).unwrap();
                                     break;
@@ -1669,9 +1680,7 @@ impl CpuManager {
         }
 
         self.activate_vcpus(self.vcpus.len() as u32, false, Some(true))
-            .map_err(|e| {
-                Error::StartRestoreVcpu(anyhow!("Failed to start restored vCPUs: {e:#?}"))
-            })?;
+            .map_err(|e| Error::StartRestoreVcpu(Box::new(e)))?;
 
         Ok(())
     }
@@ -2810,9 +2819,10 @@ impl Pausable for CpuManager {
         #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
         for vcpu in self.vcpus.iter() {
             let vcpu = vcpu.lock().unwrap();
-            vcpu.vcpu.notify_guest_clock_paused().map_err(|e| {
-                MigratableError::Resume(anyhow!("Could not notify guest it has been paused {e:?}"))
-            })?;
+            vcpu.vcpu
+                .notify_guest_clock_paused()
+                .context("Could not notify guest it has been paused")
+                .map_err(MigratableError::Resume)?;
         }
 
         // Ensure that vCPUs keep running after being unpark() in
@@ -3529,7 +3539,10 @@ impl BusDevice for AcpiCpuHotplugController {
                             warn!("Ignoring guest request to eject the boot vCPU (CPU 0)");
                         } else if state.pending_removal.load(Ordering::SeqCst) {
                             if let Err(e) = Self::remove_vcpu(self.selected_cpu, state) {
-                                error!("Error removing vCPU: {e:?}");
+                                error!(
+                                    "Error removing vCPU: {}",
+                                    flatten_error_chain_to_string(&e)
+                                );
                             }
                         } else {
                             warn!(
