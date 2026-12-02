@@ -6,7 +6,8 @@
 pub mod emulator;
 pub mod socket;
 
-use anyhow::anyhow;
+use std::result;
+
 use thiserror::Error;
 
 pub const TPM_CRB_BUFFER_MAX: usize = 3968; // 0x1_000 - 0x80
@@ -43,10 +44,14 @@ pub enum Commands {
 
 #[derive(Error, Debug)]
 pub enum Error {
-    #[error("Failed converting buf to PTM ")]
-    ConvertToPtm(#[source] anyhow::Error),
+    #[error("Incorrect PTM response length for {cmd}: got {got}, expected {expected}")]
+    InvalidResponseLength {
+        cmd: &'static str,
+        got: usize,
+        expected: usize,
+    },
 }
-type Result<T> = anyhow::Result<T, Error>;
+type Result<T> = result::Result<T, Error>;
 
 pub trait Ptm {
     // Convert PTM Request to bytes to be sent to tpm
@@ -78,9 +83,11 @@ impl Ptm for PtmResult {
         let expected_len = 4;
         let len = buf.len();
         if len != expected_len {
-            return Err(Error::ConvertToPtm(anyhow!(
-                "PtmRes buffer is of incorrect length. Got {len} expected {expected_len}."
-            )));
+            return Err(Error::InvalidResponseLength {
+                cmd: "PtmResult",
+                got: len,
+                expected: expected_len,
+            });
         }
 
         *self = u32::from_be_bytes(*buf[..].as_array().unwrap());
@@ -109,9 +116,11 @@ impl Ptm for PtmCap {
         let expected_len = 8;
         let len = buf.len();
         if len != expected_len {
-            return Err(Error::ConvertToPtm(anyhow!(
-                "Response for GetCapability cmd is of incorrect length. Got {len} expected {expected_len}."
-            )));
+            return Err(Error::InvalidResponseLength {
+                cmd: "GetCapability",
+                got: len,
+                expected: expected_len,
+            });
         }
         *self = u64::from_be_bytes(*buf[..].as_array().unwrap());
         Ok(())
@@ -162,9 +171,11 @@ impl Ptm for PtmEst {
         let expected_len = 8;
         let len = buf.len();
         if len != expected_len {
-            return Err(Error::ConvertToPtm(anyhow!(
-                "Response for GetTpmEstablished cmd is of incorrect length. Got {len} expected {expected_len}."
-            )));
+            return Err(Error::InvalidResponseLength {
+                cmd: "GetTpmEstablished",
+                got: len,
+                expected: expected_len,
+            });
         }
         self.set_result_code(u32::from_be_bytes(*buf[..4].as_array().unwrap()));
         self.resp.bit = buf[4];
@@ -216,9 +227,11 @@ impl Ptm for PtmInit {
         let expected_len = 4;
         let len = buf.len();
         if len != expected_len {
-            return Err(Error::ConvertToPtm(anyhow!(
-                "Response for Init cmd is of incorrect length. Got {len} expected {expected_len}."
-            )));
+            return Err(Error::InvalidResponseLength {
+                cmd: "Init",
+                got: len,
+                expected: expected_len,
+            });
         }
         self.set_result_code(u32::from_be_bytes(*buf[..].as_array().unwrap()));
         Ok(())
@@ -294,9 +307,11 @@ impl Ptm for PtmSetBufferSize {
         let expected_len = 16;
         let len = buf.len();
         if len != expected_len {
-            return Err(Error::ConvertToPtm(anyhow!(
-                "Response for CmdSetBufferSize cmd is of incorrect length. Got {len} expected {expected_len}."
-            )));
+            return Err(Error::InvalidResponseLength {
+                cmd: "CmdSetBufferSize",
+                got: len,
+                expected: expected_len,
+            });
         }
         self.set_result_code(u32::from_be_bytes(*buf[0..4].as_array().unwrap()));
 
