@@ -2255,7 +2255,6 @@ dependencies = [
 name = "tpm"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "log",
  "thiserror",
  "vmm-sys-util",

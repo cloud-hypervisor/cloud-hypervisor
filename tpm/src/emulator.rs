@@ -6,14 +6,14 @@
 use std::io::{self, Read, Write};
 use std::os::unix::io::AsRawFd;
 use std::os::unix::net::UnixStream;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::result;
 use std::time::Duration;
 
-use anyhow::anyhow;
 use log::{debug, error};
 use thiserror::Error;
 
-use crate::socket::SocketDev;
+use crate::socket::{self, SocketDev};
 use crate::{
     Commands, Ptm, PtmCap, PtmEst, PtmInit, PtmResult, PtmSetBufferSize, TPM_CRB_BUFFER_MAX,
     TPM_SUCCESS,
@@ -58,23 +58,53 @@ pub fn is_selftest(input: &[u8]) -> bool {
 
 #[derive(Error, Debug)]
 pub enum Error {
-    #[error("Could not initialize emulator's backend")]
-    InitializeEmulator(#[source] anyhow::Error),
+    #[error("TPM socket path {} does not exist", .0.display())]
+    SocketPathMissing(PathBuf),
+    #[error("Could not initialise TPM emulator socket")]
+    InitializeSocket(#[source] socket::Error),
+    #[error("Required capabilities not supported by TPM backend")]
+    MissingCapabilities,
+    #[error("Emulator does not support cancel command capability")]
+    CancelUnsupported,
     #[error("Failed to create data fd to pass to swtpm")]
     PrepareDataFd(#[source] io::Error),
-    #[error("Failed to run Control Cmd")]
-    RunControlCmd(#[source] anyhow::Error),
-    #[error("Emulator doesn't implement min required capabilities")]
-    CheckCaps(#[source] anyhow::Error),
-    #[error("Emulator failed to deliver request")]
-    DeliverRequest(#[source] anyhow::Error),
-    #[error("Emulator failed to send/receive msg on data fd")]
-    SendReceive(#[source] anyhow::Error),
-    #[error("Incorrect response to Self Test")]
-    SelfTest(#[source] anyhow::Error),
+    #[error("Failed to write control command {cmd:?}")]
+    ControlCmdWrite {
+        cmd: Commands,
+        #[source]
+        source: socket::Error,
+    },
+    #[error("Truncated write for control command {0:?}")]
+    ControlCmdTruncatedWrite(Commands),
+    #[error("Response size too large for control command {cmd:?}: max 16, wanted {wanted}")]
+    ControlCmdResponseTooLarge { cmd: Commands, wanted: usize },
+    #[error("Failed to read response for control command {cmd:?}")]
+    ControlCmdRead {
+        cmd: Commands,
+        #[source]
+        source: socket::Error,
+    },
+    #[error("Control command {cmd:?} returned error code {code:#X}")]
+    ControlCmdFailed { cmd: Commands, code: u32 },
+    #[error("Failed to convert response for control command {cmd:?} to PTM")]
+    ControlCmdConvertPtm {
+        cmd: Commands,
+        #[source]
+        source: crate::Error,
+    },
+    #[error("TPM data socket has not been prepared")]
+    DataSocketNotPrepared,
+    #[error("Failed to send TPM command over data fd")]
+    SendCommand(#[source] io::Error),
+    #[error("Failed to receive TPM response over data fd")]
+    ReceiveResponse(#[source] io::Error),
+    #[error("Self test response should have at least 10 bytes, got {0}")]
+    SelfTestShortResponse(usize),
+    #[error("TPM2_Startup(CLEAR) returned error code {0:#X}")]
+    StartupClearFailed(u32),
 }
 
-type Result<T> = anyhow::Result<T, Error>;
+type Result<T> = result::Result<T, Error>;
 
 pub struct BackendCmd<'a> {
     // This buffer is used for both input and output.
@@ -100,15 +130,10 @@ impl Emulator {
     pub fn new(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
         if !path.exists() {
-            return Err(Error::InitializeEmulator(anyhow!(
-                "The input TPM Socket path: {:?} does not exist",
-                path.to_str().unwrap()
-            )));
+            return Err(Error::SocketPathMissing(path.to_path_buf()));
         }
         let mut socket = SocketDev::new();
-        socket.init(path).map_err(|e| {
-            Error::InitializeEmulator(anyhow!("Failed while initializing tpm emulator: {e:?}"))
-        })?;
+        socket.init(path).map_err(Error::InitializeSocket)?;
 
         let mut emulator = Self {
             caps: 0,
@@ -122,9 +147,7 @@ impl Emulator {
 
         emulator.probe_caps()?;
         if !emulator.check_caps() {
-            return Err(Error::InitializeEmulator(anyhow!(
-                "Required capabilities not supported by tpm backend"
-            )));
+            return Err(Error::MissingCapabilities);
         }
 
         // Note: The TPM establishment flag can only be queried after the TPM
@@ -214,23 +237,21 @@ impl Emulator {
         buf.extend(converted_req);
         debug!("full Control request {buf:02X?}");
 
-        let written = self.control_socket.write(&buf).map_err(|e| {
-            Error::RunControlCmd(anyhow!(
-                "Failed while running {cmd:02X?} Control Cmd. Error: {e:?}"
-            ))
-        })?;
+        let written = self
+            .control_socket
+            .write(&buf)
+            .map_err(|source| Error::ControlCmdWrite { cmd, source })?;
 
         if written < buf.len() {
-            return Err(Error::RunControlCmd(anyhow!(
-                "Truncated write while running {cmd:02X?} Control Cmd",
-            )));
+            return Err(Error::ControlCmdTruncatedWrite(cmd));
         }
 
         // The largest response is 16 bytes so far.
         if msg_len_out > 16 {
-            return Err(Error::RunControlCmd(anyhow!(
-                "Response size is too large for Cmd {cmd:02X?}, max 16 wanted {msg_len_out}"
-            )));
+            return Err(Error::ControlCmdResponseTooLarge {
+                cmd,
+                wanted: msg_len_out,
+            });
         }
 
         let mut output = [0u8; 16];
@@ -249,11 +270,7 @@ impl Emulator {
         let result_len = size_of::<u32>();
         self.control_socket
             .read_exact(&mut output, result_len)
-            .map_err(|e| {
-                Error::RunControlCmd(anyhow!(
-                    "Failed while reading result code for Control Cmd: {cmd:02X?}. Error: {e:?}"
-                ))
-            })?;
+            .map_err(|source| Error::ControlCmdRead { cmd, source })?;
 
         let result_code = u32::from_be_bytes(*output[0..result_len].as_array().unwrap());
         if result_code != TPM_SUCCESS {
@@ -261,19 +278,16 @@ impl Emulator {
             // the failure without attempting to read or parse a payload that
             // will never arrive.
             msg.set_result_code(result_code);
-            return Err(Error::RunControlCmd(anyhow!(
-                "Control Cmd {cmd:02X?} returned error code : {result_code:#X}"
-            )));
+            return Err(Error::ControlCmdFailed {
+                cmd,
+                code: result_code,
+            });
         }
 
         let read_size = if msg_len_out > result_len {
             self.control_socket
                 .read_exact(&mut output[result_len..], msg_len_out - result_len)
-                .map_err(|e| {
-                    Error::RunControlCmd(anyhow!(
-                        "Failed while reading response for Control Cmd: {cmd:02X?}. Error: {e:?}"
-                    ))
-                })?;
+                .map_err(|source| Error::ControlCmdRead { cmd, source })?;
             msg_len_out
         } else {
             result_len
@@ -281,18 +295,14 @@ impl Emulator {
 
         if msg_len_out != 0 {
             msg.update_ptm_with_response(&output[0..read_size])
-                .map_err(|e| {
-                    Error::RunControlCmd(anyhow!(
-                        "Failed while converting response of Control Cmd: {cmd:02X?} to PTM. Error: {e:?}"
-                    ))
-                })?;
+                .map_err(|source| Error::ControlCmdConvertPtm { cmd, source })?;
         }
 
         if msg.get_result_code() != TPM_SUCCESS {
-            return Err(Error::RunControlCmd(anyhow!(
-                "Control Cmd returned error code : {:?}",
-                msg.get_result_code()
-            )));
+            return Err(Error::ControlCmdFailed {
+                cmd,
+                code: msg.get_result_code(),
+            });
         }
         debug!("Control Cmd Response : {:02X?}", &output[0..read_size]);
         Ok(())
@@ -317,7 +327,7 @@ impl Emulator {
             0,
             2 * size_of::<u32>(),
         ) {
-            error!("Failed to run CmdGetTpmEstablished Control Cmd. Error: {e:?}");
+            error!("Failed to run CmdGetTpmEstablished control command: {e}");
             return false;
         }
 
@@ -339,29 +349,21 @@ impl Emulator {
         let mut data_socket = self
             .data_socket
             .as_ref()
-            .ok_or_else(|| Error::SendReceive(anyhow!("TPM data socket has not been prepared")))?;
+            .ok_or(Error::DataSocketNotPrepared)?;
         data_socket
             .write_all(&cmd.buffer[..cmd.input_len])
-            .map_err(|e| {
-                Error::SendReceive(anyhow!(
-                    "Failed to send tpm command over Data FD. Error Code {e:?}"
-                ))
-            })?;
+            .map_err(Error::SendCommand)?;
 
-        let output_len = data_socket.read(cmd.buffer).map_err(|e| {
-            Error::SendReceive(anyhow!(
-                "Failed to receive response for tpm command over Data FD. Error Code {e:?}"
-            ))
-        })?;
+        let output_len = data_socket
+            .read(cmd.buffer)
+            .map_err(Error::ReceiveResponse)?;
         debug!(
             "response = {:02X?} len = {:?} selftest = {:?}",
             cmd.buffer, output_len, isselftest
         );
 
         if isselftest && output_len < 10 {
-            return Err(Error::SelfTest(anyhow!(
-                "Self test response should have 10 bytes. Only {output_len:?} returned"
-            )));
+            return Err(Error::SelfTestShortResponse(output_len));
         }
 
         Ok(())
@@ -372,9 +374,7 @@ impl Emulator {
 
         // Check if emulator implements Cancel Cmd
         if (self.caps & PTM_CAP_CANCEL_TPM_CMD) != PTM_CAP_CANCEL_TPM_CMD {
-            return Err(Error::CheckCaps(anyhow!(
-                "Emulator does not implement 'Cancel Command' Capability"
-            )));
+            return Err(Error::CancelUnsupported);
         }
         self.run_control_cmd(Commands::CmdCancelTpmCmd, &mut res, 0, size_of::<u32>())?;
         Ok(())
@@ -427,9 +427,7 @@ impl Emulator {
 
         let response_code = u32::from_be_bytes(*buffer[6..10].as_array().unwrap());
         if !startup_response_is_ok(response_code) {
-            return Err(Error::DeliverRequest(anyhow!(
-                "TPM2_Startup(CLEAR) returned error code: {response_code:#X}"
-            )));
+            return Err(Error::StartupClearFailed(response_code));
         }
 
         Ok(())
