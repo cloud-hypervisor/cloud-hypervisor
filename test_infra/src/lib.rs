@@ -359,7 +359,7 @@ impl GuestNetworkConfig {
                     \nlisten_addr=\"{listen_addr}\" \
                     \nexpected_guest_addrs=\"{expected_guest_addrs:?}\" \
                     \nmessage=\"{s}\" \
-                    \nerror=\"{e:?}\" \
+                    \nerror=\"{e}\" \
                     \n\n==== End 'wait_vm_boot' outout ====\n\n"
                 );
 
@@ -931,7 +931,7 @@ fn scp_to_guest_with_auth(
                          remote_path =\"{remote_path:?}\"\n\
                          auth=\"{auth:#?}\"\n\
                          ip=\"{ip}\"\n\
-                         error=\"{e:?}\"\n\
+                         error=\"{e}\"\n\
                          \n==== End scp command outout ====\n\n"
                     );
 
@@ -1033,7 +1033,7 @@ pub fn ssh_command_ip_with_auth_retry(
                          command=\"{command}\"\n\
                          auth=\"{auth:#?}\"\n\
                          ip=\"{ip}\"\n\
-                         error=\"{e:?}\"\n\
+                         error=\"{e}\"\n\
                          \n==== End ssh command output ====\n\n"
                     );
                     return Err(e);
@@ -1105,7 +1105,7 @@ pub fn exec_host_command_output(command: &str) -> Output {
     let output = Command::new("bash")
         .args(["-c", command])
         .output()
-        .unwrap_or_else(|e| panic!("Expected '{command}' to run. Error: {e:?}"));
+        .unwrap_or_else(|e| panic!("Expected '{command}' to run. Error: {e}"));
 
     if !output.status.success() {
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -1163,7 +1163,7 @@ pub fn kill_child(child: &mut Child) {
         if e.raw_os_error().unwrap() == libc::ESRCH {
             return;
         }
-        eprintln!("Failed to kill child with SIGTERM: {e:?}");
+        eprintln!("Failed to kill child with SIGTERM: {e}");
     }
 
     // The timeout period elapsed without the child exiting
@@ -1745,7 +1745,7 @@ impl Guest {
     pub fn check_nvidia_gpu(&self) -> bool {
         let output = self
             .ssh_command("nvidia-smi 2>&1; echo CH_NVIDIA_SMI_STATUS:$?")
-            .unwrap_or_else(|e| format!("failed to run nvidia-smi: {e:?}"));
+            .unwrap_or_else(|e| format!("failed to run nvidia-smi: {e}"));
 
         if output.contains("NVIDIA L40S") {
             return true;
@@ -1753,7 +1753,7 @@ impl Guest {
 
         let dmesg = self
             .ssh_command("sudo dmesg")
-            .unwrap_or_else(|e| format!("Failed to get dmesg: {e:?}"));
+            .unwrap_or_else(|e| format!("Failed to get dmesg: {e}"));
 
         eprintln!(
             "\n\n==== Guest dmesg (nvidia-smi check failed) ====\n\n\
