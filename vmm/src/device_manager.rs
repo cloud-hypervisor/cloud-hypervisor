@@ -326,9 +326,9 @@ pub enum DeviceManagerError {
     #[error("Could not free the BARs associated with a PCI device")]
     FreePciBars(#[source] pci::PciDeviceError),
 
-    /// Cannot register ioevent.
-    #[error("Cannot register ioevent")]
-    RegisterIoevent(#[source] hypervisor::HypervisorVmError),
+    /// Cannot map PCI BAR.
+    #[error("Cannot map PCI BAR")]
+    MapPciBar(#[source] io::Error),
 
     /// Cannot unregister ioevent.
     #[error("Cannot unregister ioevent")]
@@ -341,14 +341,6 @@ pub enum DeviceManagerError {
     /// Cannot add PCI device
     #[error("Cannot add PCI device")]
     AddPciDevice(#[source] pci::PciRootError),
-
-    /// Could not add a device to the port io bus
-    #[error("Could not add a device to the port io bus")]
-    PioInsert(#[source] vm_device::BusError),
-
-    /// Could not add a device to the mmio bus
-    #[error("Could not add a device to the mmio bus")]
-    MmioInsert(#[source] vm_device::BusError),
 
     /// Cannot open persistent memory file
     #[error("Cannot open persistent memory file")]
@@ -713,7 +705,7 @@ impl PciBarManager {
     /// Maps the BARs of a device added to a PCI bus.
     pub(crate) fn add_device(
         &self,
-        device: &dyn PciDevice,
+        device: &mut dyn PciDevice,
         bar_bus_devices: &[Arc<dyn BusDeviceSync>; NUM_PCI_BARS],
         bars: &[PciBarConfiguration],
     ) -> DeviceManagerResult<()> {
@@ -721,23 +713,33 @@ impl PciBarManager {
             .iter()
             .filter(|bar| bar.addr() != UNASSIGNED_BAR_ADDRESS)
         {
-            for (event, addr) in device.ioeventfds(bar.idx(), bar.addr()) {
-                self.vm
-                    .register_ioevent(event, &addr, None)
-                    .map_err(DeviceManagerError::RegisterIoevent)?;
-            }
-            let bar_bus_device = Arc::clone(&bar_bus_devices[bar.idx()]);
-            match bar.region_type() {
-                PciBarRegionType::IoRegion => {
-                    self.io_bus
-                        .insert(bar_bus_device, bar.addr(), bar.size())
-                        .map_err(DeviceManagerError::PioInsert)?;
+            let bus = if bar.region_type() == PciBarRegionType::IoRegion {
+                &self.io_bus
+            } else {
+                &self.mmio_bus
+            };
+            let bar_bus_device = &bar_bus_devices[bar.idx()];
+            self.update_bus_range(
+                bus,
+                bar_bus_device,
+                UNASSIGNED_BAR_ADDRESS,
+                bar.addr(),
+                bar.size(),
+            )
+            .map_err(DeviceManagerError::MapPciBar)?;
+            if let Err(e) =
+                self.update_device(device, bar.idx(), UNASSIGNED_BAR_ADDRESS, bar.addr())
+            {
+                if let Err(restore_err) = self.update_bus_range(
+                    bus,
+                    bar_bus_device,
+                    bar.addr(),
+                    UNASSIGNED_BAR_ADDRESS,
+                    bar.size(),
+                ) {
+                    error!("Failed restoring BAR address range: {restore_err}");
                 }
-                PciBarRegionType::Memory32BitRegion | PciBarRegionType::Memory64BitRegion => {
-                    self.mmio_bus
-                        .insert(bar_bus_device, bar.addr(), bar.size())
-                        .map_err(DeviceManagerError::MmioInsert)?;
-                }
+                return Err(DeviceManagerError::MapPciBar(e));
             }
         }
         Ok(())
@@ -4948,7 +4950,7 @@ impl DeviceManager {
             .map_err(DeviceManagerError::AddPciDevice)?;
 
         self.pci_bar_manager
-            .add_device(&*pci_device.lock().unwrap(), &bar_bus_devices, &bars)
+            .add_device(&mut *pci_device.lock().unwrap(), &bar_bus_devices, &bars)
     }
 
     fn add_vfio_devices(

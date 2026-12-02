@@ -14,8 +14,7 @@ use vfio_bindings::bindings::vfio::*;
 use vfio_ioctls::VfioIrq;
 use vfio_user::{Client, Error as VfioUserError};
 use vm_allocator::{
-    AddressAllocator, GuestMemoryNotification, GuestRegion, GuestRegionError, MemorySlotAllocator,
-    SystemAllocator,
+    AddressAllocator, GuestMemoryNotification, GuestRegion, MemorySlotAllocator, SystemAllocator,
 };
 use vm_device::Resource;
 use vm_device::dma_mapping::{ExternalDmaMapping, ExternalDmaMappingError};
@@ -46,8 +45,6 @@ pub struct VfioUserPciDevice {
 pub enum VfioUserPciDeviceError {
     #[error("Client error")]
     Client(#[source] VfioUserError),
-    #[error("Failed to map VFIO PCI region into guest")]
-    MapRegionGuest(#[source] GuestRegionError),
     #[error("Missing region {0}")]
     MissingRegion(u32),
     #[error("Missing file descriptor for mappable region {0}")]
@@ -191,15 +188,10 @@ impl VfioUserPciDevice {
                         Arc::clone(&self.memory_slot_allocator),
                     )
                     .map_err(|e| VfioUserPciDeviceError::Other(io::Error::other(e)))?;
-                    let mut bar_region = PciBarRegion::with_bar_offset(mapping, s.offset);
-                    if mmio_region.start.raw_value() != UNASSIGNED_BAR_ADDRESS {
-                        bar_region
-                            .assign(mmio_region.start)
-                            .map_err(VfioUserPciDeviceError::MapRegionGuest)?;
-                    }
-
                     let bar_memory_region = VfioBarMemoryRegion {
-                        region: Arc::new(Mutex::new(bar_region)),
+                        region: Arc::new(Mutex::new(PciBarRegion::with_bar_offset(
+                            mapping, s.offset,
+                        ))),
                         p2p_mapping: None,
                     };
 

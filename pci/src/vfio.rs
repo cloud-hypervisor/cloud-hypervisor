@@ -1129,11 +1129,18 @@ impl VfioCommon {
         let memory_space_enabled = self.has_p2p_mappings() && self.is_memory_space_enabled();
         let new_address = (new_base != UNASSIGNED_BAR_ADDRESS).then_some(GuestAddress(new_base));
         for region in &mut self.bars {
-            if region.index as usize != bar_idx || region.start == GuestAddress(new_base) {
+            if region.index as usize != bar_idx {
                 continue;
             }
-            let old_address =
-                (region.start.raw_value() != UNASSIGNED_BAR_ADDRESS).then_some(region.start);
+            let Some(first) = region.bar_memory_regions.first() else {
+                region.start = GuestAddress(new_base);
+                continue;
+            };
+            let old_address = first.region.lock().unwrap().bar_address();
+            if old_address == new_address {
+                region.start = GuestAddress(new_base);
+                continue;
+            }
             let was_mapped: Vec<_> = region
                 .bar_memory_regions
                 .iter()
@@ -2909,7 +2916,6 @@ impl VfioPciDevice {
         let fd = self.device.as_raw_fd();
         // SAFETY: fd is guaranteed valid
         let fd = unsafe { BorrowedFd::borrow_raw(fd) };
-        let memory_space_enabled = self.p2p_dma && self.common.is_memory_space_enabled();
         for region in self.common.bars.iter_mut() {
             if self
                 .common
@@ -3027,7 +3033,7 @@ impl VfioPciDevice {
                         VfioPciError::MmapArea
                     })?;
 
-                    let mut bar_memory_region = VfioBarMemoryRegion {
+                    let bar_memory_region = VfioBarMemoryRegion {
                         region: Arc::new(Mutex::new(PciBarRegion::with_bar_offset(
                             mapping,
                             area.offset,
@@ -3042,13 +3048,6 @@ impl VfioPciDevice {
                             dma_buf: None,
                         }),
                     };
-                    if region.start.raw_value() != UNASSIGNED_BAR_ADDRESS {
-                        bar_memory_region.assign(
-                            &*self.common.vfio_wrapper,
-                            region.start,
-                            map_p2p && memory_space_enabled,
-                        )?;
-                    }
                     region.bar_memory_regions.push(bar_memory_region);
                 }
             }
