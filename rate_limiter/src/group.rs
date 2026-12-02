@@ -255,7 +255,7 @@ impl RateLimiterGroup {
                 match res {
                     Ok(res) => {
                         if let Err(e) = res {
-                            error!("Error running rate-limit-group worker: {e:?}");
+                            error!("Error running rate-limit-group worker: {e}");
                             exit_evt.write(1).unwrap();
                         }
                     }
