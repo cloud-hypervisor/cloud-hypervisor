@@ -101,7 +101,13 @@ impl Entry {
             self.received_fds = files.drain(..self.expected_fds).map(From::from).collect();
             Ok(())
         } else {
-            Err(ScmRightsError::TooFewFds)
+            Err(ScmRightsError::FdCountMismatch {
+                targets: self.to_string(),
+                count: FdCount {
+                    expected: self.expected_fds,
+                    actual: files.len(),
+                },
+            })
         }
     }
 
@@ -124,6 +130,12 @@ impl Entry {
     /// Returns the number of expected file descriptors.
     fn expected_fds(&self) -> usize {
         self.expected_fds
+    }
+}
+
+impl fmt::Display for Entry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} x{}", self.target, self.expected_fds)
     }
 }
 
@@ -198,11 +210,24 @@ impl ExternalFds {
         self.external_fds.is_empty()
     }
 
-    /// Returns the number of expected file descriptors or `None` on overflow.
-    fn expected_fds(&self) -> Option<usize> {
+    /// Returns the number of expected file descriptors, saturating on overflow.
+    fn expected_fds(&self) -> usize {
         self.external_fds
             .iter()
-            .try_fold(0, |acc: usize, entry| acc.checked_add(entry.expected_fds()))
+            .map(Entry::expected_fds)
+            .fold(0, usize::saturating_add)
+    }
+
+    /// Lists the targets with their expected number of file descriptors.
+    fn targets(&self) -> String {
+        if self.external_fds.is_empty() {
+            return "no targets".to_owned();
+        }
+        self.external_fds
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 
     // TODO(fd): Remove after `RestoredNetConfig` is deprecated and removed.
@@ -293,12 +318,22 @@ pub enum ScmRightsError {
     /// Legacy FD fields cannot be imported alongside `external_fds`.
     #[error("Cannot combine external_fds with legacy FD fields")]
     MixedFdFormats,
-    /// Less file descriptors provided than expected.
-    #[error("Less file descriptors provided than expected")]
-    TooFewFds,
-    /// More file descriptors provided than expected.
-    #[error("More file descriptors provided than expected")]
-    TooManyFds,
+    /// The number of provided file descriptors does not match the request.
+    #[error("File descriptor count mismatch for {targets}")]
+    FdCountMismatch {
+        /// The targets with their expected number of file descriptors.
+        targets: String,
+        #[source]
+        count: FdCount,
+    },
+}
+
+/// Expected and provided number of file descriptors.
+#[derive(Error, Debug, Eq, PartialEq)]
+#[error("Expected {expected}, received {actual}")]
+pub struct FdCount {
+    expected: usize,
+    actual: usize,
 }
 
 /// Trait to process file descriptors provided by `SCM_RIGHTS`.
@@ -334,7 +369,17 @@ impl ScmRights for NetConfig {
 impl ScmRights for DeviceConfig {
     fn consume_fds(&mut self, files: Vec<File>) -> Result<(), ScmRightsError> {
         if files.len() > 1 {
-            Err(ScmRightsError::TooManyFds)
+            let target = self.pci_common.id.as_ref().map_or_else(
+                || "VFIO device".to_owned(),
+                |id| Target::Vfio { id: id.clone() }.to_string(),
+            );
+            Err(ScmRightsError::FdCountMismatch {
+                targets: format!("{target} x1"),
+                count: FdCount {
+                    expected: 1,
+                    actual: files.len(),
+                },
+            })
         } else {
             self.fd = files.into_iter().map(From::from).next().unwrap_or_default();
             Ok(())
@@ -398,15 +443,16 @@ impl ScmRights for RestoreConfig {
 impl ScmRights for ExternalFds {
     fn consume_fds(&mut self, mut files: Vec<File>) -> Result<(), ScmRightsError> {
         // Check supplied and expected FD amount match before applying to prevent partial updates.
-        let expected_fds = self.expected_fds().ok_or(ScmRightsError::TooManyFds)?;
-        let supplied_fds = files.len();
-
-        if expected_fds < supplied_fds {
-            return Err(ScmRightsError::TooManyFds);
-        }
-
-        if expected_fds > supplied_fds {
-            return Err(ScmRightsError::TooFewFds);
+        // FDs are assigned by position, so a mismatch names all targets.
+        let count = FdCount {
+            expected: self.expected_fds(),
+            actual: files.len(),
+        };
+        if count.expected != count.actual {
+            return Err(ScmRightsError::FdCountMismatch {
+                targets: self.targets(),
+                count,
+            });
         }
 
         self.external_fds
@@ -726,7 +772,8 @@ pub(crate) mod tests {
         Error as ConfigError, RestoreConfig, RestoredNetConfig, RestoredVfioConfig,
     };
     use crate::external_fds::{
-        Entry, ExternalFds, ParseTargetError, ScmRights, ScmRightsError, Target, UpdateFdsError,
+        Entry, ExternalFds, FdCount, ParseTargetError, ScmRights, ScmRightsError, Target,
+        UpdateFdsError,
     };
     use crate::tests::{create_dummy_vm_config, test_fd};
     use crate::vm_config::{
@@ -740,6 +787,11 @@ pub(crate) mod tests {
     pub(crate) fn vfio_target(id: &str) -> Target {
         Target::Vfio { id: id.to_owned() }
     }
+
+    // Targets of the legacy fixtures below, in the order they get FDs.
+    const RECEIVE_TARGETS: &str = "vfio(vfio1) x1, vfio(vfio2) x1, iommu x1";
+    const RESTORE_TARGETS: &str =
+        "net(net1) x1, net(net2) x5, vfio(vfio1) x1, vfio(vfio2) x1, iommu x1";
 
     fn vfio_vm_config(device_config_fd: ExternalFd, iommufd: bool) -> Box<VmConfig> {
         let mut vm_config = create_dummy_vm_config();
@@ -919,7 +971,13 @@ pub(crate) mod tests {
         let mut files = vec![file];
         assert_eq!(
             entry.update_from_scm_rights(&mut files),
-            Err(ScmRightsError::TooFewFds)
+            Err(ScmRightsError::FdCountMismatch {
+                targets: "net(net1) x6".to_owned(),
+                count: FdCount {
+                    expected: 6,
+                    actual: 1,
+                },
+            })
         );
         assert_eq!(*entry.received_fds, fds);
         assert_eq!(files.len(), 1);
@@ -991,7 +1049,13 @@ pub(crate) mod tests {
 
         assert_eq!(
             external_fds.consume_fds(Vec::new()),
-            Err(ScmRightsError::TooManyFds)
+            Err(ScmRightsError::FdCountMismatch {
+                targets: format!("net(net0) x{0}, iommu x1", usize::MAX),
+                count: FdCount {
+                    expected: usize::MAX,
+                    actual: 0,
+                },
+            })
         );
     }
 
@@ -1074,7 +1138,13 @@ pub(crate) mod tests {
         let files = vec![test_fd(), test_fd()];
         assert_eq!(
             external_fds.consume_fds(files),
-            Err(ScmRightsError::TooManyFds)
+            Err(ScmRightsError::FdCountMismatch {
+                targets: "iommu x1".to_owned(),
+                count: FdCount {
+                    expected: 1,
+                    actual: 2,
+                },
+            })
         );
     }
 
@@ -1245,7 +1315,13 @@ pub(crate) mod tests {
             let files = vec![test_fd(), test_fd(), test_fd()];
             assert_eq!(
                 device_config.consume_fds(files),
-                Err(ScmRightsError::TooManyFds)
+                Err(ScmRightsError::FdCountMismatch {
+                    targets: "VFIO device x1".to_owned(),
+                    count: FdCount {
+                        expected: 1,
+                        actual: 3,
+                    },
+                })
             );
         }
         {
@@ -1329,7 +1405,13 @@ pub(crate) mod tests {
         for config in [&mut restore as &mut dyn ScmRights, &mut receive] {
             assert_eq!(
                 config.consume_fds(vec![test_fd(), test_fd()]),
-                Err(ScmRightsError::TooManyFds)
+                Err(ScmRightsError::FdCountMismatch {
+                    targets: "vfio(vfio0) x1".to_owned(),
+                    count: FdCount {
+                        expected: 1,
+                        actual: 2,
+                    },
+                })
             );
         }
     }
@@ -1373,7 +1455,13 @@ pub(crate) mod tests {
             let files = vec![test_fd()];
             assert_eq!(
                 vm_receive_migration_data.consume_fds(files),
-                Err(ScmRightsError::TooManyFds)
+                Err(ScmRightsError::FdCountMismatch {
+                    targets: "no targets".to_owned(),
+                    count: FdCount {
+                        expected: 0,
+                        actual: 1,
+                    },
+                })
             );
         }
 
@@ -1397,7 +1485,13 @@ pub(crate) mod tests {
             let files = vec![test_fd()];
             assert_eq!(
                 vm_receive_migration_data.consume_fds(files),
-                Err(ScmRightsError::TooFewFds)
+                Err(ScmRightsError::FdCountMismatch {
+                    targets: RECEIVE_TARGETS.to_owned(),
+                    count: FdCount {
+                        expected: 3,
+                        actual: 1,
+                    },
+                })
             );
         }
 
@@ -1441,7 +1535,13 @@ pub(crate) mod tests {
             ];
             assert_eq!(
                 vm_receive_migration_data.consume_fds(files),
-                Err(ScmRightsError::TooManyFds)
+                Err(ScmRightsError::FdCountMismatch {
+                    targets: RECEIVE_TARGETS.to_owned(),
+                    count: FdCount {
+                        expected: 3,
+                        actual: 7,
+                    },
+                })
             );
         }
     }
@@ -1453,7 +1553,13 @@ pub(crate) mod tests {
             let files = vec![test_fd()];
             assert_eq!(
                 restore_config.consume_fds(files),
-                Err(ScmRightsError::TooManyFds)
+                Err(ScmRightsError::FdCountMismatch {
+                    targets: "no targets".to_owned(),
+                    count: FdCount {
+                        expected: 0,
+                        actual: 1,
+                    },
+                })
             );
         }
 
@@ -1489,7 +1595,13 @@ pub(crate) mod tests {
             let files = vec![test_fd()];
             assert_eq!(
                 restore_config.consume_fds(files),
-                Err(ScmRightsError::TooFewFds)
+                Err(ScmRightsError::FdCountMismatch {
+                    targets: RESTORE_TARGETS.to_owned(),
+                    count: FdCount {
+                        expected: 9,
+                        actual: 1,
+                    },
+                })
             );
         }
 
@@ -1557,7 +1669,13 @@ pub(crate) mod tests {
             ];
             assert_eq!(
                 restore_config.consume_fds(files),
-                Err(ScmRightsError::TooManyFds)
+                Err(ScmRightsError::FdCountMismatch {
+                    targets: RESTORE_TARGETS.to_owned(),
+                    count: FdCount {
+                        expected: 9,
+                        actual: 15,
+                    },
+                })
             );
         }
     }
