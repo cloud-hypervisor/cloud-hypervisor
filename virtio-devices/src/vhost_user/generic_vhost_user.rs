@@ -36,7 +36,7 @@ impl VhostUserFrontendReqHandler for BackendReqHandler {
         self.interrupt_cb
             .trigger(VirtioInterruptType::Config)
             .map_err(|e| {
-                error!("Failed to signal config change: {e:?}");
+                error!("Failed to signal config change: {e}");
                 io::Error::other(e)
             })?;
         Ok(0)
