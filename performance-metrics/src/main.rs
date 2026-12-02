@@ -1908,13 +1908,13 @@ fn main() {
             }
             Err(e) => {
                 if cmd_arguments.continue_on_failure {
-                    eprintln!("Test '{}' failed: '{e:?}'. Continuing.", test.name);
+                    eprintln!("Test '{}' failed: '{e}'. Continuing.", test.name);
                     has_failure = true;
                     metrics_report
                         .results
                         .push(PerformanceTestResult::failed(test.name));
                 } else {
-                    eprintln!("Aborting test due to error: '{e:?}'");
+                    eprintln!("Aborting test due to error: '{e}'");
                     process::exit(1);
                 }
             }
