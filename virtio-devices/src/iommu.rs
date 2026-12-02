@@ -376,7 +376,7 @@ impl Request {
     fn parse<M>(
         desc_chain: &mut DescriptorChain<M>,
         mapping: &Arc<IommuMapping>,
-        ext_mapping: &ExternalMappings,
+        ext_mapping: &mut ExternalMappings,
         msi_iova_space: (u64, u64),
         reserved_regions: &[(u64, u64)],
         input_range: Option<(u64, u64)>,
@@ -640,10 +640,14 @@ impl Request {
                     }
 
                     let mut mapped: Vec<u32> = Vec::new();
-                    let rollback = |mapped: &[u32]| {
+                    let rollback = |mapped: &[u32], ext_mapping: &mut ExternalMappings| {
                         for ep in mapped {
-                            if let Some(pmap) = ext_mapping.get(ep) {
-                                let _ = pmap.unmap(req.virt_start, size);
+                            if let Some(pmap) = ext_mapping.get_mut(ep)
+                                && let Err(e) = pmap.unmap(req.virt_start, size)
+                            {
+                                warn!(
+                                    "Failed to roll back external DMA mapping for endpoint {ep}: {e:?}"
+                                );
                             }
                         }
                     };
@@ -653,7 +657,7 @@ impl Request {
                     for endpoint in endpoints {
                         if let Some(ext_map) = ext_mapping.get(&endpoint) {
                             if let Err(e) = ext_map.map(req.virt_start, req.phys_start, size) {
-                                rollback(&mapped);
+                                rollback(&mapped, ext_mapping);
                                 return Err(Error::ExternalMapping(e));
                             }
                             mapped.push(endpoint);
@@ -662,11 +666,11 @@ impl Request {
 
                     let mut domains = mapping.domains.write().unwrap();
                     let Some(domain) = domains.get_mut(&domain_id) else {
-                        rollback(&mapped);
+                        rollback(&mapped, ext_mapping);
                         return Err(Error::InvalidMapRequestMissingDomain);
                     };
                     if domain.mappings.len() >= MAX_MAPPINGS_PER_DOMAIN {
-                        rollback(&mapped);
+                        rollback(&mapped, ext_mapping);
                         return Err(Error::MappingCountExceeded);
                     }
                     domain.mappings.insert(
@@ -931,7 +935,7 @@ impl IommuEpollHandler {
             let len = match Request::parse(
                 &mut desc_chain,
                 &self.mapping,
-                &self.ext_mapping.lock().unwrap(),
+                &mut self.ext_mapping.lock().unwrap(),
                 self.msi_iova_space,
                 &self.reserved_regions,
                 self.input_range,
@@ -1780,11 +1784,18 @@ mod tests {
 
         let mut queue = vq.create_queue();
         let mut desc_chain = queue.pop_descriptor_chain(guest_memory.memory()).unwrap();
-        let ext_mapping = ext_mapping
+        let mut ext_mapping = ext_mapping
             .iter()
             .map(|(&id, backend)| (id, super::ExternalMapping::new(Arc::clone(backend))))
             .collect();
-        let result = Request::parse(&mut desc_chain, mapping, &ext_mapping, (0, 0), &[], None);
+        let result = Request::parse(
+            &mut desc_chain,
+            mapping,
+            &mut ext_mapping,
+            (0, 0),
+            &[],
+            None,
+        );
         (result, mem.read_obj(tail_addr).unwrap())
     }
 
