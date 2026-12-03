@@ -168,8 +168,8 @@ where
             });
         })
         .map(|thread| epoll_threads.push(thread))
-        .map_err(|e| {
-            error!("Failed to spawn thread for {name}: {e}");
-            ActivateError::ThreadSpawn(e)
+        .map_err(|e| ActivateError::ThreadSpawn {
+            name: name.to_owned(),
+            source: e,
         })
 }

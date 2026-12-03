@@ -95,8 +95,12 @@ pub enum ActivateError {
     CloneEventFd(#[source] io::Error),
     #[error("Failed to create EventFd")]
     CreateEventFd(#[source] io::Error),
-    #[error("Failed to spawn thread")]
-    ThreadSpawn(#[source] io::Error),
+    #[error("Failed to spawn thread {name}")]
+    ThreadSpawn {
+        name: String,
+        #[source]
+        source: io::Error,
+    },
     #[error("Failed to setup vhost-user daemon")]
     VhostUserSetup(#[source] vhost_user::Error),
     #[error("Failed to create seccomp filter")]
