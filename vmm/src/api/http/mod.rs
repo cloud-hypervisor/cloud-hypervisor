@@ -11,7 +11,7 @@ use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::sync::LazyLock;
 use std::sync::mpsc::Sender;
-use std::{panic, result, thread};
+use std::{io, panic, result, thread};
 
 use log::{error, info};
 use micro_http::{
@@ -68,16 +68,20 @@ pub enum HttpError {
     BadRequest,
 
     /// Undefined endpoints
-    #[error("Not Found")]
-    NotFound,
+    #[error("Unknown API endpoint {0:?}")]
+    NotFound(String),
 
     /// Too many requests
     #[error("Too Many Requests")]
     TooManyRequests,
 
-    /// Internal Server Error
-    #[error("Internal Server Error")]
-    InternalServerError,
+    /// Cannot duplicate the file descriptors passed with the request
+    #[error("Failed to duplicate request file descriptors")]
+    CloneRequestFiles(#[source] io::Error),
+
+    /// Cannot duplicate the API notifier
+    #[error("Failed to duplicate the API notifier")]
+    CloneApiNotifier(#[source] io::Error),
 
     /// Error from internal API
     #[error("Error from API")]
@@ -100,9 +104,11 @@ impl HttpError {
             | HttpError::BadRequest
             | HttpError::ScmRightsError(_)
             | HttpError::FdError(_) => StatusCode::BadRequest,
-            HttpError::NotFound => StatusCode::NotFound,
+            HttpError::NotFound(_) => StatusCode::NotFound,
             HttpError::TooManyRequests => StatusCode::TooManyRequests,
-            HttpError::InternalServerError => StatusCode::InternalServerError,
+            HttpError::CloneRequestFiles(_) | HttpError::CloneApiNotifier(_) => {
+                StatusCode::InternalServerError
+            }
             HttpError::ApiError(e) => api_error_status_code(e),
         }
     }
@@ -182,8 +188,9 @@ pub trait EndpointHandler {
         api_sender: Sender<ApiRequest>,
     ) -> Response {
         // Obtain ownership independently of the borrowed HTTP request.
-        let Ok(files) = req.files.iter().map(File::try_clone).collect() else {
-            return error_response(HttpError::InternalServerError);
+        let files = match req.files.iter().map(File::try_clone).collect() {
+            Ok(files) => files,
+            Err(e) => return error_response(HttpError::CloneRequestFiles(e)),
         };
         let res = match req.method() {
             Method::Put => self.put_handler(api_notifier, api_sender, &req.body, files),
@@ -376,9 +383,9 @@ fn handle_http_request(
     let mut response = match HTTP_ROUTES.routes.get(&path) {
         Some(route) => match api_notifier.try_clone() {
             Ok(notifier) => route.handle_request(request, notifier, api_sender.clone()),
-            Err(_) => error_response(HttpError::InternalServerError),
+            Err(e) => error_response(HttpError::CloneApiNotifier(e)),
         },
-        None => error_response(HttpError::NotFound),
+        None => error_response(HttpError::NotFound(path)),
     };
 
     response.set_server("Cloud Hypervisor API");
