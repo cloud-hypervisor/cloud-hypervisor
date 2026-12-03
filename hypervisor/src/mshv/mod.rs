@@ -1956,7 +1956,7 @@ impl vm::Vm for MshvVm {
     /// at least.
     unsafe fn create_user_memory_region(
         &self,
-        _slot: u32,
+        slot: u32,
         guest_phys_addr: u64,
         memory_size: usize,
         userspace_addr: *mut u8,
@@ -1976,9 +1976,14 @@ impl vm::Vm for MshvVm {
             userspace_addr: (userspace_addr as usize).try_into().unwrap(),
             ..Default::default()
         };
-        self.fd
-            .map_user_memory(user_memory_region)
-            .map_err(|e| vm::HypervisorVmError::CreateUserMemory(e.into()))
+        self.fd.map_user_memory(user_memory_region).map_err(|e| {
+            vm::HypervisorVmError::CreateUserMemory {
+                slot,
+                guest_phys_addr,
+                size: memory_size as u64,
+                source: e.into(),
+            }
+        })
     }
 
     /// Removes a guest physical memory region.
@@ -1989,7 +1994,7 @@ impl vm::Vm for MshvVm {
     /// and `add_user_memory_region()` must have been successfully called.
     unsafe fn remove_user_memory_region(
         &self,
-        _slot: u32,
+        slot: u32,
         guest_phys_addr: u64,
         memory_size: usize,
         userspace_addr: *mut u8,
@@ -2007,9 +2012,14 @@ impl vm::Vm for MshvVm {
             userspace_addr: (userspace_addr as usize).try_into().unwrap(),
             ..Default::default()
         };
-        self.fd
-            .unmap_user_memory(user_memory_region)
-            .map_err(|e| vm::HypervisorVmError::RemoveUserMemory(e.into()))
+        self.fd.unmap_user_memory(user_memory_region).map_err(|e| {
+            vm::HypervisorVmError::RemoveUserMemory {
+                slot,
+                guest_phys_addr,
+                size: memory_size as u64,
+                source: e.into(),
+            }
+        })
     }
 
     fn create_passthrough_device(&self) -> vm::Result<VfioDeviceFd> {
