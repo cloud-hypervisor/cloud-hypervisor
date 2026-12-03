@@ -169,10 +169,14 @@ pub enum HypervisorVmError {
     #[cfg(feature = "sev_snp")]
     #[error("Failed to modify GPA host access")]
     ModifyGpaHostAccess(#[source] anyhow::Error),
-    /// Failed to mmap
+    /// Failed to map the GHCB page of a vCPU
     #[cfg(feature = "sev_snp")]
-    #[error("Failed to mmap:")]
-    MmapToRoot,
+    #[error("Failed to map the GHCB page of vCPU {id}")]
+    MmapToRoot {
+        id: u32,
+        #[source]
+        source: io::Error,
+    },
     /// Failed to initialize VM
     #[error("Failed to initialize VM")]
     InitializeVm(#[source] anyhow::Error),
