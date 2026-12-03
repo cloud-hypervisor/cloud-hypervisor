@@ -13,7 +13,7 @@ use hypervisor::IoEventAddress;
 use log::error;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use vm_allocator::{AddressAllocator, GuestRegion, GuestRegionError, SystemAllocator};
+use vm_allocator::{GuestRegion, GuestRegionError};
 use vm_device::{BusDeviceSync, Resource};
 use vm_memory::{Address, GuestAddress, GuestMemoryRegion, GuestUsize};
 use vmm_sys_util::eventfd::EventFd;
@@ -26,9 +26,6 @@ pub enum Error {
     /// Setup of the device capabilities failed.
     #[error("Setup of the device capabilities failed")]
     CapabilitiesSetup(#[source] configuration::Error),
-    /// Allocating space for an IO BAR failed.
-    #[error("Allocating space for an IO BAR of size {0} failed")]
-    IoAllocationFailed(u64),
     /// Registering an IO BAR failed.
     #[error("Registering an IO BAR at address {0:#x} failed")]
     IoRegistrationFailed(u64, #[source] configuration::Error),
@@ -52,26 +49,12 @@ pub struct BarReprogrammingParams {
 }
 
 pub trait PciDevice: Send {
-    /// Allocates the needed PCI BARs space using the `allocate` function which takes a size and
-    /// returns an address. Returns a Vec of (GuestAddress, GuestUsize) tuples.
-    fn allocate_bars(
+    /// Use the saved BAR addresses on restore. Leave new BARs unassigned.
+    fn configure_bars(
         &mut self,
-        _allocator: &mut SystemAllocator,
-        _mmio32_allocator: &mut AddressAllocator,
-        _mmio64_allocator: &mut AddressAllocator,
         _resources: Option<Vec<Resource>>,
     ) -> Result<Vec<PciBarConfiguration>> {
         Ok(Vec::new())
-    }
-
-    /// Frees the PCI BARs previously allocated with a call to allocate_bars().
-    fn free_bars(
-        &mut self,
-        _allocator: &mut SystemAllocator,
-        _mmio32_allocator: &mut AddressAllocator,
-        _mmio64_allocator: &mut AddressAllocator,
-    ) -> Result<()> {
-        Ok(())
     }
 
     /// Sets a register in the configuration space.

@@ -9,17 +9,17 @@
 use std::fs::File;
 use std::ops::Deref;
 use std::os::unix::io::AsRawFd;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::{io, result};
 
 use anyhow::{Context, anyhow};
 use event_monitor::event;
 use log::{error, info, warn};
+use pci::{PciBarRegion, UNASSIGNED_BAR_ADDRESS};
 use seccompiler::SeccompAction;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use virtio_queue::{DescriptorChain, Queue, QueueT};
-use vm_allocator::GuestRegion;
 use vm_memory::{
     Address, Bytes, GuestAddress, GuestAddressSpace, GuestMemoryBackend, GuestMemoryError,
 };
@@ -34,7 +34,7 @@ use super::{
     EpollHelperHandler, Error as DeviceError, VIRTIO_F_ACCESS_PLATFORM, VIRTIO_F_VERSION_1,
     VirtioCommon, VirtioDevice, VirtioDeviceType,
 };
-use crate::device::ActivationContext;
+use crate::device::{ActivationContext, VirtioSharedMemory, VirtioSharedMemoryList};
 use crate::seccomp_filters::Thread;
 use crate::thread_helper::PauseCommon;
 use crate::{GuestMemory, VirtioInterrupt, VirtioInterruptType};
@@ -267,7 +267,10 @@ pub struct Pmem {
     id: String,
     disk: Option<File>,
     config: VirtioPmemConfig,
-    _mapping: GuestRegion,
+    mapping: Arc<Mutex<PciBarRegion>>,
+    // False when restoring a snapshot that predates the pmem PCI BAR and uses
+    // a fixed MMIO mapping instead.
+    bar_backed: bool,
     seccomp_action: SeccompAction,
     exit_evt: EventFd,
 }
@@ -284,8 +287,8 @@ impl Pmem {
     pub fn new(
         id: String,
         disk: File,
-        addr: GuestAddress,
-        mapping: GuestRegion,
+        mapping: PciBarRegion,
+        bar_backed: bool,
         access_platform_enabled: bool,
         seccomp_action: SeccompAction,
         exit_evt: EventFd,
@@ -308,7 +311,7 @@ impl Pmem {
             )
         } else {
             let config = VirtioPmemConfig {
-                start: addr.raw_value().to_le(),
+                start: UNASSIGNED_BAR_ADDRESS.to_le(),
                 size: (mapping.size() as u64).to_le(),
             };
 
@@ -332,7 +335,8 @@ impl Pmem {
             id,
             disk: Some(disk),
             config,
-            _mapping: mapping,
+            mapping: Arc::new(Mutex::new(mapping)),
+            bar_backed,
             seccomp_action,
             exit_evt,
         })
@@ -370,7 +374,19 @@ impl VirtioDevice for Pmem {
     }
 
     fn read_config(&self, offset: u64, data: &mut [u8]) {
-        self.read_config_from_slice(self.config.as_bytes(), offset, data);
+        // Read the base address from the mapping so guest BAR assignment and
+        // relocation are reflected in the virtio-pmem config space.
+        let config = VirtioPmemConfig {
+            start: self
+                .mapping
+                .lock()
+                .unwrap()
+                .bar_address()
+                .map_or(UNASSIGNED_BAR_ADDRESS, |address| address.raw_value())
+                .to_le(),
+            ..self.config
+        };
+        self.read_config_from_slice(config.as_bytes(), offset, data);
     }
 
     fn activate(&mut self, context: ActivationContext) -> ActivateResult {
@@ -433,6 +449,19 @@ impl VirtioDevice for Pmem {
 
     fn is_removable(&self) -> bool {
         true
+    }
+
+    fn get_shm_regions(&self) -> Option<VirtioSharedMemoryList> {
+        if !self.bar_backed {
+            return None;
+        }
+        Some(VirtioSharedMemoryList {
+            mapping: Arc::clone(&self.mapping),
+            region_list: vec![VirtioSharedMemory {
+                offset: 0,
+                len: u64::from_le(self.config.size),
+            }],
+        })
     }
 }
 

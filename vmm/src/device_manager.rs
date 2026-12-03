@@ -22,7 +22,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, IsTerminal, Seek, SeekFrom, stdout};
 use std::mem::take;
 use std::num::Wrapping;
-use std::ops::Range;
+use std::ops::RangeInclusive;
 #[cfg(feature = "kvm")]
 use std::os::fd::BorrowedFd;
 use std::os::unix::fs::OpenOptionsExt;
@@ -99,8 +99,9 @@ use log::{debug, error, info, warn};
 use net_util::MacAddr;
 use pci::{
     BarReprogrammingParams, DeviceRelocation, NUM_PCI_BARS, PasidCap, PciBarConfiguration,
-    PciBarRegionType, PciBdf, PciDevice, PciExpressCapability, UNASSIGNED_BAR_ADDRESS, VfioBar,
-    VfioDmaMapping, VfioPciDevice, VfioUserDmaMapping, VfioUserPciDevice, VfioUserPciDeviceError,
+    PciBarRegion, PciBarRegionType, PciBdf, PciDevice, PciExpressCapability,
+    UNASSIGNED_BAR_ADDRESS, VfioBar, VfioDmaMapping, VfioPciDevice, VfioUserDmaMapping,
+    VfioUserPciDevice, VfioUserPciDeviceError,
 };
 use rate_limiter::group;
 use rate_limiter::group::RateLimiterGroup;
@@ -120,8 +121,7 @@ use virtio_devices::{
 };
 use vm_allocator::page_size::get_page_size;
 use vm_allocator::{
-    AddressAllocator, GuestMemoryNotification, GuestRegionError, InterruptAllocError,
-    SystemAllocator,
+    GuestMemoryNotification, GuestRegionError, InterruptAllocError, SystemAllocator,
 };
 use vm_device::dma_mapping::{ExternalDmaMapping, ExternalDmaMappingError};
 use vm_device::interrupt::{
@@ -131,7 +131,7 @@ use vm_device::{Bus, BusDevice, BusDeviceSync, PciBarType, Resource};
 #[cfg(target_arch = "x86_64")]
 use vm_memory::GuestMemoryBackend;
 use vm_memory::guest_memory::FileOffset;
-use vm_memory::{Address, GuestAddress, GuestMemoryRegion, GuestUsize, MmapRegion, mmap};
+use vm_memory::{Address, GuestAddress, GuestMemoryRegion, MmapRegion, mmap};
 use vm_migration::protocol::MemoryRangeTable;
 use vm_migration::{
     Migratable, MigratableError, Pausable, Snapshot, SnapshotData, Snapshottable, Transportable,
@@ -317,13 +317,8 @@ pub enum DeviceManagerError {
     #[error("Cannot allocate IRQ")]
     AllocateIrq(#[from] InterruptAllocError),
 
-    /// Cannot allocate PCI BARs
-    #[error("Cannot allocate PCI BARs")]
-    AllocateBars(#[source] pci::PciDeviceError),
-
-    /// Could not free the BARs associated with a PCI device.
-    #[error("Could not free the BARs associated with a PCI device")]
-    FreePciBars(#[source] pci::PciDeviceError),
+    #[error("Cannot configure PCI BARs")]
+    ConfigureBars(#[source] pci::PciDeviceError),
 
     /// Cannot map PCI BAR.
     #[error("Cannot map PCI BAR")]
@@ -348,10 +343,6 @@ pub enum DeviceManagerError {
     /// Cannot set persistent memory file size
     #[error("Cannot set persistent memory file size")]
     PmemFileSetLen(#[source] io::Error),
-
-    /// Cannot find a memory range for persistent memory
-    #[error("Cannot find a memory range for persistent memory")]
-    PmemRangeAllocation,
 
     /// Cannot create iommufd
     #[cfg(feature = "kvm")]
@@ -506,14 +497,6 @@ pub enum DeviceManagerError {
     /// Could not find the node in the device tree.
     #[error("Could not find the node in the device tree")]
     MissingNode,
-
-    /// Resource was already found.
-    #[error("Resource was already found")]
-    ResourceAlreadyExists,
-
-    /// Expected resources for virtio-pmem could not be found.
-    #[error("Expected resources for virtio-pmem could not be found")]
-    MissingVirtioPmemResources,
 
     /// Missing PCI b/d/f from the DeviceNode.
     #[error("Missing PCI b/d/f from the DeviceNode")]
@@ -691,13 +674,10 @@ pub(crate) struct AddressManager {
 /// Maps the BARs of PCI devices on the I/O and MMIO buses, and moves them
 /// where the guest programs them.
 pub(crate) struct PciBarManager {
-    allocator: Arc<Mutex<SystemAllocator>>,
     io_bus: Arc<Bus>,
     mmio_bus: Arc<Bus>,
     vm: Arc<dyn hypervisor::Vm>,
     device_tree: Arc<Mutex<DeviceTree>>,
-    pci_mmio32_allocators: Box<[Arc<Mutex<AddressAllocator>>]>,
-    pci_mmio64_allocators: Box<[Arc<Mutex<AddressAllocator>>]>,
 }
 
 impl PciBarManager {
@@ -840,56 +820,6 @@ impl PciBarManager {
         })
     }
 
-    fn update_io_range(
-        &self,
-        allocator: &mut SystemAllocator,
-        bar_bus_device: &Arc<dyn BusDeviceSync>,
-        old_base: u64,
-        new_base: u64,
-        len: u64,
-    ) -> result::Result<(), io::Error> {
-        if allocator
-            .move_io_addresses(
-                GuestAddress(old_base),
-                GuestAddress(new_base),
-                len as GuestUsize,
-                Some(len.max(4)),
-            )
-            .is_none()
-        {
-            return Err(io::Error::other(format!(
-                "Cannot move IO BAR address range from {old_base:#x} to {new_base:#x}"
-            )));
-        }
-
-        self.update_bus_range(&self.io_bus, bar_bus_device, old_base, new_base, len)
-    }
-
-    fn update_mmio_range(
-        &self,
-        allocator: &mut AddressAllocator,
-        bar_bus_device: &Arc<dyn BusDeviceSync>,
-        old_base: u64,
-        new_base: u64,
-        len: u64,
-    ) -> result::Result<(), io::Error> {
-        if allocator
-            .move_range(
-                GuestAddress(old_base),
-                GuestAddress(new_base),
-                len as GuestUsize,
-                Some(len),
-            )
-            .is_none()
-        {
-            return Err(io::Error::other(format!(
-                "Cannot move MMIO BAR address range from {old_base:#x} to {new_base:#x}"
-            )));
-        }
-
-        self.update_bus_range(&self.mmio_bus, bar_bus_device, old_base, new_base, len)
-    }
-
     fn update_device(
         &self,
         pci_dev: &mut dyn PciDevice,
@@ -954,37 +884,25 @@ impl DeviceRelocation for PciBarManager {
             region_type,
             ..
         } = *params;
-        // Keep the allocator locked until the BAR has fully moved, so a
-        // concurrent allocation (e.g. a hotplug) cannot get the old range
-        // while the device still uses it.
-        let mut sys_allocator;
-        let mut pci_mmio_allocator;
+        let bus = if region_type == PciBarRegionType::IoRegion {
+            &self.io_bus
+        } else {
+            &self.mmio_bus
+        };
 
-        match region_type {
-            PciBarRegionType::IoRegion => {
-                sys_allocator = self.allocator.lock().unwrap();
-                self.update_io_range(&mut sys_allocator, bar_bus_device, old_base, new_base, len)?;
-            }
-            PciBarRegionType::Memory32BitRegion | PciBarRegionType::Memory64BitRegion => {
-                let pci_mmio_allocators = if region_type == PciBarRegionType::Memory32BitRegion {
-                    &self.pci_mmio32_allocators
-                } else {
-                    &self.pci_mmio64_allocators
-                };
-                pci_mmio_allocator = pci_mmio_allocators[usize::from(pci_dev.bdf().segment())]
-                    .lock()
-                    .unwrap();
-                self.update_mmio_range(
-                    &mut pci_mmio_allocator,
-                    bar_bus_device,
-                    old_base,
-                    new_base,
-                    len,
-                )?;
-            }
-        }
+        self.update_bus_range(bus, bar_bus_device, old_base, new_base, len)?;
 
-        self.update_device(pci_dev, bar_idx, old_base, new_base)?;
+        self.update_device(pci_dev, bar_idx, old_base, new_base)
+            .inspect_err(|_| {
+                if let Err(restore_err) =
+                    self.update_bus_range(bus, bar_bus_device, new_base, old_base, len)
+                {
+                    error!(
+                        "Failed restoring BAR address range: {}",
+                        flatten_error_chain_to_string(&restore_err)
+                    );
+                }
+            })?;
 
         self.update_device_tree(pci_dev, bar_idx, new_base)
     }
@@ -1285,49 +1203,19 @@ pub struct DeviceManager {
     ivshmem_device: Option<Arc<Mutex<devices::IvshmemDevice>>>,
 }
 
-/// Reserve the given ranges, sorted by start, in a 64-bit PCI segment
-/// allocator.
-fn reserve_ranges(
-    allocator: &mut AddressAllocator,
-    reserved: &[Range<u64>],
-) -> DeviceManagerResult<()> {
-    let (mut start, end) = (allocator.base().0, allocator.end().0);
-    for reserved_range in reserved {
-        if reserved_range.end <= start || reserved_range.start > end {
-            continue;
-        }
-        let reserved_start = reserved_range.start.max(start);
-        let reserved_end = (reserved_range.end - 1).min(end);
-        allocator
-            .allocate(
-                Some(GuestAddress(reserved_start)),
-                reserved_end - reserved_start + 1,
-                None,
-            )
-            .ok_or(DeviceManagerError::AllocateMmioAddress)?;
-        if reserved_range.end > end {
-            return Ok(());
-        }
-        start = reserved_range.end;
-    }
-    Ok(())
-}
-
-/// Create per-PCI-segment MMIO allocators over the range `[start, end]`.
-/// Both `start` and `end` are inclusive addresses.
-fn create_mmio_allocators(
+/// Divide `start..=end` between PCI segments according to their weights.
+fn create_mmio_ranges(
     start: u64,
     end: u64,
     num_pci_segments: u16,
     weights: &[u32],
     alignment: u64,
-) -> DeviceManagerResult<Box<[Arc<Mutex<AddressAllocator>>]>> {
+) -> DeviceManagerResult<Vec<RangeInclusive<u64>>> {
     let total_weight: u32 = weights.iter().sum();
 
-    // Start each PCI segment mmio range on an aligned boundary
     let pci_segment_mmio_size = (end - start + 1) / (alignment * total_weight as u64) * alignment;
 
-    let mut mmio_allocators = vec![];
+    let mut mmio_ranges = vec![];
     let mut i = 0;
     for segment_id in 0..num_pci_segments as u64 {
         let weight = weights[segment_id as usize] as u64;
@@ -1341,15 +1229,17 @@ fn create_mmio_allocators(
         } else {
             pci_segment_mmio_size * weight
         };
-        let allocator = AddressAllocator::new(GuestAddress(mmio_start), mmio_size).ok_or(
-            DeviceManagerError::PciSegmentMmioAperture(segment_id as u16),
-        )?;
-        let allocator = Arc::new(Mutex::new(allocator));
-        mmio_allocators.push(allocator);
+        let mmio_end = mmio_size
+            .checked_sub(1)
+            .and_then(|offset| mmio_start.checked_add(offset))
+            .ok_or(DeviceManagerError::PciSegmentMmioAperture(
+                segment_id as u16,
+            ))?;
+        mmio_ranges.push(mmio_start..=mmio_end);
         i += weight;
     }
 
-    Ok(mmio_allocators.into_boxed_slice())
+    Ok(mmio_ranges)
 }
 
 fn use_64bit_bar_for_virtio_device(
@@ -1413,7 +1303,7 @@ impl DeviceManager {
         let start_of_mmio32_area = layout::MEM_32BIT_DEVICES_START.0;
         let end_of_mmio32_area =
             layout::MEM_32BIT_DEVICES_START.0 + layout::MEM_32BIT_DEVICES_SIZE - 1;
-        let pci_mmio32_allocators = create_mmio_allocators(
+        let pci_mmio32_ranges = create_mmio_ranges(
             start_of_mmio32_area,
             end_of_mmio32_area,
             num_pci_segments,
@@ -1432,7 +1322,7 @@ impl DeviceManager {
             let mm = memory_manager.lock().unwrap();
             (mm.start_of_device_area().0, mm.end_of_device_area().0)
         };
-        let pci_mmio64_allocators = create_mmio_allocators(
+        let pci_mmio64_ranges = create_mmio_ranges(
             start_of_mmio64_area,
             end_of_mmio64_area,
             num_pci_segments,
@@ -1440,11 +1330,7 @@ impl DeviceManager {
             4 << 30,
         )?;
 
-        // Keep BARs off reserved ranges.
         let reserved_ranges = memory_manager.lock().unwrap().reserved_ranges();
-        for allocator in pci_mmio64_allocators.iter() {
-            reserve_ranges(&mut allocator.lock().unwrap(), &reserved_ranges)?;
-        }
 
         let address_manager = Arc::new(AddressManager {
             allocator: memory_manager.lock().unwrap().allocator(),
@@ -1454,13 +1340,10 @@ impl DeviceManager {
         });
 
         let pci_bar_manager = Arc::new(PciBarManager {
-            allocator: Arc::clone(&address_manager.allocator),
             io_bus: Arc::clone(&address_manager.io_bus),
             mmio_bus: Arc::clone(&address_manager.mmio_bus),
             vm: Arc::clone(&vm),
             device_tree: Arc::clone(&device_tree),
-            pci_mmio32_allocators,
-            pci_mmio64_allocators,
         });
 
         // First we create the MSI interrupt manager, the legacy one is created
@@ -1490,8 +1373,8 @@ impl DeviceManager {
         let mut pci_segments = vec![PciSegment::new_default_segment(
             &address_manager,
             &pci_bar_manager,
-            Arc::clone(&pci_bar_manager.pci_mmio32_allocators[0]),
-            Arc::clone(&pci_bar_manager.pci_mmio64_allocators[0]),
+            pci_mmio32_ranges[0].clone(),
+            pci_mmio64_ranges[0].clone(),
             &reserved_ranges,
             &pci_irq_slots,
             #[cfg(target_arch = "x86_64")]
@@ -1509,8 +1392,8 @@ impl DeviceManager {
                 numa_node_id_from_pci_segment_id(&numa_nodes, i as u16),
                 &address_manager,
                 &pci_bar_manager,
-                Arc::clone(&pci_bar_manager.pci_mmio32_allocators[i]),
-                Arc::clone(&pci_bar_manager.pci_mmio64_allocators[i]),
+                pci_mmio32_ranges[i].clone(),
+                pci_mmio64_ranges[i].clone(),
                 &reserved_ranges,
                 &pci_irq_slots,
                 state
@@ -3731,35 +3614,13 @@ impl DeviceManager {
 
         let mut node = device_node!(id);
 
-        // Look for the id in the device tree. If it can be found, that means
-        // the device is being restored, otherwise it's created from scratch.
-        let region_range = if let Some(node) = self.device_tree.lock().unwrap().get(&id) {
-            info!("Restoring virtio-pmem {id} resources");
-
-            let mut region_range: Option<(u64, u64)> = None;
-            for resource in node.resources.iter() {
-                match resource {
-                    Resource::MmioAddressRange { base, size } => {
-                        if region_range.is_some() {
-                            return Err(DeviceManagerError::ResourceAlreadyExists);
-                        }
-
-                        region_range = Some((*base, *size));
-                    }
-                    _ => {
-                        error!("Unexpected resource {resource:?} for {id}");
-                    }
-                }
-            }
-
-            if region_range.is_none() {
-                return Err(DeviceManagerError::MissingVirtioPmemResources);
-            }
-
-            region_range
-        } else {
-            None
-        };
+        // Snapshots predating the pmem BAR store a fixed MMIO range.
+        let legacy_base = self.device_tree.lock().unwrap().get(&id).and_then(|node| {
+            node.resources.iter().find_map(|resource| match resource {
+                Resource::MmioAddressRange { base, .. } => Some(*base),
+                _ => None,
+            })
+        });
 
         let (custom_flags, set_len) = if pmem_cfg.file.is_dir() {
             if pmem_cfg.size.is_none() {
@@ -3792,38 +3653,10 @@ impl DeviceManager {
             return Err(DeviceManagerError::PmemSizeNotAligned);
         }
 
-        let (region_base, region_size) = if let Some((base, _)) = region_range {
-            // The memory needs to be 2MiB aligned in order to support
-            // hugepages.
-            self.pci_segments[pmem_cfg.pci_common.pci_segment as usize]
-                .mem64_allocator
-                .lock()
-                .unwrap()
-                .allocate(
-                    Some(GuestAddress(base)),
-                    size as GuestUsize,
-                    Some(0x0020_0000),
-                )
-                .ok_or(DeviceManagerError::PmemRangeAllocation)?;
-
-            (base, size)
-        } else {
-            // The memory needs to be 2MiB aligned in order to support
-            // hugepages.
-            let base = self.pci_segments[pmem_cfg.pci_common.pci_segment as usize]
-                .mem64_allocator
-                .lock()
-                .unwrap()
-                .allocate(None, size as GuestUsize, Some(0x0020_0000))
-                .ok_or(DeviceManagerError::PmemRangeAllocation)?;
-
-            (base.raw_value(), size)
-        };
-
         let cloned_file = file.try_clone().map_err(DeviceManagerError::CloneFile)?;
         let mmap_region = MmapRegion::build(
             Some(FileOffset::new(cloned_file, 0)),
-            region_size as usize,
+            size as usize,
             PROT_READ | PROT_WRITE,
             MAP_NORESERVE
                 | if pmem_cfg.discard_writes {
@@ -3835,7 +3668,7 @@ impl DeviceManager {
         .map_err(DeviceManagerError::NewMmapRegion)?;
         let mapping = GuestRegion::from_mmap(
             mmap_region,
-            GuestAddress(region_base),
+            GuestAddress(UNASSIGNED_BAR_ADDRESS),
             Arc::clone(&self.address_manager.vm),
             Arc::clone(self.memory_manager.lock().unwrap().memory_slot_allocator()),
             false,
@@ -3844,16 +3677,21 @@ impl DeviceManager {
             hypervisor::MemoryVisibility::Shared,
         )
         .map_err(DeviceManagerError::RegisterGuestRegion)?;
-        mapping
-            .register()
-            .map_err(DeviceManagerError::RegisterGuestRegion)?;
+        let mut mapping = PciBarRegion::new(mapping);
+        if let Some(base) = legacy_base {
+            mapping
+                .assign(GuestAddress(base))
+                .map_err(DeviceManagerError::RegisterGuestRegion)?;
+            node.resources
+                .push(Resource::MmioAddressRange { base, size });
+        }
 
         let virtio_pmem_device = Arc::new(Mutex::new(
             virtio_devices::Pmem::new(
                 id.clone(),
                 file,
-                GuestAddress(region_base),
                 mapping,
+                legacy_base.is_none(),
                 self.force_access_platform | pmem_cfg.pci_common.iommu.attached(),
                 self.seccomp_action.clone(),
                 self.exit_evt
@@ -3865,12 +3703,6 @@ impl DeviceManager {
             .map_err(DeviceManagerError::CreateVirtioPmem)?,
         ));
 
-        // Update the device tree with correct resource information and with
-        // the migratable device.
-        node.resources.push(Resource::MmioAddressRange {
-            base: region_base,
-            size: region_size,
-        });
         node.migratable = Some(Arc::clone(&virtio_pmem_device) as Arc<Mutex<dyn Migratable>>);
         self.device_tree.lock().unwrap().insert(id.clone(), node);
 
@@ -4057,9 +3889,8 @@ impl DeviceManager {
             self.memory_manager.lock().unwrap().guest_memory(),
         )));
 
-        let (bars, new_resources) = self.allocate_pci_bars(
+        let (bars, new_resources) = self.configure_pci_bars(
             Arc::clone(&pvmemcontrol_device) as Arc<Mutex<dyn PciDevice>>,
-            pci_segment_id,
             resources,
         )?;
 
@@ -4854,9 +4685,8 @@ impl DeviceManager {
 
         let vfio_pci_device = Arc::new(Mutex::new(vfio_pci_device));
 
-        let (bars, new_resources) = self.allocate_pci_bars(
+        let (bars, new_resources) = self.configure_pci_bars(
             Arc::clone(&vfio_pci_device) as Arc<Mutex<dyn PciDevice>>,
-            pci_segment_id,
             resources,
         )?;
 
@@ -4896,28 +4726,16 @@ impl DeviceManager {
     }
 
     #[expect(clippy::needless_pass_by_value)]
-    fn allocate_pci_bars(
+    fn configure_pci_bars(
         &mut self,
         pci_device: Arc<Mutex<dyn PciDevice>>,
-        segment_id: u16,
         resources: Option<Vec<Resource>>,
     ) -> DeviceManagerResult<(Vec<PciBarConfiguration>, Vec<Resource>)> {
         let bars = pci_device
             .lock()
             .unwrap()
-            .allocate_bars(
-                &mut self.address_manager.allocator.lock().unwrap(),
-                &mut self.pci_segments[segment_id as usize]
-                    .mem32_allocator
-                    .lock()
-                    .unwrap(),
-                &mut self.pci_segments[segment_id as usize]
-                    .mem64_allocator
-                    .lock()
-                    .unwrap(),
-                resources,
-            )
-            .map_err(DeviceManagerError::AllocateBars)?;
+            .configure_bars(resources)
+            .map_err(DeviceManagerError::ConfigureBars)?;
 
         let mut new_resources = Vec::new();
         for bar in &bars {
@@ -5067,13 +4885,12 @@ impl DeviceManager {
 
         let vfio_user_pci_device = Arc::new(Mutex::new(vfio_user_pci_device));
 
-        let (bars, new_resources) = self.allocate_pci_bars(
+        let (bars, new_resources) = self.configure_pci_bars(
             Arc::clone(&vfio_user_pci_device) as Arc<Mutex<dyn PciDevice>>,
-            pci_segment_id,
             resources,
         )?;
 
-        // Note it is required to call 'allocate_pci_bars()' in advance to have the list of
+        // Note it is required to call 'configure_pci_bars()' in advance to have the list of
         // mmio regions provisioned correctly
         vfio_user_pci_device
             .lock()
@@ -5235,9 +5052,8 @@ impl DeviceManager {
             .map_err(DeviceManagerError::VirtioDevice)?,
         ));
 
-        let (bars, new_resources) = self.allocate_pci_bars(
+        let (bars, new_resources) = self.configure_pci_bars(
             Arc::clone(&virtio_pci_device) as Arc<Mutex<dyn PciDevice>>,
-            pci_segment_id,
             resources,
         )?;
 
@@ -5272,9 +5088,8 @@ impl DeviceManager {
 
         let pvpanic_device = Arc::new(Mutex::new(pvpanic_device));
 
-        let (bars, new_resources) = self.allocate_pci_bars(
+        let (bars, new_resources) = self.configure_pci_bars(
             Arc::clone(&pvpanic_device) as Arc<Mutex<dyn PciDevice>>,
-            pci_segment_id,
             resources,
         )?;
 
@@ -5347,9 +5162,8 @@ impl DeviceManager {
             devices::IvshmemDevice::new(id.clone(), pci_device_bdf, region, snapshot)
                 .map_err(DeviceManagerError::IvshmemCreate)?,
         ));
-        let (bars, new_resources) = self.allocate_pci_bars(
+        let (bars, new_resources) = self.configure_pci_bars(
             Arc::clone(&ivshmem_device) as Arc<Mutex<dyn PciDevice>>,
-            pci_segment_id,
             resources,
         )?;
 
@@ -5783,23 +5597,6 @@ impl DeviceManager {
                         .map_err(DeviceManagerError::RemoveDmaMappingHandlerVirtioMem)?;
                 }
             }
-
-            // Free the allocated BARs
-            pci_device
-                .lock()
-                .unwrap()
-                .free_bars(
-                    &mut self.address_manager.allocator.lock().unwrap(),
-                    &mut self.pci_segments[pci_segment_id as usize]
-                        .mem32_allocator
-                        .lock()
-                        .unwrap(),
-                    &mut self.pci_segments[pci_segment_id as usize]
-                        .mem64_allocator
-                        .lock()
-                        .unwrap(),
-                )
-                .map_err(DeviceManagerError::FreePciBars)?;
 
             // Remove the device from the PCI bus
             let bar_bus_devices = self.pci_segments[pci_segment_id as usize]
@@ -6860,10 +6657,88 @@ mod tests {
     }
 
     #[test]
+    fn move_bar_keeps_range_when_device_refuses() {
+        use std::any::Any;
+        use std::sync::Barrier;
+
+        struct DummyBusDevice;
+        impl BusDeviceSync for DummyBusDevice {}
+
+        struct RefusingPciDevice;
+        impl PciDevice for RefusingPciDevice {
+            fn write_config_register(
+                &mut self,
+                _reg_idx: usize,
+                _offset: u64,
+                _data: &[u8],
+            ) -> (Vec<BarReprogrammingParams>, Option<Arc<Barrier>>) {
+                (Vec::new(), None)
+            }
+
+            fn read_config_register(&mut self, _reg_idx: usize) -> u32 {
+                0
+            }
+
+            fn move_bar(
+                &mut self,
+                _bar_idx: usize,
+                _new_base: u64,
+            ) -> result::Result<(), io::Error> {
+                Err(io::Error::other("move refused"))
+            }
+
+            fn as_any_mut(&mut self) -> &mut dyn Any {
+                self
+            }
+
+            fn id(&self) -> Option<String> {
+                None
+            }
+
+            fn bdf(&self) -> PciBdf {
+                PciBdf::new(0, 0, 1, 0)
+            }
+        }
+
+        let pci_bar_manager = PciBarManager {
+            io_bus: Arc::new(Bus::new()),
+            mmio_bus: Arc::new(Bus::new()),
+            vm: hypervisor::new()
+                .unwrap()
+                .create_vm(hypervisor::HypervisorVmConfig::default())
+                .unwrap(),
+            device_tree: Arc::new(Mutex::new(DeviceTree::new())),
+        };
+        let mut device = RefusingPciDevice;
+        let bar_bus_device: Arc<dyn BusDeviceSync> = Arc::new(DummyBusDevice);
+        let bus = &pci_bar_manager.mmio_bus;
+        let mapped = |address| bus.read(address, &mut [0]).is_ok();
+        let mut move_bar = |old_base, new_base| {
+            let params = BarReprogrammingParams {
+                bar_idx: Some(0),
+                old_base,
+                new_base,
+                len: 0x1000,
+                region_type: PciBarRegionType::Memory32BitRegion,
+            };
+            pci_bar_manager.move_bar(&params, &mut device, &bar_bus_device)
+        };
+
+        move_bar(UNASSIGNED_BAR_ADDRESS, 0x1000_0000).unwrap_err();
+        assert!(!mapped(0x1000_0000));
+
+        bus.insert(Arc::clone(&bar_bus_device), 0x1000_0000, 0x1000)
+            .unwrap();
+        move_bar(0x1000_0000, 0x1000_2000).unwrap_err();
+        assert!(mapped(0x1000_0000));
+        assert!(!mapped(0x1000_2000));
+        move_bar(0x1000_0000, UNASSIGNED_BAR_ADDRESS).unwrap_err();
+        assert!(mapped(0x1000_0000));
+    }
+
+    #[test]
     fn restore_preserves_pci_hotplug_flags() {
-        let allocator = Arc::new(Mutex::new(
-            AddressAllocator::new(GuestAddress(0x1000_0000), 0x1000_0000).unwrap(),
-        ));
+        let range = 0x1000_0000..=0x1fff_ffff;
         let address_manager = Arc::new(AddressManager {
             allocator: Arc::new(Mutex::new(
                 SystemAllocator::new(
@@ -6886,21 +6761,18 @@ mod tests {
                 .unwrap(),
         });
         let pci_bar_manager = Arc::new(PciBarManager {
-            allocator: Arc::clone(&address_manager.allocator),
             io_bus: Arc::clone(&address_manager.io_bus),
             mmio_bus: Arc::clone(&address_manager.mmio_bus),
             vm: Arc::clone(&address_manager.vm),
             device_tree: Arc::new(Mutex::new(DeviceTree::new())),
-            pci_mmio32_allocators: Box::new([]),
-            pci_mmio64_allocators: Box::new([]),
         });
         let mut segment = PciSegment::new(
             1,
             0,
             &address_manager,
             &pci_bar_manager,
-            Arc::clone(&allocator),
-            Arc::clone(&allocator),
+            range.clone(),
+            range.clone(),
             &[],
             &[0; 32],
             None,
@@ -6918,8 +6790,8 @@ mod tests {
         let restored = PciSegment::new_default_segment(
             &address_manager,
             &pci_bar_manager,
-            Arc::clone(&allocator),
-            allocator,
+            range.clone(),
+            range,
             &[],
             &[0; 32],
             #[cfg(target_arch = "x86_64")]
@@ -6929,46 +6801,6 @@ mod tests {
         .unwrap();
         assert_eq!(restored.pci_devices_up, 1 << 2);
         assert_eq!(restored.pci_devices_down, 1 << 3);
-    }
-
-    #[test]
-    fn reserve_ranges_keeps_bars_off_the_ranges() {
-        use vm_allocator::AddressAllocator;
-        use vm_memory::GuestAddress;
-
-        use super::reserve_ranges;
-
-        const GIB: u64 = 1 << 30;
-        let hole = 1012 * GIB..1024 * GIB;
-        let (base, end) = (hole.start, hole.end);
-        let reserved = [hole];
-
-        // Wholly inside the allocator.
-        let mut a = AddressAllocator::new(GuestAddress(8 * GIB), 2040 * GIB).unwrap();
-        reserve_ranges(&mut a, &reserved).unwrap();
-        assert!(a.allocate(Some(GuestAddress(base)), 4096, None).is_none());
-        assert!(
-            a.allocate(Some(GuestAddress(end - 4096)), 4096, None)
-                .is_none()
-        );
-        assert!(a.allocate(Some(GuestAddress(end)), 4096, None).is_some());
-
-        // Straddling the allocator end, only the overlap is reserved.
-        let mut a = AddressAllocator::new(GuestAddress(8 * GIB), 1008 * GIB).unwrap();
-        reserve_ranges(&mut a, &reserved).unwrap();
-        assert!(a.allocate(Some(GuestAddress(base)), 4096, None).is_none());
-        assert!(
-            a.allocate(Some(GuestAddress(base - 4096)), 4096, None)
-                .is_some()
-        );
-
-        // Clear of the allocator, nothing is reserved.
-        let mut a = AddressAllocator::new(GuestAddress(8 * GIB), 8 * GIB).unwrap();
-        reserve_ranges(&mut a, &reserved).unwrap();
-        assert!(
-            a.allocate(Some(GuestAddress(8 * GIB)), 8 * GIB, None)
-                .is_some()
-        );
     }
 
     use super::*;
@@ -7012,59 +6844,20 @@ mod tests {
     }
 
     #[test]
-    fn test_create_mmio_allocators() {
-        let res = create_mmio_allocators(0x100000, 0x3fffff, 1, &[1], 4 << 10).unwrap();
+    fn test_create_mmio_ranges() {
+        let res = create_mmio_ranges(0x100000, 0x3fffff, 1, &[1], 4 << 10).unwrap();
         assert_eq!(res.len(), 1);
-        assert_eq!(
-            res[0].lock().unwrap().base(),
-            vm_memory::GuestAddress(0x100000)
-        );
-        assert_eq!(
-            res[0].lock().unwrap().end(),
-            vm_memory::GuestAddress(0x3fffff)
-        );
+        assert_eq!(res[0], 0x100000..=0x3fffff);
 
-        let res = create_mmio_allocators(0x100000, 0x3fffff, 2, &[1, 1], 4 << 10).unwrap();
-        assert_eq!(res.len(), 2);
-        assert_eq!(
-            res[0].lock().unwrap().base(),
-            vm_memory::GuestAddress(0x100000)
-        );
-        assert_eq!(
-            res[0].lock().unwrap().end(),
-            vm_memory::GuestAddress(0x27ffff)
-        );
-        assert_eq!(
-            res[1].lock().unwrap().base(),
-            vm_memory::GuestAddress(0x280000)
-        );
-        assert_eq!(
-            res[1].lock().unwrap().end(),
-            vm_memory::GuestAddress(0x3fffff)
-        );
+        let res = create_mmio_ranges(0x100000, 0x3fffff, 2, &[1, 1], 4 << 10).unwrap();
+        assert_eq!(res, [0x100000..=0x27ffff, 0x280000..=0x3fffff]);
 
-        let res = create_mmio_allocators(0x100000, 0x3fffff, 2, &[2, 1], 4 << 10).unwrap();
-        assert_eq!(res.len(), 2);
-        assert_eq!(
-            res[0].lock().unwrap().base(),
-            vm_memory::GuestAddress(0x100000)
-        );
-        assert_eq!(
-            res[0].lock().unwrap().end(),
-            vm_memory::GuestAddress(0x2fffff)
-        );
-        assert_eq!(
-            res[1].lock().unwrap().base(),
-            vm_memory::GuestAddress(0x300000)
-        );
-        assert_eq!(
-            res[1].lock().unwrap().end(),
-            vm_memory::GuestAddress(0x3fffff)
-        );
+        let res = create_mmio_ranges(0x100000, 0x3fffff, 2, &[2, 1], 4 << 10).unwrap();
+        assert_eq!(res, [0x100000..=0x2fffff, 0x300000..=0x3fffff]);
 
         // The 3 MiB aperture rounds down to 0 for each of 1024 segments.
         assert_matches!(
-            create_mmio_allocators(0x100000, 0x3fffff, 1024, &[1; 1024], 4 << 10),
+            create_mmio_ranges(0x100000, 0x3fffff, 1024, &[1; 1024], 4 << 10),
             Err(DeviceManagerError::PciSegmentMmioAperture(0))
         );
     }

@@ -35,13 +35,9 @@ use vfio_ioctls::{
 #[cfg(feature = "kvm")]
 use vfio_ioctls::{VfioIommufd, VfioRegionDmaRange};
 use vm_allocator::page_size::{
-    align_page_size_down, align_page_size_up, get_page_size, is_4k_aligned, is_4k_multiple,
-    is_page_size_aligned,
+    align_page_size_down, align_page_size_up, get_page_size, is_4k_multiple, is_page_size_aligned,
 };
-use vm_allocator::{
-    AddressAllocator, GuestMemory, GuestRegion, GuestRegionError, MemorySlotAllocator,
-    SystemAllocator,
-};
+use vm_allocator::{GuestMemory, GuestRegion, GuestRegionError, MemorySlotAllocator};
 use vm_device::Resource;
 use vm_device::dma_mapping::{ExternalDmaMapping, ExternalDmaMappingError};
 use vm_device::interrupt::{
@@ -142,8 +138,6 @@ pub enum VfioPciError {
         kind: &'static str,
         vector: InterruptIndex,
     },
-    #[error("Invalid region alignment")]
-    RegionAlignment,
     #[error("Invalid region size")]
     RegionSize,
     #[error("Failed to retrieve MsiConfigState")]
@@ -586,9 +580,7 @@ impl VfioP2pMapping {
 }
 
 pub(crate) struct VfioBarRegion {
-    pub start: GuestAddress,
     pub length: GuestUsize,
-    pub type_: PciBarRegionType,
     pub index: u32,
     pub bar_memory_regions: Vec<VfioBarMemoryRegion>,
 }
@@ -1133,12 +1125,10 @@ impl VfioCommon {
                 continue;
             }
             let Some(first) = region.bar_memory_regions.first() else {
-                region.start = GuestAddress(new_base);
                 continue;
             };
             let old_address = first.region.lock().unwrap().bar_address();
             if old_address == new_address {
-                region.start = GuestAddress(new_base);
                 continue;
             }
             let was_mapped: Vec<_> = region
@@ -1180,7 +1170,6 @@ impl VfioCommon {
                     return Err(e);
                 }
             }
-            region.start = GuestAddress(new_base);
         }
         Ok(())
     }
@@ -1307,27 +1296,20 @@ impl VfioCommon {
         }
     }
 
-    pub(crate) fn allocate_bars(
+    pub(crate) fn configure_bars(
         &mut self,
-        allocator: &mut SystemAllocator,
-        mmio32_allocator: &mut AddressAllocator,
-        mmio64_allocator: &mut AddressAllocator,
         resources: Option<&[Resource]>,
     ) -> Result<Vec<PciBarConfiguration>, PciDeviceError> {
         let mut bars = Vec::new();
         let mut bar_id = VFIO_PCI_BAR0_REGION_INDEX;
 
-        // Going through all regular regions to compute the BAR size.
-        // We're not saving the BAR address to restore it, because we
-        // are going to allocate a guest address for each BAR and write
-        // that new address back.
         while bar_id < VFIO_PCI_CONFIG_REGION_INDEX {
             let mut region_size: u64 = 0;
             let mut region_type = PciBarRegionType::Memory32BitRegion;
             let mut prefetchable = PciBarPrefetchable::NotPrefetchable;
             let mut flags: u32 = 0;
 
-            let mut restored_bar_addr = None;
+            let mut restored_bar_address = None;
             if let Some(resources) = resources {
                 for resource in resources {
                     if let Resource::PciBar {
@@ -1335,17 +1317,20 @@ impl VfioCommon {
                         base,
                         size,
                         type_,
-                        ..
+                        prefetchable: bar_prefetchable,
                     } = resource
                         && *index == bar_id as usize
                     {
-                        restored_bar_addr = Some(GuestAddress(*base));
+                        restored_bar_address = Some(*base);
                         region_size = *size;
                         region_type = PciBarRegionType::from(*type_);
+                        if *bar_prefetchable {
+                            prefetchable = PciBarPrefetchable::Prefetchable;
+                        }
                         break;
                     }
                 }
-                if restored_bar_addr.is_none() {
+                if restored_bar_address.is_none() {
                     bar_id += 1;
                     continue;
                 }
@@ -1444,41 +1429,14 @@ impl VfioCommon {
                 }
             }
 
-            let bar_addr = match region_type {
-                PciBarRegionType::IoRegion => {
-                    let alignment = if restored_bar_addr.is_some() {
-                        Some(4)
-                    } else {
-                        Some(region_size.max(4))
-                    };
-                    allocator
-                        .allocate_io_addresses(restored_bar_addr, region_size, alignment)
-                        .ok_or(PciDeviceError::IoAllocationFailed(region_size))?
-                }
-                PciBarRegionType::Memory32BitRegion => {
-                    // BAR allocation must be naturally aligned
-                    mmio32_allocator
-                        .allocate(restored_bar_addr, region_size, Some(region_size))
-                        .ok_or(PciDeviceError::IoAllocationFailed(region_size))?
-                }
-                PciBarRegionType::Memory64BitRegion => {
-                    // We need do some fixup to keep MMIO RW region and msix cap region page size
-                    // aligned.
-                    region_size = self.fixup_msix_region(bar_id, region_size);
-                    mmio64_allocator
-                        .allocate(
-                            restored_bar_addr,
-                            region_size,
-                            Some(cmp::max(get_page_size(), region_size)),
-                        )
-                        .ok_or(PciDeviceError::IoAllocationFailed(region_size))?
-                }
-            };
+            if region_type == PciBarRegionType::Memory64BitRegion {
+                region_size = self.fixup_msix_region(bar_id, region_size);
+            }
+            let bar_address = restored_bar_address.unwrap_or(UNASSIGNED_BAR_ADDRESS);
 
-            // We can now build our BAR configuration block.
             let bar = PciBarConfiguration::default()
                 .set_index(bar_id as usize)
-                .set_address(bar_addr.raw_value())
+                .set_address(bar_address)
                 .set_size(region_size)
                 .set_region_type(region_type)
                 .set_prefetchable(prefetchable);
@@ -1488,21 +1446,17 @@ impl VfioCommon {
                 if bar_id == VFIO_PCI_ROM_REGION_INDEX {
                     self.configuration
                         .add_pci_rom_bar(&bar, flags & 0x1)
-                        .map_err(|e| {
-                            PciDeviceError::IoRegistrationFailed(bar_addr.raw_value(), e)
-                        })?;
+                        .map_err(|e| PciDeviceError::IoRegistrationFailed(bar_address, e))?;
                 } else {
-                    self.configuration.add_pci_bar(&bar).map_err(|e| {
-                        PciDeviceError::IoRegistrationFailed(bar_addr.raw_value(), e)
-                    })?;
+                    self.configuration
+                        .add_pci_bar(&bar)
+                        .map_err(|e| PciDeviceError::IoRegistrationFailed(bar_address, e))?;
                 }
             }
 
             bars.push(bar);
             self.bars.push(VfioBarRegion {
-                start: bar_addr,
                 length: region_size,
-                type_: region_type,
                 index: bar_id,
                 bar_memory_regions: Vec::new(),
             });
@@ -1513,28 +1467,6 @@ impl VfioCommon {
             }
         }
         Ok(bars)
-    }
-
-    pub(crate) fn free_bars(
-        &mut self,
-        allocator: &mut SystemAllocator,
-        mmio32_allocator: &mut AddressAllocator,
-        mmio64_allocator: &mut AddressAllocator,
-    ) -> Result<(), PciDeviceError> {
-        for region in self.bars.iter() {
-            match region.type_ {
-                PciBarRegionType::IoRegion => {
-                    allocator.free_io_addresses(region.start, region.length);
-                }
-                PciBarRegionType::Memory32BitRegion => {
-                    mmio32_allocator.free(region.start, region.length);
-                }
-                PciBarRegionType::Memory64BitRegion => {
-                    mmio64_allocator.free(region.start, region.length);
-                }
-            }
-        }
-        Ok(())
     }
 
     fn parse_msix_capabilities(&mut self, cap: u8) -> MsixCap {
@@ -2742,14 +2674,9 @@ impl VfioPciDevice {
 
     fn carve_out_sparse_areas(
         sparse_areas: &mut Vec<VfioRegionSparseMmapArea>,
-        region_start: u64,
         region_size: u64,
         inter_ranges: &BTreeMap<u64, u64>,
     ) -> Result<(), VfioPciError> {
-        if !is_4k_aligned(region_start) {
-            error!("Region start address 0x{region_start:x} must be at least aligned on 4KiB");
-            return Err(VfioPciError::RegionAlignment);
-        }
         if !is_4k_multiple(region_size) {
             error!("Region size 0x{region_size:x} must be at least a multiple of 4KiB");
             return Err(VfioPciError::RegionSize);
@@ -2793,7 +2720,6 @@ impl VfioPciDevice {
     fn update_sparse_areas_msix_mappable(
         sparse_areas: &mut Vec<VfioRegionSparseMmapArea>,
         region_index: u32,
-        region_start: u64,
         region_size: u64,
         vfio_msix: Option<&VfioMsix>,
     ) -> Result<(), VfioPciError> {
@@ -2842,12 +2768,11 @@ impl VfioPciDevice {
             }
         }
 
-        Self::carve_out_sparse_areas(sparse_areas, region_start, region_size, &inter_ranges)
+        Self::carve_out_sparse_areas(sparse_areas, region_size, &inter_ranges)
     }
 
     fn update_sparse_areas_nvidia_mirror(
         sparse_areas: &mut Vec<VfioRegionSparseMmapArea>,
-        region_start: u64,
         region_size: u64,
     ) -> Result<(), VfioPciError> {
         let start = align_page_size_down(NVIDIA_BAR0_CONFIG_MIRROR_OFFSET);
@@ -2858,13 +2783,12 @@ impl VfioPciDevice {
             inter_ranges.insert(start, end - start);
         }
 
-        Self::carve_out_sparse_areas(sparse_areas, region_start, region_size, &inter_ranges)
+        Self::carve_out_sparse_areas(sparse_areas, region_size, &inter_ranges)
     }
 
     fn generate_sparse_areas(
         caps: &[VfioRegionInfoCap],
         region_index: u32,
-        region_start: u64,
         region_size: u64,
         vfio_msix: Option<&VfioMsix>,
         vendor_id: u16,
@@ -2891,14 +2815,13 @@ impl VfioPciDevice {
             Self::update_sparse_areas_msix_mappable(
                 &mut sparse_areas,
                 region_index,
-                region_start,
                 region_size,
                 vfio_msix,
             )?;
         }
 
         if vendor_id == VENDOR_NVIDIA && region_index == VFIO_PCI_BAR0_REGION_INDEX {
-            Self::update_sparse_areas_nvidia_mirror(&mut sparse_areas, region_start, region_size)?;
+            Self::update_sparse_areas_nvidia_mirror(&mut sparse_areas, region_size)?;
         }
 
         Ok(sparse_areas)
@@ -2965,7 +2888,6 @@ impl VfioPciDevice {
                 let sparse_areas = Self::generate_sparse_areas(
                     &caps,
                     region.index,
-                    region.start.0,
                     mmap_size,
                     self.common.interrupt.msix.as_ref(),
                     self.common.vendor_id,
@@ -3149,29 +3071,11 @@ const NVIDIA_BAR0_CONFIG_MIRROR_OFFSET: u64 = 0x88000;
 const NVIDIA_BAR0_CONFIG_MIRROR_SIZE: u64 = 0x1000;
 
 impl PciDevice for VfioPciDevice {
-    fn allocate_bars(
+    fn configure_bars(
         &mut self,
-        allocator: &mut SystemAllocator,
-        mmio32_allocator: &mut AddressAllocator,
-        mmio64_allocator: &mut AddressAllocator,
         resources: Option<Vec<Resource>>,
     ) -> Result<Vec<PciBarConfiguration>, PciDeviceError> {
-        self.common.allocate_bars(
-            allocator,
-            mmio32_allocator,
-            mmio64_allocator,
-            resources.as_deref(),
-        )
-    }
-
-    fn free_bars(
-        &mut self,
-        allocator: &mut SystemAllocator,
-        mmio32_allocator: &mut AddressAllocator,
-        mmio64_allocator: &mut AddressAllocator,
-    ) -> Result<(), PciDeviceError> {
-        self.common
-            .free_bars(allocator, mmio32_allocator, mmio64_allocator)
+        self.common.configure_bars(resources.as_deref())
     }
 
     fn write_config_register(
@@ -3453,9 +3357,7 @@ mod tests {
             })
             .collect();
         VfioBarRegion {
-            start: GuestAddress(UNASSIGNED_BAR_ADDRESS),
             length: 4 * page_size,
-            type_: PciBarRegionType::Memory32BitRegion,
             index: 0,
             bar_memory_regions: regions,
         }
@@ -3485,7 +3387,6 @@ mod tests {
 
         let base = 16 * page_size;
         common.move_bar(0, base).unwrap();
-        assert_eq!(common.bars[0].start, GuestAddress(base));
         for entry in common.bars[0].bar_memory_regions.iter() {
             let mapping = entry.region.lock().unwrap();
             assert_eq!(mapping.bar_address(), Some(GuestAddress(base)));
@@ -3502,7 +3403,6 @@ mod tests {
         );
 
         common.move_bar(0, UNASSIGNED_BAR_ADDRESS).unwrap();
-        assert_eq!(common.bars[0].start, GuestAddress(UNASSIGNED_BAR_ADDRESS));
         for entry in common.bars[0].bar_memory_regions.iter() {
             let mapping = entry.region.lock().unwrap();
             assert_eq!(mapping.bar_address(), None);
@@ -3563,9 +3463,7 @@ mod tests {
             .collect();
         let mut common = test_vfio_common(Arc::new(DefaultVfio), None);
         common.bars.push(VfioBarRegion {
-            start: GuestAddress(page_size),
             length: 3 * page_size,
-            type_: PciBarRegionType::Memory32BitRegion,
             index: 0,
             bar_memory_regions: regions,
         });
@@ -3573,7 +3471,6 @@ mod tests {
 
         common.move_bar(0, 4 * page_size).unwrap_err();
 
-        assert_eq!(common.bars[0].start, GuestAddress(page_size));
         for (i, entry) in common.bars[0].bar_memory_regions.iter().enumerate() {
             let mapping = entry.region.lock().unwrap();
             assert_eq!(mapping.bar_address(), Some(GuestAddress(page_size)));
@@ -3635,9 +3532,7 @@ mod tests {
         };
 
         vec![VfioBarRegion {
-            start: GuestAddress(page_size),
             length: 4 * page_size,
-            type_: PciBarRegionType::Memory32BitRegion,
             index: 0,
             bar_memory_regions: vec![make_area(0, 0), make_area(page_size, 2 * page_size)],
         }]
@@ -3679,7 +3574,13 @@ mod tests {
         ];
 
         for new_base in [10 * page_size, page_size] {
-            let old_base = common.bars[0].start.raw_value();
+            let old_base = common.bars[0].bar_memory_regions[0]
+                .region
+                .lock()
+                .unwrap()
+                .bar_address()
+                .unwrap()
+                .raw_value();
             common.move_bar(0, new_base).unwrap();
 
             for (i, offset) in [0, 2 * page_size].into_iter().enumerate() {
@@ -4015,9 +3916,7 @@ mod tests {
         });
         let mut common = test_vfio_common(Arc::clone(&vfio), None);
         common.bars.push(VfioBarRegion {
-            start: GuestAddress(0),
             length: 0x10000,
-            type_: PciBarRegionType::Memory32BitRegion,
             index: 0,
             bar_memory_regions: Vec::new(),
         });
@@ -4765,9 +4664,7 @@ mod tests {
             .set_prefetchable(PciBarPrefetchable::NotPrefetchable);
         common.configuration.add_pci_bar(&bar_cfg).unwrap();
         common.bars.push(VfioBarRegion {
-            start: GuestAddress(bar0_gpa),
             length: bar0_size,
-            type_: PciBarRegionType::Memory32BitRegion,
             index: VFIO_PCI_BAR0_REGION_INDEX,
             bar_memory_regions: Vec::new(),
         });
@@ -4836,9 +4733,7 @@ mod tests {
             .set_prefetchable(PciBarPrefetchable::NotPrefetchable);
         common.configuration.add_pci_bar(&bar_cfg).unwrap();
         common.bars.push(VfioBarRegion {
-            start: GuestAddress(bar0_gpa),
             length: bar0_size,
-            type_: PciBarRegionType::Memory32BitRegion,
             index: VFIO_PCI_BAR0_REGION_INDEX,
             bar_memory_regions: Vec::new(),
         });
@@ -4881,7 +4776,6 @@ mod tests {
         let areas = VfioPciDevice::generate_sparse_areas(
             &[],
             VFIO_PCI_BAR0_REGION_INDEX,
-            0x1_0000_0000,
             region_size,
             None,
             VENDOR_NVIDIA,
@@ -4897,7 +4791,6 @@ mod tests {
         let non_nv = VfioPciDevice::generate_sparse_areas(
             &[],
             VFIO_PCI_BAR0_REGION_INDEX,
-            0x1_0000_0000,
             region_size,
             None,
             0x8086,
@@ -4911,7 +4804,6 @@ mod tests {
         let nv_bar2 = VfioPciDevice::generate_sparse_areas(
             &[],
             VFIO_PCI_BAR2_REGION_INDEX,
-            0x1_0000_0000,
             region_size,
             None,
             VENDOR_NVIDIA,
@@ -4931,7 +4823,6 @@ mod tests {
         let sparse_areas = VfioPciDevice::generate_sparse_areas(
             &[sparse_cap],
             VFIO_PCI_BAR0_REGION_INDEX,
-            0x1_0000_0000,
             region_size,
             None,
             VENDOR_NVIDIA,
@@ -5012,9 +4903,7 @@ mod tests {
         let mut bar_region = PciBarRegion::new(region);
         bar_region.assign(GuestAddress(old_base)).unwrap();
         common.bars.push(VfioBarRegion {
-            start: GuestAddress(old_base),
             length: page_size,
-            type_: PciBarRegionType::Memory32BitRegion,
             index: 0,
             bar_memory_regions: vec![VfioBarMemoryRegion {
                 region: Arc::new(Mutex::new(bar_region)),

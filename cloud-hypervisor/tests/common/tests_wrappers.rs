@@ -1550,6 +1550,11 @@ EOF
             .as_str(),
         )
         .unwrap();
+    guest
+        .ssh_command(&format!(
+            "echo 1 | sudo tee /sys/bus/pci/devices/{device_id}/enable"
+        ))
+        .unwrap();
     let guest_message = guest.ssh_command("sudo python3 test_read.py").unwrap();
 
     // Check the probe message in host and guest
@@ -2825,6 +2830,17 @@ pub(crate) fn _test_pci_bar_reprogramming(guest: &Guest) {
 
         let init_bar_addr = guest
             .ssh_command("sudo awk '{print $1; exit}' /sys/bus/pci/devices/0000:00:05.0/resource")
+            .unwrap();
+
+        // Request an alignment that the current address does not meet, so
+        // that the rescan has to move the BAR.
+        let init_bar =
+            u64::from_str_radix(init_bar_addr.trim().trim_start_matches("0x"), 16).unwrap();
+        guest
+            .ssh_command(&format!(
+                "echo {}@0000:00:05.0 | sudo tee /sys/bus/pci/resource_alignment",
+                init_bar.trailing_zeros() + 1
+            ))
             .unwrap();
 
         // Remove the PCI device

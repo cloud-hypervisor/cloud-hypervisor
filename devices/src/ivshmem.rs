@@ -16,9 +16,9 @@ use pci::{
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use vm_allocator::{AddressAllocator, GuestRegion, SystemAllocator};
+use vm_allocator::GuestRegion;
 use vm_device::Resource;
-use vm_memory::{Address, GuestAddress};
+use vm_memory::GuestAddress;
 use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
 
 const IVSHMEM_BAR0_IDX: usize = 0;
@@ -149,16 +149,13 @@ impl IvshmemDevice {
 }
 
 impl PciDevice for IvshmemDevice {
-    fn allocate_bars(
+    fn configure_bars(
         &mut self,
-        _allocator: &mut SystemAllocator,
-        mmio32_allocator: &mut AddressAllocator,
-        mmio64_allocator: &mut AddressAllocator,
         resources: Option<Vec<Resource>>,
     ) -> result::Result<Vec<PciBarConfiguration>, PciDeviceError> {
         let mut bars = Vec::new();
-        let mut bar0_addr = None;
-        let mut data_bar_addr = None;
+        let mut bar0_address = None;
+        let mut data_bar_address = None;
 
         let restoring = resources.is_some();
         if let Some(resources) = resources {
@@ -166,11 +163,11 @@ impl PciDevice for IvshmemDevice {
                 match resource {
                     Resource::PciBar { index, base, .. } => match index {
                         IVSHMEM_BAR0_IDX => {
-                            bar0_addr = Some(GuestAddress(base));
+                            bar0_address = Some(base);
                         }
                         IVSHMEM_BAR1_IDX => {}
                         IVSHMEM_DATA_BAR_IDX => {
-                            data_bar_addr = Some(GuestAddress(base));
+                            data_bar_address = Some(base);
                         }
                         _ => {
                             error!("Unexpected pci bar index {index}");
@@ -181,25 +178,18 @@ impl PciDevice for IvshmemDevice {
                     }
                 }
             }
-            if bar0_addr.is_none() || data_bar_addr.is_none() {
+            if bar0_address.is_none() || data_bar_address.is_none() {
                 return Err(PciDeviceError::MissingResource);
             }
         }
 
         // BAR0 holds device registers (256 Byte MMIO)
-        let bar0_alignment = if restoring {
-            None
-        } else {
-            Some(IVSHMEM_REG_BAR_SIZE)
-        };
-        let bar0_addr = mmio32_allocator
-            .allocate(bar0_addr, IVSHMEM_REG_BAR_SIZE, bar0_alignment)
-            .ok_or(PciDeviceError::IoAllocationFailed(IVSHMEM_REG_BAR_SIZE))?;
-        debug!("ivshmem bar0 address 0x{:x}", bar0_addr.0);
+        let bar0_address = bar0_address.unwrap_or(UNASSIGNED_BAR_ADDRESS);
+        debug!("ivshmem bar0 address 0x{bar0_address:x}");
 
         let bar0 = PciBarConfiguration::default()
             .set_index(IVSHMEM_BAR0_IDX)
-            .set_address(bar0_addr.raw_value())
+            .set_address(bar0_address)
             .set_size(IVSHMEM_REG_BAR_SIZE)
             .set_region_type(PciBarRegionType::Memory32BitRegion)
             .set_prefetchable(PciBarPrefetchable::NotPrefetchable);
@@ -207,42 +197,29 @@ impl PciDevice for IvshmemDevice {
         // BAR1 holds MSI-X table and PBA (only ivshmem-doorbell).
 
         // The data BAR maps the shared memory object
-        let data_bar_size = self.region.len();
-        let data_bar_alignment = if restoring { None } else { Some(data_bar_size) };
-        let data_bar_addr = mmio64_allocator
-            .allocate(data_bar_addr, data_bar_size, data_bar_alignment)
-            .ok_or(PciDeviceError::IoAllocationFailed(data_bar_size))?;
-        debug!("ivshmem data BAR address 0x{:x}", data_bar_addr.0);
+        let data_bar_address = data_bar_address.unwrap_or(UNASSIGNED_BAR_ADDRESS);
+        debug!("ivshmem data BAR address 0x{data_bar_address:x}");
 
         let data_bar = PciBarConfiguration::default()
             .set_index(IVSHMEM_DATA_BAR_IDX)
-            .set_address(data_bar_addr.raw_value())
-            .set_size(data_bar_size)
+            .set_address(data_bar_address)
+            .set_size(self.region.len())
             .set_region_type(PciBarRegionType::Memory64BitRegion)
             .set_prefetchable(PciBarPrefetchable::Prefetchable);
 
         if !restoring {
             self.configuration
                 .add_pci_bar(&bar0)
-                .map_err(|e| PciDeviceError::IoRegistrationFailed(bar0_addr.raw_value(), e))?;
+                .map_err(|e| PciDeviceError::IoRegistrationFailed(bar0_address, e))?;
             self.configuration
                 .add_pci_bar(&data_bar)
-                .map_err(|e| PciDeviceError::IoRegistrationFailed(data_bar_addr.raw_value(), e))?;
+                .map_err(|e| PciDeviceError::IoRegistrationFailed(data_bar_address, e))?;
         }
 
         bars.push(bar0);
         bars.push(data_bar);
 
         Ok(bars)
-    }
-
-    fn free_bars(
-        &mut self,
-        _allocator: &mut SystemAllocator,
-        _mmio32_allocator: &mut AddressAllocator,
-        _mmio64_allocator: &mut AddressAllocator,
-    ) -> result::Result<(), PciDeviceError> {
-        unimplemented!("Device hotplug  and remove are not supported for ivshmem");
     }
 
     fn write_config_register(

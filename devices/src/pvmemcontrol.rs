@@ -14,13 +14,14 @@ use log::{debug, warn};
 use pci::{
     BarReprogrammingParams, PciBarConfiguration, PciBarPrefetchable, PciBarRegionType, PciBdf,
     PciClassCode, PciConfiguration, PciDevice, PciDeviceError, PciHeaderType, PciSubclass,
+    UNASSIGNED_BAR_ADDRESS,
 };
 use thiserror::Error;
+use vm_allocator::GuestMemory;
 use vm_allocator::page_size::get_page_size;
-use vm_allocator::{AddressAllocator, GuestMemory, SystemAllocator};
 use vm_device::Resource;
 use vm_memory::{
-    Address, Bytes, GuestAddress, GuestAddressSpace, GuestMemoryBackend, GuestMemoryError,
+    Bytes, GuestAddress, GuestAddressSpace, GuestMemoryBackend, GuestMemoryError,
     GuestMemoryRegion, VolatileMemory,
 };
 use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
@@ -310,7 +311,6 @@ pub struct PvmemcontrolDevice {
     id: String,
     bdf: PciBdf,
     configuration: PciConfiguration,
-    bar_regions: Vec<PciBarConfiguration>,
     mem: GuestMemory,
     transport: PvmemcontrolTransport,
     state: PvmemcontrolState,
@@ -336,7 +336,6 @@ impl PvmemcontrolDevice {
             id,
             bdf,
             configuration,
-            bar_regions: Vec::new(),
             mem,
             transport,
             state,
@@ -808,11 +807,8 @@ impl PciDevice for PvmemcontrolDevice {
         self.bdf
     }
 
-    fn allocate_bars(
+    fn configure_bars(
         &mut self,
-        _allocator: &mut SystemAllocator,
-        mmio32_allocator: &mut AddressAllocator,
-        _mmio64_allocator: &mut AddressAllocator,
         resources: Option<Vec<Resource>>,
     ) -> Result<Vec<PciBarConfiguration>, PciDeviceError> {
         let mut bars = Vec::new();
@@ -821,29 +817,25 @@ impl PciDevice for PvmemcontrolDevice {
         let region_size = PVMEMCONTROL_DEVICE_MMIO_SIZE;
         let restoring = resources.is_some();
 
-        let mut bar_addr = None;
+        let mut bar_address = None;
         if let Some(resources) = resources {
             for resource in resources {
                 if let Resource::PciBar { index, base, .. } = resource
                     && index == bar_id
                 {
-                    bar_addr = Some(GuestAddress(base));
+                    bar_address = Some(base);
                     break;
                 }
             }
-            if bar_addr.is_none() {
+            if bar_address.is_none() {
                 return Err(PciDeviceError::MissingResource);
             }
         }
 
-        let alignment = if restoring { None } else { Some(region_size) };
-        let bar_addr = mmio32_allocator
-            .allocate(bar_addr, region_size, alignment)
-            .ok_or(PciDeviceError::IoAllocationFailed(region_size))?;
-
+        let bar_address = bar_address.unwrap_or(UNASSIGNED_BAR_ADDRESS);
         let bar = PciBarConfiguration::default()
             .set_index(bar_id)
-            .set_address(bar_addr.raw_value())
+            .set_address(bar_address)
             .set_size(region_size)
             .set_region_type(region_type)
             .set_prefetchable(PciBarPrefetchable::NotPrefetchable);
@@ -851,33 +843,11 @@ impl PciDevice for PvmemcontrolDevice {
         if !restoring {
             self.configuration
                 .add_pci_bar(&bar)
-                .map_err(|e| PciDeviceError::IoRegistrationFailed(bar_addr.raw_value(), e))?;
+                .map_err(|e| PciDeviceError::IoRegistrationFailed(bar_address, e))?;
         }
 
         bars.push(bar);
-        self.bar_regions.clone_from(&bars);
         Ok(bars)
-    }
-
-    fn free_bars(
-        &mut self,
-        _allocator: &mut SystemAllocator,
-        mmio32_allocator: &mut AddressAllocator,
-        _mmio64_allocator: &mut AddressAllocator,
-    ) -> Result<(), PciDeviceError> {
-        for bar in self.bar_regions.drain(..) {
-            mmio32_allocator.free(GuestAddress(bar.addr()), bar.size());
-        }
-        Ok(())
-    }
-
-    fn move_bar(&mut self, bar_idx: usize, new_base: u64) -> io::Result<()> {
-        for bar in self.bar_regions.iter_mut() {
-            if bar.idx() == bar_idx {
-                *bar = bar.set_address(new_base);
-            }
-        }
-        Ok(())
     }
 }
 

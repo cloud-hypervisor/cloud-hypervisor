@@ -25,13 +25,12 @@ use pci::{
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use virtio_queue::{Queue, QueueT};
-use vm_allocator::{AddressAllocator, SystemAllocator};
 use vm_device::dma_mapping::ExternalDmaMapping;
 use vm_device::interrupt::{
     InterruptIndex, InterruptManager, InterruptSourceGroup, MsiIrqGroupConfig,
 };
 use vm_device::{PciBarType, Resource};
-use vm_memory::{Address, GuestAddress, GuestAddressSpace};
+use vm_memory::{GuestAddress, GuestAddressSpace};
 use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
 use vm_virtio::AccessPlatform;
 use vmm_sys_util::eventfd::EventFd;
@@ -284,8 +283,6 @@ const MSIX_PBA_BAR_OFFSET: u64 = next_bar_addr(MSIX_TABLE_BAR_OFFSET, MSIX_TABLE
 const MSIX_PBA_SIZE: u64 = 0x800;
 // The BAR size must be a power of 2.
 const CAPABILITY_BAR_SIZE: u64 = (MSIX_PBA_BAR_OFFSET + MSIX_PBA_SIZE).next_power_of_two();
-// Align larger than natural alignment to work around Windows driver issues
-const VIRTIO_PCI_BAR_ALIGN: u64 = 0x80_0000;
 pub const VIRTIO_CONFIG_BAR_INDEX: usize = 0;
 pub const VIRTIO_SHM_BAR_INDEX: usize = 2;
 
@@ -404,9 +401,6 @@ pub struct VirtioPciDevice {
     // needed when the guest tries to early access the virtio configuration of
     // a device.
     cap_pci_cfg_info: VirtioPciCfgCapInfo,
-
-    // Details of bar regions to free
-    bar_regions: Vec<PciBarConfiguration>,
 
     // EventFd to signal on to request activation
     activate_evt: EventFd,
@@ -638,7 +632,6 @@ impl VirtioPciDevice {
             memory,
             use_64bit_bar,
             cap_pci_cfg_info,
-            bar_regions: vec![],
             activate_evt,
             dma_handler,
             pending_activations,
@@ -1052,28 +1045,30 @@ impl PciDevice for VirtioPciDevice {
         }
     }
 
-    fn allocate_bars(
+    fn configure_bars(
         &mut self,
-        _allocator: &mut SystemAllocator,
-        mmio32_allocator: &mut AddressAllocator,
-        mmio64_allocator: &mut AddressAllocator,
         resources: Option<Vec<Resource>>,
     ) -> result::Result<Vec<PciBarConfiguration>, PciDeviceError> {
         let mut bars = Vec::new();
         let device_clone = Arc::clone(&self.device);
         let device = device_clone.lock().unwrap();
 
-        let mut settings_bar_addr = None;
+        let mut settings_bar_address = None;
+        let mut shm_bar_address = None;
         let mut use_64bit_bar = self.use_64bit_bar;
         let restoring = resources.is_some();
         if let Some(resources) = resources {
             for resource in resources {
-                if let Resource::PciBar {
+                let Resource::PciBar {
                     index, base, type_, ..
                 } = resource
-                    && index == VIRTIO_CONFIG_BAR_INDEX
-                {
-                    settings_bar_addr = Some(GuestAddress(base));
+                else {
+                    continue;
+                };
+                if index == VIRTIO_SHM_BAR_INDEX {
+                    shm_bar_address = Some(base);
+                } else if index == VIRTIO_CONFIG_BAR_INDEX {
+                    settings_bar_address = Some(base);
                     use_64bit_bar = match type_ {
                         PciBarType::Io => {
                             return Err(PciDeviceError::InvalidResource(resource));
@@ -1081,81 +1076,54 @@ impl PciDevice for VirtioPciDevice {
                         PciBarType::Mmio32 => false,
                         PciBarType::Mmio64 => true,
                     };
-                    break;
                 }
             }
-            // Error out if no resource was matching the BAR id.
-            if settings_bar_addr.is_none() {
+            if settings_bar_address.is_none() {
                 return Err(PciDeviceError::MissingResource);
             }
         }
 
-        // Allocate the virtio-pci capability BAR.
         // See http://docs.oasis-open.org/virtio/virtio/v1.0/cs04/virtio-v1.0-cs04.html#x1-740004
-        let (virtio_pci_bar_addr, region_type) = if use_64bit_bar {
-            let region_type = PciBarRegionType::Memory64BitRegion;
-            let alignment = if restoring {
-                None
-            } else {
-                Some(VIRTIO_PCI_BAR_ALIGN)
-            };
-            let addr = mmio64_allocator
-                .allocate(settings_bar_addr, CAPABILITY_BAR_SIZE, alignment)
-                .ok_or(PciDeviceError::IoAllocationFailed(CAPABILITY_BAR_SIZE))?;
-            (addr, region_type)
+        let settings_bar_address = settings_bar_address.unwrap_or(UNASSIGNED_BAR_ADDRESS);
+        let region_type = if use_64bit_bar {
+            PciBarRegionType::Memory64BitRegion
         } else {
-            let region_type = PciBarRegionType::Memory32BitRegion;
-            let addr = mmio32_allocator
-                .allocate(
-                    settings_bar_addr,
-                    CAPABILITY_BAR_SIZE,
-                    Some(CAPABILITY_BAR_SIZE),
-                )
-                .ok_or(PciDeviceError::IoAllocationFailed(CAPABILITY_BAR_SIZE))?;
-            (addr, region_type)
+            PciBarRegionType::Memory32BitRegion
         };
 
         let bar = PciBarConfiguration::default()
             .set_index(VIRTIO_CONFIG_BAR_INDEX)
-            .set_address(virtio_pci_bar_addr.raw_value())
+            .set_address(settings_bar_address)
             .set_size(CAPABILITY_BAR_SIZE)
             .set_region_type(region_type);
 
-        // The creation of the PCI BAR and its associated capabilities must
-        // happen only during the creation of a brand new VM. When a VM is
-        // restored from a known state, the BARs are already created with the
-        // right content, therefore we don't need to go through this codepath.
         if !restoring {
-            self.configuration.add_pci_bar(&bar).map_err(|e| {
-                PciDeviceError::IoRegistrationFailed(virtio_pci_bar_addr.raw_value(), e)
-            })?;
+            self.configuration
+                .add_pci_bar(&bar)
+                .map_err(|e| PciDeviceError::IoRegistrationFailed(settings_bar_address, e))?;
 
-            // Once the BARs are allocated, the capabilities can be added to the PCI configuration.
             let device_config_size = device.config_size().unwrap_or(DEVICE_CONFIG_SIZE);
             self.add_pci_capabilities(device_config_size)?;
         }
 
         bars.push(bar);
 
-        // Allocate a dedicated BAR if there are some shared memory regions.
         if let Some(shm_list) = device.get_shm_regions() {
-            let mapping = shm_list.mapping.lock().unwrap();
-            let shm_address = mapping
-                .bar_address()
-                .map_or(UNASSIGNED_BAR_ADDRESS, |address| address.raw_value());
+            let shm_bar_address = if restoring {
+                shm_bar_address.ok_or(PciDeviceError::MissingResource)?
+            } else {
+                UNASSIGNED_BAR_ADDRESS
+            };
+            let size = shm_list.mapping.lock().unwrap().len();
             let bar = PciBarConfiguration::default()
                 .set_index(VIRTIO_SHM_BAR_INDEX)
-                .set_address(shm_address)
-                .set_size(mapping.len());
+                .set_address(shm_bar_address)
+                .set_size(size.next_power_of_two());
 
-            // The creation of the PCI BAR and its associated capabilities must
-            // happen only during the creation of a brand new VM. When a VM is
-            // restored from a known state, the BARs are already created with the
-            // right content, therefore we don't need to go through this codepath.
             if !restoring {
                 self.configuration
                     .add_pci_bar(&bar)
-                    .map_err(|e| PciDeviceError::IoRegistrationFailed(shm_address, e))?;
+                    .map_err(|e| PciDeviceError::IoRegistrationFailed(shm_bar_address, e))?;
 
                 for (idx, shm) in shm_list.region_list.iter().enumerate() {
                     let shm_cap = VirtioPciCap64::new(
@@ -1174,29 +1142,7 @@ impl PciDevice for VirtioPciDevice {
             bars.push(bar);
         }
 
-        self.bar_regions.clone_from(&bars);
-
         Ok(bars)
-    }
-
-    fn free_bars(
-        &mut self,
-        _allocator: &mut SystemAllocator,
-        mmio32_allocator: &mut AddressAllocator,
-        mmio64_allocator: &mut AddressAllocator,
-    ) -> result::Result<(), PciDeviceError> {
-        for bar in self.bar_regions.drain(..) {
-            match bar.region_type() {
-                PciBarRegionType::Memory32BitRegion => {
-                    mmio32_allocator.free(GuestAddress(bar.addr()), bar.size());
-                }
-                PciBarRegionType::Memory64BitRegion => {
-                    mmio64_allocator.free(GuestAddress(bar.addr()), bar.size());
-                }
-                _ => error!("Unexpected PCI bar type"),
-            }
-        }
-        Ok(())
     }
 
     fn ioeventfds(&self, bar_idx: usize, base: u64) -> Vec<(&EventFd, IoEventAddress)> {
@@ -1227,12 +1173,6 @@ impl PciDevice for VirtioPciDevice {
                 mapping
                     .assign(GuestAddress(new_base))
                     .map_err(io::Error::other)?;
-            }
-        }
-
-        for bar in self.bar_regions.iter_mut() {
-            if bar.idx() == bar_idx {
-                *bar = bar.set_address(new_base);
             }
         }
 
