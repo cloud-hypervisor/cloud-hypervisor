@@ -147,8 +147,8 @@ pub enum Error {
     #[error("Error getting supported CPUID through the hypervisor API")]
     CpuidGetSupported(#[source] HypervisorError),
 
-    /// Error checking CPUID compatibility
-    #[error("Error checking CPUID compatibility")]
+    /// The source and destination CPUID are not compatible
+    #[error("Detected incompatible CPUID entries, see the error log for details")]
     CpuidCheckCompatibility,
 
     /// Error checking if CPUID is compatible with profile
