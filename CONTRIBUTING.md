@@ -188,6 +188,14 @@ you want to merge your changes to `cloud-hypervisor`:
 Please squash any changes done during review already into the corresponding
 commits instead of pushing `<component>: addressing review for A`-style commits.
 
+Where possible, keep a rebase and your own changes in separate force pushes.
+GitHub's "Compare" link for each push then shows either only your changes or
+only the rebase, instead of mixing your changes with everything that changed on
+`main` in the meantime. This makes re-reviews much easier. Changes that the
+rebase itself requires, such as conflict resolutions or adaptations to new APIs,
+belong to the rebase push. Push your changes first and rebase afterwards, unless
+your changes depend on the rebase.
+
 ## Issue tracking
 
 If you have a problem, please let us know. We recommend using
