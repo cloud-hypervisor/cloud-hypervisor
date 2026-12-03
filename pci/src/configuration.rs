@@ -609,8 +609,8 @@ pub struct PciBarConfiguration {
 
 #[derive(Error, Debug)]
 pub enum Error {
-    #[error("Address {0} size {1} too big")]
-    BarAddressInvalid(u64, u64),
+    #[error("BAR {bar} at {addr:#x} with size {size:#x} exceeds the address space")]
+    BarAddressInvalid { bar: usize, addr: u64, size: u64 },
     #[error("BAR {0} already used")]
     BarInUse(usize),
     #[error("64-bit BAR {0} already used (requires two regs)")]
@@ -619,8 +619,8 @@ pub enum Error {
     BarInvalid(usize),
     #[error("64-bit BAR {0} invalid, requires two regs, max {max}", max = NUM_BAR_REGS - 1)]
     BarInvalid64(usize),
-    #[error("BAR address {0} not a power of two")]
-    BarSizeInvalid(u64),
+    #[error("BAR {bar} size {size:#x} is not a power of two")]
+    BarSizeInvalid { bar: usize, size: u64 },
     #[error("Empty capabilities are invalid")]
     CapabilityEmpty,
     #[error("Capability of size {0} doesn't fit")]
@@ -629,13 +629,13 @@ pub enum Error {
     Encode32BarSize,
     #[error("Failed to encode 64-bit BAR size")]
     Encode64BarSize,
-    #[error("Address {0} size {1} too big")]
-    RomBarAddressInvalid(u64, u64),
+    #[error("ROM BAR at {addr:#x} with size {size:#x} exceeds the 32-bit address space")]
+    RomBarAddressInvalid { addr: u64, size: u64 },
     #[error("ROM BAR {0} already used")]
     RomBarInUse(usize),
     #[error("ROM BAR {0} invalid, max {max}", max = NUM_BAR_REGS - 1)]
     RomBarInvalid(usize),
-    #[error("ROM BAR address {0} not a power of two")]
+    #[error("ROM BAR size {0:#x} is not a power of two")]
     RomBarSizeInvalid(u64),
 }
 pub(crate) type Result<T> = result::Result<T, Error>;
@@ -905,17 +905,29 @@ impl PciConfiguration {
         }
 
         if !config.size.is_power_of_two() {
-            return Err(Error::BarSizeInvalid(config.size));
+            return Err(Error::BarSizeInvalid {
+                bar: bar_idx,
+                size: config.size,
+            });
         }
 
-        let end_addr = config
-            .addr
-            .checked_add(config.size - 1)
-            .ok_or(Error::BarAddressInvalid(config.addr, config.size))?;
+        let end_addr =
+            config
+                .addr
+                .checked_add(config.size - 1)
+                .ok_or(Error::BarAddressInvalid {
+                    bar: bar_idx,
+                    addr: config.addr,
+                    size: config.size,
+                })?;
         match config.region_type {
             PciBarRegionType::Memory32BitRegion | PciBarRegionType::IoRegion => {
                 if end_addr > u64::from(u32::MAX) {
-                    return Err(Error::BarAddressInvalid(config.addr, config.size));
+                    return Err(Error::BarAddressInvalid {
+                        bar: bar_idx,
+                        addr: config.addr,
+                        size: config.size,
+                    });
                 }
 
                 // Encode the BAR size as expected by the software running in
@@ -981,13 +993,20 @@ impl PciConfiguration {
             return Err(Error::RomBarInvalid(bar_idx));
         }
 
-        let end_addr = config
-            .addr
-            .checked_add(config.size - 1)
-            .ok_or(Error::RomBarAddressInvalid(config.addr, config.size))?;
+        let end_addr =
+            config
+                .addr
+                .checked_add(config.size - 1)
+                .ok_or(Error::RomBarAddressInvalid {
+                    addr: config.addr,
+                    size: config.size,
+                })?;
 
         if end_addr > u64::from(u32::MAX) {
-            return Err(Error::RomBarAddressInvalid(config.addr, config.size));
+            return Err(Error::RomBarAddressInvalid {
+                addr: config.addr,
+                size: config.size,
+            });
         }
 
         self.registers[reg_idx] = (config.addr as u32) | active;
