@@ -3263,10 +3263,6 @@ impl MemoryManager {
     /// already been allocated at boot time.
     pub fn resize(&mut self, desired_ram: u64) -> Result<Option<Arc<GuestRegion>>, Error> {
         if self.user_provided_zones {
-            error!(
-                "Not allowed to resize guest memory when backed with user \
-                defined memory zones."
-            );
             return Err(Error::InvalidResizeWithMemoryZones);
         }
 
@@ -3304,10 +3300,6 @@ impl MemoryManager {
 
     pub fn resize_zone(&mut self, zone: &MemoryZoneConfig, desired_ram: u64) -> Result<(), Error> {
         if !self.user_provided_zones {
-            error!(
-                "Not allowed to resize guest memory zone when no zone is \
-                defined."
-            );
             return Err(Error::ResizeZone);
         }
 

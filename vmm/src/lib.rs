@@ -2483,10 +2483,6 @@ fn update_memory_zones(
                 .ok_or_else(|| MemoryZoneUpdateError::ZoneNotFound(zone_update.id.clone()))?;
 
             if matched_zone.shared && matched_zone.file.is_some() {
-                error!(
-                    "Invalid to set host NUMA policy for a memory zone \
-                        backed by a regular file and mapped as 'shared' "
-                );
                 return Err(MemoryZoneUpdateError::SharedZoneBackedByFile(
                     zone_update.id.clone(),
                 ));
