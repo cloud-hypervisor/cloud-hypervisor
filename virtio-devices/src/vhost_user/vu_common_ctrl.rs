@@ -606,13 +606,22 @@ impl VhostUserHandle {
     ) -> Result<Self> {
         if server {
             if unlink_socket {
-                fs::remove_file(socket_path).map_err(Error::RemoveSocketPath)?;
+                fs::remove_file(socket_path).map_err(|e| Error::RemoveSocketPath {
+                    path: socket_path.to_owned(),
+                    source: e,
+                })?;
             }
 
             info!("Binding vhost-user listener...");
-            let listener = UnixListener::bind(socket_path).map_err(Error::BindSocket)?;
+            let listener = UnixListener::bind(socket_path).map_err(|e| Error::BindSocket {
+                path: socket_path.to_owned(),
+                source: e,
+            })?;
             info!("Waiting for incoming vhost-user connection...");
-            let (stream, _) = listener.accept().map_err(Error::AcceptConnection)?;
+            let (stream, _) = listener.accept().map_err(|e| Error::AcceptConnection {
+                path: socket_path.to_owned(),
+                source: e,
+            })?;
 
             let mut vhost_user = Self {
                 vu: Frontend::from_stream(stream, num_queues as u64),
@@ -738,10 +747,10 @@ impl VhostUserHandle {
                     pause.wait_if_paused();
                 } else if start.elapsed() >= CONNECT_TIMEOUT {
                     if connect_failed {
-                        error!(
-                            "Timed out waiting for vhost-user connection on socket {socket_path}"
-                        );
-                        return Err(Error::VhostUserConnectTimeout);
+                        return Err(Error::VhostUserConnectTimeout {
+                            path: socket_path.to_owned(),
+                            timeout: CONNECT_TIMEOUT,
+                        });
                     }
                     return Err(err);
                 }
