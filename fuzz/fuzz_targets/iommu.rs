@@ -372,7 +372,7 @@ fuzz_target!(|bytes: &[u8]| -> Corpus {
     }
     let removed = iommu.remove_external_mapping(41).unwrap();
     if let Some(ext_map) = removed {
-        iommu.add_external_mapping(41, ext_map);
+        iommu.add_external_mapping(41, ext_map).unwrap();
     }
     iommu.remove_external_mapping(u32::MAX).unwrap();
     iommu.reset();
@@ -1100,38 +1100,28 @@ fn write_u16<M: GuestMemoryBackend>(mem: &M, addr: u64, value: u16) -> Result<()
 }
 
 fn install_external_mappings(iommu: &mut virtio_devices::Iommu, plan: &FuzzPlan) {
-    iommu.add_external_mapping(1, Arc::new(FuzzExternalMapping::new(false, false)));
-    iommu.add_external_mapping(4, Arc::new(FuzzExternalMapping::new(false, false)));
-    iommu.add_external_mapping(20, Arc::new(FuzzExternalMapping::new(false, false)));
-    iommu.add_external_mapping(21, Arc::new(FuzzExternalMapping::new(false, false)));
-    iommu.add_external_mapping(30, Arc::new(FuzzExternalMapping::new(true, false)));
-    iommu.add_external_mapping(31, Arc::new(FuzzExternalMapping::new(false, true)));
-    iommu.add_external_mapping(40, Arc::new(FuzzExternalMapping::new(false, false)));
-    iommu.add_external_mapping(41, Arc::new(FuzzExternalMapping::new(true, false)));
-    iommu.add_external_mapping(
-        plan.ext_success_ep_a,
-        Arc::new(FuzzExternalMapping::new(false, false)),
-    );
-    iommu.add_external_mapping(
-        plan.ext_success_ep_b,
-        Arc::new(FuzzExternalMapping::new(false, false)),
-    );
-    iommu.add_external_mapping(
-        plan.rollback_success_ep,
-        Arc::new(FuzzExternalMapping::new(false, false)),
-    );
-    iommu.add_external_mapping(
-        plan.ext_fail_map_ep,
-        Arc::new(FuzzExternalMapping::new(true, false)),
-    );
-    iommu.add_external_mapping(
-        plan.ext_fail_unmap_ep,
-        Arc::new(FuzzExternalMapping::new(false, true)),
-    );
-    iommu.add_external_mapping(
-        plan.detach_ext_ep,
-        Arc::new(FuzzExternalMapping::new(false, false)),
-    );
+    let mut add = |endpoint, fail_map, fail_unmap| {
+        iommu
+            .add_external_mapping(
+                endpoint,
+                Arc::new(FuzzExternalMapping::new(fail_map, fail_unmap)),
+            )
+            .unwrap();
+    };
+    add(1, false, false);
+    add(4, false, false);
+    add(20, false, false);
+    add(21, false, false);
+    add(30, true, false);
+    add(31, false, true);
+    add(40, false, false);
+    add(41, true, false);
+    add(plan.ext_success_ep_a, false, false);
+    add(plan.ext_success_ep_b, false, false);
+    add(plan.rollback_success_ep, false, false);
+    add(plan.ext_fail_map_ep, true, false);
+    add(plan.ext_fail_unmap_ep, false, true);
+    add(plan.detach_ext_ep, false, false);
 }
 
 fn exercise_translation_paths(mapping: &Arc<virtio_devices::IommuMapping>, plan: &FuzzPlan) {
