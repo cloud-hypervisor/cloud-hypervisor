@@ -338,7 +338,8 @@ impl VirtioPciDeviceActivator {
             mark_device_needs_reset(
                 &self.status,
                 self.interrupt.as_ref(),
-                format_args!("{}: virtio device activation failed: {e}", self.id),
+                format_args!("Activating virtio device {} failed", self.id),
+                e,
             );
         } else {
             self.device_activated.store(true, Ordering::SeqCst);

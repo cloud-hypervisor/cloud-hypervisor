@@ -2483,6 +2483,7 @@ dependencies = [
  "serial_buffer",
  "smallvec",
  "thiserror",
+ "util",
  "vhost",
  "vhost-user-backend",
  "virtio-bindings",
