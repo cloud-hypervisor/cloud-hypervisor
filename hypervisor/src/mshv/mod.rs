@@ -1862,7 +1862,10 @@ impl vm::Vm for MshvVm {
             if ptr::eq(addr, libc::MAP_FAILED) {
                 // No point of continuing, without this mmap VMGEXIT will fail anyway
                 // Return error
-                return Err(vm::HypervisorVmError::MmapToRoot);
+                return Err(vm::HypervisorVmError::MmapToRoot {
+                    id: id.into(),
+                    source: io::Error::last_os_error(),
+                });
             }
             Some(Ghcb(addr.cast()))
         } else {
