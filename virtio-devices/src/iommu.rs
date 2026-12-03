@@ -20,6 +20,7 @@ use vm_device::dma_mapping::{ExternalDmaMapping, ExternalDmaMappingError};
 use vm_device::interrupt::{InterruptRemapping, MsiIrqSourceConfig};
 use vm_memory::{
     Address, Bytes, GuestAddress, GuestAddressSpace, GuestMemoryBackend, GuestMemoryError,
+    GuestMemoryRegion,
 };
 use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
 use vm_virtio::{AccessPlatform, AccessType};
@@ -381,6 +382,17 @@ impl ExternalMapping {
         while let Some((&iova, &size)) = self.ranges.first_key_value() {
             self.backend.unmap(iova, size)?;
             let _ = self.ranges.pop_first();
+        }
+        Ok(())
+    }
+
+    fn map_identity(
+        &mut self,
+        guest_memory: &GuestMemory,
+    ) -> result::Result<(), ExternalDmaMappingError> {
+        for region in guest_memory.memory().iter() {
+            let gpa = region.start_addr().raw_value();
+            self.map(gpa, gpa, region.len())?;
         }
         Ok(())
     }
