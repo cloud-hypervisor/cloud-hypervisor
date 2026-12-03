@@ -714,7 +714,10 @@ impl vm::Vm for KvmVm {
         let fd = self
             .fd
             .create_vcpu(id as u64)
-            .map_err(|e| vm::HypervisorVmError::CreateVcpu(e.into()))?;
+            .map_err(|e| vm::HypervisorVmError::CreateVcpu {
+                id,
+                source: e.into(),
+            })?;
 
         #[cfg(all(target_arch = "x86_64", feature = "sev_snp"))]
         if self.sev_fd.is_some() && id != 0 {
@@ -722,7 +725,10 @@ impl vm::Vm for KvmVm {
             fd.set_mp_state(kvm_bindings::kvm_mp_state {
                 mp_state: kvm_bindings::KVM_MP_STATE_HALTED,
             })
-            .map_err(|e| vm::HypervisorVmError::CreateVcpu(e.into()))?;
+            .map_err(|e| vm::HypervisorVmError::CreateVcpu {
+                id,
+                source: e.into(),
+            })?;
         }
 
         #[cfg(target_arch = "riscv64")]
@@ -737,10 +743,9 @@ impl vm::Vm for KvmVm {
                 | u64::from(kvm_bindings::KVM_REG_RISCV_CSR)
                 | u64::from(kvm_bindings::KVM_REG_RISCV_CSR_SMSTATEEN);
             fd.set_one_reg(sstateen0_id, &sstateen0.to_le_bytes())
-                .map_err(|e| {
-                    vm::HypervisorVmError::CreateVcpu(anyhow!(
-                        "Failed to enable RISC-V sstateen0 for vCPU {id}: {e}"
-                    ))
+                .map_err(|e| vm::HypervisorVmError::CreateVcpu {
+                    id,
+                    source: anyhow!("Failed to enable RISC-V sstateen0: {e}"),
                 })?;
         }
 
@@ -777,10 +782,13 @@ impl vm::Vm for KvmVm {
             }
             let min_size = size_of::<kvm_bindings::kvm_xsave>() as i32;
             if size < min_size {
-                return Err(vm::HypervisorVmError::CreateVcpu(anyhow!(
-                    "KVM_CAP_XSAVE2 reports {size} bytes, less than the \
-                     {min_size} bytes of kvm_xsave"
-                )));
+                return Err(vm::HypervisorVmError::CreateVcpu {
+                    id,
+                    source: anyhow!(
+                        "KVM_CAP_XSAVE2 reports {size} bytes, less than the \
+                         {min_size} bytes of kvm_xsave"
+                    ),
+                });
             }
             size
         };
