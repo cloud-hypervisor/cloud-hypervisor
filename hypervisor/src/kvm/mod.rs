@@ -985,14 +985,7 @@ impl vm::Vm for KvmVm {
             .is_some()
         {
             if log_dirty_pages {
-                return Err(vm::HypervisorVmError::CreateUserMemory {
-                    slot,
-                    guest_phys_addr,
-                    size: memory_size as u64,
-                    source: anyhow!(
-                        "Error creating regions with both 'dirty-pages-log' and 'private' visibility."
-                    ),
-                });
+                return Err(vm::HypervisorVmError::DirtyLogWithPrivateMemory { slot });
             }
             flags |= KVM_MEM_GUEST_MEMFD;
             // SAFETY: Safe because guest regions are guaranteed not to overlap.
@@ -1029,14 +1022,7 @@ impl vm::Vm for KvmVm {
             ..Default::default()
         };
         if log_dirty_pages && (region.flags & KVM_MEM_READONLY) != 0 {
-            return Err(vm::HypervisorVmError::CreateUserMemory {
-                slot,
-                guest_phys_addr,
-                size: memory_size as u64,
-                source: anyhow!(
-                    "Error creating regions with both 'dirty-pages-log' and 'read-only'."
-                ),
-            });
+            return Err(vm::HypervisorVmError::DirtyLogWithReadOnlyMemory { slot });
         }
 
         // SAFETY: Safe because guest regions are guaranteed not to overlap.
