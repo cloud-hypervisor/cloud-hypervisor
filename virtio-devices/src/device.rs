@@ -323,12 +323,10 @@ impl VirtioCommon {
         self.check_access_platform()?;
 
         if queues.len() < self.min_queues.into() {
-            error!(
-                "Number of enabled queues lower than min: {} vs {}",
-                queues.len(),
-                self.min_queues
-            );
-            return Err(ActivateError::BadActivate);
+            return Err(ActivateError::TooFewQueues {
+                min: self.min_queues,
+                actual: queues.len(),
+            });
         }
 
         self.queue_evts = queues
@@ -337,17 +335,11 @@ impl VirtioCommon {
                 queue_evt
                     .try_clone()
                     .map(|queue_evt| (*queue_index, queue_evt))
-                    .map_err(|e| {
-                        error!("Failed cloning queue EventFd: {e}");
-                        ActivateError::BadActivate
-                    })
+                    .map_err(ActivateError::CloneEventFd)
             })
             .collect::<Result<Vec<_>, _>>()?;
 
-        let kill_evt = EventFd::new(EFD_NONBLOCK).map_err(|e| {
-            error!("failed creating kill EventFd: {e}");
-            ActivateError::BadActivate
-        })?;
+        let kill_evt = EventFd::new(EFD_NONBLOCK).map_err(ActivateError::CreateEventFd)?;
         // Create the worker collection up front so it owns the kill event;
         // handlers clone it via dup_eventfds() before any worker is spawned.
         self.workers = Some(WorkerThreads::new(kill_evt, Arc::clone(&self.pause_common)));
