@@ -2797,8 +2797,11 @@ impl Vm {
             .read(true)
             .write(true)
             .create_new(true)
-            .open(coredump_file_path)
-            .map_err(|e| GuestDebuggableError::Coredump(e.into()))?;
+            .open(&coredump_file_path)
+            .map_err(|e| GuestDebuggableError::CreateCoredumpFile {
+                path: coredump_file_path,
+                source: e,
+            })?;
 
         let mem_offset = self.coredump_get_mem_offset(elf_phdr_num, elf_note_size);
         let mem_data = self
