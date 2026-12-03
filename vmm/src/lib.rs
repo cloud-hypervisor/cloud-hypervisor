@@ -194,8 +194,12 @@ pub enum Error {
     CreateApiServer(micro_http::ServerError),
 
     /// Error binding API server socket
-    #[error("Error creation API server's socket")]
-    CreateApiServerSocket(#[source] io::Error),
+    #[error("Error creating API server socket {path:?}")]
+    CreateApiServerSocket {
+        path: path::PathBuf,
+        #[source]
+        source: io::Error,
+    },
 
     /// The API server socket is already in use by another running instance
     #[error("API socket {0:?} is already in use by another running instance")]
