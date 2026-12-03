@@ -69,9 +69,9 @@ pub enum HypervisorError {
     #[cfg(target_arch = "x86_64")]
     #[error("Failed to enable AMX tile state components")]
     CouldNotEnableAmxStateComponents(#[source] AmxGuestSupportError),
-    /// Failed to retrieve SEV-SNP capabilities
-    #[error("Failed to retrieve SEV-SNP capabilities:{0}")]
-    SevSnpCapabilities(#[source] anyhow::Error),
+    /// Failed to open the SEV device
+    #[error("Failed to open /dev/sev")]
+    OpenSevDevice(#[source] anyhow::Error),
     /// Unable to read the requested feature MSRs
     #[error("Failed to get feature MSRs")]
     GetFeatureMsrs(#[source] anyhow::Error),
