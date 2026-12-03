@@ -3017,8 +3017,7 @@ impl RequestHandler for Vmm {
                     }
                 }
 
-                error!("Could not find the memory zone {id} for the resize");
-                Err(VmError::ResizeZone)
+                Err(VmError::UnknownMemoryZone(id))
             }
         }
     }

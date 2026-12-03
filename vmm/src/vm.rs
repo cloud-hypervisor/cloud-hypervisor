@@ -255,8 +255,8 @@ pub enum Error {
     #[error("Cannot apply seccomp filter")]
     ApplySeccompFilter(#[source] seccompiler::Error),
 
-    #[error("Failed resizing a memory zone")]
-    ResizeZone,
+    #[error("Unknown memory zone {0}")]
+    UnknownMemoryZone(String),
 
     #[error("Cannot activate virtio devices")]
     ActivateVirtioDevices(#[source] DeviceManagerError),
@@ -2125,8 +2125,7 @@ impl Vm {
             }
         }
 
-        error!("Could not find the memory zone {id} for the resize");
-        Err(Error::ResizeZone)
+        Err(Error::UnknownMemoryZone(id.to_string()))
     }
 
     pub fn add_device(&mut self, mut device_cfg: DeviceConfig) -> Result<PciDeviceInfo> {
