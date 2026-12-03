@@ -286,8 +286,10 @@ pub enum ValidationError {
     #[error("No socket provided when using vhost-user")]
     VhostUserMissingSocket,
     /// CPU topology count doesn't match max
-    #[error("Product of CPU topology parts does not match maximum vCPU")]
-    CpuTopologyCount,
+    #[error(
+        "CPU topology describes {product} vCPUs, but the maximum number of vCPUs is {max_vcpus}"
+    )]
+    CpuTopologyCount { product: u64, max_vcpus: u32 },
     /// CPU topology uses too many threads per core
     #[error("CPU topology supports at most 2 threads per core")]
     CpuTopologyThreadsPerCore,
@@ -3836,7 +3838,10 @@ impl VmConfig {
                 * u64::from(t.dies_per_package)
                 * u64::from(t.packages);
             if total != u64::from(self.cpus.max_vcpus) {
-                return Err(ValidationError::CpuTopologyCount);
+                return Err(ValidationError::CpuTopologyCount {
+                    product: total,
+                    max_vcpus: self.cpus.max_vcpus,
+                });
             }
         }
 
@@ -7918,7 +7923,10 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         });
         assert_eq!(
             invalid_config.validate(),
-            Err(ValidationError::CpuTopologyCount)
+            Err(ValidationError::CpuTopologyCount {
+                product: 32,
+                max_vcpus: 16
+            })
         );
 
         let mut still_valid_config = valid_config.clone();
