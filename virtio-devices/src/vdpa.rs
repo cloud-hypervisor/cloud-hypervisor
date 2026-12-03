@@ -47,8 +47,6 @@ pub enum Error {
     DmaMap(#[source] vhost::Error),
     #[error("Failed to unmap DMA range")]
     DmaUnmap(#[source] vhost::Error),
-    #[error("Failed to get the available index from the virtio queue")]
-    GetAvailableIndex(#[source] virtio_queue::Error),
     #[error("Get virtio configuration size")]
     GetConfigSize(#[source] vhost::Error),
     #[error("Get virtio device identifier")]
