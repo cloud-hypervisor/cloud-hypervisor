@@ -225,8 +225,14 @@ pub enum DeviceManagerError {
     CreateVirtioBlock(#[source] io::Error),
 
     /// Unsupported under direct I/O
-    #[error("Disk guest_block_size is below the required backend block size")]
-    GuestBlockSizeBelowBackend,
+    #[error(
+        "Disk guest_block_size {guest_block_size} of {path:?} is below the required backend block size {backend_block_size}"
+    )]
+    GuestBlockSizeBelowBackend {
+        path: PathBuf,
+        guest_block_size: u32,
+        backend_block_size: u64,
+    },
 
     /// Cannot create virtio-net device
     #[error("Cannot create virtio-net device")]
@@ -3172,7 +3178,11 @@ impl DeviceManager {
                     || matches!(disk_cfg.image_type, ImageType::Raw | ImageType::FixedVhd))
                 && u64::from(guest_block_size) < disk.topology().logical_block_size
             {
-                return Err(DeviceManagerError::GuestBlockSizeBelowBackend);
+                return Err(DeviceManagerError::GuestBlockSizeBelowBackend {
+                    path: disk_path.clone(),
+                    guest_block_size,
+                    backend_block_size: disk.topology().logical_block_size,
+                });
             }
 
             if disk_cfg.backing_files
