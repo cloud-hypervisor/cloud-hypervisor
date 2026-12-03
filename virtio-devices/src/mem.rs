@@ -122,8 +122,20 @@ pub enum Error {
     SignalGuestResize(#[source] io::Error),
     #[error("Invalid configuration")]
     ValidateError(#[source] anyhow::Error),
-    #[error("Failed discarding memory range")]
-    DiscardMemoryRange(#[source] io::Error),
+    #[error("Fallocate failed at region offset {offset:#x} with size {size:#x}")]
+    FallocateFail {
+        offset: u64,
+        size: u64,
+        #[source]
+        source: io::Error,
+    },
+    #[error("Madvise failed at region offset {offset:#x} with size {size:#x}")]
+    MadviseFail {
+        offset: u64,
+        size: u64,
+        #[source]
+        source: io::Error,
+    },
     #[error("Failed DMA mapping")]
     DmaMap(#[source] ExternalDmaMappingError),
     #[error("Failed DMA unmapping")]
@@ -463,9 +475,11 @@ impl MemEpollHandler {
                 )
             };
             if res != 0 {
-                let err = io::Error::last_os_error();
-                error!("Deallocating file space failed: {err}");
-                return Err(Error::DiscardMemoryRange(err));
+                return Err(Error::FallocateFail {
+                    offset,
+                    size,
+                    source: io::Error::last_os_error(),
+                });
             }
         }
 
@@ -484,9 +498,11 @@ impl MemEpollHandler {
                 )
             };
             if res != 0 {
-                let err = io::Error::last_os_error();
-                error!("Advising kernel about pages range failed: {err}");
-                return Err(Error::DiscardMemoryRange(err));
+                return Err(Error::MadviseFail {
+                    offset,
+                    size,
+                    source: io::Error::last_os_error(),
+                });
             }
         }
 
