@@ -666,8 +666,14 @@ pub enum Error {
     GetFileSystemBlockSize(#[source] io::Error),
 
     /// Memory size is misaligned with default page size or its hugepage size
-    #[error("Memory size is misaligned with default page size or its hugepage size")]
-    MisalignedMemorySize,
+    #[error(
+        "Size {size:#x} of memory zone {id} is not aligned to the page or hugepage size {alignment:#x}"
+    )]
+    MisalignedMemorySize {
+        id: String,
+        size: u64,
+        alignment: u64,
+    },
 
     /// Failed to prefault memory
     #[error("Failed to prefault memory")]
@@ -897,7 +903,11 @@ impl MemoryManager {
         let mut memory_zones = HashMap::new();
 
         if !is_aligned(zone.size, zone_align_size) {
-            return Err(Error::MisalignedMemorySize);
+            return Err(Error::MisalignedMemorySize {
+                id: zone.id.clone(),
+                size: zone.size,
+                alignment: zone_align_size,
+            });
         }
 
         // Add zone id to the list of memory zones.
@@ -986,7 +996,11 @@ impl MemoryManager {
                     }
                     zone_align_size = memory_zone_get_align_size(zone)?;
                     if !is_aligned(zone.size, zone_align_size) {
-                        return Err(Error::MisalignedMemorySize);
+                        return Err(Error::MisalignedMemorySize {
+                            id: zone.id.clone(),
+                            size: zone.size,
+                            alignment: zone_align_size,
+                        });
                     }
 
                     // Check if zone id already exist. In case it does, throw
