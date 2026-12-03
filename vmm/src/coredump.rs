@@ -5,6 +5,7 @@
 
 use std::fs::File;
 use std::io::Write;
+use std::path::PathBuf;
 use std::{collections, io, result};
 
 #[cfg(target_arch = "x86_64")]
@@ -41,6 +42,12 @@ pub enum GuestDebuggableError {
     Coredump(#[source] anyhow::Error),
     #[error("Coredump file")]
     CoredumpFile(#[source] io::Error),
+    #[error("Cannot create coredump file {path:?}")]
+    CreateCoredumpFile {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
     #[error("Failed to pause")]
     Pause(#[source] vm_migration::MigratableError),
     #[error("Failed to resume")]
