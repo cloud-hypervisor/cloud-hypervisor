@@ -25,13 +25,13 @@ pub fn url_to_path(url: &str) -> result::Result<PathBuf, MigratableError> {
     let path: PathBuf = url
         .strip_prefix("file://")
         .ok_or_else(|| {
-            MigratableError::MigrateSend(anyhow!("Could not extract path from URL: {url}"))
+            MigratableError::MigrateSend(anyhow!("Snapshot URL {url} does not start with file://"))
         })
         .map(|s| s.into())?;
 
     if !path.is_dir() {
         return Err(MigratableError::MigrateSend(anyhow!(
-            "Destination is not a directory: {path:?}"
+            "Snapshot path {path:?} is not an existing directory"
         )));
     }
 
