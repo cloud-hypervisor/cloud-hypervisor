@@ -541,7 +541,6 @@ impl ReceiveAdditionalConnections {
                 Self::worker_receive_memory(&mut socket, &kill_evt, &guest_memory)
             })
             .map_err(|e| {
-                error!("Error spawning receive-memory worker: {e}");
                 MigratableError::MigrateReceive(
                     anyhow!(e).context("Error spawning receive-memory worker"),
                 )
@@ -610,9 +609,6 @@ impl ReceiveAdditionalConnections {
             };
 
             if req.command() != Command::Memory {
-                error!(
-                    "Dropping connection. Only Memory commands are allowed on additional connections."
-                );
                 return Err(MigratableError::MigrateReceive(anyhow!(
                     "Received non memory command on migration receive worker: {:?}",
                     req.command()

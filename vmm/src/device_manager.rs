@@ -5929,7 +5929,6 @@ impl DeviceManager {
                 .map_err(DeviceManagerError::VirtioBalloonResize);
         }
 
-        warn!("No balloon setup: Can't resize the balloon");
         Err(DeviceManagerError::MissingVirtioBalloon)
     }
 
