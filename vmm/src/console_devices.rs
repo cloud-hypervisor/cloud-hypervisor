@@ -34,9 +34,25 @@ const TIOCGPTPEER: libc::c_int = 0x5441;
 /// Errors associated with console devices
 #[derive(Debug, Error)]
 pub enum ConsoleDeviceError {
-    /// Error creating console device
-    #[error("Error creating console device")]
-    CreateConsoleDevice(#[source] io::Error),
+    /// Cannot create the console output file
+    #[error("Cannot create console output file {path:?}")]
+    CreateConsoleFile {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+
+    /// Cannot bind the console socket
+    #[error("Cannot bind console socket {path:?}")]
+    BindConsoleSocket {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+
+    /// Cannot create a pty
+    #[error("Cannot create pty")]
+    CreatePty(#[source] io::Error),
 
     /// No socket option support for console device
     #[error("No socket option support for console device")]
@@ -54,8 +70,12 @@ pub enum ConsoleDeviceError {
     TcpAddressNotLoopback(SocketAddr),
 
     /// Cannot bind the TCP console listener
-    #[error("Cannot bind TCP console listener")]
-    BindTcpListener(#[source] io::Error),
+    #[error("Cannot bind TCP console listener to {addr}")]
+    BindTcpListener {
+        addr: SocketAddr,
+        #[source]
+        source: io::Error,
+    },
 
     #[error("Cannot set TCP console listener nonblocking")]
     SetTcpListenerNonblocking(#[source] io::Error),
@@ -100,7 +120,8 @@ fn tcp_console_transport(
     {
         return Ok(ConsoleTransport::TcpListen(Arc::clone(listener)));
     }
-    let listener = TcpListener::bind(addr).map_err(ConsoleDeviceError::BindTcpListener)?;
+    let listener = TcpListener::bind(addr)
+        .map_err(|e| ConsoleDeviceError::BindTcpListener { addr, source: e })?;
     listener
         .set_nonblocking(true)
         .map_err(ConsoleDeviceError::SetTcpListenerNonblocking)?;
@@ -229,12 +250,16 @@ pub(crate) fn pre_create_console_devices(vmm: &mut Vmm) -> ConsoleDeviceResult<C
     let console_info = ConsoleInfo {
         console: match &mut vmconfig.console.output {
             ConsoleOutput::File { file: path } => {
-                let file = File::create(path).map_err(ConsoleDeviceError::CreateConsoleDevice)?;
+                let file =
+                    File::create(&*path).map_err(|e| ConsoleDeviceError::CreateConsoleFile {
+                        path: path.clone(),
+                        source: e,
+                    })?;
                 ConsoleTransport::File(Arc::new(file))
             }
             ConsoleOutput::Pty { file } => {
                 let (main_fd, sub_fd, path) =
-                    create_pty().map_err(ConsoleDeviceError::CreateConsoleDevice)?;
+                    create_pty().map_err(ConsoleDeviceError::CreatePty)?;
                 set_raw_mode(&sub_fd.as_raw_fd(), &mut original_termios_opt)?;
                 *file = Some(path.clone());
                 vmm.console_resize_pipe = Some(Arc::new(
@@ -276,8 +301,11 @@ pub(crate) fn pre_create_console_devices(vmm: &mut Vmm) -> ConsoleDeviceResult<C
                         LockedUnixListenerError::InUse(path) => {
                             ConsoleDeviceError::ConsoleSocketInUse(path)
                         }
-                        LockedUnixListenerError::Io(e) => {
-                            ConsoleDeviceError::CreateConsoleDevice(e)
+                        LockedUnixListenerError::Io(source) => {
+                            ConsoleDeviceError::BindConsoleSocket {
+                                path: socket_path.clone(),
+                                source,
+                            }
                         }
                     })?;
                     ConsoleTransport::Socket(Arc::new(listener))
@@ -291,12 +319,16 @@ pub(crate) fn pre_create_console_devices(vmm: &mut Vmm) -> ConsoleDeviceResult<C
         },
         serial: match &mut vmconfig.serial.output {
             ConsoleOutput::File { file: path } => {
-                let file = File::create(path).map_err(ConsoleDeviceError::CreateConsoleDevice)?;
+                let file =
+                    File::create(&*path).map_err(|e| ConsoleDeviceError::CreateConsoleFile {
+                        path: path.clone(),
+                        source: e,
+                    })?;
                 ConsoleTransport::File(Arc::new(file))
             }
             ConsoleOutput::Pty { file } => {
                 let (main_fd, sub_fd, path) =
-                    create_pty().map_err(ConsoleDeviceError::CreateConsoleDevice)?;
+                    create_pty().map_err(ConsoleDeviceError::CreatePty)?;
                 set_raw_mode(&sub_fd.as_raw_fd(), &mut original_termios_opt)?;
                 *file = Some(path.clone());
                 ConsoleTransport::Pty(Arc::new(main_fd))
@@ -329,8 +361,11 @@ pub(crate) fn pre_create_console_devices(vmm: &mut Vmm) -> ConsoleDeviceResult<C
                         LockedUnixListenerError::InUse(path) => {
                             ConsoleDeviceError::SerialSocketInUse(path)
                         }
-                        LockedUnixListenerError::Io(e) => {
-                            ConsoleDeviceError::CreateConsoleDevice(e)
+                        LockedUnixListenerError::Io(source) => {
+                            ConsoleDeviceError::BindConsoleSocket {
+                                path: socket_path.clone(),
+                                source,
+                            }
                         }
                     })?;
                     ConsoleTransport::Socket(Arc::new(listener))
@@ -345,19 +380,22 @@ pub(crate) fn pre_create_console_devices(vmm: &mut Vmm) -> ConsoleDeviceResult<C
         #[cfg(target_arch = "x86_64")]
         debug: match &mut vmconfig.debug_console.output {
             ConsoleOutput::File { file: path } => {
-                let file = File::create(path).map_err(ConsoleDeviceError::CreateConsoleDevice)?;
+                let file =
+                    File::create(&*path).map_err(|e| ConsoleDeviceError::CreateConsoleFile {
+                        path: path.clone(),
+                        source: e,
+                    })?;
                 ConsoleTransport::File(Arc::new(file))
             }
             ConsoleOutput::Pty { file } => {
                 let (main_fd, sub_fd, path) =
-                    create_pty().map_err(ConsoleDeviceError::CreateConsoleDevice)?;
+                    create_pty().map_err(ConsoleDeviceError::CreatePty)?;
                 set_raw_mode(&sub_fd.as_raw_fd(), &mut original_termios_opt)?;
                 *file = Some(path.clone());
                 ConsoleTransport::Pty(Arc::new(main_fd))
             }
             ConsoleOutput::Tty => {
-                let out =
-                    dup_stdout().map_err(|e| ConsoleDeviceError::CreateConsoleDevice(e.into()))?;
+                let out = dup_stdout().map_err(ConsoleDeviceError::DupFd)?;
                 set_raw_mode(&out, &mut original_termios_opt)?;
                 ConsoleTransport::Tty(Arc::new(out))
             }
