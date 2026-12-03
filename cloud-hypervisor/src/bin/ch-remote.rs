@@ -1026,7 +1026,7 @@ fn main() {
         #[cfg(not(feature = "dbus_api"))]
         (Some(api_sock),) => TargetApi::HttpApi(
             UnixStream::connect(api_sock).unwrap_or_else(|e| {
-                error!("Error opening HTTP socket: {e}");
+                error!("FATAL: Error opening HTTP socket: {e}");
                 process::exit(1)
             }),
             PhantomData,
@@ -1034,7 +1034,7 @@ fn main() {
         #[cfg(feature = "dbus_api")]
         (Some(api_sock), None, None) => TargetApi::HttpApi(
             UnixStream::connect(api_sock).unwrap_or_else(|e| {
-                error!("Error opening HTTP socket: {e}");
+                error!("FATAL: Error opening HTTP socket: {e}");
                 process::exit(1)
             }),
             PhantomData,
@@ -1044,20 +1044,20 @@ fn main() {
             DBusApi1ProxyBlocking::new_connection(dbus_name, dbus_path, cli.dbus_system_bus)
                 .map_err(Error::DBusApiClient)
                 .unwrap_or_else(|e| {
-                    error!("Error creating D-Bus proxy: {e}");
+                    error!("FATAL: Error creating D-Bus proxy: {e}");
                     process::exit(1)
                 }),
         ),
         #[cfg(feature = "dbus_api")]
         (Some(_), Some(_) | None, Some(_) | None) => {
             error!(
-                "`api-socket` and (dbus-service-name or dbus-object-path) are mutually exclusive"
+                "FATAL: `api-socket` and (dbus-service-name or dbus-object-path) are mutually exclusive"
             );
             process::exit(1);
         }
         _ => {
             error!(
-                "Please either provide the api-socket option or dbus-service-name and dbus-object-path options"
+                "FATAL: Please either provide the api-socket option or dbus-service-name and dbus-object-path options"
             );
             process::exit(1);
         }
