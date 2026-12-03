@@ -67,14 +67,22 @@ enum Error {
     #[error("Failed to handle unknown event")]
     HandleEventUnknownEvent,
     /// Failed to open the disk image
-    #[error("Failed to open the disk image")]
-    OpenImage(#[source] io::Error),
+    #[error("Failed to open the disk image {path:?}")]
+    OpenImage {
+        path: String,
+        #[source]
+        source: io::Error,
+    },
     /// No path provided
     #[error("No path provided")]
     PathParameterMissing,
     /// Failed to query the disk image size
-    #[error("Failed to query the disk image size")]
-    QueryImageSize(#[source] io::Error),
+    #[error("Failed to query the size of the disk image {path:?}")]
+    QueryImageSize {
+        path: String,
+        #[source]
+        source: io::Error,
+    },
     /// No socket provided
     #[error("No socket provided")]
     SocketParameterMissing,
@@ -250,14 +258,20 @@ impl VhostUserBlkBackend {
         if direct {
             options.custom_flags(libc::O_DIRECT);
         }
-        let image: File = options.open(image_path).map_err(Error::OpenImage)?;
+        let image: File = options.open(image_path).map_err(|e| Error::OpenImage {
+            path: image_path.to_owned(),
+            source: e,
+        })?;
         let raw_img = AlignedFile::new(image, direct);
 
         let serial = build_serial(None, &PathBuf::from(&image_path));
         let image = Arc::new(Mutex::new(raw_img));
 
         let nsectors = query_device_size(image.lock().unwrap().file())
-            .map_err(Error::QueryImageSize)?
+            .map_err(|e| Error::QueryImageSize {
+                path: image_path.to_owned(),
+                source: e,
+            })?
             .0
             / SECTOR_SIZE;
         let config = VirtioBlockConfig {
