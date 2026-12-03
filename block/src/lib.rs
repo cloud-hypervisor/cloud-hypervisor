@@ -490,7 +490,9 @@ impl fmt::Display for ImageType {
     }
 }
 
+#[derive(Debug, Error)]
 pub enum ImageTypeParseError {
+    #[error("Invalid image type: {0}")]
     InvalidValue(String),
 }
 

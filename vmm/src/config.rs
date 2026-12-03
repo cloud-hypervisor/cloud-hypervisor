@@ -648,8 +648,9 @@ pub struct VmParams<'a> {
     pub ivshmem: Option<&'a str>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Error)]
 pub enum ParseHotplugMethodError {
+    #[error("Invalid hotplug method: {0}")]
     InvalidValue(String),
 }
 
@@ -665,7 +666,9 @@ impl FromStr for HotplugMethod {
     }
 }
 
+#[derive(Debug, Error)]
 pub enum ParseCoreSchedulingError {
+    #[error("Invalid core scheduling: {0}")]
     InvalidValue(String),
 }
 
@@ -682,7 +685,9 @@ impl FromStr for CoreScheduling {
     }
 }
 
+#[derive(Debug, Error)]
 pub enum CpuTopologyParseError {
+    #[error("Invalid CPU topology: {0}")]
     InvalidValue(String),
 }
 
@@ -1842,8 +1847,9 @@ impl DiskConfig {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Error)]
 pub enum ParseVhostModeError {
+    #[error("Invalid vhost mode: {0}")]
     InvalidValue(String),
 }
 
