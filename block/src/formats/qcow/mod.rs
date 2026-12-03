@@ -107,8 +107,13 @@ impl QcowDisk {
         let raw_file = AlignedFile::new(file, direct_io);
         let (inner, backing_file, sparse) = parse_qcow(raw_file, max_nesting_depth, sparse)
             .map_err(|e| {
+                // Without backing files, the nesting depth is 0 and any
+                // backing file of the image overflows it.
                 let e = if !backing_files && matches!(e.kind(), BlockErrorKind::Overflow) {
-                    e.with_kind(BlockErrorKind::UnsupportedFeature)
+                    BlockError::new(
+                        BlockErrorKind::UnsupportedFeature,
+                        Error::BackingFilesDisabled,
+                    )
                 } else {
                     e
                 };
