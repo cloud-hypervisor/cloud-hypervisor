@@ -72,7 +72,7 @@ impl TlsEndpoint {
 /// Validation errors for a migration TLS certificate directory.
 #[derive(Error, Debug)]
 pub enum TlsConfigError {
-    #[error("TLS directory does not exist or is inaccessible: {path}: {source}")]
+    #[error("TLS directory does not exist or is inaccessible: {path}")]
     DirectoryMetadata {
         path: PathBuf,
         #[source]
@@ -94,7 +94,7 @@ pub enum TlsConfigError {
         path: PathBuf,
     },
 
-    #[error("Required TLS file for {endpoint} is not readable: {path}: {source}")]
+    #[error("Required TLS file for {endpoint} is not readable: {path}")]
     FileRead {
         endpoint: &'static str,
         path: PathBuf,
@@ -102,7 +102,7 @@ pub enum TlsConfigError {
         source: io::Error,
     },
 
-    #[error("Failed to inspect required TLS file for {endpoint}: {path}: {source}")]
+    #[error("Failed to inspect required TLS file for {endpoint}: {path}")]
     FileMetadata {
         endpoint: &'static str,
         path: PathBuf,
