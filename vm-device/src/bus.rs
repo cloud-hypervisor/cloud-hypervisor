@@ -8,7 +8,7 @@
 //! Handles routing to devices in an address space.
 
 use std::cmp::Ordering;
-use std::collections::btree_map::BTreeMap;
+use std::collections::btree_map::{BTreeMap, Entry};
 use std::sync::{Arc, Barrier, Mutex, RwLock, Weak};
 use std::{convert, io, ptr, result};
 
@@ -58,12 +58,22 @@ impl<B: BusDevice> BusDeviceSync for Mutex<B> {
 
 #[derive(Error, Debug)]
 pub enum Error {
-    /// The insertion failed because the new device overlapped with an old device.
-    #[error("The insertion failed because the new device overlapped with an old device")]
-    Overlap,
+    /// The new range overlaps with the range of an existing device.
+    #[error(
+        "Range {new_base:#x} (len {new_len:#x}) overlaps existing range {old_base:#x} (len {old_len:#x})"
+    )]
+    Overlap {
+        new_base: u64,
+        new_len: u64,
+        old_base: u64,
+        old_len: u64,
+    },
+    /// The end of the range does not fit into the address space.
+    #[error("Range {base:#x} (len {len:#x}) overflows the address space")]
+    RangeOverflow { base: u64, len: u64 },
     /// Failed to operate on zero sized range.
-    #[error("Failed to operate on zero sized range")]
-    ZeroSizedRange,
+    #[error("Zero-sized range at {base:#x}")]
+    ZeroSizedRange { base: u64 },
     /// Failed to find unassigned address range.
     #[error("No device assigned to address {0:#x}")]
     UnassignedAddressRange(u64),
@@ -155,39 +165,47 @@ impl Bus {
     #[expect(clippy::needless_pass_by_value)]
     pub fn insert(&self, device: Arc<dyn BusDeviceSync>, base: u64, len: u64) -> Result<()> {
         if len == 0 {
-            return Err(Error::ZeroSizedRange);
+            return Err(Error::ZeroSizedRange { base });
         }
         if base.checked_add(len).is_none() {
-            return Err(Error::Overlap);
+            return Err(Error::RangeOverflow { base, len });
         }
 
         let mut devices = self.devices.write().unwrap();
 
         // Reject all cases where the new device's range overlaps with an existing device.
-        if devices
-            .iter()
-            .any(|(range, _dev)| range.overlaps(base, len))
-        {
-            return Err(Error::Overlap);
+        if let Some(existing) = devices.keys().find(|range| range.overlaps(base, len)) {
+            return Err(Error::Overlap {
+                new_base: base,
+                new_len: len,
+                old_base: existing.base,
+                old_len: existing.len,
+            });
         }
 
-        if devices
-            .insert(BusRange { base, len }, Arc::downgrade(&device))
-            .is_some()
-        {
-            return Err(Error::Overlap);
+        // The occupied case is not reachable: ranges are keyed by base, and the
+        // check above already rejects an equal base.
+        match devices.entry(BusRange { base, len }) {
+            Entry::Occupied(entry) => Err(Error::Overlap {
+                new_base: base,
+                new_len: len,
+                old_base: entry.key().base,
+                old_len: entry.key().len,
+            }),
+            Entry::Vacant(entry) => {
+                entry.insert(Arc::downgrade(&device));
+                Ok(())
+            }
         }
-
-        Ok(())
     }
 
     /// Removes the device at the given address space range.
     pub fn remove(&self, base: u64, len: u64) -> Result<()> {
         if len == 0 {
-            return Err(Error::ZeroSizedRange);
+            return Err(Error::ZeroSizedRange { base });
         }
         if base.checked_add(len).is_none() {
-            return Err(Error::Overlap);
+            return Err(Error::RangeOverflow { base, len });
         }
 
         let bus_range = BusRange { base, len };
@@ -228,10 +246,13 @@ impl Bus {
         new_len: u64,
     ) -> Result<()> {
         if new_len == 0 {
-            return Err(Error::ZeroSizedRange);
+            return Err(Error::ZeroSizedRange { base: new_base });
         }
         if new_base.checked_add(new_len).is_none() {
-            return Err(Error::Overlap);
+            return Err(Error::RangeOverflow {
+                base: new_base,
+                len: new_len,
+            });
         }
 
         let mut devices = self.devices.write().unwrap();
@@ -242,12 +263,18 @@ impl Bus {
             })
             .ok_or(Error::UnassignedAddressRange(old_base))?;
 
-        if devices
+        if let Some(existing) = devices
             .keys()
-            .any(|range| range.overlaps(new_base, new_len))
+            .find(|range| range.overlaps(new_base, new_len))
+            .copied()
         {
             devices.insert(old_range, device);
-            return Err(Error::Overlap);
+            return Err(Error::Overlap {
+                new_base,
+                new_len,
+                old_base: existing.base,
+                old_len: existing.len,
+            });
         }
 
         devices.insert(
@@ -325,7 +352,14 @@ mod tests {
         bus.insert(Arc::clone(&dummy), 0x10, 0x10).unwrap();
 
         let result = bus.insert(Arc::clone(&dummy), 0x0f, 0x10);
-        assert_eq!(format!("{result:?}"), "Err(Overlap)");
+        assert_matches!(
+            result,
+            Err(Error::Overlap {
+                old_base: 0x10,
+                old_len: 0x10,
+                ..
+            })
+        );
 
         bus.insert(Arc::clone(&dummy), 0x10, 0x10).unwrap_err();
         bus.insert(Arc::clone(&dummy), 0x10, 0x15).unwrap_err();
