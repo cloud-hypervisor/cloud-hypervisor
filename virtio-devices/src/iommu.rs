@@ -413,6 +413,7 @@ impl Request {
     // virtio-iommu (giving the link device_id <=> domain).
     fn parse<M>(
         desc_chain: &mut DescriptorChain<M>,
+        guest_memory: &GuestMemory,
         mapping: &Arc<IommuMapping>,
         ext_mapping: &mut ExternalMappings,
         msi_iova_space: (u64, u64),
@@ -522,13 +523,18 @@ impl Request {
                         }
                     }
 
-                    let mut old_domain_id = domain_id;
-                    if let Some(&id) = mapping.endpoints.read().unwrap().get(&endpoint) {
-                        old_domain_id = id;
+                    let old_domain_id = mapping.endpoints.read().unwrap().get(&endpoint).copied();
+                    if let Some(old_domain_id) = old_domain_id.filter(|&old| old != domain_id) {
+                        detach_endpoint_from_domain(endpoint, old_domain_id, mapping, ext_mapping)?;
                     }
 
-                    if old_domain_id != domain_id {
-                        detach_endpoint_from_domain(endpoint, old_domain_id, mapping, ext_mapping)?;
+                    if bypass
+                        && old_domain_id != Some(domain_id)
+                        && let Some(ext_map) = ext_mapping.get_mut(&endpoint)
+                    {
+                        ext_map
+                            .map_identity(guest_memory)
+                            .map_err(Error::ExternalMapping)?;
                     }
 
                     // Add endpoint associated with specific domain
@@ -540,7 +546,9 @@ impl Request {
 
                     // If any other mappings exist in the domain for other containers,
                     // make sure to issue these mappings for the new endpoint/container
-                    if let Some(domain_mappings) = &mapping.domains.read().unwrap().get(&domain_id)
+                    if !bypass
+                        && let Some(domain_mappings) =
+                            mapping.domains.read().unwrap().get(&domain_id)
                         && let Some(ext_map) = ext_mapping.get_mut(&endpoint)
                     {
                         for (virt_start, addr_map) in &domain_mappings.mappings {
@@ -960,6 +968,7 @@ impl IommuEpollHandler {
             let head_index = desc_chain.head_index();
             let len = match Request::parse(
                 &mut desc_chain,
+                &self.mem,
                 &self.mapping,
                 &mut self.ext_mapping.lock().unwrap(),
                 self.msi_iova_space,
@@ -1835,7 +1844,15 @@ mod tests {
 
         let mut queue = vq.create_queue();
         let mut desc_chain = queue.pop_descriptor_chain(guest_memory.memory()).unwrap();
-        let result = Request::parse(&mut desc_chain, mapping, ext_mapping, (0, 0), &[], None);
+        let result = Request::parse(
+            &mut desc_chain,
+            &guest_memory,
+            mapping,
+            ext_mapping,
+            (0, 0),
+            &[],
+            None,
+        );
         (result, mem.read_obj(tail_addr).unwrap())
     }
 
