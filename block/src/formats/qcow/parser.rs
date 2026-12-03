@@ -72,8 +72,10 @@ pub enum Error {
     InvalidBackingFileName(#[source] str::Utf8Error),
     #[error("Invalid cluster index")]
     InvalidClusterIndex,
-    #[error("Invalid cluster size")]
-    InvalidClusterSize,
+    #[error(
+        "Unsupported cluster size: cluster_bits is {0} but must be between {MIN_CLUSTER_BITS} (512 bytes) and {MAX_CLUSTER_BITS} (2 MiB)"
+    )]
+    InvalidClusterSize(u32),
     #[error("Compression type and incompatible feature bit do not match")]
     InvalidCompressionFeature,
     #[error("Invalid header length: {0}")]
@@ -82,8 +84,8 @@ pub enum Error {
     InvalidIndex,
     #[error("Invalid L1 table size: {0}")]
     InvalidL1TableSize(u32),
-    #[error("Invalid magic")]
-    InvalidMagic,
+    #[error("Image is not in QCOW2 format (magic {0:#x})")]
+    InvalidMagic(u32),
     #[error("Invalid offset: {0}")]
     InvalidOffset(u64),
     #[error("Invalid refcount table size: {0}")]
@@ -104,10 +106,14 @@ pub enum Error {
     ReadingRefCounts(#[source] io::Error),
     #[error("Refcount overflow")]
     RefcountOverflow(#[source] refcount::Error),
-    #[error("Refcount table offset past file end")]
-    RefcountTableOffEnd,
-    #[error("Too many clusters specified for refcount")]
-    RefcountTableTooLarge,
+    #[error(
+        "Refcount table at {offset:#x} starts beyond the end of the image at {end:#x}, the image may be truncated"
+    )]
+    RefcountTableOffEnd { offset: u64, end: u64 },
+    #[error(
+        "Refcount table has {clusters} clusters, more than the {max} expected for the image size"
+    )]
+    RefcountTableTooLarge { clusters: u32, max: u64 },
     #[error("Failed to sync header")]
     SyncingHeader(#[source] io::Error),
     #[error("L1 entry table too large: {0}")]
@@ -116,14 +122,14 @@ pub enum Error {
     TooManyRefcounts(u64),
     #[error("Unsupported backing file format: {0}")]
     UnsupportedBackingFileFormat(String),
-    #[error("Unsupported compression type")]
-    UnsupportedCompressionType,
+    #[error("Unsupported compression type {0}")]
+    UnsupportedCompressionType(u64),
     #[error("Unsupported encryption method: {0}")]
     UnsupportedCryptMethod(u32),
     #[error("Unsupported qcow2 feature(s)")]
     UnsupportedFeature(#[source] MissingFeatureError),
-    #[error("Unsupported refcount order")]
-    UnsupportedRefcountOrder,
+    #[error("Unsupported refcount order {0}, the maximum is 6 (64-bit refcounts)")]
+    UnsupportedRefcountOrder(u32),
     #[error("Images with internal snapshots are not supported")]
     UnsupportedSnapshots,
     #[error("Unsupported version: {0}")]
@@ -251,12 +257,12 @@ pub(crate) fn parse_qcow(
 ) -> BlockResult<(metadata::QcowState, Option<BackingFile>, bool)> {
     let mut header = QcowHeader::new(&file).map_err(|e| {
         let kind = match &e {
-            Error::InvalidMagic
+            Error::InvalidMagic(_)
             | Error::BackingFileTooLong(_)
             | Error::InvalidBackingFileName(_)
             | Error::InvalidCompressionFeature => BlockErrorKind::InvalidFormat,
             Error::UnsupportedFeature(_)
-            | Error::UnsupportedCompressionType
+            | Error::UnsupportedCompressionType(_)
             | Error::UnsupportedSnapshots => BlockErrorKind::UnsupportedFeature,
             _ => BlockErrorKind::Io,
         };
@@ -283,7 +289,7 @@ pub(crate) fn parse_qcow(
     if !(MIN_CLUSTER_BITS..=MAX_CLUSTER_BITS).contains(&cluster_bits) {
         return Err(BlockError::new(
             BlockErrorKind::InvalidFormat,
-            Error::InvalidClusterSize,
+            Error::InvalidClusterSize(cluster_bits),
         ));
     }
     let cluster_size = 0x01u64 << cluster_bits;
@@ -333,13 +339,13 @@ pub(crate) fn parse_qcow(
     let refcount_bits: u64 = 0x01u64.checked_shl(header.refcount_order).ok_or_else(|| {
         BlockError::new(
             BlockErrorKind::UnsupportedFeature,
-            Error::UnsupportedRefcountOrder,
+            Error::UnsupportedRefcountOrder(header.refcount_order),
         )
     })?;
     if refcount_bits > 64 {
         return Err(BlockError::new(
             BlockErrorKind::UnsupportedFeature,
-            Error::UnsupportedRefcountOrder,
+            Error::UnsupportedRefcountOrder(header.refcount_order),
         ));
     }
 
@@ -370,7 +376,10 @@ pub(crate) fn parse_qcow(
     if u64::from(header.refcount_table_clusters) > 2 * refcount_clusters {
         return Err(BlockError::new(
             BlockErrorKind::CorruptImage,
-            Error::RefcountTableTooLarge,
+            Error::RefcountTableTooLarge {
+                clusters: header.refcount_table_clusters,
+                max: 2 * refcount_clusters,
+            },
         ));
     }
     let declared_table_entries =
@@ -384,10 +393,14 @@ pub(crate) fn parse_qcow(
         .metadata()
         .map_err(|e| BlockError::new(BlockErrorKind::Io, Error::GettingFileSize(e)))?
         .len();
-    if header.refcount_table_offset > max(file_size, header.size) {
+    let end = max(file_size, header.size);
+    if header.refcount_table_offset > end {
         return Err(BlockError::new(
             BlockErrorKind::CorruptImage,
-            Error::RefcountTableOffEnd,
+            Error::RefcountTableOffEnd {
+                offset: header.refcount_table_offset,
+                end,
+            },
         ));
     }
 
@@ -398,8 +411,12 @@ pub(crate) fn parse_qcow(
     file.read_exact_at(&mut first_refblock_bytes, header.refcount_table_offset)
         .map_err(|e| BlockError::new(BlockErrorKind::Io, Error::ReadingHeader(e)))?;
     let first_refblock_addr = u64::from_be_bytes(first_refblock_bytes);
-    let mut raw_file = QcowRawFile::from(file, cluster_size, refcount_bits)
-        .ok_or_else(|| BlockError::new(BlockErrorKind::InvalidFormat, Error::InvalidClusterSize))?;
+    let mut raw_file = QcowRawFile::from(file, cluster_size, refcount_bits).ok_or_else(|| {
+        BlockError::new(
+            BlockErrorKind::InvalidFormat,
+            Error::InvalidClusterSize(cluster_bits),
+        )
+    })?;
     if first_refblock_addr != 0 {
         let first_cluster_refcount = raw_file
             .read_refcounts(first_refblock_addr, 1)
@@ -1067,7 +1084,7 @@ mod tests {
             assert_eq!(err.kind(), BlockErrorKind::CorruptImage);
             assert_matches!(
                 StdError::source(&err).and_then(|source| source.downcast_ref::<Error>()),
-                Some(Error::RefcountTableTooLarge)
+                Some(Error::RefcountTableTooLarge { .. })
             );
             before.assert_unchanged(&image);
         }
@@ -1460,7 +1477,7 @@ mod tests {
                 .expect_err("a cluster size outside the limits must be rejected");
             assert_matches!(
                 err,
-                Error::InvalidClusterSize,
+                Error::InvalidClusterSize(bits) if bits == cluster_bits,
                 "cluster_bits {cluster_bits}: unexpected error {err:?}"
             );
         }
