@@ -247,7 +247,7 @@ pub enum Error {
     SerializeJson(#[source] serde_json::Error),
 
     #[error("Invalid NUMA configuration")]
-    InvalidNumaConfig,
+    InvalidNumaConfig(#[source] NumaConfigError),
 
     #[error("Cannot create seccomp filter")]
     CreateSeccompFilter(#[source] seccompiler::Error),
@@ -340,6 +340,22 @@ pub enum Error {
     FdUpdate(#[from] UpdateFdsError),
 }
 pub type Result<T> = result::Result<T, Error>;
+
+/// Errors in the guest NUMA node configuration.
+#[derive(Debug, Error)]
+pub enum NumaConfigError {
+    #[error("NUMA node {0} is defined more than once")]
+    DuplicateNode(u32),
+
+    #[error("NUMA node {node} uses unknown memory zone {zone}")]
+    UnknownMemoryZone { node: u32, zone: String },
+
+    #[error("NUMA node {node} sets a distance to unknown NUMA node {destination}")]
+    UnknownDestination { node: u32, destination: u32 },
+
+    #[error("NUMA node {node} sets the distance to NUMA node {destination} more than once")]
+    DuplicateDistance { node: u32, destination: u32 },
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub enum VmState {
@@ -1192,8 +1208,9 @@ impl Vm {
 
         for config in configs {
             if numa_nodes.contains_key(&config.guest_numa_id) {
-                error!("Can't define twice the same NUMA node");
-                return Err(Error::InvalidNumaConfig);
+                return Err(Error::InvalidNumaConfig(NumaConfigError::DuplicateNode(
+                    config.guest_numa_id,
+                )));
             }
 
             let mut node = NumaNode::default();
@@ -1207,8 +1224,12 @@ impl Vm {
                     }
                     node.memory_zones.push(memory_zone.clone());
                 } else {
-                    error!("Unknown memory zone '{memory_zone}'");
-                    return Err(Error::InvalidNumaConfig);
+                    return Err(Error::InvalidNumaConfig(
+                        NumaConfigError::UnknownMemoryZone {
+                            node: config.guest_numa_id,
+                            zone: memory_zone.clone(),
+                        },
+                    ));
                 }
             }
 
@@ -1224,13 +1245,21 @@ impl Vm {
                 }
 
                 if !configs.iter().any(|cfg| cfg.guest_numa_id == dest) {
-                    error!("Unknown destination NUMA node {dest}");
-                    return Err(Error::InvalidNumaConfig);
+                    return Err(Error::InvalidNumaConfig(
+                        NumaConfigError::UnknownDestination {
+                            node: config.guest_numa_id,
+                            destination: dest,
+                        },
+                    ));
                 }
 
                 if node.distances.contains_key(&dest) {
-                    error!("Destination NUMA node {dest} has been already set");
-                    return Err(Error::InvalidNumaConfig);
+                    return Err(Error::InvalidNumaConfig(
+                        NumaConfigError::DuplicateDistance {
+                            node: config.guest_numa_id,
+                            destination: dest,
+                        },
+                    ));
                 }
 
                 node.distances.insert(dest, dist);
