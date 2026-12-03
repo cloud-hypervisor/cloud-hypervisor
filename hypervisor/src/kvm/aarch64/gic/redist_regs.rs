@@ -94,7 +94,11 @@ fn redist_attr_set(gic: &DeviceFd, offset: u32, typer: u64, val: u32) -> Result<
     };
 
     gic.set_device_attr(&gic_redist_attr).map_err(|e| {
-        Error::SetDeviceAttribute(HypervisorDeviceError::SetDeviceAttribute(e.into()))
+        Error::SetDeviceAttribute(HypervisorDeviceError::SetDeviceAttribute {
+            group: gic_redist_attr.group,
+            attr: gic_redist_attr.attr,
+            source: e.into(),
+        })
     })?;
 
     Ok(())
@@ -112,7 +116,11 @@ fn redist_attr_get(gic: &DeviceFd, offset: u32, typer: u64) -> Result<u32> {
 
     // SAFETY: gic_redist_attr.addr is safe to write to.
     unsafe { gic.get_device_attr(&mut gic_redist_attr) }.map_err(|e| {
-        Error::GetDeviceAttribute(HypervisorDeviceError::GetDeviceAttribute(e.into()))
+        Error::GetDeviceAttribute(HypervisorDeviceError::GetDeviceAttribute {
+            group: gic_redist_attr.group,
+            attr: gic_redist_attr.attr,
+            source: e.into(),
+        })
     })?;
 
     Ok(val)
