@@ -1444,11 +1444,16 @@ impl Iommu {
         self.mapping.bypass.store(bypass, Ordering::Release);
     }
 
-    pub fn add_external_mapping(&mut self, device_id: u32, mapping: Arc<dyn ExternalDmaMapping>) {
+    pub fn add_external_mapping(
+        &mut self,
+        device_id: u32,
+        mapping: Arc<dyn ExternalDmaMapping>,
+    ) -> result::Result<(), ExternalDmaMappingError> {
         self.ext_mapping
             .lock()
             .unwrap()
             .insert(device_id, ExternalMapping::new(mapping));
+        Ok(())
     }
 
     /// Unmaps tracked DMA ranges before releasing the backend.
@@ -1646,7 +1651,7 @@ mod tests {
         let mapping: Arc<dyn ExternalDmaMapping> = Arc::new(MockMapping);
         let weak: Weak<dyn ExternalDmaMapping> = Arc::downgrade(&mapping);
 
-        iommu.add_external_mapping(0x100, mapping);
+        iommu.add_external_mapping(0x100, mapping).unwrap();
 
         // Removing the mapping succeeds.
         let removed = iommu.remove_external_mapping(0x100).unwrap();
@@ -2094,13 +2099,15 @@ mod tests {
         iommu.mapping.endpoints.write().unwrap().insert(7, 0);
         let calls = Arc::new(Mutex::new(Vec::new()));
         for id in [0, 7] {
-            iommu.add_external_mapping(
-                id,
-                Arc::new(UnmapRecorder {
-                    unmaps: Arc::clone(&calls),
+            iommu
+                .add_external_mapping(
                     id,
-                }),
-            );
+                    Arc::new(UnmapRecorder {
+                        unmaps: Arc::clone(&calls),
+                        id,
+                    }),
+                )
+                .unwrap();
         }
 
         {
@@ -2144,7 +2151,9 @@ mod tests {
     #[test]
     fn failed_eject_returns_cleanup_error() {
         let mut iommu = new_iommu();
-        iommu.add_external_mapping(0, Arc::new(FailingMapping));
+        iommu
+            .add_external_mapping(0, Arc::new(FailingMapping))
+            .unwrap();
         iommu
             .ext_mapping
             .lock()
