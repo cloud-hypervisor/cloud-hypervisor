@@ -1757,7 +1757,7 @@ impl MemoryManager {
                 uffd::wake(uffd_fd, page_addr, range.page_size)
             }
             Err(e) => {
-                error!("UFFD handler cannot poison unrestored guest memory: {e}");
+                error!("FATAL: UFFD handler cannot poison unrestored guest memory: {e}");
                 process::exit(1);
             }
         }
