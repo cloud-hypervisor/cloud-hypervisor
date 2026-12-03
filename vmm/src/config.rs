@@ -533,7 +533,7 @@ pub enum ValidationError {
     #[error("Path {0:?} provided in landlock-rules does not exist")]
     LandlockPathDoesNotExist(PathBuf),
     /// Access provided in landlock-rules in invalid
-    #[error("Invalid landlock access: {0}")]
+    #[error("Invalid Landlock access {0:?}, expected r, w, or rw")]
     InvalidLandlockAccess(String),
     /// Invalid block device serial length
     #[error("Block device serial length ({0}) exceeds maximum allowed length ({1})")]
@@ -3454,7 +3454,7 @@ impl LandlockConfig {
         }
         self.access
             .parse::<LandlockAccess>()
-            .map_err(|e| ValidationError::InvalidLandlockAccess(e.to_string()))?;
+            .map_err(|_| ValidationError::InvalidLandlockAccess(self.access.clone()))?;
         Ok(())
     }
 }
