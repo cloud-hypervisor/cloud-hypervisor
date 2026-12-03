@@ -25,7 +25,9 @@ use anyhow::{Context, anyhow};
 use block::async_io::AsyncIo;
 use block::disk_file::AsyncFullDiskFile;
 use block::error::BlockError;
-use block::fcntl::{LockError, LockGranularity, LockGranularityChoice, LockType, get_lock_state};
+use block::fcntl::{
+    LockError, LockGranularity, LockGranularityChoice, LockState, LockType, get_lock_state,
+};
 use block::{
     ExecuteAsync, ExecuteError, MAX_DISCARD_WRITE_ZEROES_SEG, Request, RequestType,
     VirtioBlockConfig, build_serial, fcntl,
@@ -97,6 +99,16 @@ pub enum Error {
         lock_type: LockType,
         /// The path of the disk image.
         path: PathBuf,
+    },
+    #[error(
+        "Failed to get {lock_type:?} lock for disk image {path:?}, it is already locked ({current_lock:?})"
+    )]
+    DiskImageAlreadyLocked {
+        path: PathBuf,
+        lock_type: LockType,
+        current_lock: LockState,
+        #[source]
+        source: LockError,
     },
     #[error("Requested disk size {size:#x} is not a multiple of {SECTOR_SIZE}")]
     InvalidSize { size: u64 },
@@ -1041,18 +1053,30 @@ impl Block {
         );
         let fd = self.disk_image.fd();
         fcntl::try_acquire_lock(&fd, lock_type, granularity).map_err(|error| {
-            let current_lock = get_lock_state(&fd, granularity);
-            // Don't propagate the error to the outside, as it is not useful at all. Instead,
-            // we try to log additional help to the user.
-            if let Ok(current_lock) = current_lock {
-                error!("Can't get {lock_type:?} lock for {} as there is already a {current_lock:?} lock", self.disk_path.display());
-            } else {
-                error!("Can't get {lock_type:?} lock for {}, but also can't determine the current lock state", self.disk_path.display());
-            }
-            Error::LockDiskImage {
-                path: self.disk_path.clone(),
-                error,
-                lock_type,
+            // Only a conflicting lock fails with AlreadyLocked. Its holder may
+            // have released it before we could query it.
+            let current_lock = match error {
+                LockError::AlreadyLocked => get_lock_state(&fd, granularity).ok(),
+                LockError::Io(_) => None,
+            };
+            match current_lock {
+                Some(current_lock @ (LockState::SharedRead | LockState::ExclusiveWrite)) => {
+                    error!("Can't get {lock_type:?} lock for {} as there is already a {current_lock:?} lock", self.disk_path.display());
+                    Error::DiskImageAlreadyLocked {
+                        path: self.disk_path.clone(),
+                        lock_type,
+                        current_lock,
+                        source: error,
+                    }
+                }
+                _ => {
+                    error!("Can't get {lock_type:?} lock for {}: {error}", self.disk_path.display());
+                    Error::LockDiskImage {
+                        path: self.disk_path.clone(),
+                        error,
+                        lock_type,
+                    }
+                }
             }
         })?;
         info!(
