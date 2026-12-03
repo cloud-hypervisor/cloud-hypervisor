@@ -495,13 +495,13 @@ pub enum ValidationError {
     )]
     DebugConsoleIoPortInPciIoRange(u16),
     #[cfg(feature = "sev_snp")]
-    #[error("Invalid host data format")]
-    InvalidHostData,
+    #[error("Invalid --host-data {0:?}, expected 64 hex characters")]
+    InvalidHostData(String),
     #[cfg(feature = "sev_snp")]
     #[error("SEV-SNP requires an IGVM payload (--igvm <path>)")]
     SevSnpRequiresIgvm,
     #[cfg(all(feature = "kvm", feature = "sev_snp"))]
-    #[error("SEV-SNP on KVM requires ACPI tables supplied through fw_cfg")]
+    #[error("SEV-SNP on KVM requires ACPI tables from --fw-cfg-config acpi_table=on")]
     SevSnpRequiresFwCfgAcpi,
     /// Memory hotplug is not supported with SEV-SNP
     #[cfg(feature = "sev_snp")]
@@ -3659,7 +3659,7 @@ impl VmConfig {
                 if let Some(host_data) = host_data_opt
                     && host_data.len() != 64
                 {
-                    return Err(ValidationError::InvalidHostData);
+                    return Err(ValidationError::InvalidHostData(host_data.clone()));
                 }
                 // KVM SEV-SNP requires an IGVM payload to initialise the VMSA.
                 // Without IGVM the vCPU register state is undefined and VM entry fails.
