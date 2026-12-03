@@ -48,10 +48,6 @@ pub enum Error {
     #[error("Failed to create a GIC")]
     SetupGic,
 
-    /// Failed to compute the initramfs address.
-    #[error("Failed to compute the initramfs address")]
-    InitramfsAddress,
-
     /// Error configuring the general purpose registers
     #[error("Error configuring the general purpose registers")]
     RegsConfiguration(#[source] hypervisor::HypervisorCpuError),
@@ -193,10 +189,14 @@ pub fn initramfs_load_addr<M: GuestMemoryBackend>(
             if guest_mem.address_in_range(offset) {
                 Ok(offset.raw_value())
             } else {
-                Err(super::Error::PlatformSpecific(Error::InitramfsAddress))
+                Err(super::Error::InitramfsAddress {
+                    size: initramfs_size,
+                })
             }
         }
-        None => Err(super::Error::PlatformSpecific(Error::InitramfsAddress)),
+        None => Err(super::Error::InitramfsAddress {
+            size: initramfs_size,
+        }),
     }
 }
 

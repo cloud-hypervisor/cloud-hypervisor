@@ -1659,14 +1659,19 @@ pub fn initramfs_load_addr<M: GuestMemoryBackend>(
     guest_mem: &M,
     initramfs_size: usize,
 ) -> super::Result<u64> {
-    let first_region = guest_mem
-        .find_region(GuestAddress::new(0))
-        .ok_or(super::Error::InitramfsAddress)?;
+    let first_region =
+        guest_mem
+            .find_region(GuestAddress::new(0))
+            .ok_or(super::Error::InitramfsAddress {
+                size: initramfs_size,
+            })?;
     // It's safe to cast to usize because the size of a region can't be greater than usize.
     let lowmem_size = first_region.len() as usize;
 
     if lowmem_size < initramfs_size {
-        return Err(super::Error::InitramfsAddress);
+        return Err(super::Error::InitramfsAddress {
+            size: initramfs_size,
+        });
     }
 
     let aligned_addr: u64 = ((lowmem_size - initramfs_size) & !(crate::pagesize() - 1)) as u64;
