@@ -961,9 +961,14 @@ impl vm::Vm for KvmVm {
             .is_some()
         {
             if log_dirty_pages {
-                return Err(vm::HypervisorVmError::CreateUserMemory(anyhow!(
-                    "Error creating regions with both 'dirty-pages-log' and 'private' visibility."
-                )));
+                return Err(vm::HypervisorVmError::CreateUserMemory {
+                    slot,
+                    guest_phys_addr,
+                    size: memory_size as u64,
+                    source: anyhow!(
+                        "Error creating regions with both 'dirty-pages-log' and 'private' visibility."
+                    ),
+                });
             }
             flags |= KVM_MEM_GUEST_MEMFD;
             // SAFETY: Safe because guest regions are guaranteed not to overlap.
@@ -974,7 +979,12 @@ impl vm::Vm for KvmVm {
                             size: memory_size as u64,
                             ..Default::default()
                         })
-                        .map_err(|e| vm::HypervisorVmError::CreateUserMemory(e.into()))?,
+                        .map_err(|e| vm::HypervisorVmError::CreateUserMemory {
+                            slot,
+                            guest_phys_addr,
+                            size: memory_size as u64,
+                            source: e.into(),
+                        })?,
                 )
             };
             Some(fd)
@@ -995,16 +1005,26 @@ impl vm::Vm for KvmVm {
             ..Default::default()
         };
         if log_dirty_pages && (region.flags & KVM_MEM_READONLY) != 0 {
-            return Err(vm::HypervisorVmError::CreateUserMemory(anyhow!(
-                "Error creating regions with both 'dirty-pages-log' and 'read-only'."
-            )));
+            return Err(vm::HypervisorVmError::CreateUserMemory {
+                slot,
+                guest_phys_addr,
+                size: memory_size as u64,
+                source: anyhow!(
+                    "Error creating regions with both 'dirty-pages-log' and 'read-only'."
+                ),
+            });
         }
 
         // SAFETY: Safe because guest regions are guaranteed not to overlap.
         unsafe {
-            self.fd
-                .set_user_memory_region2(region)
-                .map_err(|e| vm::HypervisorVmError::CreateUserMemory(e.into()))?;
+            self.fd.set_user_memory_region2(region).map_err(|e| {
+                vm::HypervisorVmError::CreateUserMemory {
+                    slot,
+                    guest_phys_addr,
+                    size: memory_size as u64,
+                    source: e.into(),
+                }
+            })?;
         }
 
         #[cfg(feature = "sev_snp")]
@@ -1026,7 +1046,12 @@ impl vm::Vm for KvmVm {
                 error!("Failed to roll back memory slot {slot}: {rollback}");
                 process::exit(1);
             }
-            return Err(vm::HypervisorVmError::CreateUserMemory(e.into()));
+            return Err(vm::HypervisorVmError::CreateUserMemory {
+                slot,
+                guest_phys_addr,
+                size: memory_size as u64,
+                source: e.into(),
+            });
         }
         if let Some(fd) = guest_memfd {
             self.memory_slots.as_ref().unwrap().write().unwrap().insert(
@@ -1072,9 +1097,14 @@ impl vm::Vm for KvmVm {
         region.memory_size = 0;
         // SAFETY: Safe because guest regions are guaranteed not to overlap.
         unsafe {
-            self.fd
-                .set_user_memory_region2(region)
-                .map_err(|e| vm::HypervisorVmError::RemoveUserMemory(e.into()))?;
+            self.fd.set_user_memory_region2(region).map_err(|e| {
+                vm::HypervisorVmError::RemoveUserMemory {
+                    slot,
+                    guest_phys_addr,
+                    size: memory_size as u64,
+                    source: e.into(),
+                }
+            })?;
         }
 
         // Close the per-region guest_memfd if one was created for this slot

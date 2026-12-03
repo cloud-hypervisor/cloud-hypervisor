@@ -84,11 +84,23 @@ pub enum HypervisorVmError {
     #[error("Failed to set GSI routing")]
     SetGsiRouting(#[source] anyhow::Error),
     /// Create user memory error
-    #[error("Failed to create user memory")]
-    CreateUserMemory(#[source] anyhow::Error),
+    #[error("Failed to create user memory slot {slot} at {guest_phys_addr:#x} with size {size:#x}")]
+    CreateUserMemory {
+        slot: u32,
+        guest_phys_addr: u64,
+        size: u64,
+        #[source]
+        source: anyhow::Error,
+    },
     /// Remove user memory region error
-    #[error("Failed to remove user memory")]
-    RemoveUserMemory(#[source] anyhow::Error),
+    #[error("Failed to remove user memory slot {slot} at {guest_phys_addr:#x} with size {size:#x}")]
+    RemoveUserMemory {
+        slot: u32,
+        guest_phys_addr: u64,
+        size: u64,
+        #[source]
+        source: anyhow::Error,
+    },
     /// Create device error
     #[error("Failed to create {name} device (type {device_type})")]
     CreateDevice {
