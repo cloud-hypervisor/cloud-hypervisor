@@ -2,30 +2,33 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::os::fd::AsFd;
 use std::result;
 
 use thiserror::Error;
-use vm_memory::{GuestMemoryRegionBytes, MemoryRegionAddress};
+use vm_memory::{GuestMemoryError, GuestMemoryRegionBytes, MemoryRegionAddress};
 
 /// Errors thrown while loading UEFI binary
 #[derive(Debug, Error)]
 pub enum Error {
     /// Unable to seek to UEFI image start.
     #[error("Unable to seek to UEFI image start")]
-    SeekUefiStart,
+    SeekUefiStart(#[source] io::Error),
     /// Unable to seek to UEFI image end.
     #[error("Unable to seek to UEFI image end")]
-    SeekUefiEnd,
+    SeekUefiEnd(#[source] io::Error),
     /// UEFI image too big.
-    #[error("UEFI image too big")]
-    UefiTooBig,
+    #[error("UEFI image size {size:#x} exceeds the maximum of {max:#x}")]
+    UefiTooBig { size: usize, max: usize },
     /// Unable to read UEFI image
     #[error("Unable to read UEFI image")]
-    ReadUefiImage,
+    ReadUefiImage(#[source] GuestMemoryError),
 }
 type Result<T> = result::Result<T, Error>;
+
+/// The edk2 image on virtual platforms is smaller than 3 MiB.
+const UEFI_MAX_SIZE: usize = 0x300000;
 
 pub fn load_uefi<F, M: GuestMemoryRegionBytes>(guest_region: &M, uefi_image: &mut F) -> Result<()>
 where
@@ -33,14 +36,16 @@ where
 {
     let uefi_size = uefi_image
         .seek(SeekFrom::End(0))
-        .map_err(|_| Error::SeekUefiEnd)? as usize;
+        .map_err(Error::SeekUefiEnd)? as usize;
 
-    // edk2 image on virtual platform is smaller than 3M
-    if uefi_size > 0x300000 {
-        return Err(Error::UefiTooBig);
+    if uefi_size > UEFI_MAX_SIZE {
+        return Err(Error::UefiTooBig {
+            size: uefi_size,
+            max: UEFI_MAX_SIZE,
+        });
     }
-    uefi_image.rewind().map_err(|_| Error::SeekUefiStart)?;
+    uefi_image.rewind().map_err(Error::SeekUefiStart)?;
     guest_region
         .read_exact_volatile_from(MemoryRegionAddress(0), &mut uefi_image.as_fd(), uefi_size)
-        .map_err(|_| Error::ReadUefiImage)
+        .map_err(Error::ReadUefiImage)
 }
