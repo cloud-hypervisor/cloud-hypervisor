@@ -1086,7 +1086,7 @@ impl PciDevice for VirtioPciDevice {
             }
             // Error out if no resource was matching the BAR id.
             if settings_bar_addr.is_none() {
-                return Err(PciDeviceError::MissingResource);
+                return Err(PciDeviceError::MissingResource(VIRTIO_CONFIG_BAR_INDEX));
             }
         }
 
@@ -1101,7 +1101,10 @@ impl PciDevice for VirtioPciDevice {
             };
             let addr = mmio64_allocator
                 .allocate(settings_bar_addr, CAPABILITY_BAR_SIZE, alignment)
-                .ok_or(PciDeviceError::IoAllocationFailed(CAPABILITY_BAR_SIZE))?;
+                .ok_or(PciDeviceError::BarAllocationFailed {
+                    bar: VIRTIO_CONFIG_BAR_INDEX,
+                    size: CAPABILITY_BAR_SIZE,
+                })?;
             (addr, region_type)
         } else {
             let region_type = PciBarRegionType::Memory32BitRegion;
@@ -1111,7 +1114,10 @@ impl PciDevice for VirtioPciDevice {
                     CAPABILITY_BAR_SIZE,
                     Some(CAPABILITY_BAR_SIZE),
                 )
-                .ok_or(PciDeviceError::IoAllocationFailed(CAPABILITY_BAR_SIZE))?;
+                .ok_or(PciDeviceError::BarAllocationFailed {
+                    bar: VIRTIO_CONFIG_BAR_INDEX,
+                    size: CAPABILITY_BAR_SIZE,
+                })?;
             (addr, region_type)
         };
 

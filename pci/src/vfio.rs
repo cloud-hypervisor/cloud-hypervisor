@@ -1453,13 +1453,19 @@ impl VfioCommon {
                     };
                     allocator
                         .allocate_io_addresses(restored_bar_addr, region_size, alignment)
-                        .ok_or(PciDeviceError::IoAllocationFailed(region_size))?
+                        .ok_or(PciDeviceError::BarAllocationFailed {
+                            bar: bar_id as usize,
+                            size: region_size,
+                        })?
                 }
                 PciBarRegionType::Memory32BitRegion => {
                     // BAR allocation must be naturally aligned
                     mmio32_allocator
                         .allocate(restored_bar_addr, region_size, Some(region_size))
-                        .ok_or(PciDeviceError::IoAllocationFailed(region_size))?
+                        .ok_or(PciDeviceError::BarAllocationFailed {
+                            bar: bar_id as usize,
+                            size: region_size,
+                        })?
                 }
                 PciBarRegionType::Memory64BitRegion => {
                     // We need do some fixup to keep MMIO RW region and msix cap region page size
@@ -1471,7 +1477,10 @@ impl VfioCommon {
                             region_size,
                             Some(cmp::max(get_page_size(), region_size)),
                         )
-                        .ok_or(PciDeviceError::IoAllocationFailed(region_size))?
+                        .ok_or(PciDeviceError::BarAllocationFailed {
+                            bar: bar_id as usize,
+                            size: region_size,
+                        })?
                 }
             };
 

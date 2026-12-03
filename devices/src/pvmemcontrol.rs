@@ -832,14 +832,17 @@ impl PciDevice for PvmemcontrolDevice {
                 }
             }
             if bar_addr.is_none() {
-                return Err(PciDeviceError::MissingResource);
+                return Err(PciDeviceError::MissingResource(bar_id));
             }
         }
 
         let alignment = if restoring { None } else { Some(region_size) };
         let bar_addr = mmio32_allocator
             .allocate(bar_addr, region_size, alignment)
-            .ok_or(PciDeviceError::IoAllocationFailed(region_size))?;
+            .ok_or(PciDeviceError::BarAllocationFailed {
+                bar: bar_id,
+                size: region_size,
+            })?;
 
         let bar = PciBarConfiguration::default()
             .set_index(bar_id)
