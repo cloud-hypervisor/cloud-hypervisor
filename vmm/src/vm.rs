@@ -19,6 +19,7 @@ use std::io::{self, Seek, SeekFrom, Write};
 use std::ops::Deref;
 use std::os::unix::net::UnixStream;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
 use std::process::exit;
 use std::sync::{Arc, Mutex};
 #[cfg(not(target_arch = "riscv64"))]
@@ -121,11 +122,19 @@ use crate::{
 /// Errors associated with VM management
 #[derive(Debug, Error)]
 pub enum Error {
-    #[error("Cannot open kernel file")]
-    KernelFile(#[source] io::Error),
+    #[error("Cannot open kernel file {path:?}")]
+    KernelFile {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
 
-    #[error("Cannot open initramfs file")]
-    InitramfsFile(#[source] io::Error),
+    #[error("Cannot open initramfs file {path:?}")]
+    InitramfsFile {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
 
     #[error("Cannot load the kernel into memory")]
     KernelLoad(#[source] loader::Error),
@@ -258,8 +267,12 @@ pub enum Error {
     #[error("Kernel lacks PVH header")]
     KernelMissingPvhHeader,
 
-    #[error("Error manipulating firmware file")]
-    FirmwareFile(#[source] io::Error),
+    #[error("Cannot open firmware file {path:?}")]
+    FirmwareFile {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
 
     #[cfg(feature = "sev_snp")]
     #[error("Error enabling SEV-SNP VM")]
@@ -296,14 +309,6 @@ pub enum Error {
     LockingError(#[source] DeviceManagerError),
 
     #[cfg(feature = "fw_cfg")]
-    #[error("Fw Cfg missing kernel")]
-    MissingFwCfgKernelFile(#[source] io::Error),
-
-    #[cfg(feature = "fw_cfg")]
-    #[error("Fw Cfg missing initramfs")]
-    MissingFwCfgInitramfs(#[source] io::Error),
-
-    #[cfg(feature = "fw_cfg")]
     #[error("Fw Cfg missing kernel cmdline")]
     MissingFwCfgCmdline,
 
@@ -311,8 +316,12 @@ pub enum Error {
     CreatingAcpiTables(#[source] acpi::Error),
 
     #[cfg(feature = "fw_cfg")]
-    #[error("Error adding fw_cfg item")]
-    AddingFwCfgItem(#[source] io::Error),
+    #[error("Cannot open fw_cfg item file {path:?}")]
+    AddingFwCfgItem {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
 
     #[cfg(feature = "fw_cfg")]
     #[error("Error populating fw_cfg")]
@@ -638,9 +647,14 @@ impl Vm {
             .payload
             .as_ref()
             .filter(|payload| payload.firmware.is_none())
-            .and_then(|payload| payload.initramfs.as_ref().map(File::open))
-            .transpose()
-            .map_err(Error::InitramfsFile)?;
+            .and_then(|payload| payload.initramfs.as_deref())
+            .map(|path| {
+                File::open(path).map_err(|e| Error::InitramfsFile {
+                    path: path.to_path_buf(),
+                    source: e,
+                })
+            })
+            .transpose()?;
 
         let state = if snapshot.is_some() {
             VmState::Paused
@@ -1079,10 +1093,14 @@ impl Vm {
                 .unwrap()
                 .payload
                 .as_ref()
-                .map(|p| p.kernel.as_ref().map(File::open))
-                .unwrap_or_default()
-                .transpose()
-                .map_err(Error::MissingFwCfgKernelFile)?;
+                .and_then(|p| p.kernel.as_deref())
+                .map(|path| {
+                    File::open(path).map_err(|e| Error::KernelFile {
+                        path: path.to_path_buf(),
+                        source: e,
+                    })
+                })
+                .transpose()?;
             kernel_option = kernel;
         }
         let mut cmdline_option: Option<ffi::CString> = None;
@@ -1104,10 +1122,14 @@ impl Vm {
                 .unwrap()
                 .payload
                 .as_ref()
-                .map(|p| p.initramfs.as_ref().map(File::open))
-                .unwrap_or_default()
-                .transpose()
-                .map_err(Error::MissingFwCfgInitramfs)?;
+                .and_then(|p| p.initramfs.as_deref())
+                .map(|path| {
+                    File::open(path).map_err(|e| Error::InitramfsFile {
+                        path: path.to_path_buf(),
+                        source: e,
+                    })
+                })
+                .transpose()?;
             // We measure the initramfs when running Oak Containers in SNP mode (initramfs = Stage1)
             // o/w use Stage0 to launch cloud disk images
             initramfs_option = initramfs;
@@ -1118,7 +1140,10 @@ impl Vm {
                 (Some(string_val), None) => fw_cfg::FwCfgContent::Bytes(string_val.into_bytes()),
                 (None, Some(file_path)) => fw_cfg::FwCfgContent::File(
                     0,
-                    File::open(file_path).map_err(Error::AddingFwCfgItem)?,
+                    File::open(&file_path).map_err(|e| Error::AddingFwCfgItem {
+                        path: file_path,
+                        source: e,
+                    })?,
                 ),
                 _ => unreachable!(
                     "PayloadConfig::validate() ensures either 'file' or 'string' is present"
@@ -1598,7 +1623,10 @@ impl Vm {
                     payload.kernel.as_ref(),
                     payload.cmdline.as_ref(),
                 ) {
-                    let kernel = File::open(kernel_path).map_err(Error::KernelFile)?;
+                    let kernel = File::open(kernel_path).map_err(|e| Error::KernelFile {
+                        path: kernel_path.to_path_buf(),
+                        source: e,
+                    })?;
                     let initramfs = if payload
                         .fw_cfg_config
                         .as_ref()
@@ -1606,10 +1634,14 @@ impl Vm {
                     {
                         payload
                             .initramfs
-                            .as_ref()
-                            .map(File::open)
-                            .transpose()
-                            .map_err(Error::InitramfsFile)?
+                            .as_deref()
+                            .map(|path| {
+                                File::open(path).map_err(|e| Error::InitramfsFile {
+                                    path: path.to_path_buf(),
+                                    source: e,
+                                })
+                            })
+                            .transpose()?
                     } else {
                         None
                     };
@@ -1641,11 +1673,17 @@ impl Vm {
         }
         match (&payload.firmware, &payload.kernel) {
             (Some(firmware), _) => {
-                let firmware = File::open(firmware).map_err(Error::FirmwareFile)?;
+                let firmware = File::open(firmware).map_err(|e| Error::FirmwareFile {
+                    path: firmware.clone(),
+                    source: e,
+                })?;
                 Self::load_kernel(firmware, None, memory_manager)
             }
             (None, Some(kernel)) => {
-                let kernel = File::open(kernel).map_err(Error::KernelFile)?;
+                let kernel = File::open(kernel).map_err(|e| Error::KernelFile {
+                    path: kernel.to_path_buf(),
+                    source: e,
+                })?;
                 let cmdline = Self::generate_cmdline(payload)?;
                 Self::load_kernel(kernel, Some(cmdline), memory_manager)
             }
@@ -1663,11 +1701,17 @@ impl Vm {
     ) -> Result<EntryPoint> {
         match (&payload.firmware, &payload.kernel) {
             (Some(firmware), _) => {
-                let firmware = File::open(firmware).map_err(Error::FirmwareFile)?;
+                let firmware = File::open(firmware).map_err(|e| Error::FirmwareFile {
+                    path: firmware.clone(),
+                    source: e,
+                })?;
                 Self::load_firmware(&firmware, memory_manager)
             }
             (None, Some(kernel)) => {
-                let kernel = File::open(kernel).map_err(Error::KernelFile)?;
+                let kernel = File::open(kernel).map_err(|e| Error::KernelFile {
+                    path: kernel.to_path_buf(),
+                    source: e,
+                })?;
                 Self::load_kernel(kernel, memory_manager)
             }
             _ => unreachable!(
