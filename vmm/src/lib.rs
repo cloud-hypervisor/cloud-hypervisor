@@ -3528,7 +3528,7 @@ impl RequestHandler for Vmm {
                 && send_data_migration.effective_memory_mode() == MigrationMode::MemFDs
             {
                 return Err(MigratableError::MigrateSend(anyhow!(
-                    "Memory FD migration requires shared memory or hugepages enabled"
+                    "Migration with memory_mode=memfds requires shared=on or hugepages=on in --memory or in every --memory-zone"
                 )));
             }
             if send_data_migration.effective_memory_mode() == MigrationMode::Postcopy {
