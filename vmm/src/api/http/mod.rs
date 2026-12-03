@@ -492,13 +492,17 @@ pub fn start_http_path_thread(
 
     let locked_listener = LockedUnixListener::bind(&socket_path).map_err(|e| match e {
         LockedUnixListenerError::InUse(path) => VmmError::ApiSocketInUse(path),
-        LockedUnixListenerError::Io(e) => VmmError::CreateApiServerSocket(e),
+        LockedUnixListenerError::Io { path, source } => {
+            VmmError::CreateApiServerSocket { path, source }
+        }
     })?;
 
-    let server_fd = locked_listener
-        .as_fd()
-        .try_clone_to_owned()
-        .map_err(VmmError::CreateApiServerSocket)?;
+    let server_fd = locked_listener.as_fd().try_clone_to_owned().map_err(|e| {
+        VmmError::CreateApiServerSocket {
+            path: socket_path,
+            source: e,
+        }
+    })?;
 
     // SAFETY: Valid FD just duplicated
     let server = unsafe { HttpServer::new_from_fd(server_fd.into_raw_fd()) }
