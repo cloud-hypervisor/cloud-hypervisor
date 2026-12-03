@@ -4,6 +4,7 @@
 //
 
 use std::any::Any;
+use std::num::TryFromIntError;
 use std::os::unix::prelude::AsRawFd;
 use std::sync::{Arc, Barrier, Mutex};
 use std::{io, process, result};
@@ -14,7 +15,8 @@ use vfio_bindings::bindings::vfio::*;
 use vfio_ioctls::VfioIrq;
 use vfio_user::{Client, Error as VfioUserError};
 use vm_allocator::{
-    AddressAllocator, GuestMemoryNotification, GuestRegion, MemorySlotAllocator, SystemAllocator,
+    AddressAllocator, GuestMemoryNotification, GuestRegion, GuestRegionError, MemorySlotAllocator,
+    SystemAllocator,
 };
 use vm_device::Resource;
 use vm_device::dma_mapping::{ExternalDmaMapping, ExternalDmaMappingError};
@@ -59,8 +61,21 @@ pub enum VfioUserPciDeviceError {
     },
     #[error("Failed to create VfioCommon")]
     CreateVfioCommon(#[source] VfioPciError),
-    #[error("Other OS error")]
-    Other(#[source] io::Error),
+    #[error("File offset of a sparse mmap area in region {0} overflows")]
+    FileOffsetOverflow(u32),
+    #[error("Sparse mmap area size {size:#x} in region {region} does not fit into usize")]
+    SparseAreaTooLarge {
+        region: u32,
+        size: u64,
+        #[source]
+        source: TryFromIntError,
+    },
+    #[error("Failed to map a sparse mmap area of region {region}")]
+    MapSparseArea {
+        region: u32,
+        #[source]
+        source: GuestRegionError,
+    },
 }
 
 #[derive(Copy, Clone)]
@@ -173,11 +188,16 @@ impl VfioUserPciDevice {
                         });
                     }
 
-                    let offset = file_offset.start().checked_add(s.offset).ok_or_else(|| {
-                        VfioUserPciDeviceError::Other(io::Error::other("File offset overflows"))
+                    let offset = file_offset.start().checked_add(s.offset).ok_or(
+                        VfioUserPciDeviceError::FileOffsetOverflow(mmio_region.index),
+                    )?;
+                    let size = usize::try_from(s.size).map_err(|e| {
+                        VfioUserPciDeviceError::SparseAreaTooLarge {
+                            region: mmio_region.index,
+                            size: s.size,
+                            source: e,
+                        }
                     })?;
-                    let size = usize::try_from(s.size)
-                        .map_err(|e| VfioUserPciDeviceError::Other(io::Error::other(e)))?;
                     let mapping = GuestRegion::from_file(
                         vm_memory::FileOffset::from_arc(Arc::clone(file_offset.arc()), offset),
                         size,
@@ -187,7 +207,10 @@ impl VfioUserPciDevice {
                         Arc::clone(&self.vm),
                         Arc::clone(&self.memory_slot_allocator),
                     )
-                    .map_err(|e| VfioUserPciDeviceError::Other(io::Error::other(e)))?;
+                    .map_err(|e| VfioUserPciDeviceError::MapSparseArea {
+                        region: mmio_region.index,
+                        source: e,
+                    })?;
                     let bar_memory_region = VfioBarMemoryRegion {
                         region: Arc::new(Mutex::new(PciBarRegion::with_bar_offset(
                             mapping, s.offset,
