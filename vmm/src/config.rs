@@ -383,7 +383,9 @@ pub enum ValidationError {
     #[error("Balloon size ({0}) greater than RAM ({1})")]
     BalloonLargerThanRam(u64, u64),
     /// On a IOMMU segment but not behind IOMMU
-    #[error("Device is on an IOMMU PCI segment ({0}) but not placed behind IOMMU")]
+    #[error(
+        "Device not behind the vIOMMU (iommu=virtio) cannot be on PCI segment {0}, which is in --platform iommu_segments"
+    )]
     OnIommuSegment(u16),
     /// GPUDirect clique requires P2P DMA
     #[error("Device with x_nv_gpudirect_clique requires vfio_p2p_dma=on")]
