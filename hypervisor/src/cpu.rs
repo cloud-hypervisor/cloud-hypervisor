@@ -26,6 +26,8 @@ use crate::VcpuInit;
 use crate::arch::aarch64::ExtendedReg;
 #[cfg(target_arch = "x86_64")]
 use crate::arch::x86::{CpuIdEntry, FpuState, LapicState, MsrEntry, SpecialRegisters};
+#[cfg(all(feature = "kvm", feature = "sev_snp"))]
+use crate::kvm::GpaRangeValidationError;
 use crate::{CpuState, HypervisorType, MpState, StandardRegisters};
 
 #[cfg(target_arch = "x86_64")]
@@ -219,6 +221,10 @@ pub enum HypervisorCpuError {
     GetNestedState(#[source] anyhow::Error),
     #[error("Failed to set nested guest state")]
     SetNestedState(#[source] anyhow::Error),
+    /// Error returned if validating the guest GPA range when serving KVM_HC_MAP_GPA_RANGE fails.
+    #[cfg(all(feature = "kvm", feature = "sev_snp"))]
+    #[error("Failed to validate the guest address range")]
+    HcMapGpaRange(#[source] GpaRangeValidationError),
 }
 
 #[derive(Debug)]
