@@ -36,7 +36,10 @@ use igvm_defs::IGVM_VHS_SNP_ID_BLOCK;
 use zerocopy::FromZeros;
 
 pub(crate) fn parse_igvm(igvm_path: &Path) -> Result<IgvmFile, igvm_loader::Error> {
-    let file_contents = fs::read(igvm_path).map_err(igvm_loader::Error::Igvm)?;
+    let file_contents = fs::read(igvm_path).map_err(|e| igvm_loader::Error::Igvm {
+        path: igvm_path.to_path_buf(),
+        source: e,
+    })?;
     IgvmFile::new_from_binary(&file_contents, Some(IsolationType::Snp))
         .map_err(igvm_loader::Error::InvalidIgvmFile)
 }
