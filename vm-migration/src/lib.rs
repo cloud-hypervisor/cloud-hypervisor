@@ -86,10 +86,10 @@ pub enum MigratableError {
     #[error("Socket error")]
     MigrateSocket(#[source] io::Error),
 
-    #[error("Failed to start migration for migratable component")]
+    #[error("Failed to start dirty logging for migratable component")]
     StartDirtyLog(#[source] anyhow::Error),
 
-    #[error("Failed to stop migration for migratable component")]
+    #[error("Failed to stop dirty logging for migratable component")]
     StopDirtyLog(#[source] anyhow::Error),
 
     #[error("Failed to retrieve dirty ranges for migratable component")]
