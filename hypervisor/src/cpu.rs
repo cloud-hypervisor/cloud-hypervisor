@@ -155,11 +155,19 @@ pub enum HypervisorCpuError {
     #[error("Failed to set aarch64 core register")]
     SetAarchCoreRegister(#[source] anyhow::Error),
     /// Getting extended register error
-    #[error("Failed to get extended register")]
-    GetExtendedRegister(#[source] anyhow::Error),
+    #[error("Failed to get extended register {id:#x}")]
+    GetExtendedRegister {
+        id: u64,
+        #[source]
+        source: anyhow::Error,
+    },
     /// Setting extended register error
-    #[error("Failed to set extended register")]
-    SetExtendedRegister(#[source] anyhow::Error),
+    #[error("Failed to set extended register {id:#x}")]
+    SetExtendedRegister {
+        id: u64,
+        #[source]
+        source: anyhow::Error,
+    },
     /// Getting RISC-V 64-bit core register error
     #[error("Failed to get riscv64 core register")]
     GetRiscvCoreRegister(#[source] anyhow::Error),
@@ -169,15 +177,20 @@ pub enum HypervisorCpuError {
     /// Getting registers list error
     #[error("Failed to retrieve list of registers")]
     GetRegList(#[source] anyhow::Error),
-    /// Getting AArch64 system register error
-    #[error("Failed to get system register")]
-    GetSysRegister(#[source] anyhow::Error),
-    /// Setting AArch64 system register error
-    #[error("Failed to set system register")]
-    SetSysRegister(#[source] anyhow::Error),
-    /// Getting RISC-V 64-bit non-core register error
-    #[error("Failed to get non-core register")]
-    GetNonCoreRegister(#[source] anyhow::Error),
+    /// Getting AArch64 system or RISC-V 64-bit non-core register error
+    #[error("Failed to get system register {id:#x}")]
+    GetSysRegister {
+        id: u64,
+        #[source]
+        source: anyhow::Error,
+    },
+    /// Setting AArch64 system or RISC-V 64-bit non-core register error
+    #[error("Failed to set system register {id:#x}")]
+    SetSysRegister {
+        id: u64,
+        #[source]
+        source: anyhow::Error,
+    },
     /// GVA translation error
     #[error("Failed to translate GVA")]
     TranslateVirtualAddress(#[source] anyhow::Error),

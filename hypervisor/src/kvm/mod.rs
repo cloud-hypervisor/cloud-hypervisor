@@ -2748,9 +2748,12 @@ impl cpu::Vcpu for KvmVcpu {
     #[cfg(target_arch = "aarch64")]
     fn set_pre_finalize_regs(&self, regs: &[ExtendedReg]) -> cpu::Result<()> {
         for reg in regs {
-            self.fd
-                .set_one_reg(reg.id, &reg.data)
-                .map_err(|e| cpu::HypervisorCpuError::SetExtendedRegister(e.into()))?;
+            self.fd.set_one_reg(reg.id, &reg.data).map_err(|e| {
+                cpu::HypervisorCpuError::SetExtendedRegister {
+                    id: reg.id,
+                    source: e.into(),
+                }
+            })?;
         }
         Ok(())
     }
@@ -2792,9 +2795,12 @@ impl cpu::Vcpu for KvmVcpu {
                     | KVM_REG_ARM64_SYSREG_CRM_MASK
                     | KVM_REG_ARM64_SYSREG_OP2_MASK)) as u64);
         let mut bytes = [0_u8; 8];
-        self.fd
-            .get_one_reg(id, &mut bytes)
-            .map_err(|e| cpu::HypervisorCpuError::GetSysRegister(e.into()))?;
+        self.fd.get_one_reg(id, &mut bytes).map_err(|e| {
+            cpu::HypervisorCpuError::GetSysRegister {
+                id,
+                source: e.into(),
+            }
+        })?;
         Ok(u64::from_le_bytes(bytes))
     }
 
@@ -2804,7 +2810,10 @@ impl cpu::Vcpu for KvmVcpu {
         let mut bytes = [0_u8; 8];
         self.fd
             .get_one_reg(KVM_REG_ARM_TIMER_CNT, &mut bytes)
-            .map_err(|e| cpu::HypervisorCpuError::GetSysRegister(e.into()))?;
+            .map_err(|e| cpu::HypervisorCpuError::GetSysRegister {
+                id: KVM_REG_ARM_TIMER_CNT,
+                source: e.into(),
+            })?;
         Ok(u64::from_le_bytes(bytes))
     }
 
@@ -2813,7 +2822,10 @@ impl cpu::Vcpu for KvmVcpu {
     fn set_cntvct(&self, val: u64) -> cpu::Result<()> {
         self.fd
             .set_one_reg(KVM_REG_ARM_TIMER_CNT, &val.to_le_bytes())
-            .map_err(|e| cpu::HypervisorCpuError::SetSysRegister(e.into()))?;
+            .map_err(|e| cpu::HypervisorCpuError::SetSysRegister {
+                id: KVM_REG_ARM_TIMER_CNT,
+                source: e.into(),
+            })?;
         Ok(())
     }
 
@@ -2823,9 +2835,12 @@ impl cpu::Vcpu for KvmVcpu {
         let freq_offset = offset_of!(kvm_riscv_timer, frequency);
         let id = riscv64_reg_id!(KVM_REG_RISCV_TIMER, freq_offset);
         let mut freq_bytes = [0u8; 8];
-        self.fd
-            .get_one_reg(id, &mut freq_bytes)
-            .map_err(|e| cpu::HypervisorCpuError::GetNonCoreRegister(e.into()))?;
+        self.fd.get_one_reg(id, &mut freq_bytes).map_err(|e| {
+            cpu::HypervisorCpuError::GetSysRegister {
+                id,
+                source: e.into(),
+            }
+        })?;
         Ok(u64::from_le_bytes(freq_bytes))
     }
 
@@ -3089,9 +3104,12 @@ impl cpu::Vcpu for KvmVcpu {
                 // Handled by get_regs() above.
             } else if is_system_register(regid) {
                 let mut bytes = [0_u8; 8];
-                self.fd
-                    .get_one_reg(regid, &mut bytes)
-                    .map_err(|e| cpu::HypervisorCpuError::GetSysRegister(e.into()))?;
+                self.fd.get_one_reg(regid, &mut bytes).map_err(|e| {
+                    cpu::HypervisorCpuError::GetSysRegister {
+                        id: regid,
+                        source: e.into(),
+                    }
+                })?;
                 sys_regs.push(kvm_bindings::kvm_one_reg {
                     id: regid,
                     addr: u64::from_le_bytes(bytes),
@@ -3099,9 +3117,12 @@ impl cpu::Vcpu for KvmVcpu {
             } else if is_sve_register(regid) {
                 let size = reg_size(regid);
                 let mut bytes = vec![0u8; size];
-                self.fd
-                    .get_one_reg(regid, &mut bytes)
-                    .map_err(|e| cpu::HypervisorCpuError::GetExtendedRegister(e.into()))?;
+                self.fd.get_one_reg(regid, &mut bytes).map_err(|e| {
+                    cpu::HypervisorCpuError::GetExtendedRegister {
+                        id: regid,
+                        source: e.into(),
+                    }
+                })?;
                 has_sve = true;
                 let reg = ExtendedReg {
                     id: regid,
@@ -3113,9 +3134,10 @@ impl cpu::Vcpu for KvmVcpu {
                     extended_regs.push(reg);
                 }
             } else {
-                return Err(cpu::HypervisorCpuError::GetExtendedRegister(anyhow!(
-                    "Unsupported register family: {regid:#x}"
-                )));
+                return Err(cpu::HypervisorCpuError::GetExtendedRegister {
+                    id: regid,
+                    source: anyhow!("Unsupported register family"),
+                });
             }
         }
 
@@ -3170,9 +3192,12 @@ impl cpu::Vcpu for KvmVcpu {
         let indices = reg_list.as_slice();
         for index in indices.iter() {
             let mut bytes = [0_u8; 8];
-            self.fd
-                .get_one_reg(*index, &mut bytes)
-                .map_err(|e| cpu::HypervisorCpuError::GetSysRegister(e.into()))?;
+            self.fd.get_one_reg(*index, &mut bytes).map_err(|e| {
+                cpu::HypervisorCpuError::GetSysRegister {
+                    id: *index,
+                    source: e.into(),
+                }
+            })?;
             sys_regs.push(kvm_bindings::kvm_one_reg {
                 id: *index,
                 addr: u64::from_le_bytes(bytes),
@@ -3313,9 +3338,12 @@ impl cpu::Vcpu for KvmVcpu {
             .any(|r| is_sve_register(r.id));
         for reg in &state.extended_regs {
             has_sve |= is_sve_register(reg.id);
-            self.fd
-                .set_one_reg(reg.id, &reg.data)
-                .map_err(|e| cpu::HypervisorCpuError::SetExtendedRegister(e.into()))?;
+            self.fd.set_one_reg(reg.id, &reg.data).map_err(|e| {
+                cpu::HypervisorCpuError::SetExtendedRegister {
+                    id: reg.id,
+                    source: e.into(),
+                }
+            })?;
         }
         if !has_sve {
             self.set_fpsimd_regs(&state.core_regs)?;
@@ -3325,7 +3353,10 @@ impl cpu::Vcpu for KvmVcpu {
         for reg in &state.sys_regs {
             self.fd
                 .set_one_reg(reg.id, &reg.addr.to_le_bytes())
-                .map_err(|e| cpu::HypervisorCpuError::SetSysRegister(e.into()))?;
+                .map_err(|e| cpu::HypervisorCpuError::SetSysRegister {
+                    id: reg.id,
+                    source: e.into(),
+                })?;
         }
 
         self.set_mp_state(state.mp_state.into())?;
@@ -3343,7 +3374,10 @@ impl cpu::Vcpu for KvmVcpu {
         for reg in &state.non_core_regs {
             self.fd
                 .set_one_reg(reg.id, &reg.addr.to_le_bytes())
-                .map_err(|e| cpu::HypervisorCpuError::SetSysRegister(e.into()))?;
+                .map_err(|e| cpu::HypervisorCpuError::SetSysRegister {
+                    id: reg.id,
+                    source: e.into(),
+                })?;
         }
 
         self.set_mp_state(state.mp_state.into())?;
