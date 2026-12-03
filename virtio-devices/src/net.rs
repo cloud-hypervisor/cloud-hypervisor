@@ -10,7 +10,7 @@ use std::io::{self, Write};
 use std::net::IpAddr;
 use std::num::Wrapping;
 use std::ops::Deref;
-use std::os::fd::{AsRawFd, BorrowedFd};
+use std::os::fd::{AsRawFd, BorrowedFd, RawFd};
 use std::result;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU64, Ordering};
@@ -207,8 +207,18 @@ pub const TX_RATE_LIMITER_EVENT: u16 = EPOLL_HELPER_EVENT_LAST + 6;
 pub enum Error {
     #[error("Failed to open taps")]
     OpenTap(#[source] OpenTapError),
-    #[error("Using existing tap")]
-    TapError(#[source] TapError),
+    #[error("Failed to use the tap file descriptor {fd}")]
+    TapFromFd {
+        fd: RawFd,
+        #[source]
+        source: TapError,
+    },
+    #[error("Failed to set the tap MTU to {mtu}")]
+    TapSetMtu {
+        mtu: u16,
+        #[source]
+        source: TapError,
+    },
     #[error("Error calling dup() on tap fd")]
     DuplicateTapFd(#[source] io::Error),
     #[error("Invalid queue count")]
@@ -703,15 +713,21 @@ impl Net {
 
         for fd in fds.iter() {
             // Keep the preserved original available across reboots.
-            let fd = fd.try_clone_to_owned().map_err(Error::DuplicateTapFd)?;
-            let tap = Tap::from_file(fd.into(), num_queue_pairs).map_err(Error::TapError)?;
+            let owned_fd = fd.try_clone_to_owned().map_err(Error::DuplicateTapFd)?;
+            let tap =
+                Tap::from_file(owned_fd.into(), num_queue_pairs).map_err(|e| Error::TapFromFd {
+                    fd: fd.as_raw_fd(),
+                    source: e,
+                })?;
             taps.push(tap);
         }
 
         assert!(!taps.is_empty());
 
         if let Some(mtu) = mtu {
-            taps[0].set_mtu(mtu as i32).map_err(Error::TapError)?;
+            taps[0]
+                .set_mtu(mtu as i32)
+                .map_err(|e| Error::TapSetMtu { mtu, source: e })?;
         }
 
         Self::new_with_tap(
