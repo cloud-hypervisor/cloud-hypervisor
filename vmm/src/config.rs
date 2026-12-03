@@ -418,9 +418,18 @@ pub enum ValidationError {
     /// Default PCI segment is assigned to NUMA node other than 0.
     #[error("Default PCI segment assigned to non-zero NUMA node {0}")]
     DefaultPciSegmentInvalidNode(u32),
-    /// Invalid rate-limiter group
-    #[error("Invalid rate-limiter group")]
-    InvalidRateLimiterGroup,
+    /// Rate-limiter group without an identifier
+    #[error("Rate-limiter group requires an id")]
+    RateLimiterGroupMissingId,
+    /// Rate-limiter group without any limit
+    #[error("Rate-limiter group {0} sets neither bandwidth nor ops limits")]
+    RateLimiterGroupWithoutLimits(String),
+    /// Disk with both its own rate limiter and a rate-limiter group
+    #[error("Disk rate limiter cannot be combined with rate-limiter group {0}")]
+    DiskRateLimiterWithGroup(String),
+    /// Disk refers to a rate-limiter group that does not exist
+    #[error("Rate-limiter group {0} is not defined")]
+    UndefinedRateLimiterGroup(String),
     /// A burst duration requires a burst rate
     #[error("Rate limiter burst duration {0} seconds requires a burst rate")]
     RateLimiterBurstSecondsWithoutRate(u64),
@@ -1559,12 +1568,14 @@ impl RateLimiterGroupConfig {
     }
 
     pub fn validate(&self, _vm_config: &VmConfig) -> ValidationResult<()> {
-        if self.rate_limiter_config.bandwidth.is_none() && self.rate_limiter_config.ops.is_none() {
-            return Err(ValidationError::InvalidRateLimiterGroup);
+        if self.id.is_empty() {
+            return Err(ValidationError::RateLimiterGroupMissingId);
         }
 
-        if self.id.is_empty() {
-            return Err(ValidationError::InvalidRateLimiterGroup);
+        if self.rate_limiter_config.bandwidth.is_none() && self.rate_limiter_config.ops.is_none() {
+            return Err(ValidationError::RateLimiterGroupWithoutLimits(
+                self.id.clone(),
+            ));
         }
 
         validate_rate_limiter_config(&self.rate_limiter_config)?;
@@ -1837,8 +1848,10 @@ impl DiskConfig {
             return Err(ValidationError::VhostUserGuestBlockSizeNotSupported);
         }
 
-        if self.rate_limiter_config.is_some() && self.rate_limit_group.is_some() {
-            return Err(ValidationError::InvalidRateLimiterGroup);
+        if self.rate_limiter_config.is_some()
+            && let Some(group) = &self.rate_limit_group
+        {
+            return Err(ValidationError::DiskRateLimiterWithGroup(group.clone()));
         }
 
         if let Some(cfg) = &self.rate_limiter_config {
@@ -3723,7 +3736,9 @@ impl VmConfig {
                     .iter()
                     .any(|cfg| &cfg.id == rate_limit_group)
             {
-                return Err(ValidationError::InvalidRateLimiterGroup);
+                return Err(ValidationError::UndefinedRateLimiterGroup(
+                    rate_limit_group.clone(),
+                ));
             }
 
             disk.validate(self)?;
@@ -8725,7 +8740,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         }];
         assert_eq!(
             invalid_config.validate(),
-            Err(ValidationError::InvalidRateLimiterGroup)
+            Err(ValidationError::UndefinedRateLimiterGroup("foo".into()))
         );
 
         // Test serial length validation
