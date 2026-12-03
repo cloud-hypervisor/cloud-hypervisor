@@ -52,9 +52,6 @@ pub enum Error {
     /// Failed adding used index
     #[error("Failed adding used index")]
     QueueAddUsed(#[source] virtio_queue::Error),
-    /// Failed creating an iterator over the queue
-    #[error("Failed creating an iterator over the queue")]
-    QueueIterator(#[source] virtio_queue::Error),
     /// Failed enabling notification for the queue
     #[error("Failed enabling notification for the queue")]
     QueueEnableNotification(#[source] virtio_queue::Error),
