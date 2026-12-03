@@ -131,15 +131,28 @@ pub enum VfioPciError {
     InitializeMsi(#[source] MsiError),
     #[error("Failed to initialize MSI-X")]
     InitializeMsix(#[source] MsixError),
-    #[error("Failed to mmap the area")]
-    MmapArea,
+    #[error("Failed to duplicate the VFIO device file descriptor")]
+    CloneDeviceFd(#[source] io::Error),
+    #[error("Failed to mmap the sparse area at offset {offset:#x} of BAR {bar}")]
+    MmapArea {
+        bar: u32,
+        offset: u64,
+        #[source]
+        source: GuestRegionError,
+    },
+    #[error("Sparse area at offset {offset:#x} of BAR {bar} overflows")]
+    SparseAreaOverflow { bar: u32, offset: u64 },
+    #[error(
+        "Sub-page sparse area at non-zero offset {offset:#x} of BAR {bar} cannot be safely expanded to the page size"
+    )]
+    SubPageSparseArea { bar: u32, offset: u64 },
     #[error("No interrupt notifier for {kind} vector {vector}")]
     MissingNotifier {
         kind: &'static str,
         vector: InterruptIndex,
     },
-    #[error("Invalid region size")]
-    RegionSize,
+    #[error("Region size {0:#x} is not a multiple of 4 KiB")]
+    RegionSize(u64),
     #[error("Failed to retrieve MsiConfigState")]
     RetrieveMsiConfigState(#[source] MigratableError),
     #[error("Failed to retrieve MsixConfigState")]
@@ -2684,7 +2697,7 @@ impl VfioPciDevice {
     ) -> Result<(), VfioPciError> {
         if !is_4k_multiple(region_size) {
             error!("Region size 0x{region_size:x} must be at least a multiple of 4KiB");
-            return Err(VfioPciError::RegionSize);
+            return Err(VfioPciError::RegionSize(region_size));
         }
 
         let mut carved_areas = Vec::new();
@@ -2931,7 +2944,10 @@ impl VfioPciDevice {
                                  cannot be safely expanded to page size",
                                 region.index, area.offset,
                             );
-                            return Err(VfioPciError::MmapArea);
+                            return Err(VfioPciError::SubPageSparseArea {
+                                bar: region.index,
+                                offset: area.offset,
+                            });
                         }
                         info!(
                             "BAR {}: expanding sub-page sparse area mmap from 0x{:x} to \
@@ -2942,13 +2958,21 @@ impl VfioPciDevice {
                     } else {
                         area.size
                     };
-                    let offset = mmap_offset
-                        .checked_add(area.offset)
-                        .ok_or(VfioPciError::MmapArea)?;
+                    let offset = mmap_offset.checked_add(area.offset).ok_or(
+                        VfioPciError::SparseAreaOverflow {
+                            bar: region.index,
+                            offset: area.offset,
+                        },
+                    )?;
                     let file = fd
                         .try_clone_to_owned()
-                        .map_err(|_| VfioPciError::MmapArea)?;
-                    let size = usize::try_from(mmap_len).map_err(|_| VfioPciError::MmapArea)?;
+                        .map_err(VfioPciError::CloneDeviceFd)?;
+                    let size = usize::try_from(mmap_len).map_err(|_| {
+                        VfioPciError::SparseAreaOverflow {
+                            bar: region.index,
+                            offset: area.offset,
+                        }
+                    })?;
                     let mapping = GuestRegion::from_file(
                         vm_memory::FileOffset::new(file.into(), offset),
                         size,
@@ -2960,7 +2984,11 @@ impl VfioPciDevice {
                     )
                     .map_err(|e| {
                         error!("Could not mmap sparse area: {e}");
-                        VfioPciError::MmapArea
+                        VfioPciError::MmapArea {
+                            bar: region.index,
+                            offset: area.offset,
+                            source: e,
+                        }
                     })?;
 
                     let bar_memory_region = VfioBarMemoryRegion {
