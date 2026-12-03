@@ -39,8 +39,8 @@ pub enum Error {
     StartInfoPastRamEnd,
     #[error("Error writing hvm_start_info to guest memory")]
     StartInfoSetup(#[source] vm_memory::GuestMemoryError),
-    #[error("Failed to compute initramfs address")]
-    InitramfsAddress,
+    #[error("Initramfs of size {size:#x} does not fit into guest memory")]
+    InitramfsAddress { size: usize },
     #[error("Error writing module entry to guest memory")]
     ModlistSetup(#[source] vm_memory::GuestMemoryError),
     #[error("RSDP extends past the end of guest memory")]
