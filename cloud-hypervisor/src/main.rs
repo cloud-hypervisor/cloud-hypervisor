@@ -12,7 +12,7 @@ use std::os::unix::io::{AsRawFd, FromRawFd, RawFd};
 use std::path::{Path, PathBuf};
 use std::ptr::from_ref;
 use std::sync::mpsc::channel;
-use std::{any, cmp, env, io, num, process};
+use std::{cmp, env, io, num, process};
 
 use clap::{ArgAction, ArgGroup, Parser, ValueEnum};
 use event_monitor::event;
@@ -166,8 +166,8 @@ enum Error {
     VmRestore(#[source] api::ApiError),
     #[error("Error parsing restore")]
     ParsingRestore(#[source] config::Error),
-    #[error("Failed to join on VMM thread: {0:?}")]
-    ThreadJoin(Box<dyn any::Any + Send>),
+    #[error("VMM thread panicked")]
+    ThreadJoin,
     #[error("VMM thread exited with error")]
     VmmThread(#[source] vmm::Error),
     #[error("Error parsing --api-socket")]
@@ -204,7 +204,7 @@ enum Error {
         #[source]
         source: io::Error,
     },
-    #[error("Error parsing logger format")]
+    #[error("Error parsing --log-format")]
     LoggerFormat(#[source] logger::Error),
     #[error("Error setting up logger")]
     LoggerSetup(#[source] log::SetLoggerError),
@@ -1017,7 +1017,8 @@ fn start_vmm(
     vmm_thread_handle
         .thread_handle
         .join()
-        .map_err(Error::ThreadJoin)?
+        // The default panic hook already printed the panic message.
+        .map_err(|_| Error::ThreadJoin)?
         .map_err(Error::VmmThread)?;
 
     if let Some(api_handle) = vmm_thread_handle.http_api_handle {
