@@ -104,11 +104,31 @@ pub enum VfioPciError {
     },
     #[error("Failed to create user memory region")]
     CreateUserMemoryRegion(#[source] GuestRegionError),
-    #[error("Failed to DMA map: {0} for device {1} (guest BDF: {2})")]
-    DmaMap(#[source] vfio_ioctls::VfioError, PathBuf, PciBdf),
+    #[error(
+        "Failed to DMA map region {region} of device {path:?} (guest BDF {bdf}) at {iova:#x} with size {size:#x}"
+    )]
+    DmaMap {
+        path: PathBuf,
+        bdf: PciBdf,
+        region: u32,
+        iova: u64,
+        size: usize,
+        #[source]
+        source: vfio_ioctls::VfioError,
+    },
     #[cfg(feature = "kvm")]
-    #[error("Failed to map the dma-buf of device {1:?} at {2}")]
-    DmaMapFile(#[source] iommufd_ioctls::IommufdError, PathBuf, PciBdf),
+    #[error(
+        "Failed to map the dma-buf of region {region} of device {path:?} (guest BDF {bdf}) at {iova:#x} with size {size:#x}"
+    )]
+    DmaMapFile {
+        path: PathBuf,
+        bdf: PciBdf,
+        region: u32,
+        iova: u64,
+        size: usize,
+        #[source]
+        source: iommufd_ioctls::IommufdError,
+    },
     #[error("Failed to enable INTx")]
     EnableIntx(#[source] VfioError),
     #[error("Failed to enable MSI")]
@@ -434,7 +454,14 @@ impl VfioP2pMapping {
                     }],
                     libc::O_RDWR as u32,
                 )
-                .map_err(|e| VfioPciError::DmaMap(e, self.device_path.clone(), bdf))?
+                .map_err(|e| VfioPciError::DmaMap {
+                    path: self.device_path.clone(),
+                    bdf,
+                    region: region_index,
+                    iova,
+                    size: length,
+                    source: e,
+                })?
         {
             debug!(
                 "Mapped region {region_index} of device {bdf} at 0x{iova:x} \
@@ -444,7 +471,14 @@ impl VfioP2pMapping {
             vfio_iommufd
                 .ioas()
                 .map_file(dma_buf.as_raw_fd(), 0, length as u64, iova, true)
-                .map_err(|e| VfioPciError::DmaMapFile(e, self.device_path.clone(), bdf))?;
+                .map_err(|e| VfioPciError::DmaMapFile {
+                    path: self.device_path.clone(),
+                    bdf,
+                    region: region_index,
+                    iova,
+                    size: length,
+                    source: e,
+                })?;
 
             self.dma_buf = Some(OwnedFd::from(dma_buf));
             self.mapped = true;
@@ -459,8 +493,16 @@ impl VfioP2pMapping {
 
         // SAFETY: The region owns the host mapping, which remains alive while
         // the BAR is DMA mapped. Teardown unmaps DMA before releasing it.
-        unsafe { self.vfio_ops.vfio_dma_map(iova, length, region.as_ptr()) }
-            .map_err(|e| VfioPciError::DmaMap(e, self.device_path.clone(), bdf))?;
+        unsafe { self.vfio_ops.vfio_dma_map(iova, length, region.as_ptr()) }.map_err(|e| {
+            VfioPciError::DmaMap {
+                path: self.device_path.clone(),
+                bdf,
+                region: region_index,
+                iova,
+                size: length,
+                source: e,
+            }
+        })?;
         self.mapped = true;
         Ok(())
     }
