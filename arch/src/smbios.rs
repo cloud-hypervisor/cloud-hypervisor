@@ -22,6 +22,9 @@ pub enum Error {
     /// There was too little guest memory to store the entire SMBIOS table.
     #[error("There was too little guest memory to store the SMBIOS table")]
     NotEnoughMemory,
+    /// The SMBIOS table does not fit into its reserved guest memory range.
+    #[error("SMBIOS table size {size:#x} exceeds the maximum of {max:#x}")]
+    TableTooLarge { size: u64, max: u64 },
     /// Failure to write SMBIOS entrypoint structure
     #[error("Failure to write SMBIOS entrypoint structure")]
     WriteSmbiosEp(#[source] vm_memory::GuestMemoryError),
@@ -445,7 +448,10 @@ pub(crate) fn setup_smbios<M: GuestMemoryBackend>(
         .ok_or(Error::NotEnoughMemory)?;
 
     if total_size > SMBIOS_MAX_SIZE {
-        return Err(Error::NotEnoughMemory);
+        return Err(Error::TableTooLarge {
+            size: total_size,
+            max: SMBIOS_MAX_SIZE,
+        });
     }
 
     Ok(total_size)
@@ -752,7 +758,7 @@ mod tests {
         };
 
         let err = setup_smbios(&*mem, Some(&smbios)).unwrap_err();
-        assert_matches!(err, Error::NotEnoughMemory);
+        assert_matches!(err, Error::TableTooLarge { .. });
     }
 
     #[test]
