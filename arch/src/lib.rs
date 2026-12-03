@@ -67,7 +67,7 @@ pub enum CpuProfileConfig {
 
 #[derive(Debug, Error)]
 pub enum ParseCpuProfileError {
-    #[error("Invalid CPU profile: {0}")]
+    #[error("Invalid CPU profile {0}, expected host or path:<file>")]
     InvalidValue(String),
     #[cfg(not(target_arch = "x86_64"))]
     #[error("File CPU profiles are only supported on x86_64")]
