@@ -150,6 +150,10 @@ pub enum Error {
     /// Failed parsing serial parameters
     #[error("Error parsing --serial")]
     ParseSerial(#[source] OptionParserError),
+    /// Failed parsing debug console parameters
+    #[cfg(target_arch = "x86_64")]
+    #[error("Error parsing --debug-console")]
+    ParseDebugConsole(#[source] OptionParserError),
     #[error("Cannot resolve TCP console address {address:?}")]
     ResolveConsoleTcpAddress {
         address: String,
@@ -157,7 +161,7 @@ pub enum Error {
         source: io::Error,
     },
     /// No mode given for console
-    #[error("Error parsing --console: invalid console mode given")]
+    #[error("No console mode given, expected a mode such as off, null, pty, tty, or file=<path>")]
     ParseConsoleInvalidModeGiven,
     /// Failed parsing device parameters
     #[error("Error parsing --device")]
@@ -2772,9 +2776,9 @@ impl DebugConsoleConfig {
             .add("iobase");
         parser
             .parse(debug_console_ops)
-            .map_err(Error::ParseConsole)?;
+            .map_err(Error::ParseDebugConsole)?;
 
-        let output = ConsoleOutput::parse(debug_console_ops, Error::ParseConsole)?;
+        let output = ConsoleOutput::parse(debug_console_ops, Error::ParseDebugConsole)?;
         let mut iobase: Option<u16> = None;
 
         if parser.is_set("iobase")
