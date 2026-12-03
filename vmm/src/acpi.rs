@@ -43,8 +43,8 @@ pub enum Error {
     #[error("Failed to write ACPI data to guest memory")]
     GuestMemory(#[source] vm_memory::GuestMemoryError),
 
-    #[error("ACPI tables exceed their reserved memory")]
-    TablesTooLarge,
+    #[error("ACPI tables of size {size:#x} exceed their reserved memory of {max:#x}")]
+    TablesTooLarge { size: u64, max: u64 },
 
     #[error("Failed to add ACPI data to fw_cfg")]
     FwCfg(#[source] io::Error),
@@ -1398,8 +1398,12 @@ pub(crate) fn create_acpi_tables<M: GuestMemoryBackend>(
         tpm_enabled,
     )?;
 
-    if Rsdp::len() as u64 + tables_bytes.len() as u64 > layout::ACPI_MAX_SIZE {
-        return Err(Error::TablesTooLarge);
+    let size = Rsdp::len() as u64 + tables_bytes.len() as u64;
+    if size > layout::ACPI_MAX_SIZE {
+        return Err(Error::TablesTooLarge {
+            size,
+            max: layout::ACPI_MAX_SIZE,
+        });
     }
 
     guest_mem
