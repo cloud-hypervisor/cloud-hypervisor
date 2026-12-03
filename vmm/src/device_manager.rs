@@ -284,7 +284,7 @@ pub enum DeviceManagerError {
 
     /// Cannot create tpm device
     #[cfg(not(target_arch = "riscv64"))]
-    #[error("Cannot create tmp device")]
+    #[error("Cannot create TPM device")]
     CreateTpmDevice(#[source] tpm::Error),
 
     /// Failed to convert Path to &str for the vDPA device.
@@ -554,7 +554,7 @@ pub enum DeviceManagerError {
     VirtioBalloonStats(#[source] balloon::Error),
 
     /// Missing virtio-balloon, can't proceed as expected.
-    #[error("Missing virtio-balloon, can't proceed as expected")]
+    #[error("The VM has no balloon device (see --balloon)")]
     MissingVirtioBalloon,
 
     /// Missing virtual IOMMU device
@@ -626,8 +626,10 @@ pub enum DeviceManagerError {
     VirtioDmaUnmap(#[source] ExternalDmaMappingError),
 
     /// Cannot hotplug device behind vIOMMU
-    #[error("Cannot hotplug device behind vIOMMU")]
-    InvalidIommuHotplug,
+    #[error(
+        "Cannot hotplug a device behind the vIOMMU on PCI segment {0}, which is not in --platform iommu_segments"
+    )]
+    InvalidIommuHotplug(u16),
 
     /// Cannot remove a device from behind vIOMMU
     #[error("Cannot remove device from behind vIOMMU: bdf={0}")]
@@ -5554,7 +5556,9 @@ impl DeviceManager {
         if device_cfg.pci_common.iommu.attached()
             && !self.is_iommu_segment(device_cfg.pci_common.pci_segment)
         {
-            return Err(DeviceManagerError::InvalidIommuHotplug);
+            return Err(DeviceManagerError::InvalidIommuHotplug(
+                device_cfg.pci_common.pci_segment,
+            ));
         }
 
         let (bdf, device_name) = self.add_passthrough_device(device_cfg, None)?;
@@ -5971,7 +5975,9 @@ impl DeviceManager {
         if disk_cfg.pci_common.iommu.attached()
             && !self.is_iommu_segment(disk_cfg.pci_common.pci_segment)
         {
-            return Err(DeviceManagerError::InvalidIommuHotplug);
+            return Err(DeviceManagerError::InvalidIommuHotplug(
+                disk_cfg.pci_common.pci_segment,
+            ));
         }
 
         let device = self.make_virtio_block_device(disk_cfg, true, None)?;
@@ -6001,7 +6007,9 @@ impl DeviceManager {
         if pmem_cfg.pci_common.iommu.attached()
             && !self.is_iommu_segment(pmem_cfg.pci_common.pci_segment)
         {
-            return Err(DeviceManagerError::InvalidIommuHotplug);
+            return Err(DeviceManagerError::InvalidIommuHotplug(
+                pmem_cfg.pci_common.pci_segment,
+            ));
         }
 
         let device = self.make_virtio_pmem_device(pmem_cfg, None)?;
@@ -6014,7 +6022,9 @@ impl DeviceManager {
         if net_cfg.pci_common.iommu.attached()
             && !self.is_iommu_segment(net_cfg.pci_common.pci_segment)
         {
-            return Err(DeviceManagerError::InvalidIommuHotplug);
+            return Err(DeviceManagerError::InvalidIommuHotplug(
+                net_cfg.pci_common.pci_segment,
+            ));
         }
 
         let device = self.make_virtio_net_device(net_cfg, None)?;
@@ -6027,7 +6037,9 @@ impl DeviceManager {
         if vdpa_cfg.pci_common.iommu.attached()
             && !self.is_iommu_segment(vdpa_cfg.pci_common.pci_segment)
         {
-            return Err(DeviceManagerError::InvalidIommuHotplug);
+            return Err(DeviceManagerError::InvalidIommuHotplug(
+                vdpa_cfg.pci_common.pci_segment,
+            ));
         }
 
         let device = self.make_vdpa_device(vdpa_cfg, None)?;
@@ -6040,7 +6052,9 @@ impl DeviceManager {
         if vsock_cfg.pci_common.iommu.attached()
             && !self.is_iommu_segment(vsock_cfg.pci_common.pci_segment)
         {
-            return Err(DeviceManagerError::InvalidIommuHotplug);
+            return Err(DeviceManagerError::InvalidIommuHotplug(
+                vsock_cfg.pci_common.pci_segment,
+            ));
         }
 
         let device = self.make_virtio_vsock_device(vsock_cfg, None)?;
