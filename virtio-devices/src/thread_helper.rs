@@ -161,7 +161,8 @@ where
                     mark_device_needs_reset(
                         &device_status,
                         interrupt_cb.as_ref(),
-                        format_args!("{thread_name}: worker exited with error: {e}"),
+                        format_args!("Virtio device worker {thread_name} stopped with an error"),
+                        &e,
                     );
                 }
                 Ok(Ok(())) => {}

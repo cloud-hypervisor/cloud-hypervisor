@@ -10,11 +10,13 @@
 
 //! Implements virtio devices, queues, and transport mechanisms.
 
+use std::error::Error as StdError;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::{fmt, io, result};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use util::flatten_error_chain_to_string;
 use vmm_sys_util::errno::Error as ErrnoError;
 
 #[macro_use]
@@ -231,14 +233,16 @@ pub fn get_host_address_range<M: GuestMemoryBackend + ?Sized>(
 /// malformed descriptor chain or similar) is detected and the worker thread
 /// has stopped processing the device's queues.
 ///
-/// `context` is included verbatim in the warning log to identify the cause.
+/// The warning log includes `context` and the full chain of `error`.
 pub(crate) fn mark_device_needs_reset(
     device_status: &AtomicU8,
     interrupt_cb: &dyn self::VirtioInterrupt,
     context: fmt::Arguments<'_>,
+    error: &dyn StdError,
 ) {
+    let error_chain = flatten_error_chain_to_string(error);
     log::warn!(
-        "Corrupted request detected ({context}). Setting device status to 'NEEDS_RESET' and stopping processing queues until reset."
+        "{context}: {error_chain}. Setting device status to 'NEEDS_RESET' and stopping processing queues until reset."
     );
 
     device_status.fetch_or(DEVICE_NEEDS_RESET as u8, Ordering::SeqCst);
