@@ -29,8 +29,18 @@ pub enum HypervisorError {
     #[error("Failed to check availability of the hypervisor")]
     HypervisorAvailableCheck(#[source] anyhow::Error),
     /// hypervisor creation error
-    #[error("Failed to create the hypervisor")]
-    HypervisorCreate(#[source] anyhow::Error),
+    #[error(
+        "Failed to create the {name} hypervisor backend",
+        name = format!("{:?}", .backend).to_uppercase()
+    )]
+    HypervisorCreate {
+        backend: HypervisorType,
+        #[source]
+        source: anyhow::Error,
+    },
+    /// No hypervisor device node exists
+    #[error("No hypervisor device found, checked {device_nodes}")]
+    NoHypervisorDevice { device_nodes: String },
     /// Vm creation failure
     #[error("Failed to create Vm")]
     VmCreate(#[source] anyhow::Error),
