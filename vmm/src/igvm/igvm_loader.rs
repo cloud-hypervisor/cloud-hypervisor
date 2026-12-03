@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::ffi::CString;
 #[cfg(all(feature = "kvm", feature = "sev_snp"))]
 use std::iter;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::{ffi, io};
 
@@ -88,8 +89,12 @@ struct SnpCpuidInfo {
 pub enum Error {
     #[error("Command line is not a valid C string")]
     InvalidCommandLine(#[source] ffi::NulError),
-    #[error("Failed to read IGVM file")]
-    Igvm(#[source] io::Error),
+    #[error("Failed to read IGVM file {path:?}")]
+    Igvm {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
     #[error("Invalid IGVM file")]
     InvalidIgvmFile(#[source] igvm::Error),
     #[error("Multiple SNP ID blocks in IGVM file")]
