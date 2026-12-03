@@ -597,8 +597,12 @@ pub enum Error {
     InvalidSharedMemoryZoneWithHostNuma,
 
     /// Failed applying NUMA memory policy.
-    #[error("Failed applying NUMA memory policy")]
-    ApplyNumaPolicy(#[source] io::Error),
+    #[error("Failed applying NUMA memory policy for host node {node}")]
+    ApplyNumaPolicy {
+        node: u32,
+        #[source]
+        source: io::Error,
+    },
 
     /// Memory zone identifier is not unique.
     #[error("Memory zone identifier is not unique")]
@@ -662,8 +666,12 @@ pub enum Error {
     DirectoryAsBackingFileForMemory(PathBuf),
 
     /// Failed to stat filesystem
-    #[error("Failed to stat filesystem")]
-    GetFileSystemBlockSize(#[source] io::Error),
+    #[error("Failed to stat filesystem of {path:?}")]
+    GetFileSystemBlockSize {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
 
     /// Memory size is misaligned with default page size or its hugepage size
     #[error(
@@ -712,13 +720,17 @@ fn mmio_address_space_size(phys_bits: u8) -> u64 {
 //
 // See: https://github.com/torvalds/linux/blob/v6.3/fs/hugetlbfs/inode.c#L1169
 fn statfs_get_bsize(path: &str) -> Result<u64, Error> {
-    let path = ffi::CString::new(path).map_err(Error::InvalidMemoryPath)?;
+    let c_path = ffi::CString::new(path).map_err(Error::InvalidMemoryPath)?;
     let mut buf = MaybeUninit::<libc::statfs>::uninit();
 
     // SAFETY: FFI call with a valid path and buffer
-    let ret = unsafe { libc::statfs(path.as_ptr(), buf.as_mut_ptr()) };
+    let ret = unsafe { libc::statfs(c_path.as_ptr(), buf.as_mut_ptr()) };
     if ret != 0 {
-        return Err(Error::GetFileSystemBlockSize(io::Error::last_os_error()));
+        let source = io::Error::last_os_error();
+        return Err(Error::GetFileSystemBlockSize {
+            path: PathBuf::from(path),
+            source,
+        });
     }
 
     // SAFETY: `buf` is valid at this point
@@ -2862,7 +2874,7 @@ impl MemoryManager {
             // that restricts memory allocation to the nodes specified in the
             // nodemask.
             Self::mbind(addr, len, mode, &nodemask, maxnode, flags)
-                .map_err(Error::ApplyNumaPolicy)?;
+                .map_err(|e| Error::ApplyNumaPolicy { node, source: e })?;
         }
 
         if thp && !hugepages {
