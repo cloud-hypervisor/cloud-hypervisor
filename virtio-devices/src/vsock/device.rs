@@ -692,7 +692,7 @@ mod tests {
             restoring: false,
         });
         match bad_activate {
-            Err(ActivateError::BadActivate) => (),
+            Err(ActivateError::TooFewQueues { .. }) => (),
             other => panic!("{other:?}"),
         }
 

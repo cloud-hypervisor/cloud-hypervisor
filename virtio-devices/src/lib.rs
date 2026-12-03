@@ -89,6 +89,8 @@ pub enum ActivateError {
     BadActivate,
     #[error("VIRTIO_F_ACCESS_PLATFORM was not acknowledged")]
     AccessPlatformNotAcknowledged,
+    #[error("Enabled {actual} queues but the device requires at least {min}")]
+    TooFewQueues { min: u16, actual: usize },
     #[error("Failed to clone EventFd")]
     CloneEventFd(#[source] io::Error),
     #[error("Failed to create EventFd")]
@@ -105,6 +107,8 @@ pub enum ActivateError {
     ActivateVdpa(#[source] vdpa::Error),
     #[error("Failed to create TimerFd")]
     CreateTimerFd(#[source] ErrnoError),
+    #[error("Failed to clone TimerFd")]
+    CloneTimerFd(#[source] io::Error),
 }
 
 pub type ActivateResult = result::Result<(), ActivateError>;

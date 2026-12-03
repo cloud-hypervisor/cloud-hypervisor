@@ -373,15 +373,15 @@ impl VirtioDevice for Watchdog {
         self.common.activate(&queues, Arc::clone(&interrupt_cb))?;
         let (kill_evt, pause_evt) = self.common.dup_eventfds()?;
 
-        let reset_evt = self.reset_evt.try_clone().map_err(|e| {
-            error!("Failed to clone reset_evt eventfd: {e}");
-            ActivateError::BadActivate
-        })?;
+        let reset_evt = self
+            .reset_evt
+            .try_clone()
+            .map_err(ActivateError::CloneEventFd)?;
 
-        let timer = self.timer.try_clone().map_err(|e| {
-            error!("Failed to clone timer fd: {e}");
-            ActivateError::BadActivate
-        })?;
+        let timer = self
+            .timer
+            .try_clone()
+            .map_err(ActivateError::CloneTimerFd)?;
 
         let (_, queue, queue_evt) = queues.remove(0);
 
