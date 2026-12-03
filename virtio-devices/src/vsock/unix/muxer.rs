@@ -429,7 +429,11 @@ impl VsockMuxer {
 
         // Open/bind/listen on the host Unix socket, so we can accept host-initiated
         // connections.
-        let host_sock = HostSocket::bind(&host_sock_path, socket_type).map_err(Error::UnixBind)?;
+        let host_sock =
+            HostSocket::bind(&host_sock_path, socket_type).map_err(|e| Error::UnixBind {
+                path: host_sock_path.clone(),
+                source: e,
+            })?;
 
         let mut muxer = Self {
             cid: cid.into(),

@@ -48,8 +48,12 @@ pub enum Error {
     #[error("Error accepting a new connection from the host-side Unix socket")]
     UnixAccept(#[source] io::Error),
     /// Error binding to the host-side Unix socket.
-    #[error("Error binding to the host-side Unix socket")]
-    UnixBind(#[source] io::Error),
+    #[error("Error binding to the host-side Unix socket {path:?}")]
+    UnixBind {
+        path: String,
+        #[source]
+        source: io::Error,
+    },
     /// Error connecting to a host-side Unix socket.
     #[error("Error connecting to a host-side Unix socket")]
     UnixConnect(#[source] io::Error),
