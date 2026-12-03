@@ -662,9 +662,18 @@ pub struct VmParams<'a> {
     pub ivshmem: Option<&'a str>,
 }
 
+impl HotplugMethod {
+    fn selectable() -> impl Iterator<Item = (&'static str, Self)> {
+        [("acpi", Self::Acpi), ("virtio-mem", Self::VirtioMem)].into_iter()
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum ParseHotplugMethodError {
-    #[error("Invalid hotplug method: {0}")]
+    #[error(
+        "Invalid hotplug method {0:?}, expected one of {names}",
+        names = HotplugMethod::selectable().map(|(name, _)| name).collect::<Vec<_>>().join(", ")
+    )]
     InvalidValue(String),
 }
 
@@ -672,17 +681,26 @@ impl FromStr for HotplugMethod {
     type Err = ParseHotplugMethodError;
 
     fn from_str(s: &str) -> result::Result<Self, Self::Err> {
-        match s.to_lowercase().as_str() {
-            "acpi" => Ok(HotplugMethod::Acpi),
-            "virtio-mem" => Ok(HotplugMethod::VirtioMem),
-            _ => Err(ParseHotplugMethodError::InvalidValue(s.to_owned())),
-        }
+        let name = s.to_lowercase();
+        HotplugMethod::selectable()
+            .find(|(n, _)| *n == name)
+            .map(|(_, method)| method)
+            .ok_or_else(|| ParseHotplugMethodError::InvalidValue(s.to_owned()))
+    }
+}
+
+impl CoreScheduling {
+    fn selectable() -> impl Iterator<Item = (&'static str, Self)> {
+        [("vm", Self::Vm), ("vcpu", Self::Vcpu), ("off", Self::Off)].into_iter()
     }
 }
 
 #[derive(Debug, Error)]
 pub enum ParseCoreSchedulingError {
-    #[error("Invalid core scheduling: {0}")]
+    #[error(
+        "Invalid core scheduling {0:?}, expected one of {names}",
+        names = CoreScheduling::selectable().map(|(name, _)| name).collect::<Vec<_>>().join(", ")
+    )]
     InvalidValue(String),
 }
 
@@ -690,18 +708,19 @@ impl FromStr for CoreScheduling {
     type Err = ParseCoreSchedulingError;
 
     fn from_str(s: &str) -> result::Result<Self, Self::Err> {
-        match s.to_lowercase().as_str() {
-            "vm" => Ok(CoreScheduling::Vm),
-            "vcpu" => Ok(CoreScheduling::Vcpu),
-            "off" => Ok(CoreScheduling::Off),
-            _ => Err(ParseCoreSchedulingError::InvalidValue(s.to_owned())),
-        }
+        let name = s.to_lowercase();
+        CoreScheduling::selectable()
+            .find(|(n, _)| *n == name)
+            .map(|(_, scheduling)| scheduling)
+            .ok_or_else(|| ParseCoreSchedulingError::InvalidValue(s.to_owned()))
     }
 }
 
 #[derive(Debug, Error)]
 pub enum CpuTopologyParseError {
-    #[error("Invalid CPU topology: {0}")]
+    #[error(
+        "Invalid CPU topology {0:?}, expected <threads_per_core>:<cores_per_die>:<dies_per_package>:<packages>"
+    )]
     InvalidValue(String),
 }
 
@@ -1896,9 +1915,18 @@ impl DiskConfig {
     }
 }
 
+impl VhostMode {
+    fn selectable() -> impl Iterator<Item = (&'static str, Self)> {
+        [("client", Self::Client), ("server", Self::Server)].into_iter()
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum ParseVhostModeError {
-    #[error("Invalid vhost mode: {0}")]
+    #[error(
+        "Invalid vhost mode {0:?}, expected one of {names}",
+        names = VhostMode::selectable().map(|(name, _)| name).collect::<Vec<_>>().join(", ")
+    )]
     InvalidValue(String),
 }
 
@@ -1906,11 +1934,11 @@ impl FromStr for VhostMode {
     type Err = ParseVhostModeError;
 
     fn from_str(s: &str) -> result::Result<Self, Self::Err> {
-        match s.to_lowercase().as_str() {
-            "client" => Ok(VhostMode::Client),
-            "server" => Ok(VhostMode::Server),
-            _ => Err(ParseVhostModeError::InvalidValue(s.to_owned())),
-        }
+        let name = s.to_lowercase();
+        VhostMode::selectable()
+            .find(|(n, _)| *n == name)
+            .map(|(_, mode)| mode)
+            .ok_or_else(|| ParseVhostModeError::InvalidValue(s.to_owned()))
     }
 }
 
@@ -3080,9 +3108,27 @@ pub enum MemoryRestoreMode {
     CopyOnWrite,
 }
 
+impl MemoryRestoreMode {
+    fn selectable() -> impl Iterator<Item = (&'static str, Self)> {
+        [
+            ("copy", Self::Copy),
+            ("ondemand", Self::OnDemand),
+            (
+                "ondemand_no_background_fetch_pages",
+                Self::OnDemandNoBackgroundFetchPages,
+            ),
+            ("copyonwrite", Self::CopyOnWrite),
+        ]
+        .into_iter()
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum MemoryRestoreModeParseError {
-    #[error("Invalid value: {0}")]
+    #[error(
+        "Invalid memory restore mode {0:?}, expected one of {names}",
+        names = MemoryRestoreMode::selectable().map(|(name, _)| name).collect::<Vec<_>>().join(", ")
+    )]
     InvalidValue(String),
 }
 
@@ -3090,13 +3136,11 @@ impl FromStr for MemoryRestoreMode {
     type Err = MemoryRestoreModeParseError;
 
     fn from_str(s: &str) -> result::Result<Self, Self::Err> {
-        match s.to_lowercase().as_str() {
-            "copy" => Ok(Self::Copy),
-            "ondemand" => Ok(Self::OnDemand),
-            "ondemand_no_background_fetch_pages" => Ok(Self::OnDemandNoBackgroundFetchPages),
-            "copyonwrite" => Ok(Self::CopyOnWrite),
-            _ => Err(MemoryRestoreModeParseError::InvalidValue(s.to_owned())),
-        }
+        let name = s.to_lowercase();
+        MemoryRestoreMode::selectable()
+            .find(|(n, _)| *n == name)
+            .map(|(_, mode)| mode)
+            .ok_or_else(|| MemoryRestoreModeParseError::InvalidValue(s.to_owned()))
     }
 }
 
