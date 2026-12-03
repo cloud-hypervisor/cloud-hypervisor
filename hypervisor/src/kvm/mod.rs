@@ -1420,7 +1420,7 @@ impl KvmHypervisor {
 /// Enum for KVM related error
 #[derive(Debug, Error)]
 pub enum KvmError {
-    #[error("Capability missing: {0:?}")]
+    #[error("{0:?} is not supported")]
     CapabilityMissing(Cap),
     #[cfg(feature = "sev_snp")]
     #[error(
