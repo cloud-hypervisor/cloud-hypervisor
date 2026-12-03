@@ -30,7 +30,7 @@ use std::collections::HashMap;
 use std::fmt::{self, Display, Write};
 use std::num::ParseIntError;
 use std::str::FromStr;
-use std::{mem, result};
+use std::{error, mem, result};
 
 use thiserror::Error;
 
@@ -77,8 +77,13 @@ pub enum OptionParserError {
     #[error("Invalid syntax: {0}")]
     InvalidSyntax(String),
     /// A value could not be converted to the requested type.
-    #[error("Unable to convert {1} for {0}")]
-    Conversion(String /* field */, String /* value */),
+    #[error("Unable to convert {value} for {option}")]
+    Conversion {
+        option: String,
+        value: String,
+        #[source]
+        source: Box<dyn error::Error + Send + Sync>,
+    },
     /// A value was syntactically valid but semantically wrong.
     #[error("Invalid value: {0}")]
     InvalidValue(String),
@@ -275,18 +280,21 @@ impl OptionParser {
     /// `T` can be any type that implements `FromStr` (e.g. `u32`, `String`),
     /// or one of this crate's types such as [`Toggle`], [`IntegerList`],
     /// [`Tuple`], [`TupleList`] or [`StringList`].
-    pub fn convert<T: Parseable>(&self, option: &str) -> OptionParserResult<Option<T>> {
+    pub fn convert<T: Parseable>(&self, option: &str) -> OptionParserResult<Option<T>>
+    where
+        <T as Parseable>::Err: Into<Box<dyn error::Error + Send + Sync>>,
+    {
         match self.options.get(option).and_then(|v| v.value.as_ref()) {
             None => Ok(None),
-            Some(v) => {
-                Ok(if v.is_empty() {
-                    None
-                } else {
-                    Some(Parseable::from_str(v).map_err(|_| {
-                        OptionParserError::Conversion(option.to_owned(), v.to_owned())
-                    })?)
-                })
-            }
+            Some(v) => Ok(if v.is_empty() {
+                None
+            } else {
+                Some(T::from_str(v).map_err(|e| OptionParserError::Conversion {
+                    option: option.to_owned(),
+                    value: v.to_owned(),
+                    source: e.into(),
+                })?)
+            }),
         }
     }
 }
