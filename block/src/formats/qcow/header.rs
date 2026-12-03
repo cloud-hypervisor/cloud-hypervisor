@@ -377,7 +377,7 @@ impl QcowHeader {
 
         let magic = v2.magic.get();
         if magic != QCOW_MAGIC {
-            return Err(Error::InvalidMagic);
+            return Err(Error::InvalidMagic(magic));
         }
         let version = v2.version.get();
 
@@ -422,7 +422,7 @@ impl QcowHeader {
                 } else if raw_compression_type == COMPRESSION_TYPE_ZSTD {
                     Ok(CompressionType::Zstd)
                 } else {
-                    Err(Error::UnsupportedCompressionType)
+                    Err(Error::UnsupportedCompressionType(raw_compression_type))
                 }?;
             }
         }
@@ -434,7 +434,7 @@ impl QcowHeader {
 
         // Everything below derives from the cluster size. Validate it before it is used.
         if !(MIN_CLUSTER_BITS..=MAX_CLUSTER_BITS).contains(&header.cluster_bits) {
-            return Err(Error::InvalidClusterSize);
+            return Err(Error::InvalidClusterSize(header.cluster_bits));
         }
 
         if version == 3 {
@@ -559,7 +559,7 @@ impl QcowHeader {
         cluster_bits: u32,
     ) -> Result<QcowHeader> {
         if !(MIN_CLUSTER_BITS..=MAX_CLUSTER_BITS).contains(&cluster_bits) {
-            return Err(Error::InvalidClusterSize);
+            return Err(Error::InvalidClusterSize(cluster_bits));
         }
         let header_size = if version == 2 {
             V2_BARE_HEADER_SIZE
