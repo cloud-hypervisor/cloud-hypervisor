@@ -367,7 +367,7 @@ pub enum VmReceiveMigrationConfigError {
     #[error("Error parsing receive migration parameters")]
     ParseError(#[source] OptionParserError),
     /// Variant returned of validation of `receiver_url` failed.
-    #[error("Expected receiver_url in the form of either `tcp:<host>:<port>` or `unix:<path>:`")]
+    #[error("Expected receiver_url in the form of either `tcp:<host>:<port>` or `unix:<path>`")]
     MalformedReceiverUrl(#[source] TcpAddressParseError),
     /// TLS encryption cannot be used for UNIX sockets. It is therefore
     /// forbidden to use TLS encryption with UNIX sockets.
