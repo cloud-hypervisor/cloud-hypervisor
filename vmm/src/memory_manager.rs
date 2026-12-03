@@ -559,11 +559,6 @@ pub enum Error {
     #[error("Cannot create the system allocator")]
     CreateSystemAllocator,
 
-    /// Failed creating a new MmapRegion instance.
-    #[cfg(target_arch = "x86_64")]
-    #[error("Failed creating a new MmapRegion instance")]
-    NewMmapRegion(#[source] MmapRegionError),
-
     /// No memory zones found.
     #[error("No memory zones found")]
     MissingMemoryZones,
