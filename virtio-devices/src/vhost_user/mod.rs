@@ -7,6 +7,7 @@ use std::ops::Deref;
 use std::os::unix::io::{AsRawFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use std::{io, mem, process, result};
 
 use anyhow::{Context, anyhow};
@@ -70,24 +71,36 @@ pub trait PostcopyHandler: Send + Sync {
 pub enum Error {
     #[error("Failed to get interrupt notifier")]
     GetInterruptNotifier(#[source] io::Error),
-    #[error("Failed accepting connection")]
-    AcceptConnection(#[source] io::Error),
+    #[error("Failed accepting connection on vhost-user socket {path:?}")]
+    AcceptConnection {
+        path: String,
+        #[source]
+        source: io::Error,
+    },
     #[error("Invalid available address")]
     AvailAddress(#[source] HostAddressRangeError),
     #[error("Queue number is not correct")]
     BadQueueNum,
     #[error("Requested {requested} queues but the backend supports only {supported}")]
     TooManyQueues { requested: u16, supported: u64 },
-    #[error("Failed binding vhost-user socket")]
-    BindSocket(#[source] io::Error),
+    #[error("Failed binding vhost-user socket {path:?}")]
+    BindSocket {
+        path: String,
+        #[source]
+        source: io::Error,
+    },
     #[error("Creating eventfd failed")]
     CreateEventFd(#[source] io::Error),
     #[error("Invalid descriptor table address")]
     DescriptorTableAddress(#[source] HostAddressRangeError),
     #[error("Signal used queue failed")]
     FailedSignalingUsedQueue(#[source] io::Error),
-    #[error("Failed removing socket path")]
-    RemoveSocketPath(#[source] io::Error),
+    #[error("Failed removing vhost-user socket {path:?}")]
+    RemoveSocketPath {
+        path: String,
+        #[source]
+        source: io::Error,
+    },
     #[error("Connection to socket failed")]
     VhostUserConnect(#[source] VhostError),
     #[error("Get features failed")]
@@ -202,8 +215,8 @@ pub enum Error {
     EpollWait(#[source] io::Error),
     #[error("Aborted vhost-user connect: kill event received")]
     ConnectKilled,
-    #[error("Timed out waiting for vhost-user connection")]
-    VhostUserConnectTimeout,
+    #[error("Timed out after {timeout:?} waiting for vhost-user connection on socket {path:?}")]
+    VhostUserConnectTimeout { path: String, timeout: Duration },
 }
 type Result<T> = result::Result<T, Error>;
 
