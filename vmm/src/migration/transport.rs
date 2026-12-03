@@ -1172,7 +1172,7 @@ fn connect_migration_socket(
         info!("Connecting to TCP socket at {address}");
 
         let socket = TcpStream::connect(address)
-            .context("Error connecting to TCP socket")
+            .with_context(|| format!("Error connecting to TCP socket {address}"))
             .map_err(MigratableError::MigrateSend)?;
 
         set_migration_tcp_options(&socket)
@@ -1202,7 +1202,7 @@ fn connect_migration_socket(
         info!("Connecting to UNIX socket at {path:?}");
 
         let socket = UnixStream::connect(&path)
-            .context("Error connecting to UNIX socket")
+            .with_context(|| format!("Error connecting to UNIX socket {path:?}"))
             .map_err(MigratableError::MigrateSend)?;
 
         Ok(SocketStream::Unix(socket))
@@ -1235,7 +1235,7 @@ pub(crate) fn receive_migration_listener(
 ) -> Result<ReceiveListener, MigratableError> {
     if let Some(address) = receiver_url.strip_prefix("tcp:") {
         let listener = TcpListener::bind(address)
-            .context("Error binding to TCP socket")
+            .with_context(|| format!("Error binding to TCP socket {address}"))
             .map_err(MigratableError::MigrateReceive)?;
 
         if let Some(tls_dir) = tls_dir {
@@ -1250,7 +1250,7 @@ pub(crate) fn receive_migration_listener(
         let path = socket_url_to_path(receiver_url).map_err(MigratableError::MigrateReceive)?;
         UnixListener::bind(&path)
             .map(ReceiveListener::Unix)
-            .context("Error binding to UNIX socket")
+            .with_context(|| format!("Error binding to UNIX socket {path:?}"))
             .map_err(MigratableError::MigrateReceive)
     }
 }
