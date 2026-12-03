@@ -112,6 +112,12 @@ pub enum HypervisorVmError {
         #[source]
         source: anyhow::Error,
     },
+    /// Dirty page logging was requested for private memory
+    #[error("Memory slot {slot} cannot use dirty page logging with private memory")]
+    DirtyLogWithPrivateMemory { slot: u32 },
+    /// Dirty page logging was requested for read-only memory
+    #[error("Memory slot {slot} cannot use dirty page logging with read-only memory")]
+    DirtyLogWithReadOnlyMemory { slot: u32 },
     /// Remove user memory region error
     #[error("Failed to remove user memory slot {slot} at {guest_phys_addr:#x} with size {size:#x}")]
     RemoveUserMemory {
