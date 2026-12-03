@@ -63,6 +63,7 @@ class TitleStartsWithComponent(LineRule):
             'tests',
             'tpm',
             'tracer',
+            'util',
             'vhost_user_block',
             'vhost_user_net',
             'virtio-devices',
