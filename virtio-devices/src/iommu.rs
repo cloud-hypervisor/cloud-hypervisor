@@ -1074,6 +1074,19 @@ pub struct IommuMapping {
     msi_iova_space: (u64, u64),
 }
 
+impl IommuMapping {
+    fn is_endpoint_in_bypass_domain(&self, device_id: u32) -> bool {
+        let Some(domain_id) = self.endpoints.read().unwrap().get(&device_id).copied() else {
+            return false;
+        };
+        self.domains
+            .read()
+            .unwrap()
+            .get(&domain_id)
+            .is_some_and(|domain| domain.bypass)
+    }
+}
+
 // Inclusive end of `[addr, addr+size)`. Returns None for zero size or
 // overflow so range checks cannot be bypassed.
 fn inclusive_end(addr: u64, size: u64) -> Option<u64> {
