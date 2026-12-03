@@ -392,7 +392,7 @@ pub enum ValidationError {
     #[error("Identifier {0} is not unique")]
     IdentifierNotUnique(String),
     /// Invalid identifier
-    #[error("Identifier {0} is not valid")]
+    #[error("Identifier {0} starts with __, which is reserved for internal devices")]
     InvalidIdentifier(String),
     /// Placing the device behind a virtual IOMMU is not supported
     #[error("IOMMU is not supported for {0} devices")]

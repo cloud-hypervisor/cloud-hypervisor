@@ -640,7 +640,7 @@ pub enum DeviceManagerError {
     IdentifierNotUnique(String),
 
     /// Invalid identifier
-    #[error("Invalid identifier: {0}")]
+    #[error("Identifier {0} starts with __, which is reserved for internal devices")]
     InvalidIdentifier(String),
 
     /// vfio-user socket path already in use by another user device.
