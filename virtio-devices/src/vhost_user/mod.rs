@@ -74,8 +74,10 @@ pub enum Error {
     AcceptConnection(#[source] io::Error),
     #[error("Invalid available address")]
     AvailAddress(#[source] HostAddressRangeError),
-    #[error("Queue number  is not correct")]
+    #[error("Queue number is not correct")]
     BadQueueNum,
+    #[error("Requested {requested} queues but the backend supports only {supported}")]
+    TooManyQueues { requested: u16, supported: u64 },
     #[error("Failed binding vhost-user socket")]
     BindSocket(#[source] io::Error),
     #[error("Creating eventfd failed")]

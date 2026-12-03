@@ -126,11 +126,10 @@ impl GenericVhostUser {
                 };
 
             if num_queues as u64 > backend_num_queues {
-                error!(
-                    "generic vhost-user requested too many queues ({num_queues}) \
-since the backend only supports {backend_num_queues}\n",
-                );
-                return Err(Error::BadQueueNum);
+                return Err(Error::TooManyQueues {
+                    requested: num_queues,
+                    supported: backend_num_queues,
+                });
             }
 
             let mut avail_features = acked_features;

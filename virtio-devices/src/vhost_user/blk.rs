@@ -171,10 +171,10 @@ impl Blk {
                 };
 
             if num_queues as u64 > backend_num_queues {
-                error!(
-                    "vhost-user-blk requested too many queues ({num_queues}) since the backend only supports {backend_num_queues}\n"
-                );
-                return Err(Error::BadQueueNum);
+                return Err(Error::TooManyQueues {
+                    requested: num_queues,
+                    supported: backend_num_queues,
+                });
             }
 
             let config = get_block_config(&mut vu, num_queues)?;

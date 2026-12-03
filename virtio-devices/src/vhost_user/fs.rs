@@ -5,7 +5,7 @@ use std::result;
 use std::sync::{Arc, Mutex};
 
 use event_monitor::event;
-use log::{error, info};
+use log::info;
 use seccompiler::SeccompAction;
 use serde::{Deserialize, Serialize};
 use serde_with::{Bytes, serde_as};
@@ -140,10 +140,10 @@ impl Fs {
                 };
 
             if num_queues as u64 > backend_num_queues {
-                error!(
-                    "vhost-user-fs requested too many queues ({num_queues}) since the backend only supports {backend_num_queues}\n"
-                );
-                return Err(Error::BadQueueNum);
+                return Err(Error::TooManyQueues {
+                    requested: num_queues,
+                    supported: backend_num_queues,
+                });
             }
 
             // Create virtio-fs device configuration.

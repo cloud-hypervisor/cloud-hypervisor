@@ -5,7 +5,7 @@ use std::result;
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 
-use log::{error, info};
+use log::info;
 use net_util::{CtrlQueue, MacAddr, VirtioNetConfig};
 use seccompiler::SeccompAction;
 use vhost::vhost_user::message::{VhostUserConfigFlags, VhostUserProtocolFeatures};
@@ -187,10 +187,10 @@ impl Net {
                 };
 
             if num_queues as u64 > backend_num_queues {
-                error!(
-                    "vhost-user-net requested too many queues ({num_queues}) since the backend only supports {backend_num_queues}\n"
-                );
-                return Err(Error::BadQueueNum);
+                return Err(Error::TooManyQueues {
+                    requested: num_queues,
+                    supported: backend_num_queues,
+                });
             }
 
             let backend_config =
