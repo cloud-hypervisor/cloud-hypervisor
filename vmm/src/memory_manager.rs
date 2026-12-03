@@ -500,6 +500,14 @@ pub enum Error {
     #[error("Failed to create shared file")]
     SharedFileCreate(#[source] io::Error),
 
+    /// Failed to open the user provided memory backing file.
+    #[error("Failed to open memory backing file {path:?}")]
+    OpenBackingFile {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+
     /// Failed to set shared file length.
     #[error("Failed to set shared file length")]
     SharedFileSetLen(#[source] io::Error),
@@ -650,8 +658,8 @@ pub enum Error {
     CreateUefiFlash(#[source] GuestRegionError),
 
     /// Using a directory as a backing file for memory is not supported
-    #[error("Using a directory as a backing file for memory is not supported")]
-    DirectoryAsBackingFileForMemory,
+    #[error("Using directory {0:?} as a backing file for memory is not supported")]
+    DirectoryAsBackingFileForMemory(PathBuf),
 
     /// Failed to stat filesystem
     #[error("Failed to stat filesystem")]
@@ -2754,13 +2762,16 @@ impl MemoryManager {
         shared: bool,
     ) -> Result<FileOffset, Error> {
         if backing_file.is_dir() {
-            Err(Error::DirectoryAsBackingFileForMemory)
+            Err(Error::DirectoryAsBackingFileForMemory(backing_file.clone()))
         } else {
             let f = OpenOptions::new()
                 .read(true)
                 .write(shared)
                 .open(backing_file)
-                .map_err(Error::SharedFileCreate)?;
+                .map_err(|e| Error::OpenBackingFile {
+                    path: backing_file.clone(),
+                    source: e,
+                })?;
 
             Ok(FileOffset::new(f, file_offset))
         }
