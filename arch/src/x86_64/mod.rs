@@ -1469,7 +1469,10 @@ pub fn generate_ram_ranges<M: GuestMemoryBackend>(guest_mem: &M) -> super::Resul
                 high_ram_start: 0x{high_ram_start:08x}, mem_32bit_reserved_start: 0x{mem_32bit_reserved_start:08x}"
             );
 
-            return Err(super::Error::MemmapTableGeneration);
+            return Err(super::Error::MemmapFirstRegionLayout {
+                start: *first_region_start,
+                end: *first_region_end,
+            });
         }
 
         info!(
