@@ -605,12 +605,12 @@ pub enum Error {
     DuplicateZoneId,
 
     /// No virtio-mem resizing handler found.
-    #[error("No virtio-mem resizing handler found")]
-    MissingVirtioMemHandler,
+    #[error("Memory zone {0} has no virtio-mem device and cannot be resized")]
+    MissingVirtioMemHandler(String),
 
     /// Unknown memory zone.
-    #[error("Unknown memory zone")]
-    UnknownMemoryZone,
+    #[error("Unknown memory zone {0}")]
+    UnknownMemoryZone(String),
 
     /// Invalid size for resizing. Can be anything except 0.
     #[error("Invalid size for resizing. Can be anything except 0")]
@@ -3175,15 +3175,13 @@ impl MemoryManager {
                 // Keep the hotplugged_size up to date.
                 virtio_mem_zone.hotplugged_size = size;
             } else {
-                error!("Failed resizing virtio-mem region: No virtio-mem handler");
-                return Err(Error::MissingVirtioMemHandler);
+                return Err(Error::MissingVirtioMemHandler(id.to_string()));
             }
 
             return Ok(());
         }
 
-        error!("Failed resizing virtio-mem region: Unknown memory zone");
-        Err(Error::UnknownMemoryZone)
+        Err(Error::UnknownMemoryZone(id.to_string()))
     }
 
     /// In case this function resulted in adding a new memory region to the
