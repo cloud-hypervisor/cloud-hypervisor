@@ -277,7 +277,10 @@ pub enum ValidationError {
     #[error("Disk path and vhost socket both provided")]
     DiskSocketAndPath,
     /// No image type specified for virtio-block
-    #[error("Image type required for disk")]
+    #[error(
+        "Disk requires image_type to be one of {names}",
+        names = ImageType::selectable().map(|t| t.to_string()).collect::<Vec<_>>().join(", ")
+    )]
     ImageTypeRequired,
     /// Using vhost user requires shared memory
     #[error(
