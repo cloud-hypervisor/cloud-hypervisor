@@ -352,8 +352,11 @@ pub enum ValidationError {
     #[error("Number of PCI segments ({0}) not in range of 1 to {MAX_NUM_PCI_SEGMENTS}")]
     InvalidNumPciSegments(u16),
     /// Invalid PCI segment id
-    #[error("Invalid PCI segment id: {0}")]
-    InvalidPciSegment(u16),
+    #[error("PCI segment {pci_segment} does not exist, num_pci_segments is {num_pci_segments}")]
+    InvalidPciSegment {
+        pci_segment: u16,
+        num_pci_segments: u16,
+    },
     /// Invalid PCI segment aperture weight
     #[error("Invalid PCI segment aperture weight: {0}")]
     InvalidPciSegmentApertureWeight(u32),
@@ -986,7 +989,10 @@ impl PciSegmentConfig {
         };
 
         if self.pci_segment >= num_pci_segments {
-            return Err(ValidationError::InvalidPciSegment(self.pci_segment));
+            return Err(ValidationError::InvalidPciSegment {
+                pci_segment: self.pci_segment,
+                num_pci_segments,
+            });
         }
 
         if self.mmio32_aperture_weight == 0 {
@@ -1195,7 +1201,10 @@ impl PlatformConfig {
 
         for segment in &self.iommu_segments {
             if *segment >= self.num_pci_segments {
-                return Err(ValidationError::InvalidPciSegment(*segment));
+                return Err(ValidationError::InvalidPciSegment {
+                    pci_segment: *segment,
+                    num_pci_segments: self.num_pci_segments,
+                });
             }
         }
 
@@ -1633,7 +1642,10 @@ impl PciDeviceCommonConfig {
             });
 
         if self.pci_segment >= num_pci_segments {
-            return Err(ValidationError::InvalidPciSegment(self.pci_segment));
+            return Err(ValidationError::InvalidPciSegment {
+                pci_segment: self.pci_segment,
+                num_pci_segments,
+            });
         }
 
         if let Some(platform_config) = vm_config.platform.as_ref()
@@ -3951,7 +3963,10 @@ impl VmConfig {
 
             for pci_segment in &numa_node.pci_segments {
                 if *pci_segment >= num_pci_segments {
-                    return Err(ValidationError::InvalidPciSegment(*pci_segment));
+                    return Err(ValidationError::InvalidPciSegment {
+                        pci_segment: *pci_segment,
+                        num_pci_segments,
+                    });
                 }
                 if *pci_segment == 0 && numa_node.guest_numa_id != 0 {
                     return Err(ValidationError::DefaultPciSegmentInvalidNode(
@@ -8420,7 +8435,10 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         });
         assert_eq!(
             invalid_config.validate(),
-            Err(ValidationError::InvalidPciSegment(MAX_NUM_PCI_SEGMENTS + 1))
+            Err(ValidationError::InvalidPciSegment {
+                pci_segment: MAX_NUM_PCI_SEGMENTS + 1,
+                num_pci_segments: MAX_NUM_PCI_SEGMENTS,
+            })
         );
 
         let mut invalid_config = valid_config.clone();
@@ -8738,7 +8756,10 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         ]);
         assert_eq!(
             invalid_config.validate(),
-            Err(ValidationError::InvalidPciSegment(1))
+            Err(ValidationError::InvalidPciSegment {
+                pci_segment: 1,
+                num_pci_segments: 1,
+            })
         );
 
         let mut invalid_config = valid_config.clone();
