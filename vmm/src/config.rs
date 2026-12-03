@@ -548,9 +548,9 @@ pub enum ValidationError {
     /// Invalid to set both 'mergeable' and 'shared' for memory
     #[error("Invalid to set both 'mergeable' and 'shared' for memory")]
     InvalidSharedMemoryWithMergeable,
-    /// More than one update was specified for one or more MemoryZone
-    #[error("Multiple updates for the same zone defined")]
-    MultipleMemoryZoneUpdates,
+    /// More than one update was specified for a MemoryZone
+    #[error("Memory zone {0} has more than one update")]
+    MultipleMemoryZoneUpdates(String),
     /// More than one update was specified that contains an empty memory zone ID
     #[error("At least one memory zone update with an empty ID was defined")]
     MemoryZoneUpdatesEmptyId,
@@ -3276,20 +3276,25 @@ impl RestoreConfig {
 
         vm_config.validate_fds(&self.external_fds)?;
 
-        let unique_zones = self
-            .zone_updates
-            .iter()
-            .map(|update| update.id.as_str())
-            .collect::<HashSet<_>>();
-        if self.zone_updates.len() != unique_zones.len() {
-            return Err(ValidationError::MultipleMemoryZoneUpdates);
-        }
-        if unique_zones.contains("") {
+        validate_zone_updates(&self.zone_updates)
+    }
+}
+
+/// Checks that every update names a memory zone and that no zone is updated
+/// twice.
+pub(crate) fn validate_zone_updates(updates: &[VmMemoryZoneUpdateData]) -> ValidationResult<()> {
+    let mut ids = HashSet::new();
+    for update in updates {
+        if update.id.is_empty() {
             return Err(ValidationError::MemoryZoneUpdatesEmptyId);
         }
-
-        Ok(())
+        if !ids.insert(update.id.as_str()) {
+            return Err(ValidationError::MultipleMemoryZoneUpdates(
+                update.id.clone(),
+            ));
+        }
     }
+    Ok(())
 }
 
 impl TpmConfig {
@@ -7256,7 +7261,9 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         ]);
         assert_eq!(
             invalid_config_zone_updates.validate(&snapshot_vm_config),
-            Err(ValidationError::MultipleMemoryZoneUpdates)
+            Err(ValidationError::MultipleMemoryZoneUpdates(
+                "id1".to_string()
+            ))
         );
 
         // It is invalid to submit an update without referring to a memory zone by specifying an ID.

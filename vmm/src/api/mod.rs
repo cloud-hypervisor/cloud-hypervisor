@@ -33,7 +33,6 @@
 pub mod dbus;
 pub mod http;
 
-use std::collections::HashSet;
 use std::io;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::os::fd::RawFd;
@@ -57,7 +56,8 @@ pub use self::http::{start_http_fd_thread, start_http_path_thread};
 use crate::Error as VmmError;
 use crate::config::{
     Error as ConfigError, RestoreConfig, RestoredVfioConfig, Result as ConfigResult,
-    VmMemoryZoneUpdateData, take_inherited_fd, validate_inherited_fds,
+    ValidationError, VmMemoryZoneUpdateData, take_inherited_fd, validate_inherited_fds,
+    validate_zone_updates,
 };
 use crate::device_tree::DeviceTree;
 use crate::external_fds::{ExternalFds, Target};
@@ -380,12 +380,9 @@ pub enum VmReceiveMigrationConfigError {
     /// The TLS configuration is invalid.
     #[error("Invalid TLS configuration for receive-migration")]
     InvalidTlsConfiguration(#[source] TlsConfigError),
-    /// Multiple updates for the same memory zone were defined.
-    #[error("More than one update was defined for at least one memory zone")]
-    MultipleMemoryZoneUpdates,
-    /// An update with an empty memory zone ID was specified.
-    #[error("One or more memory zone updates contained an empty ID")]
-    MemoryZoneUpdatesEmptyId,
+    /// The memory zone updates are invalid.
+    #[error("Invalid memory zone updates for receive-migration")]
+    InvalidZoneUpdates(#[source] ValidationError),
     /// A new console output is invalid.
     #[error("Invalid console output for receive-migration")]
     InvalidConsoleOutput(#[source] ConfigError),
@@ -537,19 +534,8 @@ impl VmReceiveMigrationData {
                 .map_err(VmReceiveMigrationConfigError::InvalidTlsConfiguration)?;
         }
 
-        let unique_zones = self
-            .zone_updates
-            .iter()
-            .map(|update| update.id.as_str())
-            .collect::<HashSet<_>>();
-        if self.zone_updates.len() != unique_zones.len() {
-            return Err(VmReceiveMigrationConfigError::MultipleMemoryZoneUpdates);
-        }
-        if unique_zones.contains("") {
-            return Err(VmReceiveMigrationConfigError::MemoryZoneUpdatesEmptyId);
-        }
-
-        Ok(())
+        validate_zone_updates(&self.zone_updates)
+            .map_err(VmReceiveMigrationConfigError::InvalidZoneUpdates)
     }
 }
 
@@ -2541,10 +2527,11 @@ mod tests {
         }
         .unwrap_err();
         assert_matches!(
-            e,
-            VmReceiveMigrationConfigError::MultipleMemoryZoneUpdates,
-            "Expected \"{:?}\"; got \"{e:?}\"",
-            VmReceiveMigrationConfigError::MultipleMemoryZoneUpdates
+            &e,
+            VmReceiveMigrationConfigError::InvalidZoneUpdates(
+                ValidationError::MultipleMemoryZoneUpdates(id)
+            ) if id == "zone1",
+            "{e:?}"
         );
         //Mind the space before the second zone. If the whitespace isn't trimmed, we end up with two
         //different ID and the error does not trigger
@@ -2556,10 +2543,11 @@ mod tests {
         }
         .unwrap_err();
         assert_matches!(
-            e,
-            VmReceiveMigrationConfigError::MultipleMemoryZoneUpdates,
-            "Expected \"{:?}\"; got \"{e:?}\"",
-            VmReceiveMigrationConfigError::MultipleMemoryZoneUpdates
+            &e,
+            VmReceiveMigrationConfigError::InvalidZoneUpdates(
+                ValidationError::MultipleMemoryZoneUpdates(id)
+            ) if id == "zone1",
+            "{e:?}"
         );
     }
 
