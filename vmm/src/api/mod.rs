@@ -375,8 +375,8 @@ pub enum VmReceiveMigrationConfigError {
     TlsEncryptionUsedForUnixSocket,
     /// The `receiver_url` does not contain one of the supported
     /// prefixes. Supported prefixes are "tcp" and "unix".
-    #[error("Expected receiver_url to either use `tcp` or `unix` prefix")]
-    InvalidSocketPrefix,
+    #[error("Invalid receiver_url {0:?}, expected `tcp:<host>:<port>` or `unix:<path>`")]
+    InvalidSocketPrefix(String),
     /// The TLS configuration is invalid.
     #[error("Invalid TLS configuration for receive-migration")]
     InvalidTlsConfiguration(#[source] TlsConfigError),
@@ -526,7 +526,9 @@ impl VmReceiveMigrationData {
                 return Err(VmReceiveMigrationConfigError::TlsEncryptionUsedForUnixSocket);
             }
         } else {
-            return Err(VmReceiveMigrationConfigError::InvalidSocketPrefix);
+            return Err(VmReceiveMigrationConfigError::InvalidSocketPrefix(
+                self.receiver_url.clone(),
+            ));
         }
 
         if let Some(tls_dir) = &self.tls_dir {
@@ -2396,9 +2398,8 @@ mod tests {
             .unwrap_err();
         assert_matches!(
             e,
-            VmReceiveMigrationConfigError::InvalidSocketPrefix,
-            "Expected \"{:?}\"; got \"{e:?}\"",
-            VmReceiveMigrationConfigError::InvalidSocketPrefix
+            VmReceiveMigrationConfigError::InvalidSocketPrefix(url)
+                if url == "file:///tmp/migration"
         );
         let e =
             // SAFETY: This test input contains no inherited descriptors.
