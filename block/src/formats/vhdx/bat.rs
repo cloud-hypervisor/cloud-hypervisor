@@ -26,8 +26,6 @@ pub(super) const BAT_FILE_OFF_MASK: u64 = 0xFFFFFFFFFFF00000;
 
 #[derive(Error, Debug)]
 pub enum VhdxBatError {
-    #[error("Invalid BAT entry")]
-    InvalidBatEntry,
     #[error("Invalid BAT entry count")]
     InvalidEntryCount,
     #[error("BAT entry payload block extends past end of file")]
@@ -90,16 +88,9 @@ impl BatEntry {
         bat_offset: u64,
         bat_entries: &[BatEntry],
     ) -> Result<()> {
-        for i in 0..bat_entries.len() as u64 {
-            let bat_entry = match bat_entries.get(i as usize) {
-                Some(entry) => entry.0,
-                None => {
-                    return Err(VhdxBatError::InvalidBatEntry);
-                }
-            };
-
-            let buf = bat_entry.to_le_bytes();
-            f.write_all_at(&buf, bat_offset + i * size_of::<u64>() as u64)
+        for (i, bat_entry) in bat_entries.iter().enumerate() {
+            let buf = bat_entry.0.to_le_bytes();
+            f.write_all_at(&buf, bat_offset + (i * size_of::<u64>()) as u64)
                 .map_err(VhdxBatError::WriteBat)?;
         }
         Ok(())
