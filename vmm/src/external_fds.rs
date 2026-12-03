@@ -481,7 +481,7 @@ pub enum UpdateFdsError {
     #[error("{0} didn't expect file descriptors")]
     UnexpectedFds(Target),
     /// Target without id expected file descriptors.
-    #[error("Target without id expected file descriptors")]
+    #[error("Device with file descriptors needs an id to match them")]
     MissingId,
     /// Missing file descriptors for target.
     #[error("Missing file descriptors for {0}")]
