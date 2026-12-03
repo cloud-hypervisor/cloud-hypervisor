@@ -384,8 +384,8 @@ pub enum ValidationError {
     #[error("Identifier {0} is not valid")]
     InvalidIdentifier(String),
     /// Placing the device behind a virtual IOMMU is not supported
-    #[error("Device does not support being placed behind IOMMU")]
-    IommuNotSupported,
+    #[error("IOMMU is not supported for {0} devices")]
+    IommuNotSupported(&'static str),
     /// Duplicated device path (device added twice)
     #[error("Duplicated device path: {0}")]
     DuplicateDevicePath(String),
@@ -1847,7 +1847,7 @@ impl DiskConfig {
         }
 
         if self.vhost_user && self.pci_common.iommu.attached() {
-            return Err(ValidationError::IommuNotSupported);
+            return Err(ValidationError::IommuNotSupported("vhost-user-blk"));
         }
 
         if self.vhost_user && self.rate_limiter_config.is_some() {
@@ -2098,7 +2098,7 @@ impl NetConfig {
         validate_queue_size(self.queue_size)?;
 
         if self.vhost_user && self.pci_common.iommu.attached() {
-            return Err(ValidationError::IommuNotSupported);
+            return Err(ValidationError::IommuNotSupported("vhost-user-net"));
         }
 
         if self.vhost_user && self.rate_limiter_config.is_some() {
@@ -2335,7 +2335,7 @@ impl GenericVhostUserConfig {
 
     pub fn validate(&self, vm_config: &VmConfig) -> ValidationResult<()> {
         if self.pci_common.iommu.attached() {
-            return Err(ValidationError::IommuNotSupported);
+            return Err(ValidationError::IommuNotSupported("generic vhost-user"));
         }
 
         for &queue_size in &self.queue_sizes {
@@ -2403,7 +2403,7 @@ impl FsConfig {
         validate_queue_size(self.queue_size)?;
 
         if self.pci_common.iommu.attached() {
-            return Err(ValidationError::IommuNotSupported);
+            return Err(ValidationError::IommuNotSupported("virtio-fs"));
         }
 
         self.pci_common.validate(vm_config, true)
@@ -2877,7 +2877,7 @@ impl UserDeviceConfig {
 
     pub fn validate(&self, vm_config: &VmConfig) -> ValidationResult<()> {
         if self.pci_common.iommu.attached() {
-            return Err(ValidationError::IommuNotSupported);
+            return Err(ValidationError::IommuNotSupported("vfio-user"));
         }
 
         self.pci_common.validate(vm_config, true)
@@ -3439,7 +3439,7 @@ impl IvshmemConfig {
 
     pub fn validate(&self, vm_config: &VmConfig) -> ValidationResult<()> {
         if self.pci_common.iommu.attached() {
-            return Err(ValidationError::IommuNotSupported);
+            return Err(ValidationError::IommuNotSupported("ivshmem"));
         }
         self.pci_common.validate(vm_config, true)?;
 
