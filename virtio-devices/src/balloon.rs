@@ -191,10 +191,20 @@ fn parse_balloon_stats(data: &[u8]) -> BalloonStatsResult {
 pub enum Error {
     #[error("Guest gave us bad memory addresses.")]
     GuestMemory(#[source] GuestMemoryError),
-    #[error("Fallocate fail.")]
-    FallocateFail(#[source] io::Error),
-    #[error("Madvise fail.")]
-    MadviseFail(#[source] io::Error),
+    #[error("Fallocate failed at guest address {gpa:#x} with size {size:#x}")]
+    FallocateFail {
+        gpa: u64,
+        size: u64,
+        #[source]
+        source: io::Error,
+    },
+    #[error("Madvise failed at guest address {gpa:#x} with size {size:#x}")]
+    MadviseFail {
+        gpa: u64,
+        size: u64,
+        #[source]
+        source: io::Error,
+    },
     #[error("Invalid queue index: {0}")]
     InvalidQueueIndex(u16),
     #[error("Failed to signal")]
@@ -277,7 +287,11 @@ impl BalloonEpollHandler {
                 libc::madvise(slice.ptr_guard_mut().as_ptr().cast(),
                 range_len as libc::size_t, advice) };
         if res != 0 {
-            return Err(Error::MadviseFail(io::Error::last_os_error()));
+            return Err(Error::MadviseFail {
+                gpa: range_base.raw_value(),
+                size: range_len as u64,
+                source: io::Error::last_os_error(),
+            });
         }
         Ok(())
     }
@@ -323,7 +337,11 @@ impl BalloonEpollHandler {
             };
 
             if res != 0 {
-                Err(Error::FallocateFail(io::Error::last_os_error()))
+                Err(Error::FallocateFail {
+                    gpa: range_base.raw_value(),
+                    size: len,
+                    source: io::Error::last_os_error(),
+                })
             } else {
                 Ok(())
             }
