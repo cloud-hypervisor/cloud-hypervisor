@@ -1051,7 +1051,7 @@ impl vm::Vm for KvmVm {
             };
             // SAFETY: the region was installed above and its backing is still alive.
             if let Err(rollback) = unsafe { self.fd.set_user_memory_region2(removed) } {
-                error!("Failed to roll back memory slot {slot}: {rollback}");
+                error!("FATAL: Failed to roll back memory slot {slot}: {rollback}");
                 process::exit(1);
             }
             return Err(vm::HypervisorVmError::CreateUserMemory {
