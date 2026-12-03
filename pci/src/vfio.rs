@@ -2955,17 +2955,33 @@ impl VfioPciDevice {
                     Vec::new()
                 };
 
+                let mmap_size = self.device.get_region_size(region.index);
+
                 // Don't try to mmap the region if it contains MSI-X table or
                 // MSI-X PBA subregion, and if we couldn't find MSIX_MAPPABLE
-                // in the list of supported capabilities.
+                // in the list of supported capabilities, unless the driver's
+                // sparse areas leave the MSI-X table unmapped.
                 if let Some(msix) = self.common.interrupt.msix.as_ref()
                     && (region.index == msix.cap.table_bir() || region.index == msix.cap.pba_bir())
                     && !caps.contains(&VfioRegionInfoCap::MsixMappable)
+                    && !caps.iter().any(|cap| match cap {
+                        VfioRegionInfoCap::SparseMmap(sparse_mmap) => {
+                            region.index != msix.cap.table_bir() || {
+                                let (offset, size) = msix.cap.table_range();
+                                sparse_areas_leave_unmapped(
+                                    &sparse_mmap.areas,
+                                    offset,
+                                    size,
+                                    mmap_size,
+                                )
+                            }
+                        }
+                        _ => false,
+                    })
                 {
                     continue;
                 }
 
-                let mmap_size = self.device.get_region_size(region.index);
                 let mmap_offset = self.device.get_region_offset(region.index);
 
                 let sparse_areas = Self::generate_sparse_areas(
@@ -3404,6 +3420,28 @@ fn write_device_bar(vfio: &dyn Vfio, bar_id: u32, region_type: PciBarRegionType,
         vfio.write_config_dword(offset + 4, (addr >> 32) as u32);
     }
     debug!("Programmed device BAR {bar_id} with {addr:#x}");
+}
+
+/// Whether any sparse mmap area overlaps `[offset, offset + size)`.
+fn sparse_areas_overlap(areas: &[VfioRegionSparseMmapArea], offset: u64, size: u64) -> bool {
+    areas
+        .iter()
+        .any(|area| area.offset < offset + size && offset < area.offset + area.size)
+}
+
+/// Whether mapping only `areas` leaves every page of `[offset, offset + size)`
+/// unmapped. A range beyond `region_size`, such as an MSI-X table that
+/// `fixup_msix_region()` moved into the upper half of an enlarged BAR, is not
+/// described by `areas` and never counts as unmapped.
+fn sparse_areas_leave_unmapped(
+    areas: &[VfioRegionSparseMmapArea],
+    offset: u64,
+    size: u64,
+    region_size: u64,
+) -> bool {
+    let start = align_page_size_down(offset);
+    let end = align_page_size_up(offset + size);
+    end <= region_size && !sparse_areas_overlap(areas, start, end - start)
 }
 
 #[cfg(test)]
@@ -5198,5 +5236,108 @@ mod tests {
             0,
             "the expansion ROM BAR should be left untouched"
         );
+    }
+
+    #[test]
+    fn sparse_areas_overlap_on_nvidia_vgpu_bar0_layout() {
+        // BAR0 of an A10M-20 vGPU VF as reported by nvidia-vgpu-vfio: the
+        // driver leaves [0xf000, 0x11000) out, and the 3-vector MSI-X table
+        // sits at 0x10000 with the PBA at 0x20000.
+        let areas = [
+            VfioRegionSparseMmapArea {
+                offset: 0,
+                size: 0xf000,
+            },
+            VfioRegionSparseMmapArea {
+                offset: 0x11000,
+                size: 0x2f000,
+            },
+        ];
+
+        assert!(
+            !sparse_areas_overlap(&areas, 0x10000, 0x30),
+            "the MSI-X table lies in the gap"
+        );
+        assert!(
+            sparse_areas_overlap(&areas, 0x20000, 0x8),
+            "the PBA lies in the second area"
+        );
+        assert!(
+            sparse_areas_overlap(&areas, 0xeff8, 0x10),
+            "a range straddling the end of the first area overlaps it"
+        );
+        assert!(
+            !sparse_areas_overlap(&areas, 0xf000, 0x2000),
+            "the exact gap overlaps nothing"
+        );
+    }
+
+    #[test]
+    fn sparse_areas_leave_unmapped_rounds_to_pages() {
+        let page = get_page_size();
+        let area = |offset, size| VfioRegionSparseMmapArea { offset, size };
+        // The NVIDIA vGPU BAR0 layout, in pages: the MSI-X table page sits in
+        // a two-page gap between the areas.
+        let areas = [area(0, 15 * page), area(17 * page, 47 * page)];
+        let region_size = 64 * page;
+
+        assert!(
+            sparse_areas_leave_unmapped(&areas, 16 * page, 0x30, region_size),
+            "a table inside the gap stays trapped"
+        );
+        assert!(
+            !sparse_areas_leave_unmapped(&areas, 32 * page, 0x8, region_size),
+            "a range inside the second area is mapped"
+        );
+        assert!(
+            !sparse_areas_leave_unmapped(
+                &[area(0, 16 * page + page / 2)],
+                16 * page + 3 * page / 4,
+                0x30,
+                region_size
+            ),
+            "a table sharing a page with an area is mapped even without byte overlap"
+        );
+        assert!(
+            !sparse_areas_leave_unmapped(&areas, region_size, 0x30, region_size),
+            "a table past the physical region, as after fixup_msix_region(), is not described by the areas"
+        );
+    }
+
+    #[test]
+    fn generate_sparse_areas_maps_driver_areas_whole() {
+        let page = get_page_size();
+        let area = |offset, size| VfioRegionSparseMmapArea { offset, size };
+        let (mut common, _) = test_msix_common(false, 3);
+        common.interrupt.msix = None;
+        common
+            .initialize_msix(
+                MsixCap::new(0, 3, (16 * page) as u32, 0, (32 * page) as u32),
+                0xb0,
+                0.into(),
+                None,
+            )
+            .unwrap();
+        // The MSI-X table page sits in the gap the driver left, and the PBA
+        // inside its second area.
+        let driver_areas = vec![area(0, 15 * page), area(17 * page, 47 * page)];
+        let caps = [VfioRegionInfoCap::SparseMmap(
+            vfio_ioctls::VfioRegionInfoCapSparseMmap {
+                areas: driver_areas.clone(),
+            },
+        )];
+
+        let areas = VfioPciDevice::generate_sparse_areas(
+            &caps,
+            VFIO_PCI_BAR0_REGION_INDEX,
+            0,
+            64 * page,
+            common.interrupt.msix.as_ref(),
+            0x8086,
+        )
+        .unwrap();
+
+        // NVIDIA's vGPU driver refuses to mmap part of a sparse area.
+        assert_eq!(areas, driver_areas, "driver areas should be mapped whole");
     }
 }
