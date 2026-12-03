@@ -1783,11 +1783,7 @@ impl Vmm {
         )?;
 
         // Start the migration
-        transport::send_request_expect_ok(
-            &mut socket,
-            Request::start(),
-            MigratableError::MigrateSend(anyhow!("Error starting migration")),
-        )?;
+        transport::send_request_expect_ok(&mut socket, Request::start())?;
 
         // Connection and handshake established
         event!("vm", "migration-started");
@@ -1962,11 +1958,7 @@ impl Vmm {
             // We might lose an ACK, but this is preferable to an inconsistent
             // source VM or both VMs running. This is a known postcopy tradeoff.
             *vm_moved_to_destination = true;
-            transport::send_request_expect_ok(
-                &mut socket,
-                complete_req,
-                MigratableError::MigrateSend(anyhow!("Error completing migration")),
-            )
+            transport::send_request_expect_ok(&mut socket, complete_req)
         })?;
 
         let ctx = ctx
