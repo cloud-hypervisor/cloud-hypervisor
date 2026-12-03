@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier, Mutex};
 use std::{cmp, io, result};
 
-use anyhow::anyhow;
+use anyhow::Context;
 use hypervisor::IoEventAddress;
 use libc::EFD_NONBLOCK;
 use log::{debug, error, info, warn};
@@ -433,9 +433,11 @@ impl VirtioPciDevice {
         let mut locked_device = device.lock().unwrap();
         let mut queue_evts = Vec::new();
         for _ in locked_device.queue_max_sizes().iter() {
-            queue_evts.push(EventFd::new(EFD_NONBLOCK).map_err(|e| {
-                VirtioPciDeviceError::CreateVirtioPciDevice(anyhow!("Failed creating eventfd: {e}"))
-            })?);
+            queue_evts.push(
+                EventFd::new(EFD_NONBLOCK)
+                    .context("Failed creating eventfd")
+                    .map_err(VirtioPciDeviceError::CreateVirtioPciDevice)?,
+            );
         }
         let num_queues = locked_device.queue_max_sizes().len() as u16;
 
@@ -461,17 +463,11 @@ impl VirtioPciDevice {
                 base: 0,
                 count: msix_num as InterruptIndex,
             })
-            .map_err(|e| {
-                VirtioPciDeviceError::CreateVirtioPciDevice(anyhow!(
-                    "Failed creating MSI interrupt group: {e}"
-                ))
-            })?;
-        let msix_state =
-            vm_migration::state_from_id(snapshot, pci::MSIX_CONFIG_ID).map_err(|e| {
-                VirtioPciDeviceError::CreateVirtioPciDevice(anyhow!(
-                    "Failed to get MsixConfigState from Snapshot: {e}"
-                ))
-            })?;
+            .context("Failed creating MSI interrupt group")
+            .map_err(VirtioPciDeviceError::CreateVirtioPciDevice)?;
+        let msix_state = vm_migration::state_from_id(snapshot, pci::MSIX_CONFIG_ID)
+            .context("Failed to get MsixConfigState from Snapshot")
+            .map_err(VirtioPciDeviceError::CreateVirtioPciDevice)?;
 
         let (msix_config, msix_config_clone) = {
             let interrupt_source_group = Arc::clone(&interrupt_source_group);
@@ -498,11 +494,9 @@ impl VirtioPciDevice {
         };
 
         let pci_configuration_state =
-            vm_migration::state_from_id(snapshot, pci::PCI_CONFIGURATION_ID).map_err(|e| {
-                VirtioPciDeviceError::CreateVirtioPciDevice(anyhow!(
-                    "Failed to get PciConfigurationState from Snapshot: {e}"
-                ))
-            })?;
+            vm_migration::state_from_id(snapshot, pci::PCI_CONFIGURATION_ID)
+                .context("Failed to get PciConfigurationState from Snapshot")
+                .map_err(VirtioPciDeviceError::CreateVirtioPciDevice)?;
 
         let configuration = PciConfiguration::new(
             VIRTIO_PCI_VENDOR_ID,
@@ -519,11 +513,9 @@ impl VirtioPciDevice {
         );
 
         let common_config_state =
-            vm_migration::state_from_id(snapshot, VIRTIO_PCI_COMMON_CONFIG_ID).map_err(|e| {
-                VirtioPciDeviceError::CreateVirtioPciDevice(anyhow!(
-                    "Failed to get VirtioPciCommonConfigState from Snapshot: {e}"
-                ))
-            })?;
+            vm_migration::state_from_id(snapshot, VIRTIO_PCI_COMMON_CONFIG_ID)
+                .context("Failed to get VirtioPciCommonConfigState from Snapshot")
+                .map_err(VirtioPciDeviceError::CreateVirtioPciDevice)?;
 
         let common_config = if let Some(common_config_state) = common_config_state {
             VirtioPciCommonConfig::new(common_config_state, Arc::clone(&device))
@@ -548,11 +540,8 @@ impl VirtioPciDevice {
             .as_ref()
             .map(|s| s.to_state())
             .transpose()
-            .map_err(|e| {
-                VirtioPciDeviceError::CreateVirtioPciDevice(anyhow!(
-                    "Failed to get VirtioPciDeviceState from Snapshot: {e}"
-                ))
-            })?;
+            .context("Failed to get VirtioPciDeviceState from Snapshot")
+            .map_err(VirtioPciDeviceError::CreateVirtioPciDevice)?;
 
         let (device_activated, interrupt_status, cap_pci_cfg_info) = if let Some(state) = state {
             // Update virtqueues indexes for both available and used rings.
@@ -636,11 +625,8 @@ impl VirtioPciDevice {
             virtio_pci_device
                 .prepare_activator(None, true)
                 .activate()
-                .map_err(|e| {
-                    VirtioPciDeviceError::CreateVirtioPciDevice(anyhow!(
-                        "Failed activating the device: {e}"
-                    ))
-                })?;
+                .context("Failed activating the device")
+                .map_err(VirtioPciDeviceError::CreateVirtioPciDevice)?;
         }
 
         Ok(virtio_pci_device)
