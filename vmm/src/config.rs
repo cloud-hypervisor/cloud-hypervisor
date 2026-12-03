@@ -310,7 +310,7 @@ pub enum ValidationError {
     #[error("Dies per package must be 1")]
     CpuTopologyDiesPerPackage,
     /// Virtio needs a min of 2 queues
-    #[error("Number of queues ({0}) to virtio_net should be higher than 2")]
+    #[error("Number of virtio-net queues ({0}) must be at least 2")]
     VnetQueueLowerThan2(u16),
     /// Virtio-net queues come in RX/TX pairs
     #[error("Number of queues ({0}) to virtio_net must be even")]
@@ -325,7 +325,7 @@ pub enum ValidationError {
     #[error("\"offload_tso\" and \"offload_ufo\" depend on \"offload_csum\"")]
     NoHardwareChecksumOffload,
     /// Hugepages not turned on
-    #[error("Huge page size specified but huge pages not enabled")]
+    #[error("Setting hugepage_size requires hugepages=on")]
     HugePageSizeWithoutHugePages,
     /// Huge page size is not power of 2
     #[error("Huge page size is not power of 2: {0}")]
@@ -354,7 +354,7 @@ pub enum ValidationError {
     )]
     UserDevicesRequireSharedMemory,
     /// VSOCK Context Identifier has a special meaning, unsuitable for a VM.
-    #[error("{0} is a special VSOCK CID")]
+    #[error("Reserved vsock CID {0}, expected a CID between 3 and 4294967294")]
     VsockSpecialCid(u32),
     /// Memory zone is reused across NUMA nodes
     #[error("Memory zone: {0} belongs to multiple NUMA nodes: {1} and {2}")]
