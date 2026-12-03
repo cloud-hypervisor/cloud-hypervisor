@@ -53,13 +53,13 @@ pub enum VhdxHeaderError {
     InvalidVHDXSign,
     #[error("No valid header found")]
     NoValidHeader,
-    #[error("Failed to read File Type Identifier {0}")]
+    #[error("Failed to read File Type Identifier")]
     ReadFileTypeIdentifier(#[source] io::Error),
-    #[error("Failed to read headers {0}")]
+    #[error("Failed to read headers")]
     ReadHeader(#[source] io::Error),
-    #[error("Failed to read region table entries {0}")]
+    #[error("Failed to read region table entries")]
     ReadRegionTableEntries(#[source] io::Error),
-    #[error("Failed to read region table header {0}")]
+    #[error("Failed to read region table header")]
     ReadRegionTableHeader(#[source] io::Error),
     #[error("Failed to read region entries")]
     RegionEntryCollectionFailed,
@@ -73,7 +73,7 @@ pub enum VhdxHeaderError {
     SequenceNumberOverflow,
     #[error("We do not recognize this entry")]
     UnrecognizedRegionEntry,
-    #[error("Failed to write header {0}")]
+    #[error("Failed to write header")]
     WriteHeader(#[source] io::Error),
 }
 
