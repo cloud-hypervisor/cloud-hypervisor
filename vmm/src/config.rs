@@ -280,7 +280,9 @@ pub enum ValidationError {
     #[error("Image type required for disk")]
     ImageTypeRequired,
     /// Using vhost user requires shared memory
-    #[error("Using vhost-user requires using shared memory or huge pages")]
+    #[error(
+        "Using vhost-user requires shared=on or hugepages=on in --memory or in every --memory-zone"
+    )]
     VhostUserRequiresSharedMemory,
     /// No socket provided for vhost_use
     #[error("No socket provided when using vhost-user")]
@@ -340,7 +342,9 @@ pub enum ValidationError {
     #[error("Disk guest_block_size must be a power of 2 between 512 and 65536: {0}")]
     InvalidGuestBlockSize(u32),
     /// Need shared memory for vfio-user
-    #[error("Using user devices requires using shared memory or huge pages")]
+    #[error(
+        "Using --user-device requires shared=on or hugepages=on in --memory or in every --memory-zone"
+    )]
     UserDevicesRequireSharedMemory,
     /// VSOCK Context Identifier has a special meaning, unsuitable for a VM.
     #[error("{0} is a special VSOCK CID")]
