@@ -1462,10 +1462,12 @@ impl Iommu {
         device_id: u32,
         mapping: Arc<dyn ExternalDmaMapping>,
     ) -> result::Result<(), ExternalDmaMappingError> {
-        self.ext_mapping
-            .lock()
-            .unwrap()
-            .insert(device_id, ExternalMapping::new(mapping));
+        let mut mappings = self.ext_mapping.lock().unwrap();
+        let mut backend = ExternalMapping::new(mapping);
+        if self.mapping.is_endpoint_in_bypass_domain(device_id) {
+            backend.map_identity(&self.guest_memory)?;
+        }
+        mappings.insert(device_id, backend);
         Ok(())
     }
 
