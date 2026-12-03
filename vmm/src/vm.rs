@@ -249,9 +249,6 @@ pub enum Error {
     #[error("Failed resizing a memory zone")]
     ResizeZone,
 
-    #[error("Failed resizing a disk image")]
-    ResizeDisk,
-
     #[error("Cannot activate virtio devices")]
     ActivateVirtioDevices(#[source] DeviceManagerError),
 

@@ -2974,7 +2974,7 @@ impl RequestHandler for Vmm {
         match self.vm {
             VmOwnership::Owned(ref mut vm) => vm.resize_disk(&id, desired_size),
             VmOwnership::Migration { .. } => Err(VmError::VmMigrating),
-            VmOwnership::None => Err(VmError::ResizeDisk),
+            VmOwnership::None => Err(VmError::VmNotRunning),
         }
     }
 
