@@ -615,7 +615,7 @@ pub enum Error {
 
     /// Forbidden operation. Impossible to resize guest memory if it is
     /// backed by user defined memory regions.
-    #[error("Impossible to resize guest memory if it is backed by user defined memory regions")]
+    #[error("Guest memory made of memory zones can only be resized per zone with resize-zone")]
     InvalidResizeWithMemoryZones,
 
     /// Forbidden operation. Impossible to resize guest memory below the boot
@@ -643,7 +643,7 @@ pub enum Error {
     DuplicateZoneId,
 
     /// No virtio-mem resizing handler found.
-    #[error("Memory zone {0} has no virtio-mem device and cannot be resized")]
+    #[error("Memory zone {0} cannot be resized without hotplug_size")]
     MissingVirtioMemHandler(String),
 
     /// Unknown memory zone.
@@ -651,19 +651,19 @@ pub enum Error {
     UnknownMemoryZone(String),
 
     /// Invalid size for resizing. Can be anything except 0.
-    #[error("Invalid size for resizing. Can be anything except 0")]
-    InvalidHotplugSize,
+    #[error("The hotplug_size of memory zone {0} must be greater than 0")]
+    InvalidHotplugSize(String),
 
     /// Invalid hotplug method associated with memory zones resizing capability.
-    #[error("Invalid hotplug method associated with memory zones resizing capability")]
-    InvalidHotplugMethodWithMemoryZones,
+    #[error("Memory zone {0} sets hotplug_size, which requires --memory hotplug_method=virtio-mem")]
+    InvalidHotplugMethodWithMemoryZones(String),
 
     /// Could not find specified memory zone identifier from hash map.
     #[error("Could not find specified memory zone identifier from hash map")]
     MissingZoneIdentifier,
 
-    /// Resizing the memory zone failed.
-    #[error("Resizing the memory zone failed")]
+    /// Resizing a memory zone failed because no zones are defined.
+    #[error("No memory zones are defined")]
     ResizeZone,
 
     /// Guest address overflow
@@ -2208,7 +2208,7 @@ impl MemoryManager {
 
                 if zone.hotplug_size.is_some() && config.hotplug_method == HotplugMethod::Acpi {
                     error!("Invalid to set ACPI hotplug method for memory zones");
-                    return Err(Error::InvalidHotplugMethodWithMemoryZones);
+                    return Err(Error::InvalidHotplugMethodWithMemoryZones(zone.id.clone()));
                 }
 
                 if let Some(hotplugged_size) = zone.hotplugged_size {
@@ -2516,7 +2516,7 @@ impl MemoryManager {
                     if let Some(hotplug_size) = zone.hotplug_size {
                         if hotplug_size == 0 {
                             error!("'hotplug_size' can't be 0");
-                            return Err(Error::InvalidHotplugSize);
+                            return Err(Error::InvalidHotplugSize(zone.id.clone()));
                         }
 
                         if !user_provided_zones && config.hotplug_method == HotplugMethod::Acpi {
