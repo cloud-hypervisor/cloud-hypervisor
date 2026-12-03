@@ -34,7 +34,7 @@ const DEVICE_ID_INTEL_VIRT_PCIE_HOST: u16 = 0x0d57;
 #[derive(Error, Debug)]
 pub enum PciRootError {
     /// Could not find an available device slot on the PCI bus.
-    #[error("Could not find an available device slot on the PCI bus")]
+    #[error("All {NUM_DEVICE_IDS} device slots on the PCI bus are in use")]
     NoPciDeviceSlotAvailable,
     /// Invalid PCI device identifier provided.
     #[error("Invalid PCI device identifier provided: {0}")]
