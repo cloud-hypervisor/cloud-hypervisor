@@ -170,10 +170,16 @@ pub(crate) fn apply_memory_delta<M: GuestMemoryBackend>(
     path: &Path,
     layout: &MemoryRangeTable,
 ) -> Result<(), MemoryManagerError> {
-    let mut file = File::open(path).map_err(MemoryManagerError::SnapshotOpen)?;
+    let mut file = File::open(path).map_err(|e| MemoryManagerError::SnapshotOpen {
+        path: path.to_path_buf(),
+        source: e,
+    })?;
     let file_len = file
         .metadata()
-        .map_err(MemoryManagerError::SnapshotOpen)?
+        .map_err(|e| MemoryManagerError::SnapshotOpen {
+            path: path.to_path_buf(),
+            source: e,
+        })?
         .len();
     let header = GuestMemoryDeltaHeader::from_reader(&mut file, file_len, layout)
         .map_err(MemoryManagerError::InvalidSnapshotDeltaFile)?;
