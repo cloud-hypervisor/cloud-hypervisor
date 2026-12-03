@@ -36,8 +36,8 @@ pub enum Error {
     #[error("Setting up MSRs failed")]
     SetModelSpecificRegisters(#[source] hypervisor::HypervisorCpuError),
     /// Setting up MSRs failed because not all setup entries were set.
-    #[error("Some MSRs could not be set")]
-    SetModelSpecificRegistersAll,
+    #[error("Failed to set MSR {index:#x} to {data:#x}")]
+    SetModelSpecificRegistersAll { index: u32, data: u64 },
     /// Failed to set SREGs for this CPU.
     #[error("Failed to set SREGs for this CPU")]
     SetStatusRegisters(#[source] hypervisor::HypervisorCpuError),
@@ -90,14 +90,17 @@ pub fn setup_msrs(vcpu: &dyn hypervisor::Vcpu) -> Result<()> {
     if matches!(vcpu.hypervisor_type(), hypervisor::HypervisorType::Kvm)
         && num_msrs_set != setup_entries.len()
     {
-        for msr in &setup_entries[num_msrs_set..] {
-            error!(
-                "Could not set MSR with register address={:#x} and value={:#x}",
-                msr.index, msr.data
-            );
-        }
+        // KVM_SET_MSRS stops at the first MSR it fails to set.
+        let msr = setup_entries[num_msrs_set];
+        error!(
+            "Could not set MSR with register address={:#x} and value={:#x}",
+            msr.index, msr.data
+        );
 
-        return Err(Error::SetModelSpecificRegistersAll);
+        return Err(Error::SetModelSpecificRegistersAll {
+            index: msr.index,
+            data: msr.data,
+        });
     }
     Ok(())
 }
