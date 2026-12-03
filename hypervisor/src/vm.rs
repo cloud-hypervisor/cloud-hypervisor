@@ -57,8 +57,12 @@ impl From<DataMatch> for u64 {
 /// Enum for VM error
 pub enum HypervisorVmError {
     /// Create Vcpu error
-    #[error("Failed to create Vcpu")]
-    CreateVcpu(#[source] anyhow::Error),
+    #[error("Failed to create vCPU {id}")]
+    CreateVcpu {
+        id: u32,
+        #[source]
+        source: anyhow::Error,
+    },
     /// Identity map address error
     #[error("Failed to set identity map address")]
     SetIdentityMapAddress(#[source] anyhow::Error),

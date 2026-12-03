@@ -1847,7 +1847,10 @@ impl vm::Vm for MshvVm {
         let vcpu_fd = self
             .fd
             .create_vcpu(id)
-            .map_err(|e| vm::HypervisorVmError::CreateVcpu(e.into()))?;
+            .map_err(|e| vm::HypervisorVmError::CreateVcpu {
+                id: id.into(),
+                source: e.into(),
+            })?;
 
         /* Map the GHCB page to the VMM(root) address space
          * The map is available after the vcpu creation. This address is mapped
