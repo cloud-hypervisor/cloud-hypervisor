@@ -1667,6 +1667,31 @@ impl hypervisor::Hypervisor for KvmHypervisor {
     }
 }
 
+#[derive(Error, Debug)]
+/// Enum for GPA range validation errors.
+pub enum GpaRangeValidationError {
+    /// Zero sized are illegal and cannot be validated.
+    #[error("Encountered a zero-sized range for {0:#x}")]
+    ZeroSizedRange(u64),
+    /// The provided GPA is not page-aligned.
+    #[error("GPA {0:#x} not page-aligned")]
+    GpaNotPageAligned(u64),
+    /// The calculated memory range size overflows 64 bit.
+    #[error("GPA range size overflows 64 bits: GPA: {gpa:#x} Num pages: {num_pages:#x}")]
+    RangeSizeOverflows { gpa: u64, num_pages: u64 },
+    /// The calculated memory range's end address overflows 64 bit.
+    #[error("GPA range end overflows 64 bits: GPA: {gpa:#x} Num pages: {num_pages:#x}")]
+    RangeEndOverflows { gpa: u64, num_pages: u64 },
+    /// Not all bytes of the range are covered by the memory backend
+    #[error(
+        "The GPA range is not entirely backed by the backend: GPA: {gpa:#x} Num pages: {num_pages:#x}"
+    )]
+    UncoveredRange { gpa: u64, num_pages: u64 },
+    /// The hypervisor doesn't use a supported backend.
+    #[error("GPA range verification requires guest_memfd backend")]
+    UnsupportedMemoryBackend,
+}
+
 /// Vcpu struct for KVM
 pub struct KvmVcpu {
     fd: VcpuFd,
@@ -1691,27 +1716,19 @@ pub struct KvmVcpu {
 
 #[cfg(feature = "sev_snp")]
 impl KvmVcpu {
-    fn validate_gpa_range(&self, gpa: u64, num_pages: u64) -> cpu::Result<u64> {
+    fn validate_gpa_range(&self, gpa: u64, num_pages: u64) -> Result<u64, GpaRangeValidationError> {
         if num_pages == 0 {
-            return Err(cpu::HypervisorCpuError::RunVcpu(anyhow!(
-                "Illegal zero-sized range for {gpa:#x}"
-            )));
+            return Err(GpaRangeValidationError::ZeroSizedRange(gpa));
         }
         if !gpa.is_multiple_of(PAGE_SIZE_4K) {
-            return Err(cpu::HypervisorCpuError::RunVcpu(anyhow!(
-                "GPA {gpa:#x} not page-aligned"
-            )));
+            return Err(GpaRangeValidationError::GpaNotPageAligned(gpa));
         }
-        let size = num_pages.checked_mul(PAGE_SIZE_4K).ok_or_else(|| {
-            cpu::HypervisorCpuError::RunVcpu(anyhow!(
-                "GPA range size overflows 64 bits: GPA: {gpa:#x} Num pages: {num_pages:#x}"
-            ))
-        })?;
-        let end = gpa.checked_add(size).ok_or_else(|| {
-            cpu::HypervisorCpuError::RunVcpu(anyhow!(
-                "GPA range end overflows 64 bits: GPA: {gpa:#x} Num pages: {num_pages:#x}"
-            ))
-        })?;
+        let size = num_pages
+            .checked_mul(PAGE_SIZE_4K)
+            .ok_or(GpaRangeValidationError::RangeSizeOverflows { gpa, num_pages })?;
+        let end = gpa
+            .checked_add(size)
+            .ok_or(GpaRangeValidationError::RangeEndOverflows { gpa, num_pages })?;
         if let Some(slots) = &self.memory_slots {
             let slots = slots.read().unwrap();
             // Memory slots do not overlap, so their intersections must cover the range.
@@ -1726,14 +1743,10 @@ impl KvmVcpu {
             if covered == size {
                 Ok(size)
             } else {
-                Err(cpu::HypervisorCpuError::RunVcpu(anyhow!(
-                    "The range isn't entirely covered by the memory backend: {gpa:#x} Num pages: {num_pages:#x}"
-                )))
+                Err(GpaRangeValidationError::UncoveredRange { gpa, num_pages })
             }
         } else {
-            Err(cpu::HypervisorCpuError::RunVcpu(anyhow!(
-                "Verification requires guest_memfd backend"
-            )))
+            Err(GpaRangeValidationError::UnsupportedMemoryBackend)
         }
     }
 
@@ -2431,7 +2444,9 @@ impl cpu::Vcpu for KvmVcpu {
                             // bits[5-63] = zero
                             let attributes = hypercall.args[2];
                             // The hypercall page count is always in 4 KiB units.
-                            let size = self.validate_gpa_range(address, num_pages)?;
+                            let size = self
+                                .validate_gpa_range(address, num_pages)
+                                .map_err(cpu::HypervisorCpuError::HcMapGpaRange)?;
                             // bit 4 = private attribute encoding
                             const PRIVATE_ENCODING_BITMASK: u64 = 0b10000;
                             debug!(
@@ -3875,21 +3890,50 @@ mod tests {
         assert_eq!(vcpu.validate_gpa_range(0x1000, 1).unwrap(), 0x1000);
         assert_eq!(vcpu.validate_gpa_range(0x1000, 3).unwrap(), 0x3000);
         assert_eq!(vcpu.validate_gpa_range(0x5000, 1).unwrap(), 0x1000);
-        for (gpa, pages) in [
-            (0, 1),
-            (0x1001, 1),
-            (0x1fff, 1),
-            (0x6000, 1),
-            (0x3000, 2),
-            (0x3000, 3),
-            (0x1000, 0),
-            (0x1000, u64::MAX / PAGE_SIZE_4K + 1),
-            (u64::MAX - PAGE_SIZE_4K + 1, 1),
-        ] {
-            vcpu.validate_gpa_range(gpa, pages).unwrap_err();
+
+        for (gpa_input, num_pages_input) in [(0, 1), (0x6000, 1), (0x3000, 2), (0x3000, 3)] {
+            let result = vcpu.validate_gpa_range(gpa_input, num_pages_input);
+            assert!(
+                matches!(result, Err(GpaRangeValidationError::UncoveredRange{gpa, num_pages}) if gpa == gpa_input && num_pages == num_pages_input),
+                "Got {result:?}"
+            );
         }
+
+        for (gpa_input, num_pages_input) in [(0x1001, 1), (0x1fff, 1)] {
+            let result = vcpu.validate_gpa_range(gpa_input, num_pages_input);
+            assert!(
+                matches!(result, Err(GpaRangeValidationError::GpaNotPageAligned(gpa)) if gpa == gpa_input),
+                "Got {result:?}"
+            );
+        }
+
+        let result = vcpu.validate_gpa_range(0x1000, 0);
+        assert!(
+            matches!(result, Err(GpaRangeValidationError::ZeroSizedRange(gpa)) if gpa == 0x1000),
+            "Got {result:?}"
+        );
+
+        let result = vcpu.validate_gpa_range(0x1000, u64::MAX / PAGE_SIZE_4K + 1);
+        assert!(
+            matches!(result, Err(GpaRangeValidationError::RangeSizeOverflows { gpa, num_pages }) if gpa == 0x1000 && num_pages == u64::MAX / PAGE_SIZE_4K + 1),
+            "Got {result:?}"
+        );
+
+        let result = vcpu.validate_gpa_range(u64::MAX - PAGE_SIZE_4K + 1, 1);
+        assert!(
+            matches!(result, Err(GpaRangeValidationError::RangeEndOverflows { gpa, num_pages }) if gpa == u64::MAX - PAGE_SIZE_4K + 1 && num_pages == 1),
+            "Got {result:?}"
+        );
+
         vcpu.memory_slots = None;
-        vcpu.validate_gpa_range(0x1000, 1).unwrap_err();
+        let result = vcpu.validate_gpa_range(0x1000, 1);
+        assert!(
+            matches!(
+                result,
+                Err(GpaRangeValidationError::UnsupportedMemoryBackend)
+            ),
+            "Got {result:?}"
+        );
     }
 
     #[test]
