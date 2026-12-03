@@ -1254,10 +1254,10 @@ pub(crate) fn receive_migration_listener(
 /// Read a response and return Ok(()) if it was a [`Response::Ok`].
 pub(crate) fn expect_ok_response(
     socket: &mut SocketStream,
-    error: MigratableError,
+    command: Command,
 ) -> Result<(), MigratableError> {
     Response::read_from(socket)?
-        .ok_or_fatal_error(error)
+        .ok_or_fatal_error(command)
         .map(|_| ())
 }
 
@@ -1265,10 +1265,9 @@ pub(crate) fn expect_ok_response(
 pub(crate) fn send_request_expect_ok(
     socket: &mut SocketStream,
     request: Request,
-    error: MigratableError,
 ) -> Result<(), MigratableError> {
     request.write_to(socket)?;
-    expect_ok_response(socket, error)
+    expect_ok_response(socket, request.command())
 }
 
 /// Serialize and send the VM configuration payload.
@@ -1284,10 +1283,7 @@ pub(crate) fn send_config(
         .write_all(&config_data)
         .map_err(MigratableError::MigrateSocket)?;
 
-    expect_ok_response(
-        socket,
-        MigratableError::MigrateSend(anyhow!("Error during config migration")),
-    )
+    expect_ok_response(socket, Command::Config)
     .inspect_err(|e| {
         let memory = &config.vm_config.lock().unwrap().memory;
         let prefault = memory.prefault || memory.zones.iter().any(|zone| zone.prefault);
@@ -1316,10 +1312,7 @@ pub(crate) fn send_state(
     socket
         .write_all(&snapshot_data)
         .map_err(MigratableError::MigrateSocket)?;
-    expect_ok_response(
-        socket,
-        MigratableError::MigrateSend(anyhow!("Error during state migration")),
-    )
+    expect_ok_response(socket, Command::State)
 }
 
 /// Buffer to significantly speed up transmission of scattered memory ranges.
@@ -1431,10 +1424,7 @@ pub(crate) fn send_memory_ranges(
     }
     tx_buffer.flush(socket)?;
 
-    expect_ok_response(
-        socket,
-        MigratableError::MigrateSend(anyhow!("Error during dirty memory migration")),
-    )
+    expect_ok_response(socket, Command::Memory)
 }
 
 /// Receive memory contents for the given range table into guest memory.

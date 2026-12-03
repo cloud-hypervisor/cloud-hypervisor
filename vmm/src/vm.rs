@@ -74,7 +74,7 @@ use thiserror::Error;
 use tracer::trace_scoped;
 use vm_device::Bus;
 use vm_memory::{Bytes, GuestAddress, GuestAddressSpace, GuestMemoryBackend};
-use vm_migration::protocol::{MemoryRangeTable, Request, Response};
+use vm_migration::protocol::{Command, MemoryRangeTable, Request, Response};
 use vm_migration::{
     Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable, snapshot_from_id,
 };
@@ -2648,9 +2648,7 @@ impl Vm {
                 .context("Error sending memory fd")
                 .map_err(MigratableError::MigrateSend)?;
 
-            Response::read_from(socket)?.ok_or_fatal_error(MigratableError::MigrateSend(
-                anyhow!("Error during memory fd migration"),
-            ))?;
+            Response::read_from(socket)?.ok_or_fatal_error(Command::MemoryFd)?;
         }
 
         Ok(())
