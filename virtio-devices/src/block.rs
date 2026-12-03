@@ -98,8 +98,8 @@ pub enum Error {
         /// The path of the disk image.
         path: PathBuf,
     },
-    #[error("Disk image size is not a multiple of {}", SECTOR_SIZE)]
-    InvalidSize,
+    #[error("Requested disk size {size:#x} is not a multiple of {SECTOR_SIZE}")]
+    InvalidSize { size: u64 },
     #[error("Failed to pause worker thread")]
     Pause(#[source] MigratableError),
     #[error("Failed to resume worker thread")]
@@ -1110,7 +1110,7 @@ impl Block {
 
     pub fn resize(&mut self, new_size: u64) -> Result<()> {
         if !new_size.is_multiple_of(SECTOR_SIZE) {
-            return Err(Error::InvalidSize);
+            return Err(Error::InvalidSize { size: new_size });
         }
 
         self.disk_image
