@@ -60,8 +60,12 @@ pub fn is_selftest(input: &[u8]) -> bool {
 pub enum Error {
     #[error("TPM socket path {} does not exist", .0.display())]
     SocketPathMissing(PathBuf),
-    #[error("Could not initialise TPM emulator socket")]
-    InitializeSocket(#[source] socket::Error),
+    #[error("Could not initialise TPM emulator socket {path:?}")]
+    InitializeSocket {
+        path: PathBuf,
+        #[source]
+        source: socket::Error,
+    },
     #[error("Required capabilities not supported by TPM backend")]
     MissingCapabilities,
     #[error("Emulator does not support cancel command capability")]
@@ -133,7 +137,10 @@ impl Emulator {
             return Err(Error::SocketPathMissing(path.to_path_buf()));
         }
         let mut socket = SocketDev::new();
-        socket.init(path).map_err(Error::InitializeSocket)?;
+        socket.init(path).map_err(|e| Error::InitializeSocket {
+            path: path.to_path_buf(),
+            source: e,
+        })?;
 
         let mut emulator = Self {
             caps: 0,
