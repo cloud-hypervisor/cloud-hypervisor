@@ -22,7 +22,9 @@ use log::{debug, warn};
 use mshv_bindings::*;
 #[cfg(target_arch = "x86_64")]
 use mshv_ioctls::InterruptRequest;
-use mshv_ioctls::{Mshv, NoDatamatch, VcpuFd, VmFd, VmType, set_registers_64};
+use mshv_ioctls::{
+    IoEventAddress as MshvIoEventAddress, Mshv, NoDatamatch, VcpuFd, VmFd, VmType, set_registers_64,
+};
 use vfio_ioctls::VfioDeviceFd;
 use vm::DataMatch;
 #[cfg(feature = "sev_snp")]
@@ -1812,7 +1814,10 @@ impl vm::Vm for MshvVm {
 
         self.fd
             .register_irqfd(fd, gsi)
-            .map_err(|e| vm::HypervisorVmError::RegisterIrqFd(e.into()))?;
+            .map_err(|e| vm::HypervisorVmError::RegisterIrqFd {
+                gsi,
+                source: e.into(),
+            })?;
 
         Ok(())
     }
@@ -1823,7 +1828,10 @@ impl vm::Vm for MshvVm {
 
         self.fd
             .unregister_irqfd(fd, gsi)
-            .map_err(|e| vm::HypervisorVmError::UnregisterIrqFd(e.into()))?;
+            .map_err(|e| vm::HypervisorVmError::UnregisterIrqFd {
+                gsi,
+                source: e.into(),
+            })?;
 
         Ok(())
     }
@@ -1904,7 +1912,6 @@ impl vm::Vm for MshvVm {
             return Ok(());
         }
 
-        let addr = &mshv_ioctls::IoEventAddress::from(*addr);
         debug!(
             "register_ioevent fd {} addr {:x?} datamatch {:?}",
             fd.as_raw_fd(),
@@ -1915,17 +1922,26 @@ impl vm::Vm for MshvVm {
             match dm {
                 vm::DataMatch::DataMatch32(mshv_dm32) => self
                     .fd
-                    .register_ioevent(fd, addr, mshv_dm32)
-                    .map_err(|e| vm::HypervisorVmError::RegisterIoEvent(e.into())),
+                    .register_ioevent(fd, &MshvIoEventAddress::from(*addr), mshv_dm32)
+                    .map_err(|e| vm::HypervisorVmError::RegisterIoEvent {
+                        addr: *addr,
+                        source: e.into(),
+                    }),
                 vm::DataMatch::DataMatch64(mshv_dm64) => self
                     .fd
-                    .register_ioevent(fd, addr, mshv_dm64)
-                    .map_err(|e| vm::HypervisorVmError::RegisterIoEvent(e.into())),
+                    .register_ioevent(fd, &MshvIoEventAddress::from(*addr), mshv_dm64)
+                    .map_err(|e| vm::HypervisorVmError::RegisterIoEvent {
+                        addr: *addr,
+                        source: e.into(),
+                    }),
             }
         } else {
             self.fd
-                .register_ioevent(fd, addr, NoDatamatch)
-                .map_err(|e| vm::HypervisorVmError::RegisterIoEvent(e.into()))
+                .register_ioevent(fd, &MshvIoEventAddress::from(*addr), NoDatamatch)
+                .map_err(|e| vm::HypervisorVmError::RegisterIoEvent {
+                    addr: *addr,
+                    source: e.into(),
+                })
         }
     }
 
@@ -1936,12 +1952,14 @@ impl vm::Vm for MshvVm {
             return Ok(());
         }
 
-        let addr = &mshv_ioctls::IoEventAddress::from(*addr);
         debug!("unregister_ioevent fd {} addr {:x?}", fd.as_raw_fd(), addr);
 
         self.fd
-            .unregister_ioevent(fd, addr, NoDatamatch)
-            .map_err(|e| vm::HypervisorVmError::UnregisterIoEvent(e.into()))
+            .unregister_ioevent(fd, &MshvIoEventAddress::from(*addr), NoDatamatch)
+            .map_err(|e| vm::HypervisorVmError::UnregisterIoEvent {
+                addr: *addr,
+                source: e.into(),
+            })
     }
 
     /// Creates a guest physical memory region.

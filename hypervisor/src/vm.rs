@@ -69,17 +69,33 @@ pub enum HypervisorVmError {
     #[error("Failed to create interrupt controller")]
     CreateIrq(#[source] anyhow::Error),
     /// Register interrupt event error
-    #[error("Failed to register interrupt event")]
-    RegisterIrqFd(#[source] anyhow::Error),
+    #[error("Failed to register interrupt event for GSI {gsi}")]
+    RegisterIrqFd {
+        gsi: u32,
+        #[source]
+        source: anyhow::Error,
+    },
     /// Un register interrupt event error
-    #[error("Failed to unregister interrupt event")]
-    UnregisterIrqFd(#[source] anyhow::Error),
+    #[error("Failed to unregister interrupt event for GSI {gsi}")]
+    UnregisterIrqFd {
+        gsi: u32,
+        #[source]
+        source: anyhow::Error,
+    },
     /// Register IO event error
-    #[error("Failed to register IO event")]
-    RegisterIoEvent(#[source] anyhow::Error),
+    #[error("Failed to register IO event at {addr}")]
+    RegisterIoEvent {
+        addr: IoEventAddress,
+        #[source]
+        source: anyhow::Error,
+    },
     /// Unregister IO event error
-    #[error("Failed to unregister IO event")]
-    UnregisterIoEvent(#[source] anyhow::Error),
+    #[error("Failed to unregister IO event at {addr}")]
+    UnregisterIoEvent {
+        addr: IoEventAddress,
+        #[source]
+        source: anyhow::Error,
+    },
     /// Set GSI routing error
     #[error("Failed to set GSI routing")]
     SetGsiRouting(#[source] anyhow::Error),

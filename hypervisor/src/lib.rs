@@ -44,13 +44,13 @@ mod cpu;
 /// Device related module
 mod device;
 
-use std::result;
 use std::str::FromStr;
 use std::sync::Arc;
 #[cfg(target_arch = "x86_64")]
 use std::time::SystemTime;
 #[cfg(all(target_arch = "x86_64", feature = "kvm"))]
 use std::time::UNIX_EPOCH;
+use std::{fmt, result};
 
 use anyhow::anyhow;
 use concat_idents::concat_idents;
@@ -156,6 +156,15 @@ pub enum MpState {
 pub enum IoEventAddress {
     Pio(u64),
     Mmio(u64),
+}
+
+impl fmt::Display for IoEventAddress {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            IoEventAddress::Pio(addr) => write!(f, "PIO address {addr:#x}"),
+            IoEventAddress::Mmio(addr) => write!(f, "MMIO address {addr:#x}"),
+        }
+    }
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]

@@ -38,7 +38,7 @@ use anyhow::anyhow;
 use igvm::snp_defs::{SevSelector, SevVmsa};
 use kvm_bindings::fam_wrappers::KvmIrqRouting;
 use kvm_bindings::kvm_create_guest_memfd;
-use kvm_ioctls::{NoDatamatch, VcpuFd, VmFd};
+use kvm_ioctls::{IoEventAddress as KvmIoEventAddress, NoDatamatch, VcpuFd, VmFd};
 #[cfg(feature = "sev_snp")]
 use log::debug;
 #[cfg(target_arch = "x86_64")]
@@ -688,14 +688,20 @@ impl vm::Vm for KvmVm {
     fn register_irqfd(&self, fd: &EventFd, gsi: u32) -> vm::Result<()> {
         self.fd
             .register_irqfd(fd, gsi)
-            .map_err(|e| vm::HypervisorVmError::RegisterIrqFd(e.into()))
+            .map_err(|e| vm::HypervisorVmError::RegisterIrqFd {
+                gsi,
+                source: e.into(),
+            })
     }
 
     /// Unregisters an event that will, when signaled, trigger the `gsi` IRQ.
     fn unregister_irqfd(&self, fd: &EventFd, gsi: u32) -> vm::Result<()> {
         self.fd
             .unregister_irqfd(fd, gsi)
-            .map_err(|e| vm::HypervisorVmError::UnregisterIrqFd(e.into()))
+            .map_err(|e| vm::HypervisorVmError::UnregisterIrqFd {
+                gsi,
+                source: e.into(),
+            })
     }
 
     /// Creates a VcpuFd object from a vcpu RawFd.
@@ -824,31 +830,41 @@ impl vm::Vm for KvmVm {
         addr: &IoEventAddress,
         datamatch: Option<vm::DataMatch>,
     ) -> vm::Result<()> {
-        let addr = &kvm_ioctls::IoEventAddress::from(*addr);
         if let Some(dm) = datamatch {
             match dm {
                 vm::DataMatch::DataMatch32(kvm_dm32) => self
                     .fd
-                    .register_ioevent(fd, addr, kvm_dm32)
-                    .map_err(|e| vm::HypervisorVmError::RegisterIoEvent(e.into())),
+                    .register_ioevent(fd, &KvmIoEventAddress::from(*addr), kvm_dm32)
+                    .map_err(|e| vm::HypervisorVmError::RegisterIoEvent {
+                        addr: *addr,
+                        source: e.into(),
+                    }),
                 vm::DataMatch::DataMatch64(kvm_dm64) => self
                     .fd
-                    .register_ioevent(fd, addr, kvm_dm64)
-                    .map_err(|e| vm::HypervisorVmError::RegisterIoEvent(e.into())),
+                    .register_ioevent(fd, &KvmIoEventAddress::from(*addr), kvm_dm64)
+                    .map_err(|e| vm::HypervisorVmError::RegisterIoEvent {
+                        addr: *addr,
+                        source: e.into(),
+                    }),
             }
         } else {
             self.fd
-                .register_ioevent(fd, addr, NoDatamatch)
-                .map_err(|e| vm::HypervisorVmError::RegisterIoEvent(e.into()))
+                .register_ioevent(fd, &KvmIoEventAddress::from(*addr), NoDatamatch)
+                .map_err(|e| vm::HypervisorVmError::RegisterIoEvent {
+                    addr: *addr,
+                    source: e.into(),
+                })
         }
     }
 
     /// Unregisters an event from a certain address it has been previously registered to.
     fn unregister_ioevent(&self, fd: &EventFd, addr: &IoEventAddress) -> vm::Result<()> {
-        let addr = &kvm_ioctls::IoEventAddress::from(*addr);
         self.fd
-            .unregister_ioevent(fd, addr, NoDatamatch)
-            .map_err(|e| vm::HypervisorVmError::UnregisterIoEvent(e.into()))
+            .unregister_ioevent(fd, &KvmIoEventAddress::from(*addr), NoDatamatch)
+            .map_err(|e| vm::HypervisorVmError::UnregisterIoEvent {
+                addr: *addr,
+                source: e.into(),
+            })
     }
 
     /// Constructs a routing entry
