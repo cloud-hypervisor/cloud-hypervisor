@@ -11,6 +11,7 @@ use std::io::{self, Read};
 use std::marker::PhantomData;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::{error, fs, iter, mem, process};
 
@@ -64,8 +65,12 @@ enum Error {
     Restore(#[source] config::Error),
     #[error("Error reading from stdin")]
     ReadingStdin(#[source] io::Error),
-    #[error("Error reading from file")]
-    ReadingFile(#[source] io::Error),
+    #[error("Error reading from file {path:?}")]
+    ReadingFile {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
     #[error("Error parsing receive migration configuration")]
     ReceiveMigrationConfig(#[from] api::VmReceiveMigrationConfigError),
     #[error("Error parsing send migration configuration")]
@@ -805,7 +810,10 @@ fn create_data(path: &str) -> Result<String, Error> {
             .read_to_string(&mut data)
             .map_err(Error::ReadingStdin)?;
     } else {
-        data = fs::read_to_string(path).map_err(Error::ReadingFile)?;
+        data = fs::read_to_string(path).map_err(|e| Error::ReadingFile {
+            path: PathBuf::from(path),
+            source: e,
+        })?;
     }
 
     Ok(data)

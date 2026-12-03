@@ -9,9 +9,7 @@ mod test_util;
 
 use std::fs::{self, File};
 use std::os::unix::io::{AsRawFd, FromRawFd, RawFd};
-use std::path::Path;
-#[cfg(feature = "guest_debug")]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::ptr::from_ref;
 use std::sync::mpsc::channel;
 use std::{any, cmp, env, io, num, process};
@@ -184,6 +182,12 @@ enum Error {
     MissingDBusServiceName,
     #[error("Error parsing --event-monitor: path or fd required")]
     BareEventMonitor,
+    #[error("Error opening event monitor file {path:?}")]
+    OpenEventMonitor {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
     #[error("Error doing event monitor I/O")]
     EventMonitorIo(#[source] io::Error),
     #[error("Event monitor thread failed")]
@@ -194,8 +198,12 @@ enum Error {
     #[cfg(feature = "guest_debug")]
     #[error("Error parsing --gdb: path required")]
     BareGdb,
-    #[error("Error creating log file")]
-    LogFileCreation(#[source] io::Error),
+    #[error("Error creating log file {path:?}")]
+    LogFileCreation {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
     #[error("Error parsing logger format")]
     LoggerFormat(#[source] logger::Error),
     #[error("Error setting up logger")]
@@ -759,7 +767,12 @@ fn start_vmm(
 
     let log_file: Box<dyn io::Write + Send> =
         if let Some(ref file) = cmd_arguments.log_file.as_ref() {
-            Box::new(File::create(Path::new(file)).map_err(Error::LogFileCreation)?)
+            Box::new(
+                File::create(Path::new(file)).map_err(|e| Error::LogFileCreation {
+                    path: PathBuf::from(file),
+                    source: e,
+                })?,
+            )
         } else {
             Box::new(io::stderr())
         };
@@ -868,13 +881,14 @@ fn start_vmm(
                 // SAFETY: fd is valid
                 Ok(Some(unsafe { File::from_raw_fd(fd) }))
             } else if parser.is_set("path") {
+                let path = PathBuf::from(parser.get("path").unwrap());
                 Ok(Some(
                     fs::OpenOptions::new()
                         .write(true)
                         .create(true)
                         .truncate(true)
-                        .open(parser.get("path").unwrap())
-                        .map_err(Error::EventMonitorIo)?,
+                        .open(&path)
+                        .map_err(|e| Error::OpenEventMonitor { path, source: e })?,
                 ))
             } else {
                 Err(Error::BareEventMonitor)
