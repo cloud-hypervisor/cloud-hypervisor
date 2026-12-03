@@ -20,7 +20,6 @@ use vhost::vhost_user::message::{VhostUserInflight, VhostUserProtocolFeatures};
 use vhost::vhost_user::{Error as VhostUserError, FrontendReqHandler, VhostUserFrontendReqHandler};
 use virtio_queue::{Error as QueueError, Queue, QueueT};
 use vm_allocator::GuestMemoryNotification;
-use vm_memory::guest_memory::Error as MmapError;
 use vm_memory::mmap::MmapRegionError;
 use vm_memory::{Address, GuestAddressSpace, GuestMemoryBackend};
 use vm_migration::protocol::MemoryRangeTable;
@@ -137,8 +136,8 @@ pub enum Error {
     VhostUserSetVringKick(#[source] VhostError),
     #[error("Set vring enable failed")]
     VhostUserSetVringEnable(#[source] VhostError),
-    #[error("Failed to read vhost eventfd")]
-    VhostUserMemoryRegion(#[source] MmapError),
+    #[error("Guest memory region at {gpa:#x} has no backing file")]
+    MissingRegionFile { gpa: u64 },
     #[error("Failed to create the frontend request handler from backend")]
     FrontendReqHandlerCreation(#[source] VhostUserError),
     #[error("Set backend request fd failed")]

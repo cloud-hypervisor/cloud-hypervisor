@@ -27,7 +27,6 @@ use vhost::{
 };
 use virtio_queue::desc::RawDescriptor;
 use virtio_queue::{Queue, QueueT};
-use vm_memory::guest_memory::Error as MmapError;
 use vm_memory::{
     Address, FileOffset, GuestAddress, GuestAddressSpace, GuestMemoryBackend, GuestMemoryRegion,
     VolatileMemory,
@@ -139,9 +138,11 @@ impl VhostUserHandle {
     }
 
     fn memory_region_info(region: &GuestRegion) -> Result<VhostUserMemoryRegionInfo> {
-        let file = region.file_offset().ok_or_else(|| {
-            Error::VhostUserMemoryRegion(MmapError::InvalidGuestAddress(region.start_addr()))
-        })?;
+        let file = region
+            .file_offset()
+            .ok_or_else(|| Error::MissingRegionFile {
+                gpa: region.start_addr().raw_value(),
+            })?;
         Ok(VhostUserMemoryRegionInfo {
             guest_phys_addr: region.start_addr().raw_value(),
             memory_size: region.len(),
