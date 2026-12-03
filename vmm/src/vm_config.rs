@@ -1157,7 +1157,9 @@ pub struct FwCfgItem {
 }
 
 #[cfg(feature = "fw_cfg")]
+#[derive(Debug, Error)]
 pub enum FwCfgItemError {
+    #[error("Invalid fw_cfg item list: {0}")]
     InvalidValue(String),
 }
 

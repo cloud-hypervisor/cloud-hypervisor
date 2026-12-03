@@ -124,7 +124,9 @@ impl<'de> Deserialize<'de> for MacAddr {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
 pub enum MacAddrParseError {
+    #[error("Invalid MAC address: {0}")]
     InvalidValue(String),
 }
 
