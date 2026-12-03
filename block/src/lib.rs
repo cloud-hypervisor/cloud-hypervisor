@@ -64,6 +64,8 @@ pub enum Error {
     DescriptorChainTooShort,
     #[error("Guest gave us a descriptor that was too short to use")]
     DescriptorLengthTooSmall,
+    #[error("GET_ID buffer of {len} bytes is smaller than the {needed}-byte serial")]
+    GetIdBufferTooSmall { len: u32, needed: usize },
     #[error("Getting a block's metadata failed")]
     GetFileMetadata(#[source] io::Error),
     #[error("The requested operation would cause a seek beyond disk end")]

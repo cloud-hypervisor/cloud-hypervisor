@@ -244,7 +244,10 @@ impl Request {
                 RequestType::Flush => disk.fsync().map_err(ExecuteError::Flush)?,
                 RequestType::GetDeviceId => {
                     if (*data_len as usize) < serial.len() {
-                        return Err(ExecuteError::BadRequest(Error::InvalidOffset));
+                        return Err(ExecuteError::BadRequest(Error::GetIdBufferTooSmall {
+                            len: *data_len,
+                            needed: serial.len(),
+                        }));
                     }
                     mem.write_slice(serial, *data_addr)
                         .map_err(ExecuteError::Write)?;
@@ -308,7 +311,10 @@ impl Request {
                     return Err(ExecuteError::BadRequest(Error::TooManyDescriptors));
                 };
                 if (data_len as usize) < serial.len() {
-                    return Err(ExecuteError::BadRequest(Error::InvalidOffset));
+                    return Err(ExecuteError::BadRequest(Error::GetIdBufferTooSmall {
+                        len: data_len,
+                        needed: serial.len(),
+                    }));
                 }
                 mem.write_slice(serial, data_addr)
                     .map_err(ExecuteError::Write)?;
