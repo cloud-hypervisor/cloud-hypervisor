@@ -33,9 +33,13 @@ fn gicv3_its_attr_set(its_device: &DeviceFd, group: u32, attr: u32, val: u64) ->
         flags: 0,
     };
 
-    its_device
-        .set_device_attr(&gicv3_its_attr)
-        .map_err(|e| Error::SetDeviceAttribute(HypervisorDeviceError::SetDeviceAttribute(e.into())))
+    its_device.set_device_attr(&gicv3_its_attr).map_err(|e| {
+        Error::SetDeviceAttribute(HypervisorDeviceError::SetDeviceAttribute {
+            group: gicv3_its_attr.group,
+            attr: gicv3_its_attr.attr,
+            source: e.into(),
+        })
+    })
 }
 
 fn gicv3_its_attr_get(its_device: &DeviceFd, group: u32, attr: u32) -> Result<u64> {
@@ -50,7 +54,11 @@ fn gicv3_its_attr_get(its_device: &DeviceFd, group: u32, attr: u32) -> Result<u6
 
     // SAFETY: gicv3_its_attr.addr is safe to write to.
     unsafe { its_device.get_device_attr(&mut gicv3_its_attr) }.map_err(|e| {
-        Error::GetDeviceAttribute(HypervisorDeviceError::GetDeviceAttribute(e.into()))
+        Error::GetDeviceAttribute(HypervisorDeviceError::GetDeviceAttribute {
+            group: gicv3_its_attr.group,
+            attr: gicv3_its_attr.attr,
+            source: e.into(),
+        })
     })?;
 
     Ok(val)
@@ -72,9 +80,13 @@ pub fn gicv3_its_tables_access(its_device: &DeviceFd, save: bool) -> Result<()> 
         addr: 0,
         flags: 0,
     };
-    its_device
-        .set_device_attr(&init_gic_attr)
-        .map_err(|e| Error::SetDeviceAttribute(HypervisorDeviceError::SetDeviceAttribute(e.into())))
+    its_device.set_device_attr(&init_gic_attr).map_err(|e| {
+        Error::SetDeviceAttribute(HypervisorDeviceError::SetDeviceAttribute {
+            group: init_gic_attr.group,
+            attr: init_gic_attr.attr,
+            source: e.into(),
+        })
+    })
 }
 
 pub struct KvmGicV3Its {
@@ -275,7 +287,11 @@ impl KvmGicV3Its {
             addr,
         };
         device.set_device_attr(&attr).map_err(|e| {
-            Error::SetDeviceAttribute(HypervisorDeviceError::SetDeviceAttribute(e.into()))
+            Error::SetDeviceAttribute(HypervisorDeviceError::SetDeviceAttribute {
+                group: attr.group,
+                attr: attr.attr,
+                source: e.into(),
+            })
         })
     }
 
@@ -496,7 +512,11 @@ impl Vgic for KvmGicV3Its {
             flags: 0,
         };
         self.device.set_device_attr(&init_gic_attr).map_err(|e| {
-            Error::SetDeviceAttribute(HypervisorDeviceError::SetDeviceAttribute(e.into()))
+            Error::SetDeviceAttribute(HypervisorDeviceError::SetDeviceAttribute {
+                group: init_gic_attr.group,
+                attr: init_gic_attr.attr,
+                source: e.into(),
+            })
         })?;
         // Flush ITS tables to guest RAM.
         gicv3_its_tables_access(self.its_device.as_ref().unwrap(), true)

@@ -87,7 +87,11 @@ fn dist_attr_set(gic: &DeviceFd, offset: u32, val: u32) -> Result<()> {
     };
 
     gic.set_device_attr(&gic_dist_attr).map_err(|e| {
-        Error::SetDeviceAttribute(HypervisorDeviceError::SetDeviceAttribute(e.into()))
+        Error::SetDeviceAttribute(HypervisorDeviceError::SetDeviceAttribute {
+            group: gic_dist_attr.group,
+            attr: gic_dist_attr.attr,
+            source: e.into(),
+        })
     })?;
 
     Ok(())
@@ -105,7 +109,11 @@ fn dist_attr_get(gic: &DeviceFd, offset: u32) -> Result<u32> {
 
     // SAFETY: gic_dist_attr.addr is safe to write to.
     unsafe { gic.get_device_attr(&mut gic_dist_attr) }.map_err(|e| {
-        Error::GetDeviceAttribute(HypervisorDeviceError::GetDeviceAttribute(e.into()))
+        Error::GetDeviceAttribute(HypervisorDeviceError::GetDeviceAttribute {
+            group: gic_dist_attr.group,
+            attr: gic_dist_attr.attr,
+            source: e.into(),
+        })
     })?;
 
     Ok(val)
@@ -132,7 +140,11 @@ fn get_interrupts_num(gic: &DeviceFd) -> Result<u32> {
     };
     // SAFETY: nr_irqs_attr.addr is safe to write to.
     unsafe { gic.get_device_attr(&mut nr_irqs_attr) }.map_err(|e| {
-        Error::GetDeviceAttribute(HypervisorDeviceError::GetDeviceAttribute(e.into()))
+        Error::GetDeviceAttribute(HypervisorDeviceError::GetDeviceAttribute {
+            group: nr_irqs_attr.group,
+            attr: nr_irqs_attr.attr,
+            source: e.into(),
+        })
     })?;
     Ok(num_irq)
 }

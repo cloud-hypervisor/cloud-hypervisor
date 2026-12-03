@@ -170,7 +170,11 @@ impl KvmAiaImsics {
         // SAFETY: attr.addr is safe to write to.
         unsafe {
             device.get_device_attr(&mut attr).map_err(|e| {
-                Error::GetDeviceAttribute(HypervisorDeviceError::GetDeviceAttribute(e.into()))
+                Error::GetDeviceAttribute(HypervisorDeviceError::GetDeviceAttribute {
+                    group: attr.group,
+                    attr: attr.attr,
+                    source: e.into(),
+                })
             })
         }
     }
@@ -190,7 +194,11 @@ impl KvmAiaImsics {
             addr,
         };
         device.set_device_attr(&attr).map_err(|e| {
-            Error::SetDeviceAttribute(HypervisorDeviceError::SetDeviceAttribute(e.into()))
+            Error::SetDeviceAttribute(HypervisorDeviceError::SetDeviceAttribute {
+                group: attr.group,
+                attr: attr.attr,
+                source: e.into(),
+            })
         })
     }
 

@@ -90,7 +90,11 @@ fn icc_attr_set(gic: &DeviceFd, offset: u64, typer: u64, val: u64) -> Result<()>
     };
 
     gic.set_device_attr(&gic_icc_attr).map_err(|e| {
-        Error::SetDeviceAttribute(HypervisorDeviceError::SetDeviceAttribute(e.into()))
+        Error::SetDeviceAttribute(HypervisorDeviceError::SetDeviceAttribute {
+            group: gic_icc_attr.group,
+            attr: gic_icc_attr.attr,
+            source: e.into(),
+        })
     })?;
 
     Ok(())
@@ -109,7 +113,11 @@ fn icc_attr_get(gic: &DeviceFd, offset: u64, typer: u64) -> Result<u64> {
     // SAFETY: gic_icc_attr.addr points to a writable u64, as required by
     // KVM_DEV_ARM_VGIC_GRP_CPU_SYSREGS, and remains valid during the ioctl.
     unsafe { gic.get_device_attr(&mut gic_icc_attr) }.map_err(|e| {
-        Error::GetDeviceAttribute(HypervisorDeviceError::GetDeviceAttribute(e.into()))
+        Error::GetDeviceAttribute(HypervisorDeviceError::GetDeviceAttribute {
+            group: gic_icc_attr.group,
+            attr: gic_icc_attr.attr,
+            source: e.into(),
+        })
     })?;
 
     Ok(val)
