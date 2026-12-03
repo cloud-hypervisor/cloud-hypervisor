@@ -308,10 +308,6 @@ pub enum Error {
     #[error("Error locking disk images: Another instance likely holds a lock")]
     LockingError(#[source] DeviceManagerError),
 
-    #[cfg(feature = "fw_cfg")]
-    #[error("Fw Cfg missing kernel cmdline")]
-    MissingFwCfgCmdline,
-
     #[error("Error creating ACPI tables")]
     CreatingAcpiTables(#[source] acpi::Error),
 
@@ -1125,10 +1121,9 @@ impl Vm {
                 config.lock().unwrap().payload.as_ref().unwrap(),
                 #[cfg(target_arch = "aarch64")]
                 device_manager,
-            )
-            .map_err(|_| Error::MissingFwCfgCmdline)?
+            )?
             .as_cstring()
-            .map_err(|_| Error::MissingFwCfgCmdline)?;
+            .map_err(Error::CmdLineCreate)?;
             cmdline_option = Some(cmdline);
         }
         let mut initramfs_option: Option<File> = None;
