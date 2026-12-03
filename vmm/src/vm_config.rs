@@ -928,13 +928,16 @@ impl ApplyLandlock for DeviceConfig {
         let Some(path) = self.path.as_deref() else {
             return Ok(());
         };
+        let iommu_group_link = path.join("iommu_group");
         let iommu_group_path =
-            fs::read_link(path.join("iommu_group")).map_err(LandlockError::OpenPath)?;
-        let iommu_group = iommu_group_path.file_name();
-        let iommu_group_str = iommu_group
-            .ok_or(LandlockError::InvalidPath)?
-            .to_str()
-            .ok_or(LandlockError::InvalidPath)?;
+            fs::read_link(&iommu_group_link).map_err(|e| LandlockError::ReadLink {
+                path: iommu_group_link,
+                source: e,
+            })?;
+        let iommu_group_str = iommu_group_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| LandlockError::InvalidPath(iommu_group_path.clone()))?;
 
         let mut vfio_group_path = PathBuf::from("/dev/vfio");
         vfio_group_path.push(iommu_group_str);

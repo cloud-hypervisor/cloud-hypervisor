@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::io::Error as IoError;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 #[cfg(test)]
@@ -16,21 +16,37 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum LandlockError {
-    /// All RulesetErrors from Landlock library are wrapped in this error
-    #[error("Error creating/adding/restricting ruleset")]
-    ManageRuleset(#[source] RulesetError),
+    /// Error creating the ruleset
+    #[error("Error creating Landlock ruleset")]
+    CreateRuleset(#[source] RulesetError),
 
-    /// Error opening path
-    #[error("Error opening path")]
-    OpenPath(#[source] IoError),
+    /// Error adding a rule to the ruleset
+    #[error("Error adding Landlock rule for {path:?}")]
+    AddRule {
+        path: PathBuf,
+        #[source]
+        source: RulesetError,
+    },
+
+    /// Error enforcing the ruleset
+    #[error("Error restricting process with Landlock ruleset")]
+    RestrictSelf(#[source] RulesetError),
+
+    /// Error reading a symbolic link
+    #[error("Error reading link {path:?}")]
+    ReadLink {
+        path: PathBuf,
+        #[source]
+        source: IoError,
+    },
 
     /// Invalid Landlock access
     #[error("Invalid Landlock access: {0}")]
     InvalidLandlockAccess(String),
 
     /// Invalid Path
-    #[error("Invalid path")]
-    InvalidPath,
+    #[error("Invalid IOMMU group path {0:?}")]
+    InvalidPath(PathBuf),
 }
 
 // https://docs.rs/landlock/latest/landlock/enum.ABI.html for more info on ABI
@@ -77,12 +93,12 @@ impl Landlock {
         let def_ruleset = Ruleset::default()
             .set_compatibility(landlock::CompatLevel::HardRequirement)
             .handle_access(file_access)
-            .map_err(LandlockError::ManageRuleset)?
+            .map_err(LandlockError::CreateRuleset)?
             .set_compatibility(landlock::CompatLevel::HardRequirement);
 
         // By default, rulesets are created in `BestEffort` mode. This lets Landlock
         // to enable all the supported rules and silently ignore the unsupported ones.
-        let ruleset = def_ruleset.create().map_err(LandlockError::ManageRuleset)?;
+        let ruleset = def_ruleset.create().map_err(LandlockError::CreateRuleset)?;
 
         Ok(Landlock { ruleset })
     }
@@ -100,7 +116,10 @@ impl Landlock {
         self.ruleset
             .as_mut()
             .add_rules(path_beneath_rules)
-            .map_err(LandlockError::ManageRuleset)?;
+            .map_err(|e| LandlockError::AddRule {
+                path: path.to_path_buf(),
+                source: e,
+            })?;
         Ok(())
     }
 
@@ -116,7 +135,7 @@ impl Landlock {
     pub fn restrict_self(self) -> Result<(), LandlockError> {
         self.ruleset
             .restrict_self()
-            .map_err(LandlockError::ManageRuleset)?;
+            .map_err(LandlockError::RestrictSelf)?;
         Ok(())
     }
 }
