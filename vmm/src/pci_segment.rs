@@ -20,7 +20,6 @@ use pci::{DeviceRelocation, PciBdf, PciBus, PciConfigMmio, PciRoot};
 #[cfg(target_arch = "x86_64")]
 use pci::{PCI_CONFIG_IO_PORT, PCI_CONFIG_IO_PORT_SIZE, PciConfigIo, PciConfigIoState};
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 use vm_device::BusDeviceSync;
 
 use crate::device_manager::{
@@ -450,69 +449,6 @@ impl Aml for PciDevSlotMethods {
     }
 }
 
-struct PciDsmMethod {}
-
-impl Aml for PciDsmMethod {
-    fn to_aml_bytes(&self, sink: &mut dyn acpi_tables::AmlSink) {
-        // Refer to ACPI spec v6.3 Ch 9.1.1 and PCI Firmware spec v3.3 Ch 4.6.1
-        // _DSM (Device Specific Method), the following is the implementation in ASL.
-        /*
-        Method (_DSM, 4, NotSerialized)  // _DSM: Device-Specific Method
-        {
-              If ((Arg0 == ToUUID ("e5c937d0-3553-4d7a-9117-ea4d19c3434d") /* Device Labeling Interface */))
-              {
-                  If ((Arg2 == Zero))
-                  {
-                      Return (Buffer (One) { 0x21 })
-                  }
-                  If ((Arg2 == 0x05))
-                  {
-                      Return (Zero)
-                  }
-              }
-
-              Return (Buffer (One) { 0x00 })
-        }
-         */
-        /*
-         * As per ACPI v6.3 Ch 19.6.142, the UUID is required to be in mixed endian:
-         * Among the fields of a UUID:
-         *   {d1 (8 digits)} - {d2 (4 digits)} - {d3 (4 digits)} - {d4 (16 digits)}
-         * d1 ~ d3 need to be little endian, d4 be big endian.
-         * See https://en.wikipedia.org/wiki/Universally_unique_identifier#Encoding .
-         */
-        let uuid = Uuid::parse_str("E5C937D0-3553-4D7A-9117-EA4D19C3434D").unwrap();
-        let (uuid_d1, uuid_d2, uuid_d3, uuid_d4) = uuid.as_fields();
-        let mut uuid_buf = vec![];
-        uuid_buf.extend(uuid_d1.to_le_bytes());
-        uuid_buf.extend(uuid_d2.to_le_bytes());
-        uuid_buf.extend(uuid_d3.to_le_bytes());
-        uuid_buf.extend(uuid_d4);
-        aml::Method::new(
-            "_DSM".into(),
-            4,
-            false,
-            vec![
-                &aml::If::new(
-                    &aml::Equal::new(&aml::Arg(0), &aml::BufferData::new(uuid_buf)),
-                    vec![
-                        &aml::If::new(
-                            &aml::Equal::new(&aml::Arg(2), &aml::ZERO),
-                            vec![&aml::Return::new(&aml::BufferData::new(vec![0x21]))],
-                        ),
-                        &aml::If::new(
-                            &aml::Equal::new(&aml::Arg(2), &0x05u8),
-                            vec![&aml::Return::new(&aml::ZERO)],
-                        ),
-                    ],
-                ),
-                &aml::Return::new(&aml::BufferData::new(vec![0])),
-            ],
-        )
-        .to_aml_bytes(sink);
-    }
-}
-
 impl Aml for PciSegment {
     fn to_aml_bytes(&self, sink: &mut dyn acpi_tables::AmlSink) {
         let mut pci_dsdt_inner_data: Vec<&dyn Aml> = Vec::new();
@@ -535,9 +471,6 @@ impl Aml for PciSegment {
         let pxm_return = aml::Return::new(&proximity_domain);
         let pxm = aml::Method::new("_PXM".into(), 0, false, vec![&pxm_return]);
         pci_dsdt_inner_data.push(&pxm);
-
-        let pci_dsm = PciDsmMethod {};
-        pci_dsdt_inner_data.push(&pci_dsm);
 
         let bus_numbers = aml::AddressSpace::new_bus_number(0x0u16, 0x0u16);
         #[cfg(target_arch = "x86_64")]
