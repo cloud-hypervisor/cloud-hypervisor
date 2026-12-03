@@ -263,12 +263,18 @@ fuzz_target!(|bytes: &[u8]| -> Corpus {
     }
 
     let fuzz_plan = FuzzPlan::new(bytes);
+    let guest_memory = GuestMemory::from_ranges(&[
+        (GuestAddress(0), MEM_SIZE),
+        (GuestAddress(DESC_TABLE_ADDR), QUEUE_BYTES_SIZE),
+    ])
+    .unwrap();
     let (mut iommu, mapping) = virtio_devices::Iommu::new(
         "fuzzer_iommu".to_owned(),
         SeccompAction::Allow,
         EventFd::new(EFD_NONBLOCK).unwrap(),
         ((MEM_SIZE - IOVA_SPACE_SIZE) as u64, (MEM_SIZE - 1) as u64),
         Vec::new(),
+        guest_memory.clone(),
         fuzz_plan.address_width_bits,
         fuzz_plan.access_platform_enabled,
         None,
@@ -300,11 +306,6 @@ fuzz_target!(|bytes: &[u8]| -> Corpus {
     // with exactly the same shape as the 'request_queue'.
     let event_queue = setup_virt_queue();
 
-    let guest_memory = GuestMemory::from_ranges(&[
-        (GuestAddress(0), MEM_SIZE),
-        (GuestAddress(DESC_TABLE_ADDR), QUEUE_BYTES_SIZE),
-    ])
-    .unwrap();
     let mut chains = baseline_chains();
     append_fuzz_chains(&mut chains, bytes, &fuzz_plan);
     if write_request_queue(&*guest_memory.memory(), &chains).is_err() {
@@ -319,7 +320,7 @@ fuzz_target!(|bytes: &[u8]| -> Corpus {
 
     iommu
         .activate(virtio_devices::ActivationContext {
-            mem: guest_memory,
+            mem: guest_memory.clone(),
             interrupt_cb: Arc::new(FuzzVirtioInterrupt {
                 fail_queue_signal: fuzz_plan.fail_queue_signal,
             }),
@@ -346,6 +347,7 @@ fuzz_target!(|bytes: &[u8]| -> Corpus {
                 EventFd::new(EFD_NONBLOCK).unwrap(),
                 ((MEM_SIZE - IOVA_SPACE_SIZE) as u64, (MEM_SIZE - 1) as u64),
                 Vec::new(),
+                guest_memory,
                 if fuzz_plan.address_width_bits == 64 {
                     IOMMU_ADDR_WIDTH_BITS
                 } else {

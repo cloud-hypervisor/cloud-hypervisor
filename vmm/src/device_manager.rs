@@ -1950,6 +1950,15 @@ impl DeviceManager {
             };
 
         let iommu_device = if self.config.lock().unwrap().virtio_iommu_attached() {
+            let (reserved_regions, guest_memory) = {
+                let memory_manager = self.memory_manager.lock().unwrap();
+                let reserved_regions = memory_manager
+                    .reserved_ranges()
+                    .into_iter()
+                    .map(|range| (range.start, range.end - 1))
+                    .collect();
+                (reserved_regions, memory_manager.guest_memory())
+            };
             let (device, mapping) = virtio_devices::Iommu::new(
                 iommu_id.clone(),
                 self.seccomp_action.clone(),
@@ -1957,13 +1966,8 @@ impl DeviceManager {
                     .try_clone()
                     .map_err(DeviceManagerError::EventFd)?,
                 self.get_msi_iova_space(),
-                self.memory_manager
-                    .lock()
-                    .unwrap()
-                    .reserved_ranges()
-                    .into_iter()
-                    .map(|range| (range.start, range.end - 1))
-                    .collect(),
+                reserved_regions,
+                guest_memory,
                 iommu_address_width_bits,
                 self.force_access_platform,
                 state_from_id(snapshot, iommu_id.as_str())
