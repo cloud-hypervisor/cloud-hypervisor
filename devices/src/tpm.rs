@@ -20,8 +20,6 @@ use vm_device::BusDevice;
 
 #[derive(Error, Debug)]
 pub enum Error {
-    #[error("Emulator doesn't implement min required capabilities")]
-    CheckCaps(#[source] anyhow::Error),
     #[error("Failed to initialize tpm")]
     Init(#[source] emulator::Error),
 }
