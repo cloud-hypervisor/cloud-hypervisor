@@ -896,16 +896,16 @@ impl PciConfiguration {
         let bar_idx = config.idx;
         let reg_idx = BAR0_REG + bar_idx;
 
+        if bar_idx >= NUM_BAR_REGS {
+            return Err(Error::BarInvalid(bar_idx));
+        }
+
         if self.bars[bar_idx].used {
             return Err(Error::BarInUse(bar_idx));
         }
 
         if !config.size.is_power_of_two() {
             return Err(Error::BarSizeInvalid(config.size));
-        }
-
-        if bar_idx >= NUM_BAR_REGS {
-            return Err(Error::BarInvalid(bar_idx));
         }
 
         let end_addr = config
@@ -1444,6 +1444,8 @@ impl PciBarConfiguration {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use zerocopy::{FromBytes, Immutable, IntoBytes};
 
     use super::*;
@@ -1742,6 +1744,18 @@ mod tests {
         .set_address(addr);
         cfg.add_pci_bar(&bar).unwrap();
         cfg.write_reg(COMMAND_REG, COMMAND_REG_MEMORY_SPACE_MASK);
+    }
+
+    #[test]
+    fn add_pci_bar_rejects_out_of_range_index() {
+        let mut cfg = reloc_config(None);
+        let bar = PciBarConfiguration::new(
+            NUM_BAR_REGS,
+            RELOC_BAR_SIZE,
+            PciBarRegionType::Memory32BitRegion,
+            PciBarPrefetchable::NotPrefetchable,
+        );
+        assert_matches!(cfg.add_pci_bar(&bar), Err(Error::BarInvalid(NUM_BAR_REGS)));
     }
 
     #[test]
