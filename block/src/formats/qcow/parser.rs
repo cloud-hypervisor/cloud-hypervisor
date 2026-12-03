@@ -58,7 +58,7 @@ pub enum Error {
     BackingFilesDisabled,
     #[error("Failed to clone backing file")]
     CloneBackingFile(#[source] io::Error),
-    #[error("Image is marked corrupt and cannot be opened for writing")]
+    #[error("Image is marked corrupt and can only be opened with --disk readonly=on")]
     CorruptImage,
     #[error("File larger than max of {MAX_QCOW_FILE_SIZE}: {0}")]
     FileTooBig(u64),
@@ -132,7 +132,7 @@ pub enum Error {
     UnsupportedFeature(#[source] MissingFeatureError),
     #[error("Unsupported refcount order {0}, the maximum is 6 (64-bit refcounts)")]
     UnsupportedRefcountOrder(u32),
-    #[error("Images with internal snapshots are not supported")]
+    #[error("Images with internal snapshots can only be opened with --disk readonly=on")]
     UnsupportedSnapshots,
     #[error("Unsupported version: {0}")]
     UnsupportedVersion(u32),
