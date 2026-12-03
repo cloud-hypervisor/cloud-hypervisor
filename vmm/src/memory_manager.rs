@@ -711,8 +711,12 @@ pub enum Error {
     GuestAddressOverFlow,
 
     /// Error opening snapshot file
-    #[error("Error opening snapshot file")]
-    SnapshotOpen(#[source] io::Error),
+    #[error("Error opening snapshot file {path:?}")]
+    SnapshotOpen {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
 
     /// Error reading from snapshot file
     #[error("Error reading from snapshot file")]
@@ -1287,8 +1291,11 @@ impl MemoryManager {
         // Open (read only) the snapshot file.
         let mut memory_file = OpenOptions::new()
             .read(true)
-            .open(file_path)
-            .map_err(Error::SnapshotOpen)?;
+            .open(&file_path)
+            .map_err(|e| Error::SnapshotOpen {
+                path: file_path,
+                source: e,
+            })?;
 
         let guest_memory = self.guest_memory.memory();
         let mut file_cursor: u64 = 0;
@@ -1381,11 +1388,20 @@ impl MemoryManager {
         }
         let memory_file = OpenOptions::new()
             .read(true)
-            .open(file_path)
-            .map_err(Error::SnapshotOpen)?;
+            .open(&file_path)
+            .map_err(|e| Error::SnapshotOpen {
+                path: file_path.clone(),
+                source: e,
+            })?;
         // A range mapped past EOF faults SIGBUS at run time, not restore time.
         let mapped_len: u64 = saved_regions.ranges().iter().map(|r| r.length).sum();
-        let file_len = memory_file.metadata().map_err(Error::SnapshotOpen)?.len();
+        let file_len = memory_file
+            .metadata()
+            .map_err(|e| Error::SnapshotOpen {
+                path: file_path,
+                source: e,
+            })?
+            .len();
         if file_len < mapped_len {
             return Err(Error::SnapshotMmap(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
@@ -1435,11 +1451,17 @@ impl MemoryManager {
     ) -> Result<(), Error> {
         let mut file_offset: u64 = 0;
 
-        let snapshot_file = File::open(file_path).map_err(Error::SnapshotOpen)?;
+        let snapshot_file = File::open(file_path).map_err(|e| Error::SnapshotOpen {
+            path: file_path.to_path_buf(),
+            source: e,
+        })?;
         let mut sources: Vec<(Box<dyn UffdMemorySource>, Option<OwnedFd>)> = Vec::new();
         for _ in 0..num_uffd_handlers.get() {
             let source: Box<dyn UffdMemorySource> = Box::new(FileUffdMemorySource::new(
-                snapshot_file.try_clone().map_err(Error::SnapshotOpen)?,
+                snapshot_file.try_clone().map_err(|e| Error::SnapshotOpen {
+                    path: file_path.to_path_buf(),
+                    source: e,
+                })?,
             ));
             sources.push((source, None));
         }
