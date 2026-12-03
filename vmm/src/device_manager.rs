@@ -342,12 +342,28 @@ pub enum DeviceManagerError {
     AddPciDevice(#[source] pci::PciRootError),
 
     /// Cannot open persistent memory file
-    #[error("Cannot open persistent memory file")]
-    PmemFileOpen(#[source] io::Error),
+    #[error("Cannot open persistent memory file {path:?}")]
+    PmemFileOpen {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
 
     /// Cannot set persistent memory file size
-    #[error("Cannot set persistent memory file size")]
-    PmemFileSetLen(#[source] io::Error),
+    #[error("Cannot set the size of persistent memory file {path:?}")]
+    PmemFileSetLen {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+
+    /// Cannot get persistent memory file size
+    #[error("Cannot get the size of persistent memory file {path:?}")]
+    PmemFileGetLen {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
 
     /// Cannot find a memory range for persistent memory
     #[error("Cannot find a memory range for persistent memory")]
@@ -496,12 +512,12 @@ pub enum DeviceManagerError {
     CreateVirtioMem(#[source] io::Error),
 
     /// Trying to use a directory for pmem but no size specified
-    #[error("Trying to use a directory for pmem but no size specified")]
-    PmemWithDirectorySizeMissing,
+    #[error("Trying to use directory {0:?} for pmem but no size specified")]
+    PmemWithDirectorySizeMissing(PathBuf),
 
     /// Trying to use a size that is not multiple of 2MiB
-    #[error("Trying to use a size that is not multiple of 2MiB")]
-    PmemSizeNotAligned,
+    #[error("Size {size:#x} of persistent memory file {path:?} is not a multiple of 2MiB")]
+    PmemSizeNotAligned { path: PathBuf, size: u64 },
 
     /// Could not find the node in the device tree.
     #[error("Could not find the node in the device tree")]
@@ -3763,7 +3779,9 @@ impl DeviceManager {
 
         let (custom_flags, set_len) = if pmem_cfg.file.is_dir() {
             if pmem_cfg.size.is_none() {
-                return Err(DeviceManagerError::PmemWithDirectorySizeMissing);
+                return Err(DeviceManagerError::PmemWithDirectorySizeMissing(
+                    pmem_cfg.file.clone(),
+                ));
             }
             (O_TMPFILE, true)
         } else {
@@ -3775,21 +3793,33 @@ impl DeviceManager {
             .write(!pmem_cfg.discard_writes)
             .custom_flags(custom_flags)
             .open(&pmem_cfg.file)
-            .map_err(DeviceManagerError::PmemFileOpen)?;
+            .map_err(|e| DeviceManagerError::PmemFileOpen {
+                path: pmem_cfg.file.clone(),
+                source: e,
+            })?;
 
         let size = if let Some(size) = pmem_cfg.size {
             if set_len {
                 file.set_len(size)
-                    .map_err(DeviceManagerError::PmemFileSetLen)?;
+                    .map_err(|e| DeviceManagerError::PmemFileSetLen {
+                        path: pmem_cfg.file.clone(),
+                        source: e,
+                    })?;
             }
             size
         } else {
             file.seek(SeekFrom::End(0))
-                .map_err(DeviceManagerError::PmemFileSetLen)?
+                .map_err(|e| DeviceManagerError::PmemFileGetLen {
+                    path: pmem_cfg.file.clone(),
+                    source: e,
+                })?
         };
 
         if !size.is_multiple_of(0x20_0000) {
-            return Err(DeviceManagerError::PmemSizeNotAligned);
+            return Err(DeviceManagerError::PmemSizeNotAligned {
+                path: pmem_cfg.file.clone(),
+                size,
+            });
         }
 
         let (region_base, region_size) = if let Some((base, _)) = region_range {
