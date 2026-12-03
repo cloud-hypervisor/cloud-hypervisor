@@ -90,8 +90,13 @@ pub enum HypervisorVmError {
     #[error("Failed to remove user memory")]
     RemoveUserMemory(#[source] anyhow::Error),
     /// Create device error
-    #[error("Failed to set GSI routing")]
-    CreateDevice(#[source] anyhow::Error),
+    #[error("Failed to create {name} device (type {device_type})")]
+    CreateDevice {
+        name: &'static str,
+        device_type: u32,
+        #[source]
+        source: anyhow::Error,
+    },
     /// Get preferred target error
     #[error("Failed to get preferred target")]
     GetPreferredTarget(#[source] anyhow::Error),

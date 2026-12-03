@@ -1743,15 +1743,26 @@ pub struct MshvVm {
     host_access_pages: ArcSwap<AtomicBitmap>,
 }
 
+fn device_type_name(device_type: u32) -> &'static str {
+    match device_type {
+        MSHV_DEV_TYPE_VFIO => "VFIO",
+        _ => "unknown",
+    }
+}
+
 impl MshvVm {
     /// Creates an in-kernel device.
     ///
     /// See the documentation for `MSHV_CREATE_DEVICE`.
     fn create_device(&self, device: &mut CreateDevice) -> vm::Result<VfioDeviceFd> {
-        let device_fd = self
-            .fd
-            .create_device(device)
-            .map_err(|e| vm::HypervisorVmError::CreateDevice(e.into()))?;
+        let device_fd =
+            self.fd
+                .create_device(device)
+                .map_err(|e| vm::HypervisorVmError::CreateDevice {
+                    name: device_type_name(device.type_),
+                    device_type: device.type_,
+                    source: e.into(),
+                })?;
         Ok(VfioDeviceFd::new_from_mshv(device_fd))
     }
 

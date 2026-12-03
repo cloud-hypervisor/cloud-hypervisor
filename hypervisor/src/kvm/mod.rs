@@ -456,6 +456,16 @@ struct KvmMemorySlot {
     userspace_addr: u64,
 }
 
+fn device_type_name(device_type: u32) -> &'static str {
+    match device_type {
+        kvm_bindings::kvm_device_type_KVM_DEV_TYPE_VFIO => "VFIO",
+        kvm_bindings::kvm_device_type_KVM_DEV_TYPE_ARM_VGIC_V3 => "GICv3",
+        kvm_bindings::kvm_device_type_KVM_DEV_TYPE_ARM_VGIC_ITS => "GIC ITS",
+        kvm_bindings::kvm_device_type_KVM_DEV_TYPE_RISCV_AIA => "AIA",
+        _ => "unknown",
+    }
+}
+
 /// Wrapper over KVM VM ioctls.
 pub struct KvmVm {
     fd: Arc<VmFd>,
@@ -497,10 +507,14 @@ impl KvmVm {
     ///
     /// See the documentation for `KVM_CREATE_DEVICE`.
     fn create_device(&self, device: &mut CreateDevice) -> vm::Result<vfio_ioctls::VfioDeviceFd> {
-        let device_fd = self
-            .fd
-            .create_device(device)
-            .map_err(|e| vm::HypervisorVmError::CreateDevice(e.into()))?;
+        let device_fd =
+            self.fd
+                .create_device(device)
+                .map_err(|e| vm::HypervisorVmError::CreateDevice {
+                    name: device_type_name(device.type_),
+                    device_type: device.type_,
+                    source: e.into(),
+                })?;
         Ok(VfioDeviceFd::new_from_kvm(device_fd))
     }
     /// Checks if a particular `Cap` is available.
