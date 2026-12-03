@@ -575,6 +575,9 @@ pub enum VmSendMigrationConfigError {
     )]
     InvalidDestinationUrl(#[source] TcpAddressParseError),
 
+    #[error("Invalid TLS configuration for send-migration")]
+    InvalidTlsConfiguration(#[source] TlsConfigError),
+
     #[error("Error validating send migration parameters: {0}")]
     ValidationError(String),
 }
@@ -819,11 +822,8 @@ impl VmSendMigrationData {
         }
 
         if let Some(tls_dir) = &self.tls_dir {
-            validate_tls_dir(tls_dir, TlsEndpoint::Client).map_err(|e| {
-                VmSendMigrationConfigError::ValidationError(format!(
-                    "invalid TLS configuration for send-migration: {e}"
-                ))
-            })?;
+            validate_tls_dir(tls_dir, TlsEndpoint::Client)
+                .map_err(VmSendMigrationConfigError::InvalidTlsConfiguration)?;
         }
 
         #[expect(deprecated)]
