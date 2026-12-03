@@ -37,8 +37,8 @@ enum VhdxIoError {
     InvalidBatEntryState,
     #[error("Invalid BAT entry file offset: payload block overlaps a reserved area")]
     InvalidBatFileOffset,
-    #[error("Invalid BAT entry count")]
-    InvalidBatIndex,
+    #[error("BAT index {index} out of range for {count} entries")]
+    InvalidBatIndex { index: u64, count: usize },
     #[error("Buffer length does not match the requested sector count")]
     InvalidBufferLength,
     #[error("Invalid disk size")]
@@ -91,7 +91,10 @@ impl Sector {
         let bat_entry = match bat.get(sector.bat_index as usize) {
             Some(entry) => entry.0,
             None => {
-                return Err(VhdxIoError::InvalidBatIndex);
+                return Err(VhdxIoError::InvalidBatIndex {
+                    index: sector.bat_index,
+                    count: bat.len(),
+                });
             }
         };
         sector.file_offset = bat_entry & bat::BAT_FILE_OFF_MASK;
@@ -266,7 +269,10 @@ impl Vhdx {
             let bat_entry = match self.bat_entries.get(sector.bat_index as usize) {
                 Some(entry) => entry.0,
                 None => {
-                    return Err(VhdxIoError::InvalidBatIndex);
+                    return Err(VhdxIoError::InvalidBatIndex {
+                        index: sector.bat_index,
+                        count: self.bat_entries.len(),
+                    });
                 }
             };
 
@@ -328,7 +334,10 @@ impl Vhdx {
             let bat_entry = match self.bat_entries.get(sector.bat_index as usize) {
                 Some(entry) => entry.0,
                 None => {
-                    return Err(VhdxIoError::InvalidBatIndex);
+                    return Err(VhdxIoError::InvalidBatIndex {
+                        index: sector.bat_index,
+                        count: self.bat_entries.len(),
+                    });
                 }
             };
 
