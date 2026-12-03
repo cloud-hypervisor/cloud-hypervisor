@@ -48,9 +48,6 @@ pub enum Error {
     /// Failed to signal used queue.
     #[error("Failed to signal used queue")]
     FailedSignalingUsedQueue(#[source] io::Error),
-    /// Failed to handle event other than input event.
-    #[error("Failed to handle event other than input event")]
-    HandleEventNotEpollIn,
     /// Failed to handle unknown event.
     #[error("Failed to handle unknown event")]
     HandleEventUnknownEvent,
