@@ -264,7 +264,7 @@ pub enum Error {
     #[error("Error triggering power button")]
     PowerButton(#[source] DeviceManagerError),
 
-    #[error("Kernel lacks PVH header")]
+    #[error("ELF image has no PVH entry point")]
     KernelMissingPvhHeader,
 
     #[error("Cannot open firmware file {path:?}")]
