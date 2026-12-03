@@ -1551,7 +1551,7 @@ impl hypervisor::Hypervisor for KvmHypervisor {
                     fd.enable_cap(&cap)
                         .map_err(|e| hypervisor::HypervisorError::VmCreate(e.into()))?;
                     let sev_dev = x86_64::sev::SevFd::new("/dev/sev")
-                        .map_err(|e| hypervisor::HypervisorError::SevSnpCapabilities(e.into()))?;
+                        .map_err(|e| hypervisor::HypervisorError::OpenSevDevice(e.into()))?;
                     sev_dev
                         .init2(&fd, _config.vmsa_features)
                         .map_err(|e| hypervisor::HypervisorError::VmCreate(e.into()))?;
