@@ -95,8 +95,13 @@ pub enum VfioPciError {
     MoveBarMemoryRegion(#[source] GuestRegionError),
     #[error("Failed to unmap peer to peer DMA")]
     DmaUnmap(#[source] vfio_ioctls::VfioError),
-    #[error("Failed to get interrupt notifier")]
-    GetInterruptNotifier(#[source] io::Error),
+    #[error("Failed to get interrupt notifier for {kind} vector {vector}")]
+    GetInterruptNotifier {
+        kind: &'static str,
+        vector: InterruptIndex,
+        #[source]
+        source: io::Error,
+    },
     #[error("Failed to create user memory region")]
     CreateUserMemoryRegion(#[source] GuestRegionError),
     #[error("Failed to DMA map: {0} for device {1} (guest BDF: {2})")]
@@ -120,8 +125,11 @@ pub enum VfioPciError {
     InitializeMsix(#[source] MsixError),
     #[error("Failed to mmap the area")]
     MmapArea,
-    #[error("Failed to notifier's eventfd")]
-    MissingNotifier,
+    #[error("No interrupt notifier for {kind} vector {vector}")]
+    MissingNotifier {
+        kind: &'static str,
+        vector: InterruptIndex,
+    },
     #[error("Invalid region alignment")]
     RegionAlignment,
     #[error("Invalid region size")]
@@ -1762,18 +1770,23 @@ impl VfioCommon {
         if let Some(intx) = &mut self.interrupt.intx
             && !intx.enabled
         {
-            if let Some(eventfd) = intx
-                .interrupt_source_group
-                .notifier(0)
-                .map_err(VfioPciError::GetInterruptNotifier)?
-            {
+            if let Some(eventfd) = intx.interrupt_source_group.notifier(0).map_err(|e| {
+                VfioPciError::GetInterruptNotifier {
+                    kind: "INTx",
+                    vector: 0,
+                    source: e,
+                }
+            })? {
                 self.vfio_wrapper
                     .enable_irq(VFIO_PCI_INTX_IRQ_INDEX, 0, &[Some(&eventfd)])
                     .map_err(VfioPciError::EnableIntx)?;
 
                 intx.enabled = true;
             } else {
-                return Err(VfioPciError::MissingNotifier);
+                return Err(VfioPciError::MissingNotifier {
+                    kind: "INTx",
+                    vector: 0,
+                });
             }
         }
 
@@ -1799,11 +1812,18 @@ impl VfioCommon {
                 if let Some(eventfd) = msi
                     .interrupt_source_group
                     .notifier(i as InterruptIndex)
-                    .map_err(VfioPciError::GetInterruptNotifier)?
+                    .map_err(|e| VfioPciError::GetInterruptNotifier {
+                        kind: "MSI",
+                        vector: i as InterruptIndex,
+                        source: e,
+                    })?
                 {
                     irq_fds.push(eventfd);
                 } else {
-                    return Err(VfioPciError::MissingNotifier);
+                    return Err(VfioPciError::MissingNotifier {
+                        kind: "MSI",
+                        vector: i as InterruptIndex,
+                    });
                 }
             }
 
@@ -1833,11 +1853,18 @@ impl VfioCommon {
                 if let Some(eventfd) = msix
                     .interrupt_source_group
                     .notifier(i as InterruptIndex)
-                    .map_err(VfioPciError::GetInterruptNotifier)?
+                    .map_err(|e| VfioPciError::GetInterruptNotifier {
+                        kind: "MSI-X",
+                        vector: i as InterruptIndex,
+                        source: e,
+                    })?
                 {
                     irq_fds.push(eventfd);
                 } else {
-                    return Err(VfioPciError::MissingNotifier);
+                    return Err(VfioPciError::MissingNotifier {
+                        kind: "MSI-X",
+                        vector: i as InterruptIndex,
+                    });
                 }
             }
 
@@ -1878,8 +1905,15 @@ impl VfioCommon {
                 let eventfd = msix
                     .interrupt_source_group
                     .notifier(index as InterruptIndex)
-                    .map_err(VfioPciError::GetInterruptNotifier)?
-                    .ok_or(VfioPciError::MissingNotifier)?;
+                    .map_err(|e| VfioPciError::GetInterruptNotifier {
+                        kind: "MSI-X",
+                        vector: index as InterruptIndex,
+                        source: e,
+                    })?
+                    .ok_or(VfioPciError::MissingNotifier {
+                        kind: "MSI-X",
+                        vector: index as InterruptIndex,
+                    })?;
                 self.vfio_wrapper
                     .enable_irq(VFIO_PCI_MSIX_IRQ_INDEX, index as u32, &[Some(&eventfd)])
                     .map_err(VfioPciError::EnableMsix)?;
