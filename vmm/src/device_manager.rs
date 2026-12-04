@@ -625,6 +625,13 @@ pub enum DeviceManagerError {
     #[error("Failed to DMA unmap virtio device")]
     VirtioDmaUnmap(#[source] ExternalDmaMappingError),
 
+    #[error("Failed to register IOMMU DMA backend: bdf={bdf}")]
+    AddExternalDmaMapping {
+        bdf: PciBdf,
+        #[source]
+        source: ExternalDmaMappingError,
+    },
+
     /// Cannot hotplug device behind vIOMMU
     #[error("Cannot hotplug device behind vIOMMU")]
     InvalidIommuHotplug,
@@ -1947,6 +1954,15 @@ impl DeviceManager {
             };
 
         let iommu_device = if self.config.lock().unwrap().virtio_iommu_attached() {
+            let (reserved_regions, guest_memory) = {
+                let memory_manager = self.memory_manager.lock().unwrap();
+                let reserved_regions = memory_manager
+                    .reserved_ranges()
+                    .into_iter()
+                    .map(|range| (range.start, range.end - 1))
+                    .collect();
+                (reserved_regions, memory_manager.guest_memory())
+            };
             let (device, mapping) = virtio_devices::Iommu::new(
                 iommu_id.clone(),
                 self.seccomp_action.clone(),
@@ -1954,13 +1970,8 @@ impl DeviceManager {
                     .try_clone()
                     .map_err(DeviceManagerError::EventFd)?,
                 self.get_msi_iova_space(),
-                self.memory_manager
-                    .lock()
-                    .unwrap()
-                    .reserved_ranges()
-                    .into_iter()
-                    .map(|range| (range.start, range.end - 1))
-                    .collect(),
+                reserved_regions,
+                guest_memory,
                 iommu_address_width_bits,
                 self.force_access_platform,
                 state_from_id(snapshot, iommu_id.as_str())
@@ -4701,10 +4712,17 @@ impl DeviceManager {
             let vfio_context = self.create_vfio_context()?;
 
             if let Some(iommu) = &self.iommu_device {
-                iommu.lock().unwrap().add_external_mapping(
-                    pci_device_bdf.into(),
-                    Arc::clone(&vfio_context.dma_mapping),
-                );
+                iommu
+                    .lock()
+                    .unwrap()
+                    .add_external_mapping(
+                        pci_device_bdf.into(),
+                        Arc::clone(&vfio_context.dma_mapping),
+                    )
+                    .map_err(|e| DeviceManagerError::AddExternalDmaMapping {
+                        bdf: pci_device_bdf,
+                        source: e,
+                    })?;
             } else {
                 return Err(DeviceManagerError::MissingVirtualIommu);
             }
@@ -5232,7 +5250,11 @@ impl DeviceManager {
                     iommu
                         .lock()
                         .unwrap()
-                        .add_external_mapping(pci_device_bdf.into(), Arc::clone(dma_handler));
+                        .add_external_mapping(pci_device_bdf.into(), Arc::clone(dma_handler))
+                        .map_err(|e| DeviceManagerError::AddExternalDmaMapping {
+                            bdf: pci_device_bdf,
+                            source: e,
+                        })?;
                 } else {
                     return Err(DeviceManagerError::MissingVirtualIommu);
                 }
