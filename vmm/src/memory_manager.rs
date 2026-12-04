@@ -495,6 +495,24 @@ pub struct MemoryManager {
 }
 
 #[derive(Error, Debug)]
+pub enum MemoryConfigError {
+    #[error("Memory zones require --memory size=0")]
+    ZonesWithNonZeroSize,
+
+    #[error("The hotplugged_size {hotplugged_size:#x} exceeds the hotplug_size {hotplug_size:#x}")]
+    HotpluggedSizeExceedsHotplugSize {
+        hotplugged_size: u64,
+        hotplug_size: u64,
+    },
+
+    #[error("Setting hotplugged_size requires hotplug_size")]
+    HotpluggedSizeWithoutHotplugSize,
+
+    #[error("Setting hotplugged_size requires --memory hotplug_method=virtio-mem")]
+    HotpluggedSizeWithAcpiHotplug,
+}
+
+#[derive(Error, Debug)]
 pub enum Error {
     /// Failed to create shared file.
     #[error("Failed to create shared file")]
@@ -572,8 +590,24 @@ pub enum Error {
     MissingMemoryZones,
 
     /// Memory configuration is not valid.
-    #[error("Memory configuration is not valid")]
-    InvalidMemoryParameters,
+    #[error("Invalid memory configuration")]
+    InvalidMemoryParameters(#[source] MemoryConfigError),
+
+    /// Memory zone configuration is not valid.
+    #[error("Invalid memory zone {zone}")]
+    InvalidMemoryZoneParameters {
+        zone: String,
+        #[source]
+        source: MemoryConfigError,
+    },
+
+    /// Memory backing path is not valid UTF-8.
+    #[error("Memory backing path {0:?} is not valid UTF-8")]
+    NonUtf8MemoryPath(PathBuf),
+
+    /// No boot memory region exists to place hotplugged memory after.
+    #[error("No boot memory region found")]
+    MissingBootRegion,
 
     /// Memory backing path contains an interior NUL byte.
     #[error("Memory backing path contains an interior NUL byte")]
@@ -581,7 +615,7 @@ pub enum Error {
 
     /// Forbidden operation. Impossible to resize guest memory if it is
     /// backed by user defined memory regions.
-    #[error("Impossible to resize guest memory if it is backed by user defined memory regions")]
+    #[error("Guest memory made of memory zones can only be resized per zone with resize-zone")]
     InvalidResizeWithMemoryZones,
 
     /// Forbidden operation. Impossible to resize guest memory below the boot
@@ -609,7 +643,7 @@ pub enum Error {
     DuplicateZoneId,
 
     /// No virtio-mem resizing handler found.
-    #[error("Memory zone {0} has no virtio-mem device and cannot be resized")]
+    #[error("Memory zone {0} cannot be resized without hotplug_size")]
     MissingVirtioMemHandler(String),
 
     /// Unknown memory zone.
@@ -617,19 +651,19 @@ pub enum Error {
     UnknownMemoryZone(String),
 
     /// Invalid size for resizing. Can be anything except 0.
-    #[error("Invalid size for resizing. Can be anything except 0")]
-    InvalidHotplugSize,
+    #[error("The hotplug_size of memory zone {0} must be greater than 0")]
+    InvalidHotplugSize(String),
 
     /// Invalid hotplug method associated with memory zones resizing capability.
-    #[error("Invalid hotplug method associated with memory zones resizing capability")]
-    InvalidHotplugMethodWithMemoryZones,
+    #[error("Memory zone {0} sets hotplug_size, which requires --memory hotplug_method=virtio-mem")]
+    InvalidHotplugMethodWithMemoryZones(String),
 
     /// Could not find specified memory zone identifier from hash map.
     #[error("Could not find specified memory zone identifier from hash map")]
     MissingZoneIdentifier,
 
-    /// Resizing the memory zone failed.
-    #[error("Resizing the memory zone failed")]
+    /// Resizing a memory zone failed because no zones are defined.
+    #[error("No memory zones are defined")]
     ResizeZone,
 
     /// Guest address overflow
@@ -765,7 +799,9 @@ fn memory_zone_get_align_size(zone: &MemoryZoneConfig) -> Result<u64, Error> {
     //     size of normal page, just use the `f_bsize` because the file is in a hugetlbfs.  If the
     //     value is less than or equal to the page size, just use the page size.
     let path = zone.file.as_ref().map_or(Ok("/dev/hugepages"), |pathbuf| {
-        pathbuf.to_str().ok_or(Error::InvalidMemoryParameters)
+        pathbuf
+            .to_str()
+            .ok_or_else(|| Error::NonUtf8MemoryPath(pathbuf.clone()))
     })?;
 
     let align_size = cmp::max(page_size, statfs_get_bsize(path)?);
@@ -1704,7 +1740,7 @@ impl MemoryManager {
                 uffd::wake(uffd_fd, page_addr, range.page_size)
             }
             Err(e) => {
-                error!("UFFD handler cannot poison unrestored guest memory: {e}");
+                error!("FATAL: UFFD handler cannot poison unrestored guest memory: {e}");
                 process::exit(1);
             }
         }
@@ -2172,7 +2208,7 @@ impl MemoryManager {
 
                 if zone.hotplug_size.is_some() && config.hotplug_method == HotplugMethod::Acpi {
                     error!("Invalid to set ACPI hotplug method for memory zones");
-                    return Err(Error::InvalidHotplugMethodWithMemoryZones);
+                    return Err(Error::InvalidHotplugMethodWithMemoryZones(zone.id.clone()));
                 }
 
                 if let Some(hotplugged_size) = zone.hotplugged_size {
@@ -2182,21 +2218,33 @@ impl MemoryManager {
                                 "'hotplugged_size' {hotplugged_size} can't be bigger than \
                                 'hotplug_size' {hotplug_size}",
                             );
-                            return Err(Error::InvalidMemoryParameters);
+                            return Err(Error::InvalidMemoryZoneParameters {
+                                zone: zone.id.clone(),
+                                source: MemoryConfigError::HotpluggedSizeExceedsHotplugSize {
+                                    hotplugged_size,
+                                    hotplug_size,
+                                },
+                            });
                         }
                     } else {
                         error!(
-                            "Invalid to define 'hotplugged_size' when there is\
+                            "Invalid to define 'hotplugged_size' when there is \
                             no 'hotplug_size' for a memory zone"
                         );
-                        return Err(Error::InvalidMemoryParameters);
+                        return Err(Error::InvalidMemoryZoneParameters {
+                            zone: zone.id.clone(),
+                            source: MemoryConfigError::HotpluggedSizeWithoutHotplugSize,
+                        });
                     }
                     if config.hotplug_method == HotplugMethod::Acpi {
                         error!(
                             "Invalid to define 'hotplugged_size' with hotplug \
                             method 'acpi'"
                         );
-                        return Err(Error::InvalidMemoryParameters);
+                        return Err(Error::InvalidMemoryZoneParameters {
+                            zone: zone.id.clone(),
+                            source: MemoryConfigError::HotpluggedSizeWithAcpiHotplug,
+                        });
                     }
                 }
             }
@@ -2208,7 +2256,9 @@ impl MemoryManager {
                     "User defined memory regions can't be provided if the \
                     memory size is not 0"
                 );
-                return Err(Error::InvalidMemoryParameters);
+                return Err(Error::InvalidMemoryParameters(
+                    MemoryConfigError::ZonesWithNonZeroSize,
+                ));
             }
 
             if config.hotplug_size.is_some() {
@@ -2228,21 +2278,30 @@ impl MemoryManager {
                             "'hotplugged_size' {hotplugged_size} can't be bigger than \
                             'hotplug_size' {hotplug_size}",
                         );
-                        return Err(Error::InvalidMemoryParameters);
+                        return Err(Error::InvalidMemoryParameters(
+                            MemoryConfigError::HotpluggedSizeExceedsHotplugSize {
+                                hotplugged_size,
+                                hotplug_size,
+                            },
+                        ));
                     }
                 } else {
                     error!(
-                        "Invalid to define 'hotplugged_size' when there is\
+                        "Invalid to define 'hotplugged_size' when there is \
                         no 'hotplug_size'"
                     );
-                    return Err(Error::InvalidMemoryParameters);
+                    return Err(Error::InvalidMemoryParameters(
+                        MemoryConfigError::HotpluggedSizeWithoutHotplugSize,
+                    ));
                 }
                 if config.hotplug_method == HotplugMethod::Acpi {
                     error!(
                         "Invalid to define 'hotplugged_size' with hotplug \
                         method 'acpi'"
                     );
-                    return Err(Error::InvalidMemoryParameters);
+                    return Err(Error::InvalidMemoryParameters(
+                        MemoryConfigError::HotpluggedSizeWithAcpiHotplug,
+                    ));
                 }
             }
 
@@ -2457,7 +2516,7 @@ impl MemoryManager {
                     if let Some(hotplug_size) = zone.hotplug_size {
                         if hotplug_size == 0 {
                             error!("'hotplug_size' can't be 0");
-                            return Err(Error::InvalidHotplugSize);
+                            return Err(Error::InvalidHotplugSize(zone.id.clone()));
                         }
 
                         if !user_provided_zones && config.hotplug_method == HotplugMethod::Acpi {
@@ -2964,7 +3023,9 @@ impl MemoryManager {
                 let path = backing_file
                     .as_ref()
                     .map_or(Ok("/dev/hugepages"), |pathbuf| {
-                        pathbuf.to_str().ok_or(Error::InvalidMemoryParameters)
+                        pathbuf
+                            .to_str()
+                            .ok_or_else(|| Error::NonUtf8MemoryPath(pathbuf.clone()))
                     })?;
                 let align_size = cmp::max(page_size, statfs_get_bsize(path)?);
                 Ok(align_size)
@@ -3095,7 +3156,7 @@ impl MemoryManager {
         } else {
             self.boot_regions
                 .last()
-                .ok_or(Error::InvalidMemoryParameters)?
+                .ok_or(Error::MissingBootRegion)?
                 .last_addr()
         };
         let start_addr = Self::start_addr(end, true)?;
@@ -3202,10 +3263,6 @@ impl MemoryManager {
     /// already been allocated at boot time.
     pub fn resize(&mut self, desired_ram: u64) -> Result<Option<Arc<GuestRegion>>, Error> {
         if self.user_provided_zones {
-            error!(
-                "Not allowed to resize guest memory when backed with user \
-                defined memory zones."
-            );
             return Err(Error::InvalidResizeWithMemoryZones);
         }
 
@@ -3243,10 +3300,6 @@ impl MemoryManager {
 
     pub fn resize_zone(&mut self, zone: &MemoryZoneConfig, desired_ram: u64) -> Result<(), Error> {
         if !self.user_provided_zones {
-            error!(
-                "Not allowed to resize guest memory zone when no zone is \
-                defined."
-            );
             return Err(Error::ResizeZone);
         }
 

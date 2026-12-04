@@ -25,7 +25,9 @@ use anyhow::{Context, anyhow};
 use block::async_io::AsyncIo;
 use block::disk_file::AsyncFullDiskFile;
 use block::error::BlockError;
-use block::fcntl::{LockError, LockGranularity, LockGranularityChoice, LockType, get_lock_state};
+use block::fcntl::{
+    LockError, LockGranularity, LockGranularityChoice, LockState, LockType, get_lock_state,
+};
 use block::{
     ExecuteAsync, ExecuteError, MAX_DISCARD_WRITE_ZEROES_SEG, Request, RequestType,
     VirtioBlockConfig, build_serial, fcntl,
@@ -98,8 +100,18 @@ pub enum Error {
         /// The path of the disk image.
         path: PathBuf,
     },
-    #[error("Disk image size is not a multiple of {}", SECTOR_SIZE)]
-    InvalidSize,
+    #[error(
+        "Failed to get {lock_type:?} lock for disk image {path:?}, it is already locked ({current_lock:?})"
+    )]
+    DiskImageAlreadyLocked {
+        path: PathBuf,
+        lock_type: LockType,
+        current_lock: LockState,
+        #[source]
+        source: LockError,
+    },
+    #[error("Requested disk size {size:#x} is not a multiple of {SECTOR_SIZE}")]
+    InvalidSize { size: u64 },
     #[error("Failed to pause worker thread")]
     Pause(#[source] MigratableError),
     #[error("Failed to resume worker thread")]
@@ -206,9 +218,6 @@ impl BlockEpollHandler {
             // For virtio spec compliance
             // "A device MUST set the status byte to VIRTIO_BLK_S_IOERR for a write request
             // if the VIRTIO_BLK_F_RO feature if offered, and MUST NOT write any data."
-            warn!(
-                "Rejecting block request {request_type:?}: device is read-only (VIRTIO_BLK_F_RO negotiated)"
-            );
             return Err(ExecuteError::ReadOnly);
         }
 
@@ -1045,17 +1054,23 @@ impl Block {
         let fd = self.disk_image.fd();
         fcntl::try_acquire_lock(&fd, lock_type, granularity).map_err(|error| {
             let current_lock = get_lock_state(&fd, granularity);
-            // Don't propagate the error to the outside, as it is not useful at all. Instead,
-            // we try to log additional help to the user.
+            // The lock error alone is not useful, so report the current lock
+            // state if it can be determined.
             if let Ok(current_lock) = current_lock {
                 error!("Can't get {lock_type:?} lock for {} as there is already a {current_lock:?} lock", self.disk_path.display());
+                Error::DiskImageAlreadyLocked {
+                    path: self.disk_path.clone(),
+                    lock_type,
+                    current_lock,
+                    source: error,
+                }
             } else {
                 error!("Can't get {lock_type:?} lock for {}, but also can't determine the current lock state", self.disk_path.display());
-            }
-            Error::LockDiskImage {
-                path: self.disk_path.clone(),
-                error,
-                lock_type,
+                Error::LockDiskImage {
+                    path: self.disk_path.clone(),
+                    error,
+                    lock_type,
+                }
             }
         })?;
         info!(
@@ -1113,7 +1128,7 @@ impl Block {
 
     pub fn resize(&mut self, new_size: u64) -> Result<()> {
         if !new_size.is_multiple_of(SECTOR_SIZE) {
-            return Err(Error::InvalidSize);
+            return Err(Error::InvalidSize { size: new_size });
         }
 
         self.disk_image

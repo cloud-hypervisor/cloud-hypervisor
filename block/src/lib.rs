@@ -479,6 +479,21 @@ pub enum ImageType {
     Unknown,
 }
 
+impl ImageType {
+    pub fn selectable() -> impl Iterator<Item = Self> {
+        // Unknown is left out: it stands for an unset image_type and cannot
+        // be selected by name.
+        [
+            ImageType::Raw,
+            ImageType::Qcow2,
+            ImageType::FixedVhd,
+            ImageType::Vhdx,
+            ImageType::FlatVmdk,
+        ]
+        .into_iter()
+    }
+}
+
 impl fmt::Display for ImageType {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -494,7 +509,10 @@ impl fmt::Display for ImageType {
 
 #[derive(Debug, Error)]
 pub enum ImageTypeParseError {
-    #[error("Invalid image type: {0}")]
+    #[error(
+        "Invalid image type {0:?}, expected one of {names}",
+        names = ImageType::selectable().map(|t| t.to_string()).collect::<Vec<_>>().join(", ")
+    )]
     InvalidValue(String),
 }
 
@@ -502,14 +520,10 @@ impl FromStr for ImageType {
     type Err = ImageTypeParseError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s.to_lowercase().as_str() {
-            "vmdk" => Ok(ImageType::FlatVmdk),
-            "vhd" => Ok(ImageType::FixedVhd),
-            "qcow2" => Ok(ImageType::Qcow2),
-            "raw" => Ok(ImageType::Raw),
-            "vhdx" => Ok(ImageType::Vhdx),
-            _ => Err(ImageTypeParseError::InvalidValue(s.to_string())),
-        }
+        let name = s.to_lowercase();
+        ImageType::selectable()
+            .find(|t| t.to_string() == name)
+            .ok_or_else(|| ImageTypeParseError::InvalidValue(s.to_string()))
     }
 }
 

@@ -147,8 +147,8 @@ pub enum Error {
     #[error("Error getting supported CPUID through the hypervisor API")]
     CpuidGetSupported(#[source] HypervisorError),
 
-    /// Error checking CPUID compatibility
-    #[error("Error checking CPUID compatibility")]
+    /// The source and destination CPUID are not compatible
+    #[error("Detected incompatible CPUID entries, see the error log for details")]
     CpuidCheckCompatibility,
 
     /// Error checking if CPUID is compatible with profile
@@ -172,9 +172,9 @@ pub enum Error {
 
     /// Error checking if the host's feature MSRs are compatible with the CPU Profile
     #[error(
-        "The selected CPU profile cannot be utilized because the host's MSR entries are not compatible with the profile"
+        "The selected CPU profile cannot be utilized because its IA32_ARCH_CAPABILITIES value {profile:#x} is not compatible with the host value {host:#x}"
     )]
-    CpuProfileMsrIncompatibility,
+    CpuProfileMsrIncompatibility { profile: u64, host: u64 },
 
     /// Error when trying to apply a CPU profile because the MSR index list could not be obtained
     #[error("The selected CPU profile could not be utilized: failed to obtain MSR index list")]
@@ -1469,7 +1469,10 @@ pub fn generate_ram_ranges<M: GuestMemoryBackend>(guest_mem: &M) -> super::Resul
                 high_ram_start: 0x{high_ram_start:08x}, mem_32bit_reserved_start: 0x{mem_32bit_reserved_start:08x}"
             );
 
-            return Err(super::Error::MemmapTableGeneration);
+            return Err(super::Error::MemmapFirstRegionLayout {
+                start: *first_region_start,
+                end: *first_region_end,
+            });
         }
 
         info!(

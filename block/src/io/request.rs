@@ -15,7 +15,7 @@ use std::os::unix::fs::FileExt;
 use std::sync::Arc;
 use std::time::Instant;
 
-use log::{error, warn};
+use log::error;
 use smallvec::SmallVec;
 use virtio_bindings::virtio_blk::{
     VIRTIO_BLK_T_DISCARD, VIRTIO_BLK_T_WRITE_ZEROES, VIRTIO_BLK_WRITE_ZEROES_FLAG_UNMAP,
@@ -358,7 +358,6 @@ impl Request {
                 let discard_flags = u32::from_le_bytes(discard_flags);
                 // Per virtio spec v1.2 reject discard if any flag is set, including unmap.
                 if discard_flags != 0 {
-                    warn!("Unsupported flags {discard_flags:#x} in discard request");
                     return Err(ExecuteError::UnsupportedFlags {
                         request_type: VIRTIO_BLK_T_DISCARD,
                         flags: discard_flags,
@@ -422,7 +421,6 @@ impl Request {
                 let wz_flags = u32::from_le_bytes(wz_flags);
                 // Per virtio spec v1.2 reject write zeroes if any unknown flag is set.
                 if (wz_flags & !VIRTIO_BLK_WRITE_ZEROES_FLAG_UNMAP) != 0 {
-                    warn!("Unsupported flags {wz_flags:#x} in write zeroes request");
                     return Err(ExecuteError::UnsupportedFlags {
                         request_type: VIRTIO_BLK_T_WRITE_ZEROES,
                         flags: wz_flags,

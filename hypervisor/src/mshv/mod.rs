@@ -15,8 +15,6 @@ use anyhow::{Context, anyhow};
 #[cfg(target_arch = "x86_64")]
 use arc_swap::ArcSwap;
 #[cfg(feature = "sev_snp")]
-use log::error;
-#[cfg(feature = "sev_snp")]
 use log::info;
 use log::{debug, warn};
 use mshv_bindings::*;
@@ -235,8 +233,12 @@ impl MshvHypervisor {
     /// Create a hypervisor based on Mshv
     #[expect(clippy::new_ret_no_self)]
     pub fn new() -> hypervisor::Result<Arc<dyn hypervisor::Hypervisor>> {
-        let mshv_obj =
-            Mshv::new().map_err(|e| hypervisor::HypervisorError::HypervisorCreate(e.into()))?;
+        let mshv_obj = Mshv::new()
+            .context("Failed to open /dev/mshv")
+            .map_err(|e| hypervisor::HypervisorError::HypervisorCreate {
+                backend: HypervisorType::Mshv,
+                source: e,
+            })?;
         Ok(Arc::new(MshvHypervisor { mshv: mshv_obj }))
     }
     /// Check if the hypervisor is available
@@ -1239,14 +1241,10 @@ impl cpu::Vcpu for MshvVcpu {
                             let ghcb_msr_val = { info.ghcb_msr };
                             let reason_set = (ghcb_msr_val >> 12) & 0xf;
                             let reason_val = (ghcb_msr_val >> 16) & 0xff;
-                            error!(
-                                "GHCB_MSR_TERM_REQ: Guest terminated! \
-                                 ghcb_msr=0x{ghcb_msr_val:x}, \
-                                 reason_set={reason_set}, reason_val={reason_val}"
-                            );
                             return Err(cpu::HypervisorCpuError::RunVcpu(anyhow!(
                                 "Guest requested termination via GHCB_MSR_TERM_REQ \
-                                 (reason_set={reason_set}, reason_val={reason_val})"
+                                 (ghcb_msr={ghcb_msr_val:#x}, reason_set={reason_set}, \
+                                 reason_val={reason_val})"
                             )));
                         }
                         #[expect(clippy::panic, reason = "unsupported GHCB request")]

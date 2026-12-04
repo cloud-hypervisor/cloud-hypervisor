@@ -193,8 +193,12 @@ pub enum Error {
     CreateApiServer(micro_http::ServerError),
 
     /// Error binding API server socket
-    #[error("Error creation API server's socket")]
-    CreateApiServerSocket(#[source] io::Error),
+    #[error("Error creating API server socket {path:?}")]
+    CreateApiServerSocket {
+        path: path::PathBuf,
+        #[source]
+        source: io::Error,
+    },
 
     /// The API server socket is already in use by another running instance
     #[error("API socket {0:?} is already in use by another running instance")]
@@ -1778,11 +1782,7 @@ impl Vmm {
         )?;
 
         // Start the migration
-        transport::send_request_expect_ok(
-            &mut socket,
-            Request::start(),
-            MigratableError::MigrateSend(anyhow!("Error starting migration")),
-        )?;
+        transport::send_request_expect_ok(&mut socket, Request::start())?;
 
         // Connection and handshake established
         event!("vm", "migration-started");
@@ -1957,11 +1957,7 @@ impl Vmm {
             // We might lose an ACK, but this is preferable to an inconsistent
             // source VM or both VMs running. This is a known postcopy tradeoff.
             *vm_moved_to_destination = true;
-            transport::send_request_expect_ok(
-                &mut socket,
-                complete_req,
-                MigratableError::MigrateSend(anyhow!("Error completing migration")),
-            )
+            transport::send_request_expect_ok(&mut socket, complete_req)
         })?;
 
         let ctx = ctx
@@ -2479,10 +2475,6 @@ fn update_memory_zones(
                 .ok_or_else(|| MemoryZoneUpdateError::ZoneNotFound(zone_update.id.clone()))?;
 
             if matched_zone.shared && matched_zone.file.is_some() {
-                error!(
-                    "Invalid to set host NUMA policy for a memory zone \
-                        backed by a regular file and mapped as 'shared' "
-                );
                 return Err(MemoryZoneUpdateError::SharedZoneBackedByFile(
                     zone_update.id.clone(),
                 ));
@@ -3523,7 +3515,7 @@ impl RequestHandler for Vmm {
                 && send_data_migration.effective_memory_mode() == MigrationMode::MemFDs
             {
                 return Err(MigratableError::MigrateSend(anyhow!(
-                    "Memory FD migration requires shared memory or hugepages enabled"
+                    "Migration with memory_mode=memfds requires shared=on or hugepages=on in --memory or in every --memory-zone"
                 )));
             }
             if send_data_migration.effective_memory_mode() == MigrationMode::Postcopy {

@@ -54,9 +54,11 @@ pub enum Error {
     BackingFileSizeWithoutOffset(u32),
     #[error("Backing file name is too long: {0} bytes over")]
     BackingFileTooLong(usize),
+    #[error("Image has a backing file, which requires --disk backing_files=on")]
+    BackingFilesDisabled,
     #[error("Failed to clone backing file")]
     CloneBackingFile(#[source] io::Error),
-    #[error("Image is marked corrupt and cannot be opened for writing")]
+    #[error("Image is marked corrupt and can only be opened with --disk readonly=on")]
     CorruptImage,
     #[error("File larger than max of {MAX_QCOW_FILE_SIZE}: {0}")]
     FileTooBig(u64),
@@ -130,7 +132,7 @@ pub enum Error {
     UnsupportedFeature(#[source] MissingFeatureError),
     #[error("Unsupported refcount order {0}, the maximum is 6 (64-bit refcounts)")]
     UnsupportedRefcountOrder(u32),
-    #[error("Images with internal snapshots are not supported")]
+    #[error("Images with internal snapshots can only be opened with --disk readonly=on")]
     UnsupportedSnapshots,
     #[error("Unsupported version: {0}")]
     UnsupportedVersion(u32),
@@ -1601,7 +1603,7 @@ mod tests {
     #[test]
     fn disable_backing_file() {
         // Backing file is declared but backing_files=false disables it. QcowDisk
-        // maps Overflow -> UnsupportedFeature when backing files are disabled.
+        // maps Overflow -> BackingFilesDisabled when backing files are disabled.
         let header =
             QcowHeader::create_for_size_and_path(3, 0x10_0000, Some("/path/to/backing/file"))
                 .expect("Failed to create header.");
@@ -1609,7 +1611,7 @@ mod tests {
         assert_matches!(err.kind(), BlockErrorKind::UnsupportedFeature);
         let source = StdError::source(&err).unwrap();
         let qcow_err = source.downcast_ref::<Error>().unwrap();
-        assert_matches!(qcow_err, Error::MaxNestingDepthExceeded);
+        assert_matches!(qcow_err, Error::BackingFilesDisabled);
     }
 
     /// Create a qcow2 file with itself as its backing file.

@@ -35,6 +35,8 @@ pub enum Error {
     MemmapTableSetup(#[source] vm_memory::GuestMemoryError),
     #[error("Error generating memory map table")]
     MemmapTableGeneration,
+    #[error("Unexpected layout of the first RAM region from {start:#x} to {end:#x}")]
+    MemmapFirstRegionLayout { start: u64, end: u64 },
     #[error("The hvm_start_info structure extends past the end of guest memory")]
     StartInfoPastRamEnd,
     #[error("Error writing hvm_start_info to guest memory")]
@@ -67,7 +69,7 @@ pub enum CpuProfileConfig {
 
 #[derive(Debug, Error)]
 pub enum ParseCpuProfileError {
-    #[error("Invalid CPU profile: {0}")]
+    #[error("Invalid CPU profile {0}, expected host or path:<file>")]
     InvalidValue(String),
     #[cfg(not(target_arch = "x86_64"))]
     #[error("File CPU profiles are only supported on x86_64")]

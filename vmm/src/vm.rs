@@ -74,7 +74,7 @@ use thiserror::Error;
 use tracer::trace_scoped;
 use vm_device::Bus;
 use vm_memory::{Bytes, GuestAddress, GuestAddressSpace, GuestMemoryBackend};
-use vm_migration::protocol::{MemoryRangeTable, Request, Response};
+use vm_migration::protocol::{Command, MemoryRangeTable, Request, Response};
 use vm_migration::{
     Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable, snapshot_from_id,
 };
@@ -264,7 +264,7 @@ pub enum Error {
     #[error("Error triggering power button")]
     PowerButton(#[source] DeviceManagerError),
 
-    #[error("Kernel lacks PVH header")]
+    #[error("ELF image has no PVH entry point")]
     KernelMissingPvhHeader,
 
     #[error("Cannot open firmware file {path:?}")]
@@ -307,10 +307,6 @@ pub enum Error {
 
     #[error("Error locking disk images: Another instance likely holds a lock")]
     LockingError(#[source] DeviceManagerError),
-
-    #[cfg(feature = "fw_cfg")]
-    #[error("Fw Cfg missing kernel cmdline")]
-    MissingFwCfgCmdline,
 
     #[error("Error creating ACPI tables")]
     CreatingAcpiTables(#[source] acpi::Error),
@@ -1125,10 +1121,9 @@ impl Vm {
                 config.lock().unwrap().payload.as_ref().unwrap(),
                 #[cfg(target_arch = "aarch64")]
                 device_manager,
-            )
-            .map_err(|_| Error::MissingFwCfgCmdline)?
+            )?
             .as_cstring()
-            .map_err(|_| Error::MissingFwCfgCmdline)?;
+            .map_err(Error::CmdLineCreate)?;
             cmdline_option = Some(cmdline);
         }
         let mut initramfs_option: Option<File> = None;
@@ -2653,9 +2648,7 @@ impl Vm {
                 .context("Error sending memory fd")
                 .map_err(MigratableError::MigrateSend)?;
 
-            Response::read_from(socket)?.ok_or_fatal_error(MigratableError::MigrateSend(
-                anyhow!("Error during memory fd migration"),
-            ))?;
+            Response::read_from(socket)?.ok_or_fatal_error(Command::MemoryFd)?;
         }
 
         Ok(())
@@ -2802,8 +2795,11 @@ impl Vm {
             .read(true)
             .write(true)
             .create_new(true)
-            .open(coredump_file_path)
-            .map_err(|e| GuestDebuggableError::Coredump(e.into()))?;
+            .open(&coredump_file_path)
+            .map_err(|e| GuestDebuggableError::CreateCoredumpFile {
+                path: coredump_file_path,
+                source: e,
+            })?;
 
         let mem_offset = self.coredump_get_mem_offset(elf_phdr_num, elf_note_size);
         let mem_data = self

@@ -150,6 +150,10 @@ pub enum Error {
     /// Failed parsing serial parameters
     #[error("Error parsing --serial")]
     ParseSerial(#[source] OptionParserError),
+    /// Failed parsing debug console parameters
+    #[cfg(target_arch = "x86_64")]
+    #[error("Error parsing --debug-console")]
+    ParseDebugConsole(#[source] OptionParserError),
     #[error("Cannot resolve TCP console address {address:?}")]
     ResolveConsoleTcpAddress {
         address: String,
@@ -157,7 +161,7 @@ pub enum Error {
         source: io::Error,
     },
     /// No mode given for console
-    #[error("Error parsing --console: invalid console mode given")]
+    #[error("No console mode given, expected a mode such as off, null, pty, tty, or file=<path>")]
     ParseConsoleInvalidModeGiven,
     /// Failed parsing device parameters
     #[error("Error parsing --device")]
@@ -277,10 +281,15 @@ pub enum ValidationError {
     #[error("Disk path and vhost socket both provided")]
     DiskSocketAndPath,
     /// No image type specified for virtio-block
-    #[error("Image type required for disk")]
+    #[error(
+        "Disk requires image_type to be one of {names}",
+        names = ImageType::selectable().map(|t| t.to_string()).collect::<Vec<_>>().join(", ")
+    )]
     ImageTypeRequired,
     /// Using vhost user requires shared memory
-    #[error("Using vhost-user requires using shared memory or huge pages")]
+    #[error(
+        "Using vhost-user requires shared=on or hugepages=on in --memory or in every --memory-zone"
+    )]
     VhostUserRequiresSharedMemory,
     /// No socket provided for vhost_use
     #[error("No socket provided when using vhost-user")]
@@ -301,7 +310,7 @@ pub enum ValidationError {
     #[error("Dies per package must be 1")]
     CpuTopologyDiesPerPackage,
     /// Virtio needs a min of 2 queues
-    #[error("Number of queues ({0}) to virtio_net should be higher than 2")]
+    #[error("Number of virtio-net queues ({0}) must be at least 2")]
     VnetQueueLowerThan2(u16),
     /// Virtio-net queues come in RX/TX pairs
     #[error("Number of queues ({0}) to virtio_net must be even")]
@@ -316,7 +325,7 @@ pub enum ValidationError {
     #[error("\"offload_tso\" and \"offload_ufo\" depend on \"offload_csum\"")]
     NoHardwareChecksumOffload,
     /// Hugepages not turned on
-    #[error("Huge page size specified but huge pages not enabled")]
+    #[error("Setting hugepage_size requires hugepages=on")]
     HugePageSizeWithoutHugePages,
     /// Huge page size is not power of 2
     #[error("Huge page size is not power of 2: {0}")]
@@ -340,10 +349,12 @@ pub enum ValidationError {
     #[error("Disk guest_block_size must be a power of 2 between 512 and 65536: {0}")]
     InvalidGuestBlockSize(u32),
     /// Need shared memory for vfio-user
-    #[error("Using user devices requires using shared memory or huge pages")]
+    #[error(
+        "Using --user-device requires shared=on or hugepages=on in --memory or in every --memory-zone"
+    )]
     UserDevicesRequireSharedMemory,
     /// VSOCK Context Identifier has a special meaning, unsuitable for a VM.
-    #[error("{0} is a special VSOCK CID")]
+    #[error("Reserved vsock CID {0}, expected a CID between 3 and 4294967294")]
     VsockSpecialCid(u32),
     /// Memory zone is reused across NUMA nodes
     #[error("Memory zone: {0} belongs to multiple NUMA nodes: {1} and {2}")]
@@ -372,7 +383,9 @@ pub enum ValidationError {
     #[error("Balloon size ({0}) greater than RAM ({1})")]
     BalloonLargerThanRam(u64, u64),
     /// On a IOMMU segment but not behind IOMMU
-    #[error("Device is on an IOMMU PCI segment ({0}) but not placed behind IOMMU")]
+    #[error(
+        "Device not behind the vIOMMU (iommu=virtio) cannot be on PCI segment {0}, which is in --platform iommu_segments"
+    )]
     OnIommuSegment(u16),
     /// GPUDirect clique requires P2P DMA
     #[error("Device with x_nv_gpudirect_clique requires vfio_p2p_dma=on")]
@@ -381,7 +394,7 @@ pub enum ValidationError {
     #[error("Identifier {0} is not unique")]
     IdentifierNotUnique(String),
     /// Invalid identifier
-    #[error("Identifier {0} is not valid")]
+    #[error("Identifier {0} starts with __, which is reserved for internal devices")]
     InvalidIdentifier(String),
     /// Placing the device behind a virtual IOMMU is not supported
     #[error("IOMMU is not supported for {0} devices")]
@@ -484,13 +497,13 @@ pub enum ValidationError {
     )]
     DebugConsoleIoPortInPciIoRange(u16),
     #[cfg(feature = "sev_snp")]
-    #[error("Invalid host data format")]
-    InvalidHostData,
+    #[error("Invalid --host-data {0:?}, expected 64 hex characters")]
+    InvalidHostData(String),
     #[cfg(feature = "sev_snp")]
     #[error("SEV-SNP requires an IGVM payload (--igvm <path>)")]
     SevSnpRequiresIgvm,
     #[cfg(all(feature = "kvm", feature = "sev_snp"))]
-    #[error("SEV-SNP on KVM requires ACPI tables supplied through fw_cfg")]
+    #[error("SEV-SNP on KVM requires ACPI tables from --fw-cfg-config acpi_table=on")]
     SevSnpRequiresFwCfgAcpi,
     /// Memory hotplug is not supported with SEV-SNP
     #[cfg(feature = "sev_snp")]
@@ -526,7 +539,7 @@ pub enum ValidationError {
     #[error("Path {0:?} provided in landlock-rules does not exist")]
     LandlockPathDoesNotExist(PathBuf),
     /// Access provided in landlock-rules in invalid
-    #[error("Invalid landlock access: {0}")]
+    #[error("Invalid Landlock access {0:?}, expected r, w, or rw")]
     InvalidLandlockAccess(String),
     /// Invalid block device serial length
     #[error("Block device serial length ({0}) exceeds maximum allowed length ({1})")]
@@ -662,9 +675,18 @@ pub struct VmParams<'a> {
     pub ivshmem: Option<&'a str>,
 }
 
+impl HotplugMethod {
+    fn selectable() -> impl Iterator<Item = (&'static str, Self)> {
+        [("acpi", Self::Acpi), ("virtio-mem", Self::VirtioMem)].into_iter()
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum ParseHotplugMethodError {
-    #[error("Invalid hotplug method: {0}")]
+    #[error(
+        "Invalid hotplug method {0:?}, expected one of {names}",
+        names = HotplugMethod::selectable().map(|(name, _)| name).collect::<Vec<_>>().join(", ")
+    )]
     InvalidValue(String),
 }
 
@@ -672,17 +694,26 @@ impl FromStr for HotplugMethod {
     type Err = ParseHotplugMethodError;
 
     fn from_str(s: &str) -> result::Result<Self, Self::Err> {
-        match s.to_lowercase().as_str() {
-            "acpi" => Ok(HotplugMethod::Acpi),
-            "virtio-mem" => Ok(HotplugMethod::VirtioMem),
-            _ => Err(ParseHotplugMethodError::InvalidValue(s.to_owned())),
-        }
+        let name = s.to_lowercase();
+        HotplugMethod::selectable()
+            .find(|(n, _)| *n == name)
+            .map(|(_, method)| method)
+            .ok_or_else(|| ParseHotplugMethodError::InvalidValue(s.to_owned()))
+    }
+}
+
+impl CoreScheduling {
+    fn selectable() -> impl Iterator<Item = (&'static str, Self)> {
+        [("vm", Self::Vm), ("vcpu", Self::Vcpu), ("off", Self::Off)].into_iter()
     }
 }
 
 #[derive(Debug, Error)]
 pub enum ParseCoreSchedulingError {
-    #[error("Invalid core scheduling: {0}")]
+    #[error(
+        "Invalid core scheduling {0:?}, expected one of {names}",
+        names = CoreScheduling::selectable().map(|(name, _)| name).collect::<Vec<_>>().join(", ")
+    )]
     InvalidValue(String),
 }
 
@@ -690,18 +721,19 @@ impl FromStr for CoreScheduling {
     type Err = ParseCoreSchedulingError;
 
     fn from_str(s: &str) -> result::Result<Self, Self::Err> {
-        match s.to_lowercase().as_str() {
-            "vm" => Ok(CoreScheduling::Vm),
-            "vcpu" => Ok(CoreScheduling::Vcpu),
-            "off" => Ok(CoreScheduling::Off),
-            _ => Err(ParseCoreSchedulingError::InvalidValue(s.to_owned())),
-        }
+        let name = s.to_lowercase();
+        CoreScheduling::selectable()
+            .find(|(n, _)| *n == name)
+            .map(|(_, scheduling)| scheduling)
+            .ok_or_else(|| ParseCoreSchedulingError::InvalidValue(s.to_owned()))
     }
 }
 
 #[derive(Debug, Error)]
 pub enum CpuTopologyParseError {
-    #[error("Invalid CPU topology: {0}")]
+    #[error(
+        "Invalid CPU topology {0:?}, expected <threads_per_core>:<cores_per_die>:<dies_per_package>:<packages>"
+    )]
     InvalidValue(String),
 }
 
@@ -1896,9 +1928,18 @@ impl DiskConfig {
     }
 }
 
+impl VhostMode {
+    fn selectable() -> impl Iterator<Item = (&'static str, Self)> {
+        [("client", Self::Client), ("server", Self::Server)].into_iter()
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum ParseVhostModeError {
-    #[error("Invalid vhost mode: {0}")]
+    #[error(
+        "Invalid vhost mode {0:?}, expected one of {names}",
+        names = VhostMode::selectable().map(|(name, _)| name).collect::<Vec<_>>().join(", ")
+    )]
     InvalidValue(String),
 }
 
@@ -1906,11 +1947,11 @@ impl FromStr for VhostMode {
     type Err = ParseVhostModeError;
 
     fn from_str(s: &str) -> result::Result<Self, Self::Err> {
-        match s.to_lowercase().as_str() {
-            "client" => Ok(VhostMode::Client),
-            "server" => Ok(VhostMode::Server),
-            _ => Err(ParseVhostModeError::InvalidValue(s.to_owned())),
-        }
+        let name = s.to_lowercase();
+        VhostMode::selectable()
+            .find(|(n, _)| *n == name)
+            .map(|(_, mode)| mode)
+            .ok_or_else(|| ParseVhostModeError::InvalidValue(s.to_owned()))
     }
 }
 
@@ -2737,9 +2778,9 @@ impl DebugConsoleConfig {
             .add("iobase");
         parser
             .parse(debug_console_ops)
-            .map_err(Error::ParseConsole)?;
+            .map_err(Error::ParseDebugConsole)?;
 
-        let output = ConsoleOutput::parse(debug_console_ops, Error::ParseConsole)?;
+        let output = ConsoleOutput::parse(debug_console_ops, Error::ParseDebugConsole)?;
         let mut iobase: Option<u16> = None;
 
         if parser.is_set("iobase")
@@ -3080,9 +3121,27 @@ pub enum MemoryRestoreMode {
     CopyOnWrite,
 }
 
+impl MemoryRestoreMode {
+    fn selectable() -> impl Iterator<Item = (&'static str, Self)> {
+        [
+            ("copy", Self::Copy),
+            ("ondemand", Self::OnDemand),
+            (
+                "ondemand_no_background_fetch_pages",
+                Self::OnDemandNoBackgroundFetchPages,
+            ),
+            ("copyonwrite", Self::CopyOnWrite),
+        ]
+        .into_iter()
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum MemoryRestoreModeParseError {
-    #[error("Invalid value: {0}")]
+    #[error(
+        "Invalid memory restore mode {0:?}, expected one of {names}",
+        names = MemoryRestoreMode::selectable().map(|(name, _)| name).collect::<Vec<_>>().join(", ")
+    )]
     InvalidValue(String),
 }
 
@@ -3090,13 +3149,11 @@ impl FromStr for MemoryRestoreMode {
     type Err = MemoryRestoreModeParseError;
 
     fn from_str(s: &str) -> result::Result<Self, Self::Err> {
-        match s.to_lowercase().as_str() {
-            "copy" => Ok(Self::Copy),
-            "ondemand" => Ok(Self::OnDemand),
-            "ondemand_no_background_fetch_pages" => Ok(Self::OnDemandNoBackgroundFetchPages),
-            "copyonwrite" => Ok(Self::CopyOnWrite),
-            _ => Err(MemoryRestoreModeParseError::InvalidValue(s.to_owned())),
-        }
+        let name = s.to_lowercase();
+        MemoryRestoreMode::selectable()
+            .find(|(n, _)| *n == name)
+            .map(|(_, mode)| mode)
+            .ok_or_else(|| MemoryRestoreModeParseError::InvalidValue(s.to_owned()))
     }
 }
 
@@ -3403,7 +3460,7 @@ impl LandlockConfig {
         }
         self.access
             .parse::<LandlockAccess>()
-            .map_err(|e| ValidationError::InvalidLandlockAccess(e.to_string()))?;
+            .map_err(|_| ValidationError::InvalidLandlockAccess(self.access.clone()))?;
         Ok(())
     }
 }
@@ -3584,7 +3641,7 @@ impl VmConfig {
                 if let Some(host_data) = host_data_opt
                     && host_data.len() != 64
                 {
-                    return Err(ValidationError::InvalidHostData);
+                    return Err(ValidationError::InvalidHostData(host_data.clone()));
                 }
                 // KVM SEV-SNP requires an IGVM payload to initialise the VMSA.
                 // Without IGVM the vCPU register state is undefined and VM entry fails.
