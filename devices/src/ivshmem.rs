@@ -178,8 +178,11 @@ impl PciDevice for IvshmemDevice {
                     }
                 }
             }
-            if bar0_address.is_none() || data_bar_address.is_none() {
-                return Err(PciDeviceError::MissingResource);
+            if bar0_address.is_none() {
+                return Err(PciDeviceError::MissingResource(IVSHMEM_BAR0_IDX));
+            }
+            if data_bar_address.is_none() {
+                return Err(PciDeviceError::MissingResource(IVSHMEM_DATA_BAR_IDX));
             }
         }
 

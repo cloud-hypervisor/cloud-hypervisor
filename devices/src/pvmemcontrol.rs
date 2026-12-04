@@ -828,7 +828,7 @@ impl PciDevice for PvmemcontrolDevice {
                 }
             }
             if bar_address.is_none() {
-                return Err(PciDeviceError::MissingResource);
+                return Err(PciDeviceError::MissingResource(bar_id));
             }
         }
 
