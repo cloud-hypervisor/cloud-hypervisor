@@ -4091,6 +4091,51 @@ mod common_parallel {
     }
 
     #[test]
+    #[cfg(all(target_arch = "x86_64", not(feature = "mshv")))]
+    fn test_virtio_mem_large_guest() {
+        let guest = basic_regular_guest!(JAMMY_IMAGE_NAME);
+        let api_socket = temp_api_path(&guest.tmp_dir);
+
+        // The PCI hole puts the end of 65 GiB of RAM at 66 GiB, so Linux
+        // chooses 2 GiB memory blocks.
+        let mut child = GuestCommand::new(&guest)
+            .default_cpus()
+            .args([
+                "--memory",
+                "size=65G,hotplug_method=virtio-mem,hotplug_size=2G",
+            ])
+            .default_kernel_cmdline()
+            .default_disks()
+            .default_net()
+            .args(["--api-socket", &api_socket])
+            .capture_output()
+            .spawn()
+            .unwrap();
+
+        let r = panic::catch_unwind(|| {
+            guest.wait_vm_boot().unwrap();
+            guest.enable_memory_hotplug();
+
+            let boot_memory = guest.get_total_memory().unwrap();
+            assert!(resize_command(
+                &api_socket,
+                None,
+                Some(67 << 30),
+                None,
+                None
+            ));
+            assert!(wait_until(Duration::from_secs(10), || {
+                guest.get_total_memory().unwrap_or_default() > boot_memory + (1536 << 10)
+            }));
+        });
+
+        kill_child(&mut child);
+        let output = child.wait_with_output().unwrap();
+
+        handle_child_output(r, &output);
+    }
+
+    #[test]
     #[cfg(target_arch = "x86_64")]
     // Test both vCPU and memory resizing together
     fn test_resize() {
