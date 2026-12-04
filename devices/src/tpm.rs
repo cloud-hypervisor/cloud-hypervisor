@@ -7,7 +7,7 @@ use std::ops::Range;
 use std::path::Path;
 use std::sync::{Arc, Barrier};
 use std::time::{Duration, Instant};
-use std::{cmp, result, thread};
+use std::{cmp, mem, result, thread};
 
 use anyhow::anyhow;
 #[cfg(target_arch = "aarch64")]
@@ -296,6 +296,7 @@ pub struct Tpm {
     data_buff_len: usize,
     /// While a command runs: how much of its response is in `data_buff`.
     response_len: Option<usize>,
+    relock_storage: bool,
 }
 
 impl Tpm {
@@ -320,6 +321,7 @@ impl Tpm {
             data_buff: [0; TPM_CRB_BUFFER_MAX],
             data_buff_len: 0,
             response_len: None,
+            relock_storage: false,
         };
         tpm.reset(state.as_ref().and_then(|s| s.backend.as_ref()))?;
         if let Some(state) = state {
@@ -672,6 +674,15 @@ impl Pausable for Tpm {
         }
         Ok(())
     }
+
+    fn resume(&mut self) -> result::Result<(), MigratableError> {
+        if mem::take(&mut self.relock_storage)
+            && let Err(e) = self.emulator.lock_storage()
+        {
+            warn!("Failed to lock the TPM backend storage again: {e}");
+        }
+        Ok(())
+    }
 }
 
 impl Snapshottable for Tpm {
@@ -686,6 +697,7 @@ impl Snapshottable for Tpm {
             )));
         }
         let mut state = self.state();
+        self.relock_storage = true;
         state.backend = self
             .emulator
             .get_state_blobs()
