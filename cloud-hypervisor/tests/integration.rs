@@ -11408,7 +11408,7 @@ mod common_parallel {
         fs::write(&file, "snapshot contents").unwrap();
         let mut memory = guest.default_memory_string();
         if cfg!(target_arch = "x86_64") {
-            memory.push_str(",hotplug_method=virtio-mem,hotplug_size=256M,hotplugged_size=128M");
+            memory.push_str(",hotplug_method=virtio-mem,hotplug_size=2G,hotplugged_size=128M");
         }
         let mut child = GuestCommand::new(&guest)
             .args(["--api-socket", &api_socket])

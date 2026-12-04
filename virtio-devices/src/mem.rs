@@ -1081,7 +1081,7 @@ mod tests {
 
     #[test]
     fn dma_registration_does_not_retain_handler() {
-        let region_size = 128 << 20;
+        let region_size = 2 << 30;
         let region = Arc::new(
             vm_memory::GuestRegionMmap::from_range(GuestAddress(0), region_size as usize, None)
                 .unwrap()
