@@ -1058,7 +1058,7 @@ impl PciDevice for VirtioPciDevice {
                 }
             }
             if settings_bar_address.is_none() {
-                return Err(PciDeviceError::MissingResource);
+                return Err(PciDeviceError::MissingResource(VIRTIO_CONFIG_BAR_INDEX));
             }
         }
 
@@ -1089,7 +1089,7 @@ impl PciDevice for VirtioPciDevice {
 
         if let Some(shm_list) = device.get_shm_regions() {
             let shm_bar_address = if restoring {
-                shm_bar_address.ok_or(PciDeviceError::MissingResource)?
+                shm_bar_address.ok_or(PciDeviceError::MissingResource(VIRTIO_SHM_BAR_INDEX))?
             } else {
                 UNASSIGNED_BAR_ADDRESS
             };

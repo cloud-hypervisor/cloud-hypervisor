@@ -29,9 +29,9 @@ pub enum Error {
     /// Registering an IO BAR failed.
     #[error("Registering an IO BAR at address {0:#x} failed")]
     IoRegistrationFailed(u64, #[source] configuration::Error),
-    /// Expected resource not found.
-    #[error("Expected resource not found")]
-    MissingResource,
+    /// The resources to restore do not contain the BAR.
+    #[error("Missing resource for BAR {0}")]
+    MissingResource(usize),
     /// Invalid resource.
     #[error("Invalid resource: {0:?}")]
     InvalidResource(Resource),

@@ -163,7 +163,7 @@ impl PciDevice for PvPanicDevice {
                 }
             }
             if bar_address.is_none() {
-                return Err(PciDeviceError::MissingResource);
+                return Err(PciDeviceError::MissingResource(bar_id as usize));
             }
         }
 
