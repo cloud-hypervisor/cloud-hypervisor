@@ -15,7 +15,7 @@ use arch::x86_64::layout::{TPM_SIZE, TPM_START};
 use log::{debug, error};
 use thiserror::Error;
 use tpm::TPM_CRB_BUFFER_MAX;
-use tpm::emulator::{self, BackendCmd, Emulator};
+use tpm::emulator::{self, Emulator};
 use vm_device::BusDevice;
 
 #[derive(Error, Debug)]
@@ -177,6 +177,8 @@ const TPM_CRB_ADDR_SIZE: usize = TPM_SIZE as usize;
 
 const TPM_CRB_R_MAX: usize = CRB_DATA_BUFFER as usize;
 
+const TPM_RESP_HDR_SIZE: usize = 10;
+
 // CRB Protocol details
 const CRB_INTF_TYPE_CRB_ACTIVE: u32 = 0b1;
 const CRB_INTF_VERSION_CRB: u32 = 0b1;
@@ -252,6 +254,11 @@ fn complete_request(regs: &mut [u32; TPM_CRB_R_MAX], success: bool) {
     }
 }
 
+fn response_size(response: &[u8]) -> Option<usize> {
+    let size = response.get(2..6)?.as_array()?;
+    Some(u32::from_be_bytes(*size) as usize)
+}
+
 fn data_buffer_range(offset: u32, len: usize, buffer_len: usize) -> Option<Range<usize>> {
     let end_offset = offset.checked_add(len as u32)?;
     let buffer_end = CRB_DATA_BUFFER.checked_add(buffer_len as u32)?;
@@ -270,6 +277,8 @@ pub struct Tpm {
     backend_buff_size: usize,
     data_buff: [u8; TPM_CRB_BUFFER_MAX],
     data_buff_len: usize,
+    /// While a command runs: how much of its response is in `data_buff`.
+    response_len: Option<usize>,
 }
 
 impl Tpm {
@@ -281,6 +290,7 @@ impl Tpm {
             backend_buff_size: TPM_CRB_BUFFER_MAX,
             data_buff: [0; TPM_CRB_BUFFER_MAX],
             data_buff_len: 0,
+            response_len: None,
         };
         tpm.reset()?;
         Ok(tpm)
@@ -302,6 +312,30 @@ impl Tpm {
 
     fn request_completed(&mut self, success: bool) {
         complete_request(&mut self.regs, success);
+    }
+
+    // The guest polls CTRL_START until the TPM clears it, so the response is
+    // collected on its register reads rather than by blocking the vCPU.
+    fn poll_response(&mut self) {
+        let Some(len) = self.response_len else {
+            return;
+        };
+        let len = match self.emulator.receive_response(&mut self.data_buff[len..]) {
+            Ok(n) => len + n,
+            Err(e) => {
+                error!("Failed to receive TPM response: {e}");
+                self.response_len = None;
+                self.request_completed(false);
+                return;
+            }
+        };
+        match response_size(&self.data_buff[..len]) {
+            Some(size) if len >= size.min(self.data_buff.len()) => {
+                self.response_len = None;
+                self.request_completed(size >= TPM_RESP_HDR_SIZE);
+            }
+            _ => self.response_len = Some(len),
+        }
     }
 
     fn reset(&mut self) -> Result<()> {
@@ -391,6 +425,7 @@ impl BusDevice for Tpm {
             // Read from Data Buffer
             data[..].clone_from_slice(&self.data_buff[range]);
         } else {
+            self.poll_response();
             offset &= 0xff;
             let reg_offset = offset & !0x3;
 
@@ -515,14 +550,14 @@ impl BusDevice for Tpm {
                     {
                         self.regs[CRB_CTRL_START as usize] |= CRB_START_INVOKE;
 
-                        let mut cmd = BackendCmd {
-                            buffer: &mut self.data_buff,
-                            input_len: cmp::min(self.data_buff_len, TPM_CRB_BUFFER_MAX),
-                        };
-
-                        let status = self.emulator.deliver_request(&mut cmd).is_ok();
-
-                        self.request_completed(status);
+                        let len = cmp::min(self.data_buff_len, TPM_CRB_BUFFER_MAX);
+                        match self.emulator.send_request(&self.data_buff[..len]) {
+                            Ok(()) => self.response_len = Some(0),
+                            Err(e) => {
+                                error!("Failed to send TPM command: {e}");
+                                self.request_completed(false);
+                            }
+                        }
                     }
                 }
                 CRB_LOC_CTRL => {
@@ -579,6 +614,15 @@ impl BusDevice for Tpm {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_response_size() {
+        assert_eq!(response_size(&[0x80, 0x01, 0x00, 0x00]), None);
+        assert_eq!(
+            response_size(&[0x80, 0x01, 0x00, 0x00, 0x00, 0x0a, 0x00]),
+            Some(10)
+        );
+    }
 
     #[test]
     fn test_set_get_reg_field() {
