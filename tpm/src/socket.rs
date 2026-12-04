@@ -3,8 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 
-use std::io::{self, ErrorKind, Read};
-use std::os::unix::io::{AsRawFd, RawFd};
+use std::io::{self, ErrorKind, Read, Write};
+use std::os::unix::io::{AsRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::result;
@@ -44,7 +44,7 @@ pub struct SocketDev {
     state: SocketDevState,
     stream: Option<UnixStream>,
     // Fd sent to swtpm process for Data Channel
-    write_msgfd: RawFd,
+    write_msgfd: Option<OwnedFd>,
     // Data Channel used by Cloud-Hypervisor
     data_fd: RawFd,
     // Control Channel used by Cloud-Hypervisor
@@ -62,7 +62,7 @@ impl SocketDev {
         Self {
             state: SocketDevState::Disconnected,
             stream: None,
-            write_msgfd: -1,
+            write_msgfd: None,
             control_fd: -1,
             data_fd: -1,
         }
@@ -90,21 +90,21 @@ impl SocketDev {
         self.data_fd = fd;
     }
 
-    pub fn set_msgfd(&mut self, fd: RawFd) {
-        self.write_msgfd = fd;
+    pub fn set_msgfd(&mut self, fd: OwnedFd) {
+        self.write_msgfd = Some(fd);
     }
 
     pub fn send_full(&self, buf: &[u8]) -> Result<usize> {
-        let write_fd = self.write_msgfd;
-
-        let size = self
-            .stream
-            .as_ref()
-            .unwrap()
-            .send_with_fd(buf, write_fd)
-            .map_err(Error::WriteToSocket)?;
-
-        Ok(size)
+        let mut stream = self.stream.as_ref().unwrap();
+        let Some(fd) = &self.write_msgfd else {
+            stream
+                .write_all(buf)
+                .map_err(|e| Error::WriteToSocket(e.into()))?;
+            return Ok(buf.len());
+        };
+        stream
+            .send_with_fd(buf, fd.as_raw_fd())
+            .map_err(Error::WriteToSocket)
     }
 
     pub fn write(&mut self, buf: &[u8]) -> Result<usize> {
@@ -117,8 +117,8 @@ impl SocketDev {
             // swtpm will receive data Fd after a successful send
             // Reset cached write_msgfd after a successful send
             // Ideally, write_msgfd is reset after first Ctrl Command
-            if ret > 0 && self.write_msgfd != 0 {
-                self.write_msgfd = 0;
+            if ret > 0 {
+                self.write_msgfd = None;
             }
             Ok(ret)
         } else {
