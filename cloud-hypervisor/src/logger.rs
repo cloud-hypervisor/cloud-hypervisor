@@ -120,7 +120,7 @@ fn level_char(level: log::Level) -> char {
 fn write_time_field<W: Write + ?Sized>(
     out: &mut W,
     field: TimeField,
-    zoned: &jiff::Zoned,
+    zoned: &jiff::ZonedDateTime,
 ) -> io::Result<()> {
     match field {
         TimeField::Year => write!(out, "{:04}", zoned.year()),
@@ -216,8 +216,9 @@ impl log::Log for Logger {
         let duration_s = Instant::now().duration_since(self.start).as_secs_f32();
         // Compute the wallclock timestamps lazily, but at most once per record so
         // that multiple `{hour}`/`{minute}`/`{second}`/etc. fields stay coherent.
-        let zoned_utc = LazyCell::new(|| jiff::Timestamp::now().to_zoned(TimeZone::UTC));
-        let zoned_local = LazyCell::new(|| jiff::Timestamp::now().to_zoned(self.local_tz.clone()));
+        let zoned_utc = LazyCell::new(|| jiff::Timestamp::now().to_zoned_datetime(TimeZone::UTC));
+        let zoned_local =
+            LazyCell::new(|| jiff::Timestamp::now().to_zoned_datetime(self.local_tz.clone()));
         let mut out = self.output.lock().unwrap();
         for token in &self.tokens {
             let _ = match token {
