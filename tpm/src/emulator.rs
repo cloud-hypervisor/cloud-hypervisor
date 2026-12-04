@@ -338,7 +338,7 @@ impl Emulator {
     }
 
     /// Function to write to data socket and read the response from it
-    pub fn deliver_request(&mut self, cmd: &mut BackendCmd) -> Result<()> {
+    fn deliver_request(&mut self, cmd: &mut BackendCmd) -> Result<()> {
         let isselftest = is_selftest(&cmd.buffer[0..cmd.input_len]);
 
         debug!(
@@ -367,6 +367,31 @@ impl Emulator {
         }
 
         Ok(())
+    }
+
+    /// Sends a command without waiting for its response.
+    pub fn send_request(&mut self, cmd: &[u8]) -> Result<()> {
+        let mut data_socket = self
+            .data_socket
+            .as_ref()
+            .ok_or(Error::DataSocketNotPrepared)?;
+        data_socket.write_all(cmd).map_err(Error::SendCommand)
+    }
+
+    /// Reads the part of a response that has arrived, without blocking.
+    pub fn receive_response(&mut self, buffer: &mut [u8]) -> Result<usize> {
+        let mut data_socket = self
+            .data_socket
+            .as_ref()
+            .ok_or(Error::DataSocketNotPrepared)?;
+        match data_socket.read(buffer) {
+            Ok(0) if !buffer.is_empty() => {
+                Err(Error::ReceiveResponse(io::ErrorKind::UnexpectedEof.into()))
+            }
+            Ok(n) => Ok(n),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(0),
+            Err(e) => Err(Error::ReceiveResponse(e)),
+        }
     }
 
     pub fn cancel_cmd(&mut self) -> Result<()> {
@@ -412,6 +437,13 @@ impl Emulator {
         )?;
 
         self.tpm2_startup_clear()?;
+
+        // Guest commands are answered with receive_response(), which must not block.
+        self.data_socket
+            .as_ref()
+            .ok_or(Error::DataSocketNotPrepared)?
+            .set_nonblocking(true)
+            .map_err(Error::PrepareDataFd)?;
 
         Ok(())
     }
