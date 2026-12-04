@@ -6,14 +6,15 @@
 use std::ops::Range;
 use std::path::Path;
 use std::sync::{Arc, Barrier};
-use std::{cmp, result};
+use std::time::{Duration, Instant};
+use std::{cmp, result, thread};
 
 use anyhow::anyhow;
 #[cfg(target_arch = "aarch64")]
 use arch::aarch64::layout::{TPM_SIZE, TPM_START};
 #[cfg(target_arch = "x86_64")]
 use arch::x86_64::layout::{TPM_SIZE, TPM_START};
-use log::{debug, error};
+use log::{debug, error, warn};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tpm::TPM_CRB_BUFFER_MAX;
@@ -183,6 +184,7 @@ const TPM_CRB_ADDR_SIZE: usize = TPM_SIZE as usize;
 const TPM_CRB_R_MAX: usize = CRB_DATA_BUFFER as usize;
 
 const TPM_RESP_HDR_SIZE: usize = 10;
+const TPM_PAUSE_TIMEOUT: Duration = Duration::from_secs(10);
 
 // CRB Protocol details
 const CRB_INTF_TYPE_CRB_ACTIVE: u32 = 0b1;
@@ -649,7 +651,21 @@ impl BusDevice for Tpm {
     }
 }
 
-impl Pausable for Tpm {}
+impl Pausable for Tpm {
+    fn pause(&mut self) -> result::Result<(), MigratableError> {
+        let deadline = Instant::now() + TPM_PAUSE_TIMEOUT;
+        self.poll_response();
+        while self.response_len.is_some() {
+            if Instant::now() >= deadline {
+                warn!("TPM command still running after {TPM_PAUSE_TIMEOUT:?}");
+                break;
+            }
+            thread::sleep(Duration::from_millis(1));
+            self.poll_response();
+        }
+        Ok(())
+    }
+}
 
 impl Snapshottable for Tpm {
     fn id(&self) -> String {
