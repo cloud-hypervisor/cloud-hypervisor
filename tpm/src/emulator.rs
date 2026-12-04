@@ -167,13 +167,12 @@ impl Emulator {
         let mut res: PtmResult = 0;
 
         let (data_socket, swtpm_socket) = UnixStream::pair().map_err(Error::PrepareDataFd)?;
-        self.control_socket.set_msgfd(swtpm_socket.as_raw_fd());
         debug!(
             "data fd to be configured in swtpm = {:?}",
             swtpm_socket.as_raw_fd()
         );
+        self.control_socket.set_msgfd(swtpm_socket.into());
         self.run_control_cmd(Commands::CmdSetDatafd, &mut res, 0, size_of::<u32>())?;
-        drop(swtpm_socket);
         debug!(
             "data fd in cloud-hypervisor = {:?}",
             data_socket.as_raw_fd()
