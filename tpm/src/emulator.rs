@@ -26,6 +26,7 @@ const TPM_RC_INITIALIZE: u32 = 0x100;
 const TPM_BAD_ORDINAL: u32 = 0x0a;
 const TPM_RETRY: u32 = 0x800;
 const STATE_BLOB_MAX_SIZE: usize = 512 * 1024;
+const LOCK_STORAGE_RETRIES: u32 = 300;
 const TPM2_STARTUP_CLEAR: [u8; 12] = [
     0x80, 0x01, // TPM_ST_NO_SESSIONS
     0x00, 0x00, 0x00, 0x0c, // commandSize
@@ -49,6 +50,7 @@ const PTM_CAP_SET_STATEBLOB: u64 = 1 << 9;
 const PTM_CAP_STOP: u64 = 1 << 10;
 const PTM_CAP_SET_DATAFD: u64 = 1 << 12;
 const PTM_CAP_SET_BUFFERSIZE: u64 = 1 << 13;
+const PTM_CAP_LOCK_STORAGE: u64 = 1 << 16;
 
 const PTM_BLOB_TYPE_PERMANENT: u32 = 1;
 const PTM_BLOB_TYPE_VOLATILE: u32 = 2;
@@ -434,6 +436,18 @@ impl Emulator {
         }
     }
 
+    pub fn lock_storage(&mut self) -> Result<()> {
+        if self.caps & PTM_CAP_LOCK_STORAGE == 0 {
+            return Ok(());
+        }
+        let cmd = Commands::CmdLockStorage;
+        self.write_control_cmd(cmd, &be_bytes(&[cmd as u32, LOCK_STORAGE_RETRIES]))?;
+        match self.read_control_u32(cmd)? {
+            TPM_SUCCESS => Ok(()),
+            code => Err(Error::ControlCmdFailed { cmd, code }),
+        }
+    }
+
     /// Returns the value of the TPM Establishment bit as defined by the
     /// TCG PC Client Platform TPM Profile (PTP) specification:
     ///   * `true`  - a TPM2_Startup from Locality 3 or 4 has occurred
@@ -627,21 +641,26 @@ mod tests {
     use super::Error::{ControlCmdFailed, InvalidStateBlob};
     use super::*;
 
-    #[test]
-    fn test_get_state_blob_replies() {
+    fn fake_swtpm(caps: PtmCap) -> (Emulator, UnixStream, TempDir) {
         let dir = TempDir::new().unwrap();
         let path = dir.as_path().join("ctrl");
         let listener = UnixListener::bind(&path).unwrap();
         let mut control_socket = SocketDev::new();
         control_socket.connect(&path).unwrap();
-        let (mut swtpm, _) = listener.accept().unwrap();
-        let mut emulator = Emulator {
-            caps: PTM_CAP_GET_STATEBLOB,
+        let (swtpm, _) = listener.accept().unwrap();
+        let emulator = Emulator {
+            caps,
             control_socket,
             data_socket: None,
             established_bit_cached: false,
             established_bit: false,
         };
+        (emulator, swtpm, dir)
+    }
+
+    #[test]
+    fn test_get_state_blob_replies() {
+        let (mut emulator, mut swtpm, _dir) = fake_swtpm(PTM_CAP_GET_STATEBLOB);
 
         let replies = [
             be_bytes(&[0x9, 0, 3, 3]),
@@ -658,6 +677,34 @@ mod tests {
         assert!(matches!(get(1), Err(InvalidStateBlob(1))));
         assert_eq!(get(2).unwrap(), [1, 2, 3]);
         assert!(get(3).unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_set_state_blob_and_lock_storage() {
+        let (mut emulator, mut swtpm, _dir) = fake_swtpm(PTM_CAP_SET_STATEBLOB);
+        emulator.lock_storage().unwrap();
+        emulator.caps |= PTM_CAP_LOCK_STORAGE;
+        swtpm.write_all(&be_bytes(&[TPM_SUCCESS, 0x9])).unwrap();
+
+        let empty = StateBlob {
+            flags: 0,
+            data: Vec::new(),
+        };
+        let blob = StateBlob {
+            flags: 1,
+            data: vec![1, 2, 3],
+        };
+        emulator.set_state_blob(3, &empty).unwrap();
+        emulator.set_state_blob(2, &blob).unwrap();
+        let locked = emulator.lock_storage();
+        assert!(matches!(locked, Err(ControlCmdFailed { code: 0x9, .. })));
+
+        let set = be_bytes(&[Commands::CmdSetStateBlob as u32, 1, 2, 3]);
+        let lock = be_bytes(&[Commands::CmdLockStorage as u32, LOCK_STORAGE_RETRIES]);
+        let expected = [set, vec![1, 2, 3], lock].concat();
+        let mut sent = vec![0; expected.len()];
+        swtpm.read_exact(&mut sent).unwrap();
+        assert_eq!(sent, expected);
     }
 
     #[test]
