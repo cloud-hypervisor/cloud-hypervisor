@@ -6852,7 +6852,7 @@ mod tests {
         disk.as_file().set_len(0x100000).unwrap();
         check_pci_slot_aml(
             serde_json::json!({
-                "memory": {"size": 0x8000000, "hotplug_size": 0x8000000, "hotplug_method": "VirtioMem"},
+                "memory": {"size": 0x8000000, "hotplug_size": 2u64 << 30, "hotplug_method": "VirtioMem"},
                 "platform": {"num_pci_segments": 3},
                 "console": {"mode": "Null", "pci_device_id": 1},
                 "rng": {"src": "/dev/urandom", "pci_segment": 1, "pci_device_id": 0},
