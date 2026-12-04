@@ -451,7 +451,7 @@ impl Tpm {
 
         self.backend_buff_size = cmp::min(cur_buff_size, TPM_CRB_BUFFER_MAX);
 
-        if let Err(e) = self.emulator.startup_tpm(self.backend_buff_size) {
+        if let Err(e) = self.emulator.startup_tpm(self.backend_buff_size, None) {
             return Err(Error::Init(e));
         }
         Ok(())

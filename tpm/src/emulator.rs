@@ -45,6 +45,7 @@ const PTM_CAP_SET_LOCALITY: u64 = 1 << 3;
 const PTM_CAP_CANCEL_TPM_CMD: u64 = 1 << 5;
 const PTM_CAP_RESET_TPMESTABLISHED: u64 = 1 << 7;
 const PTM_CAP_GET_STATEBLOB: u64 = 1 << 8;
+const PTM_CAP_SET_STATEBLOB: u64 = 1 << 9;
 const PTM_CAP_STOP: u64 = 1 << 10;
 const PTM_CAP_SET_DATAFD: u64 = 1 << 12;
 const PTM_CAP_SET_BUFFERSIZE: u64 = 1 << 13;
@@ -53,6 +54,7 @@ const PTM_BLOB_TYPE_PERMANENT: u32 = 1;
 const PTM_BLOB_TYPE_VOLATILE: u32 = 2;
 const PTM_BLOB_TYPE_SAVESTATE: u32 = 3;
 const PTM_STATE_FLAG_DECRYPTED: u32 = 1;
+const PTM_INIT_FLAG_DELETE_VOLATILE: u32 = 1;
 
 fn be_bytes(words: &[u32]) -> Vec<u8> {
     words.iter().flat_map(|w| w.to_be_bytes()).collect()
@@ -122,6 +124,8 @@ pub enum Error {
     StartupClearFailed(u32),
     #[error("Invalid TPM state blob of type {0}")]
     InvalidStateBlob(u32),
+    #[error("TPM backend cannot restore a saved state")]
+    RestoreNotSupported,
 }
 
 type Result<T> = result::Result<T, Error>;
@@ -412,6 +416,24 @@ impl Emulator {
         Ok(StateBlob { flags, data })
     }
 
+    fn set_state_blob(&mut self, blob_type: u32, blob: &StateBlob) -> Result<()> {
+        let cmd = Commands::CmdSetStateBlob;
+        let len = blob.data.len();
+        if len > STATE_BLOB_MAX_SIZE {
+            return Err(Error::InvalidStateBlob(blob_type));
+        }
+        if len == 0 {
+            return Ok(());
+        }
+        let request = [cmd as u32, blob.flags, blob_type, len as u32];
+        self.write_control_cmd(cmd, &be_bytes(&request))?;
+        self.write_control_cmd(cmd, &blob.data)?;
+        match self.read_control_u32(cmd)? {
+            TPM_SUCCESS => Ok(()),
+            code => Err(Error::ControlCmdFailed { cmd, code }),
+        }
+    }
+
     /// Returns the value of the TPM Establishment bit as defined by the
     /// TCG PC Client Platform TPM Profile (PTP) specification:
     ///   * `true`  - a TPM2_Startup from Locality 3 or 4 has occurred
@@ -525,12 +547,23 @@ impl Emulator {
         Ok(psbs.get_bufsize() as usize)
     }
 
-    pub fn startup_tpm(&mut self, buffersize: usize) -> Result<()> {
+    pub fn startup_tpm(&mut self, buffersize: usize, blobs: Option<&StateBlobs>) -> Result<()> {
         let mut init: PtmInit = PtmInit::new();
 
         if buffersize != 0 {
             let actual_size = self.set_buffer_size(buffersize)?;
             debug!("set tpm buffersize to {actual_size:?} during Startup");
+        }
+
+        if let Some(blobs) = blobs {
+            if self.caps & PTM_CAP_SET_STATEBLOB == 0 {
+                return Err(Error::RestoreNotSupported);
+            }
+            self.stop_tpm()?;
+            self.set_state_blob(PTM_BLOB_TYPE_PERMANENT, &blobs.permanent)?;
+            self.set_state_blob(PTM_BLOB_TYPE_VOLATILE, &blobs.volatile)?;
+            self.set_state_blob(PTM_BLOB_TYPE_SAVESTATE, &blobs.savestate)?;
+            init.init_flags = PTM_INIT_FLAG_DELETE_VOLATILE;
         }
 
         self.run_control_cmd(
@@ -540,7 +573,10 @@ impl Emulator {
             size_of::<u32>(),
         )?;
 
-        self.tpm2_startup_clear()?;
+        // The guest has already started the TPM, so no TPM2_Startup is sent.
+        if blobs.is_none() {
+            self.tpm2_startup_clear()?;
+        }
 
         // Guest commands are answered with receive_response(), which must not block.
         self.data_socket
