@@ -18,7 +18,7 @@ use log::{debug, error, warn};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tpm::TPM_CRB_BUFFER_MAX;
-use tpm::emulator::{self, Emulator};
+use tpm::emulator::{self, Emulator, StateBlobs};
 use vm_device::BusDevice;
 use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
 
@@ -283,6 +283,8 @@ pub struct TpmState {
     regs: Vec<u32>,
     data_buff: Vec<u8>,
     data_buff_len: usize,
+    #[serde(default)]
+    backend: Option<StateBlobs>,
 }
 
 pub struct Tpm {
@@ -298,6 +300,17 @@ pub struct Tpm {
 
 impl Tpm {
     pub fn new(id: String, path: impl AsRef<Path>, state: Option<TpmState>) -> Result<Self> {
+        if let Some(state) = &state
+            && (state.regs.len() != TPM_CRB_R_MAX
+                || state.data_buff.len() != TPM_CRB_BUFFER_MAX
+                || state.data_buff_len > TPM_CRB_BUFFER_MAX
+                || state
+                    .backend
+                    .as_ref()
+                    .is_some_and(|b| b.permanent.data.is_empty() || b.volatile.data.is_empty()))
+        {
+            return Err(Error::InvalidState);
+        }
         let emulator = Emulator::new(path).map_err(Error::Init)?;
         let mut tpm = Tpm {
             id,
@@ -308,9 +321,9 @@ impl Tpm {
             data_buff_len: 0,
             response_len: None,
         };
-        tpm.reset()?;
+        tpm.reset(state.as_ref().and_then(|s| s.backend.as_ref()))?;
         if let Some(state) = state {
-            tpm.set_state(&state)?;
+            tpm.set_state(&state);
         }
         Ok(tpm)
     }
@@ -320,20 +333,14 @@ impl Tpm {
             regs: self.regs.to_vec(),
             data_buff: self.data_buff.to_vec(),
             data_buff_len: self.data_buff_len,
+            backend: None,
         }
     }
 
-    fn set_state(&mut self, state: &TpmState) -> Result<()> {
-        if state.regs.len() != self.regs.len()
-            || state.data_buff.len() != self.data_buff.len()
-            || state.data_buff_len > self.data_buff.len()
-        {
-            return Err(Error::InvalidState);
-        }
+    fn set_state(&mut self, state: &TpmState) {
         self.regs.copy_from_slice(&state.regs);
         self.data_buff.copy_from_slice(&state.data_buff);
         self.data_buff_len = state.data_buff_len;
-        Ok(())
     }
 
     fn get_active_locality(&mut self) -> u32 {
@@ -378,7 +385,7 @@ impl Tpm {
         }
     }
 
-    fn reset(&mut self) -> Result<()> {
+    fn reset(&mut self, backend: Option<&StateBlobs>) -> Result<()> {
         let cur_buff_size = self.emulator.get_buffer_size();
         self.regs = [0; TPM_CRB_R_MAX];
         set_reg_field(
@@ -449,7 +456,7 @@ impl Tpm {
 
         self.backend_buff_size = cmp::min(cur_buff_size, TPM_CRB_BUFFER_MAX);
 
-        if let Err(e) = self.emulator.startup_tpm(self.backend_buff_size, None) {
+        if let Err(e) = self.emulator.startup_tpm(self.backend_buff_size, backend) {
             return Err(Error::Init(e));
         }
         Ok(())
@@ -678,7 +685,15 @@ impl Snapshottable for Tpm {
                 "TPM command still running"
             )));
         }
-        Snapshot::new_from_state(&self.state())
+        let mut state = self.state();
+        state.backend = self
+            .emulator
+            .get_state_blobs()
+            .map_err(|e| MigratableError::Snapshot(anyhow!(e)))?;
+        if state.backend.is_none() {
+            warn!("TPM backend cannot hand out its state, it is not part of the snapshot");
+        }
+        Snapshot::new_from_state(&state)
     }
 }
 
@@ -688,6 +703,24 @@ impl Migratable for Tpm {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_state_without_backend() {
+        #[derive(Serialize)]
+        struct OldTpmState {
+            regs: Vec<u32>,
+            data_buff: Vec<u8>,
+            data_buff_len: usize,
+        }
+        let old = OldTpmState {
+            regs: vec![0; TPM_CRB_R_MAX],
+            data_buff: vec![0; TPM_CRB_BUFFER_MAX],
+            data_buff_len: 12,
+        };
+        let state: TpmState = Snapshot::new_from_state(&old).unwrap().to_state().unwrap();
+        assert!(state.backend.is_none());
+        assert_eq!(state.data_buff_len, 12);
+    }
 
     #[test]
     fn test_response_size() {
