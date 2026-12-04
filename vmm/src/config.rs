@@ -1982,9 +1982,26 @@ impl FromStr for VhostMode {
     }
 }
 
+impl IommuType {
+    fn selectable() -> impl Iterator<Item = (&'static str, Self)> {
+        // The empty string and the on, true, and false aliases are left out:
+        // they are accepted but not advertised.
+        [
+            ("off", Self::Off),
+            ("virtio", Self::Virtio),
+            ("smmuv3", Self::Smmuv3),
+            ("smmuv3_cmdqv", Self::Smmuv3Cmdqv),
+        ]
+        .into_iter()
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum ParseIommuTypeError {
-    #[error("Invalid IOMMU type: {0}")]
+    #[error(
+        "Invalid IOMMU type {0:?}, expected one of {names}",
+        names = IommuType::selectable().map(|(name, _)| name).collect::<Vec<_>>().join(", ")
+    )]
     InvalidValue(String),
 }
 
@@ -1992,17 +2009,19 @@ impl FromStr for IommuType {
     type Err = ParseIommuTypeError;
 
     fn from_str(s: &str) -> result::Result<Self, Self::Err> {
-        match s.to_lowercase().as_str() {
-            "" | "off" | "false" => Ok(IommuType::Off),
+        let name = s.to_lowercase();
+        match name.as_str() {
+            "" | "false" => return Ok(IommuType::Off),
             "on" | "true" => {
                 warn!("'iommu=on' is deprecated: use 'iommu=virtio' instead");
-                Ok(IommuType::Virtio)
+                return Ok(IommuType::Virtio);
             }
-            "virtio" => Ok(IommuType::Virtio),
-            "smmuv3" => Ok(IommuType::Smmuv3),
-            "smmuv3_cmdqv" => Ok(IommuType::Smmuv3Cmdqv),
-            _ => Err(ParseIommuTypeError::InvalidValue(s.to_owned())),
+            _ => {}
         }
+        IommuType::selectable()
+            .find(|(n, _)| *n == name)
+            .map(|(_, iommu)| iommu)
+            .ok_or_else(|| ParseIommuTypeError::InvalidValue(s.to_owned()))
     }
 }
 
