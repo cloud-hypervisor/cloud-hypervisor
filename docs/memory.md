@@ -66,10 +66,13 @@ Amount of memory that can be dynamically added to the VM.
 
 Value is an unsigned integer of 64 bits. A value of 0 is invalid.
 
+For virtio-mem, this must be a multiple of 512 MiB on aarch64 and
+2 GiB on x86-64.
+
 _Example_
 
 ```
---memory size=1G,hotplug_size=1G,hotplug_method=virtio-mem
+--memory size=1G,hotplug_size=2G,hotplug_method=virtio-mem
 ```
 
 ### `hotplugged_size`
@@ -90,7 +93,7 @@ Value is an unsigned integer of 64 bits. A value of 0 is invalid.
 _Example_
 
 ```
---memory size=1G,hotplug_method=virtio-mem,hotplug_size=1G,hotplugged_size=512M
+--memory size=1G,hotplug_method=virtio-mem,hotplug_size=2G,hotplugged_size=512M
 ```
 
 ### `shared`
@@ -343,11 +346,13 @@ Amount of memory that can be dynamically added to the memory zone. Only
 
 Value is an unsigned integer of 64 bits. A value of 0 is invalid.
 
+Must be a multiple of 512 MiB on aarch64 and 2 GiB on x86-64.
+
 _Example_
 
 ```
 --memory size=0,hotplug_method=virtio-mem
---memory-zone id=mem0,size=1G,hotplug_size=1G
+--memory-zone id=mem0,size=1G,hotplug_size=2G
 ```
 
 ### `mergeable`
