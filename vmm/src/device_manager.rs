@@ -4403,7 +4403,13 @@ impl DeviceManager {
             .allocate_platform_mmio_addresses(None, SMMU_V3_MMIO_SIZE, Some(SMMU_V3_MMIO_PAGE_SIZE))
             .ok_or(DeviceManagerError::AllocateMmioAddress)?;
 
-        let guest_memory = self.memory_manager.lock().unwrap().guest_memory();
+        let (guest_memory, host_page_size) = {
+            let memory_manager = self.memory_manager.lock().unwrap();
+            (
+                memory_manager.guest_memory(),
+                memory_manager.min_backing_page_size(),
+            )
+        };
 
         let acpi_info = Smmuv3AcpiInfo {
             base: smmuv3_addr.0,
@@ -4420,6 +4426,7 @@ impl DeviceManager {
             acpi_info,
             viommu,
             dev_id,
+            host_page_size,
         )
         .map_err(DeviceManagerError::Smmuv3)?;
         let smmuv3_device = Arc::clone(smmu.device());

@@ -279,6 +279,7 @@ impl Smmuv3Iommufd {
         acpi_info: Smmuv3AcpiInfo,
         viommu: Arc<IommufdVIommu>,
         dev_id: u32,
+        host_page_size: u64,
     ) -> Result<Self, Error> {
         let backend = Arc::new(IommufdIommu::new(viommu, dev_id)?);
         let host_info = match backend.hw_info_data {
@@ -299,7 +300,9 @@ impl Smmuv3Iommufd {
             Arc::clone(&backend) as Arc<dyn PhysicalIommu>,
             None,
         );
-        device.initialize().map_err(Error::DeviceInit)?;
+        device
+            .initialize(host_page_size)
+            .map_err(Error::DeviceInit)?;
         let device = Arc::new(Mutex::new(device));
         let fault_forwarder =
             FaultForwarder::new(backend.allocate_veventq()?, Arc::clone(&device))?;
