@@ -331,3 +331,7 @@ break-before-make level (BBML) only as the host SMMUv3 supports them.  If the
 CPUs support BBML2 without aborts, Linux uses shared virtual addressing (SVA)
 only when the SMMU advertises BBML2, and CUDA on a Grace-Blackwell GPU requires
 SVA.
+
+The command queue size (IDR1.CMDQS) is bounded by the host SMMUv3's and by the
+smallest page size backing guest memory. Without hugepages, one 4 KiB page
+holds 256 commands.

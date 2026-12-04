@@ -97,11 +97,13 @@ const IDR1_SIDSIZE: u32 = 16;
 const IDR1_SIDSIZE_MASK: u32 = 0x3f;
 const IDR1_SSIDSIZE_SHIFT: u32 = 6;
 const IDR1_SSIDSIZE_MASK: u32 = 0x1f << IDR1_SSIDSIZE_SHIFT;
-const IDR1_CMDQS: u32 = Q_MAX_LOG2SIZE << 21;
+const IDR1_CMDQS_SHIFT: u32 = 21;
+const IDR1_CMDQS_MASK: u32 = 0x1f << IDR1_CMDQS_SHIFT;
+const IDR1_CMDQS: u32 = Q_MAX_LOG2SIZE << IDR1_CMDQS_SHIFT;
 const IDR1_EVENTQS: u32 = Q_MAX_LOG2SIZE << 16;
 // Emulation model supported features
 //   SIDSIZE: StreamIDs are 16 bits.
-//   CMDQS:   Command queue holds Q_MAX_LOG2SIZE entries.
+//   CMDQS:   Command queue holds at most Q_MAX_LOG2SIZE entries.
 //   EVENTQS: Event queue holds Q_MAX_LOG2SIZE entries.
 const IDR1_MODEL_FEATURES: u32 = IDR1_SIDSIZE | IDR1_CMDQS | IDR1_EVENTQS;
 
@@ -308,12 +310,12 @@ struct QueueLayout {
 }
 
 impl QueueLayout {
-    fn new(base: u64) -> Self {
+    fn new(base: u64, max_log2size: u32) -> Self {
         let log2size = (base & Q_BASE_LOG2SIZE_MASK) as u32;
 
         QueueLayout {
             base: base & Q_BASE_ADDR_MASK,
-            log2size: log2size.min(Q_MAX_LOG2SIZE),
+            log2size: log2size.min(max_log2size),
         }
     }
 
@@ -505,7 +507,7 @@ impl Smmuv3 {
     }
 
     /// Refine ID registers exposed to the guest based on host information
-    pub fn initialize(&mut self) -> Result<(), Error> {
+    pub fn initialize(&mut self, host_page_size: u64) -> Result<(), Error> {
         if self.restored {
             return Ok(());
         }
@@ -517,7 +519,19 @@ impl Smmuv3 {
             return Err(Error::BackendHwInfoMismatch);
         };
 
-        self.set_host_id_regs(&idr, ats_supported)
+        self.set_host_id_regs(&idr, ats_supported)?;
+
+        let page_log2size = (host_page_size / CMDQ_ENTRY_SIZE)
+            .checked_ilog2()
+            .unwrap_or(0);
+        let host_log2size = (idr[1] & IDR1_CMDQS_MASK) >> IDR1_CMDQS_SHIFT;
+        let max_log2size = self
+            .max_cmdq_log2size()
+            .min(host_log2size)
+            .min(page_log2size);
+        self.idr1 = (self.idr1 & !IDR1_CMDQS_MASK) | (max_log2size << IDR1_CMDQS_SHIFT);
+
+        Ok(())
     }
 
     fn set_host_id_regs(&mut self, idr: &[u32; 6], ats_supported: bool) -> Result<(), Error> {
@@ -540,6 +554,10 @@ impl Smmuv3 {
         self.idr5 = oas | granules;
 
         Ok(())
+    }
+
+    fn max_cmdq_log2size(&self) -> u32 {
+        (self.idr1 & IDR1_CMDQS_MASK) >> IDR1_CMDQS_SHIFT
     }
 
     fn read_reg(&self, offset: u64, len: usize) -> Result<u64, Error> {
@@ -685,7 +703,7 @@ impl Smmuv3 {
             return Ok(());
         }
 
-        let queue = QueueLayout::new(self.cmdq_base);
+        let queue = QueueLayout::new(self.cmdq_base, self.max_cmdq_log2size());
 
         let mem = self.mem.clone();
         let guard = mem.memory();
@@ -933,7 +951,7 @@ impl Smmuv3 {
             return Err(Error::EventQueueAbortPending);
         }
 
-        let queue = QueueLayout::new(self.eventq_base);
+        let queue = QueueLayout::new(self.eventq_base, Q_MAX_LOG2SIZE);
 
         if queue.is_full(self.eventq_prod, self.eventq_cons) {
             self.set_event_overflow();
@@ -1014,6 +1032,8 @@ mod tests {
 
     use super::*;
     use crate::iommu::Error as IommuError;
+
+    const UNBOUNDED_QUEUE_SIZE: u64 = CMDQ_ENTRY_SIZE << Q_MAX_LOG2SIZE;
 
     struct NoopInterrupts;
 
@@ -1325,7 +1345,7 @@ mod tests {
     }
 
     fn test_queue() -> QueueLayout {
-        QueueLayout::new(2)
+        QueueLayout::new(2, Q_MAX_LOG2SIZE)
     }
 
     #[test]
@@ -1376,23 +1396,26 @@ mod tests {
 
     #[test]
     fn test_queue_caps_oversized() {
-        let max = QueueLayout::new(u64::from(Q_MAX_LOG2SIZE));
+        let max = QueueLayout::new(u64::from(Q_MAX_LOG2SIZE), Q_MAX_LOG2SIZE);
         assert_eq!(max.log2size, Q_MAX_LOG2SIZE);
 
-        let oversized = QueueLayout::new(Q_BASE_LOG2SIZE_MASK);
+        let oversized = QueueLayout::new(Q_BASE_LOG2SIZE_MASK, Q_MAX_LOG2SIZE);
         assert_eq!(oversized.log2size, Q_MAX_LOG2SIZE);
+
+        // The command queue is capped at the advertised CMDQS.
+        assert_eq!(QueueLayout::new(Q_BASE_LOG2SIZE_MASK, 8).log2size, 8);
     }
 
     #[test]
     fn test_set_host_id_regs_ats_and_ssidsize() {
         let mut idr = [0u32; 6];
         idr[0] = IDR0_COHACC | IDR0_ASID16 | IDR0_CD2L | IDR0_STLEVEL_2LVL;
-        idr[1] = 20 << IDR1_SSIDSIZE_SHIFT;
+        idr[1] = 20 << IDR1_SSIDSIZE_SHIFT | IDR1_CMDQS;
         idr[5] = IDR5_OAS_48BIT | IDR5_GRAN4K | IDR5_GRAN64K;
 
         let backend = HostInfoBackend::new(idr, true);
         let mut smmuv3 = smmuv3_with_host_info(&backend);
-        smmuv3.initialize().unwrap();
+        smmuv3.initialize(UNBOUNDED_QUEUE_SIZE).unwrap();
         assert_ne!(
             smmuv3.idr0 & IDR0_ATS,
             0,
@@ -1404,12 +1427,29 @@ mod tests {
         assert_eq!(smmuv3.idr1 & 0x3f, IDR1_SIDSIZE);
 
         *backend.ats_supported.lock().unwrap() = false;
-        smmuv3.initialize().unwrap();
+        smmuv3.initialize(UNBOUNDED_QUEUE_SIZE).unwrap();
         assert_eq!(smmuv3.idr0 & IDR0_ATS, 0);
 
         backend.idr.lock().unwrap()[1] = 0;
-        smmuv3.initialize().unwrap();
+        smmuv3.initialize(UNBOUNDED_QUEUE_SIZE).unwrap();
         assert_eq!(smmuv3.idr1 & IDR1_SSIDSIZE_MASK, 0);
+    }
+
+    #[test]
+    fn test_cmdqs_is_bounded_by_the_host_and_the_page_size() {
+        let mut idr = [0u32; 6];
+        idr[1] = 8 << IDR1_CMDQS_SHIFT;
+        idr[5] = IDR5_OAS_48BIT | IDR5_GRAN64K;
+        let backend = HostInfoBackend::new(idr, false);
+
+        let mut smmuv3 = smmuv3_with_host_info(&backend);
+        smmuv3.initialize(UNBOUNDED_QUEUE_SIZE).unwrap();
+        assert_eq!(smmuv3.max_cmdq_log2size(), 8);
+
+        // 4096 commands fill 64 KiB.
+        backend.idr.lock().unwrap()[1] = 19 << IDR1_CMDQS_SHIFT;
+        smmuv3.initialize(0x1_0000).unwrap();
+        assert_eq!(smmuv3.max_cmdq_log2size(), 12);
     }
 
     #[test]
@@ -1421,7 +1461,7 @@ mod tests {
         let backend = HostInfoBackend::new(idr, false);
         let mut smmuv3 = smmuv3_with_host_info(&backend);
 
-        smmuv3.initialize().unwrap();
+        smmuv3.initialize(UNBOUNDED_QUEUE_SIZE).unwrap();
 
         assert_eq!(smmuv3.idr3, IDR3_RIL | (2 << 11), "RIL and BBM, never FWB");
         assert_eq!(smmuv3.idr5 & (0b11 << 10), 0, "VAX stays hidden, as QEMU's");
@@ -1435,7 +1475,7 @@ mod tests {
         let backend = HostInfoBackend::new(idr, false);
         let mut smmuv3 = smmuv3_with_host_info(&backend);
 
-        smmuv3.initialize().unwrap();
+        smmuv3.initialize(UNBOUNDED_QUEUE_SIZE).unwrap();
 
         assert_eq!(smmuv3.idr3, 0);
     }
@@ -1447,7 +1487,7 @@ mod tests {
         let backend = HostInfoBackend::new(idr, false);
         let mut smmuv3 = smmuv3_with_host_info(&backend);
 
-        smmuv3.initialize().unwrap();
+        smmuv3.initialize(UNBOUNDED_QUEUE_SIZE).unwrap();
 
         assert_eq!(smmuv3.idr0 & IDR0_HOST_FEATURES_MASK, 0);
         assert_eq!(smmuv3.idr0, IDR0_MODEL_FEATURES);
