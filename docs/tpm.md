@@ -99,3 +99,15 @@ Build time dependencies for `tpm2-tss` are captured in [INSTALL](https://github.
 # ./configure --enable-integration --with-devicetests="mandatory,optional" --with-device=/dev/tpm0
 # sudo make check-device
 ```
+
+## Snapshot, restore and live migration
+When `swtpm` supports it, the state of the TPM travels in the snapshot of the
+VM. On restore, or at the destination of a live migration, it is handed to a
+new `swtpm` instance, whose own state is replaced. The restore fails if that
+`swtpm` cannot take the state. With a backend that cannot hand out its state,
+snapshots still work, but without the TPM state, and a warning is logged.
+
+The state is carried in plain text, as QEMU does. Protect the snapshot, or
+start `swtpm` with `--migration-key` to have it encrypted; the destination
+`swtpm` then needs the same key. After a snapshot the storage of `swtpm` is
+locked again when the VM resumes.
