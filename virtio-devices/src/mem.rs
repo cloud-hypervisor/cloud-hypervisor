@@ -50,9 +50,18 @@ use crate::{GuestMemory, GuestRegion, VirtioInterrupt, VirtioInterruptType};
 const QUEUE_SIZE: u16 = 128;
 const QUEUE_SIZES: &[u16] = &[QUEUE_SIZE];
 
-// 128MiB is the standard memory block size in Linux. A virtio-mem region must
-// be aligned on this size, and the region size must be a multiple of it.
-pub const VIRTIO_MEM_ALIGN_SIZE: u64 = 128 << 20;
+// A virtio-mem region must be aligned to the Linux memory block size defined in
+// memory_block_size_bytes() (see linux/drivers/virtio/virtio_mem.c).
+// We align the virtio-mem region at the maximum architecturally possible Linux
+// memory block size.
+pub const VIRTIO_MEM_ALIGNMENT: u64 = if cfg!(target_arch = "aarch64") {
+    512 << 20
+} else if cfg!(target_arch = "x86_64") {
+    2 << 30
+} else {
+    128 << 20
+};
+
 // Use 2 MiB alignment so transparent hugepages can be used by KVM.
 const VIRTIO_MEM_DEFAULT_BLOCK_SIZE: u64 = 2 << 20;
 
@@ -778,11 +787,14 @@ impl Mem {
         blocks_state: Arc<Mutex<BlocksState>>,
         state: Option<MemState>,
     ) -> io::Result<Mem> {
+        const VIRTIO_MEM_SIZE_MULTIPLE: u64 = 128 << 20;
+
         let region_len = region.len();
 
-        if region_len != region_len / VIRTIO_MEM_ALIGN_SIZE * VIRTIO_MEM_ALIGN_SIZE {
+        if !region_len.is_multiple_of(VIRTIO_MEM_SIZE_MULTIPLE) {
             return Err(io::Error::other(format!(
-                "Virtio-mem size is not aligned with {VIRTIO_MEM_ALIGN_SIZE}"
+                "Virtio-mem hotplug size must be a multiple of {} MiB",
+                VIRTIO_MEM_SIZE_MULTIPLE / (1 << 20),
             )));
         }
 
@@ -1069,16 +1081,13 @@ mod tests {
 
     #[test]
     fn dma_registration_does_not_retain_handler() {
+        let region_size = 128 << 20;
         let region = Arc::new(
-            vm_memory::GuestRegionMmap::from_range(
-                GuestAddress(0),
-                VIRTIO_MEM_ALIGN_SIZE as usize,
-                None,
-            )
-            .unwrap()
-            .into(),
+            vm_memory::GuestRegionMmap::from_range(GuestAddress(0), region_size as usize, None)
+                .unwrap()
+                .into(),
         );
-        let blocks_state = Arc::new(Mutex::new(BlocksState::new(VIRTIO_MEM_ALIGN_SIZE)));
+        let blocks_state = Arc::new(Mutex::new(BlocksState::new(region_size)));
         let mut mem = Mem::new(
             "mem".to_owned(),
             &region,

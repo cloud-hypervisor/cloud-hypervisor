@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tracer::trace_scoped;
 use virtio_devices::BlocksState;
-use virtio_devices::mem::Error as VirtioMemError;
+use virtio_devices::mem::{Error as VirtioMemError, VIRTIO_MEM_ALIGNMENT};
 use virtio_devices::vhost_user::{PostcopyHandler, PostcopyRegion};
 #[cfg(target_arch = "x86_64")]
 use vm_allocator::GsiApic;
@@ -2473,8 +2473,16 @@ impl MemoryManager {
                                 .checked_add(span)
                                 .ok_or(Error::GuestAddressOverFlow)?;
                         } else {
-                            // Alignment must be "natural" i.e. same as size of block
-                            let align = virtio_devices::VIRTIO_MEM_ALIGN_SIZE;
+                            let align = VIRTIO_MEM_ALIGNMENT;
+                            if !hotplug_size.is_multiple_of(align) {
+                                warn!(
+                                    "Virtio-mem hotplug size for memory zone '{zone_id}' \
+                                     should be a multiple of {alignment_mib} MiB.",
+                                    zone_id = zone.id,
+                                    alignment_mib = align / (1 << 20),
+                                );
+                            }
+
                             let start_addr = start_of_device_area.0.div_ceil(align) * align;
                             // One contiguous region, so it goes wholly above a
                             // reserved range it would cross.
