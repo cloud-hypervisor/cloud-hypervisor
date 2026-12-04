@@ -277,6 +277,18 @@ const HOTPLUG_RAM_ALIGN_SIZE: u64 = 128 << 20;
 // Gap needed to ensure regions are not contiguous in guest physical address space
 const HOTPLUG_RAM_GAP_SIZE: u64 = 256 << 20;
 
+// A virtio-mem region must be aligned to the Linux memory block size defined in
+// memory_block_size_bytes() (see linux/drivers/virtio/virtio_mem.c).
+// We align the virtio-mem region at the maximum architecturally possible Linux
+// memory block size.
+const VIRTIO_MEM_ALIGNMENT: u64 = if cfg!(target_arch = "aarch64") {
+    512 << 20
+} else if cfg!(target_arch = "x86_64") {
+    2 << 30
+} else {
+    128 << 20
+};
+
 // Memory policy constants
 const MPOL_BIND: u32 = 2;
 const MPOL_MF_STRICT: u32 = 1;
@@ -2473,8 +2485,15 @@ impl MemoryManager {
                                 .checked_add(span)
                                 .ok_or(Error::GuestAddressOverFlow)?;
                         } else {
-                            // Alignment must be "natural" i.e. same as size of block
-                            let align = virtio_devices::VIRTIO_MEM_ALIGN_SIZE;
+                            let align = VIRTIO_MEM_ALIGNMENT;
+                            if !hotplug_size.is_multiple_of(align) {
+                                warn!(
+                                    "Virtio-mem hotplug size {hotplug_size} bytes for memory zone '{}' \
+                                     should be a multiple of {align} bytes.",
+                                    zone.id
+                                );
+                            }
+
                             let start_addr = start_of_device_area.0.div_ceil(align) * align;
                             // One contiguous region, so it goes wholly above a
                             // reserved range it would cross.
