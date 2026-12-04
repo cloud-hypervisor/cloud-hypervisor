@@ -188,6 +188,9 @@ const PVMEMCONTROL_DEVICE_NAME: &str = "__pvmemcontrol";
 const BALLOON_DEVICE_NAME: &str = "__balloon";
 const CONSOLE_DEVICE_NAME: &str = "__console";
 const PVPANIC_DEVICE_NAME: &str = "__pvpanic";
+
+#[cfg(not(target_arch = "riscv64"))]
+const TPM_DEVICE_NAME: &str = "__tpm";
 #[cfg(feature = "ivshmem")]
 const IVSHMEM_DEVICE_NAME: &str = "__ivshmem";
 
@@ -1771,7 +1774,7 @@ impl DeviceManager {
 
         #[cfg(not(target_arch = "riscv64"))]
         if let Some(tpm) = Arc::clone(&self.config).lock().unwrap().tpm.as_ref() {
-            let tpm_dev = self.add_tpm_device(&tpm.socket)?;
+            let tpm_dev = self.add_tpm_device(&tpm.socket, snapshot)?;
             self.bus_devices
                 .push(Arc::clone(&tpm_dev) as Arc<dyn BusDeviceSync>);
         }
@@ -3010,9 +3013,18 @@ impl DeviceManager {
     }
 
     #[cfg(not(target_arch = "riscv64"))]
-    fn add_tpm_device(&mut self, tpm_path: &Path) -> DeviceManagerResult<Arc<Mutex<tpm::Tpm>>> {
-        // Create TPM Device
-        let tpm = tpm::Tpm::new(tpm_path).map_err(DeviceManagerError::CreateTpmDevice)?;
+    fn add_tpm_device(
+        &mut self,
+        tpm_path: &Path,
+        snapshot: Option<&Snapshot>,
+    ) -> DeviceManagerResult<Arc<Mutex<tpm::Tpm>>> {
+        let id = String::from(TPM_DEVICE_NAME);
+        let tpm = tpm::Tpm::new(
+            id.clone(),
+            tpm_path,
+            state_from_id(snapshot, id.as_str()).map_err(DeviceManagerError::RestoreGetState)?,
+        )
+        .map_err(DeviceManagerError::CreateTpmDevice)?;
         let tpm = Arc::new(Mutex::new(tpm));
 
         // Add TPM Device to mmio
@@ -3024,6 +3036,11 @@ impl DeviceManager {
                 layout::TPM_SIZE,
             )
             .map_err(DeviceManagerError::BusError)?;
+
+        self.device_tree
+            .lock()
+            .unwrap()
+            .insert(id.clone(), device_node!(id, tpm));
 
         Ok(tpm)
     }
