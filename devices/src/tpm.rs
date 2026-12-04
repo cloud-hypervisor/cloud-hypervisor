@@ -3,20 +3,23 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 
-use std::cmp;
 use std::ops::Range;
 use std::path::Path;
 use std::sync::{Arc, Barrier};
+use std::{cmp, result};
 
+use anyhow::anyhow;
 #[cfg(target_arch = "aarch64")]
 use arch::aarch64::layout::{TPM_SIZE, TPM_START};
 #[cfg(target_arch = "x86_64")]
 use arch::x86_64::layout::{TPM_SIZE, TPM_START};
 use log::{debug, error};
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tpm::TPM_CRB_BUFFER_MAX;
 use tpm::emulator::{self, Emulator};
 use vm_device::BusDevice;
+use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
 
 #[derive(Error, Debug)]
 pub enum Error {
@@ -24,6 +27,8 @@ pub enum Error {
     CheckCaps(#[source] anyhow::Error),
     #[error("Failed to initialize tpm")]
     Init(#[source] emulator::Error),
+    #[error("Invalid TPM device state")]
+    InvalidState,
 }
 type Result<T> = anyhow::Result<T, Error>;
 
@@ -271,7 +276,15 @@ fn data_buffer_range(offset: u32, len: usize, buffer_len: usize) -> Option<Range
     }
 }
 
+#[derive(Serialize, Deserialize)]
+pub struct TpmState {
+    regs: Vec<u32>,
+    data_buff: Vec<u8>,
+    data_buff_len: usize,
+}
+
 pub struct Tpm {
+    id: String,
     emulator: Emulator,
     regs: [u32; TPM_CRB_R_MAX],
     backend_buff_size: usize,
@@ -282,9 +295,10 @@ pub struct Tpm {
 }
 
 impl Tpm {
-    pub fn new(path: impl AsRef<Path>) -> Result<Self> {
+    pub fn new(id: String, path: impl AsRef<Path>, state: Option<TpmState>) -> Result<Self> {
         let emulator = Emulator::new(path).map_err(Error::Init)?;
         let mut tpm = Tpm {
+            id,
             emulator,
             regs: [0; TPM_CRB_R_MAX],
             backend_buff_size: TPM_CRB_BUFFER_MAX,
@@ -293,7 +307,31 @@ impl Tpm {
             response_len: None,
         };
         tpm.reset()?;
+        if let Some(state) = state {
+            tpm.set_state(&state)?;
+        }
         Ok(tpm)
+    }
+
+    fn state(&self) -> TpmState {
+        TpmState {
+            regs: self.regs.to_vec(),
+            data_buff: self.data_buff.to_vec(),
+            data_buff_len: self.data_buff_len,
+        }
+    }
+
+    fn set_state(&mut self, state: &TpmState) -> Result<()> {
+        if state.regs.len() != self.regs.len()
+            || state.data_buff.len() != self.data_buff.len()
+            || state.data_buff_len > self.data_buff.len()
+        {
+            return Err(Error::InvalidState);
+        }
+        self.regs.copy_from_slice(&state.regs);
+        self.data_buff.copy_from_slice(&state.data_buff);
+        self.data_buff_len = state.data_buff_len;
+        Ok(())
     }
 
     fn get_active_locality(&mut self) -> u32 {
@@ -610,6 +648,26 @@ impl BusDevice for Tpm {
         None
     }
 }
+
+impl Pausable for Tpm {}
+
+impl Snapshottable for Tpm {
+    fn id(&self) -> String {
+        self.id.clone()
+    }
+
+    fn snapshot(&mut self) -> result::Result<Snapshot, MigratableError> {
+        if self.response_len.is_some() {
+            return Err(MigratableError::Snapshot(anyhow!(
+                "TPM command still running"
+            )));
+        }
+        Snapshot::new_from_state(&self.state())
+    }
+}
+
+impl Transportable for Tpm {}
+impl Migratable for Tpm {}
 
 #[cfg(test)]
 mod tests {
