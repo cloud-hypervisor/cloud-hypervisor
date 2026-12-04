@@ -331,3 +331,31 @@ break-before-make level (BBML) only as the host SMMUv3 supports them.  If the
 CPUs support BBML2 without aborts, Linux uses shared virtual addressing (SVA)
 only when the SMMU advertises BBML2, and CUDA on a Grace-Blackwell GPU requires
 SVA.
+
+### Tegra241 CMDQV
+
+On NVIDIA Grace, `iommu=smmuv3_cmdqv` also gives the emulated SMMUv3 a Tegra241
+CMDQV. The guest then issues invalidations through hardware queues without
+exiting to the VMM. This needs `CONFIG_TEGRA241_CMDQV` in the guest and in a
+host running Linux 6.17 or later, and cannot be mixed with `iommu=smmuv3` in a
+VM. Adding the device fails if the host cannot provide the CMDQV. The
+requirements and limitations of `iommu=smmuv3` apply to it as well. Snapshot,
+and with it live migration, fails, as the host owns the hardware queues.
+
+The queues must be contiguous in host physical memory, so their size is bounded
+by the smallest page size backing guest memory: without hugepages, one 4 KiB
+page holds 256 commands. The bound applies to the emulated SMMUv3's own command
+queue as well, as both are sized from IDR1.CMDQS. The host CMDQV gives a VM a
+fixed number of StreamIDs per host SMMUv3 (16 on Grace), which bounds the
+devices behind each one.
+
+```bash
+./cloud-hypervisor \
+    --api-socket=/tmp/api \
+    --cpus boot=8 \
+    --memory size=16G,hugepages=on \
+    --disk path=focal-server-cloudimg-arm64.raw,image_type=raw \
+    --kernel CLOUDHV_EFI.fd \
+    --platform iommufd=on \
+    --device path=/sys/bus/pci/devices/0009:01:00.0/,iommu=smmuv3_cmdqv
+```

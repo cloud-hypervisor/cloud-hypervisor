@@ -66,6 +66,8 @@ use devices::iommu::Smmuv3MsiRemapping;
 use devices::iommu::iommufd::Error as IommufdIommuError;
 #[cfg(target_arch = "aarch64")]
 use devices::iommu::iommufd::Smmuv3Iommufd;
+#[cfg(all(target_arch = "aarch64", feature = "kvm"))]
+use devices::iommu::iommufd::Tegra241CmdqvResources;
 #[cfg(feature = "ivshmem")]
 use devices::ivshmem::IvshmemError;
 #[cfg(target_arch = "aarch64")]
@@ -80,7 +82,9 @@ use devices::legacy::{
 #[cfg(feature = "pvmemcontrol")]
 use devices::pvmemcontrol;
 #[cfg(all(target_arch = "aarch64", feature = "kvm"))]
-use devices::smmuv3::{SMMU_V3_MMIO_PAGE_SIZE, SMMU_V3_MMIO_SIZE, Smmuv3Interrupts};
+use devices::smmuv3::{
+    SMMU_V3_CMDQV_MMIO_SIZE, SMMU_V3_MMIO_PAGE_SIZE, SMMU_V3_MMIO_SIZE, Smmuv3Interrupts,
+};
 #[cfg(not(target_arch = "riscv64"))]
 use devices::tpm;
 use devices::{AcpiNotificationFlags, acpi, interrupt_controller, legacy, pvpanic};
@@ -4467,17 +4471,45 @@ impl DeviceManager {
     }
 
     #[cfg(all(target_arch = "aarch64", feature = "kvm"))]
+    fn tegra241_cmdqv_resources(
+        &self,
+        interrupt_manager: &dyn InterruptManager<GroupConfig = LegacyIrqGroupConfig>,
+    ) -> DeviceManagerResult<Tegra241CmdqvResources> {
+        let irq = self
+            .address_manager
+            .allocator
+            .lock()
+            .unwrap()
+            .allocate_irq()?;
+        let interrupt = interrupt_manager
+            .create_group(LegacyIrqGroupConfig {
+                irq: irq as InterruptIndex,
+            })
+            .map_err(DeviceManagerError::CreateInterruptGroup)?;
+
+        let memory_manager = self.memory_manager.lock().unwrap();
+        Ok(Tegra241CmdqvResources {
+            interrupt,
+            gsiv: irq,
+            max_queue_size: memory_manager.min_backing_page_size(),
+            vm: Arc::clone(&self.address_manager.vm),
+            memory_slot_allocator: Arc::clone(memory_manager.memory_slot_allocator()),
+        })
+    }
+
+    #[cfg(all(target_arch = "aarch64", feature = "kvm"))]
     fn add_smmuv3(
         &mut self,
         key: &str,
         vfio_context: &Arc<VfioContext>,
         dev_id: u32,
+        cmdqv: bool,
     ) -> DeviceManagerResult<&Smmuv3Iommufd> {
         let vfio_iommufd = (Arc::clone(&vfio_context.ops) as Arc<dyn Any + Send + Sync>)
             .downcast::<VfioIommufd>()
             .map_err(|_| DeviceManagerError::ExpectedIommufdBackend)?;
         let viommu = Arc::new(
-            IommufdVIommu::new(Arc::clone(vfio_iommufd.ioas()), dev_id, false)
+            IommufdVIommu::new(Arc::clone(vfio_iommufd.ioas()), dev_id, cmdqv)
                 .map_err(DeviceManagerError::IommufdCreate)?,
         );
 
@@ -4516,21 +4548,32 @@ impl DeviceManager {
                 .map_err(DeviceManagerError::CreateInterruptGroup)?,
         };
 
+        let mmio_size = if cmdqv {
+            SMMU_V3_CMDQV_MMIO_SIZE
+        } else {
+            SMMU_V3_MMIO_SIZE
+        };
         let smmuv3_addr = self
             .address_manager
             .allocator
             .lock()
             .unwrap()
-            .allocate_platform_mmio_addresses(None, SMMU_V3_MMIO_SIZE, Some(SMMU_V3_MMIO_PAGE_SIZE))
+            .allocate_platform_mmio_addresses(None, mmio_size, Some(SMMU_V3_MMIO_PAGE_SIZE))
             .ok_or(DeviceManagerError::AllocateMmioAddress)?;
 
         let guest_memory = self.memory_manager.lock().unwrap().guest_memory();
 
+        let cmdqv_resources = if cmdqv {
+            Some(self.tegra241_cmdqv_resources(interrupt_manager.as_ref())?)
+        } else {
+            None
+        };
         let acpi_info = Smmuv3AcpiInfo {
             base: smmuv3_addr.0,
             event_gsiv: event_irq,
             gerror_gsiv: gerror_irq,
             sync_gsiv: sync_irq,
+            iort_node_id: index as u32,
             ..Default::default()
         };
 
@@ -4541,6 +4584,7 @@ impl DeviceManager {
             acpi_info,
             viommu,
             dev_id,
+            cmdqv_resources,
         )
         .map_err(DeviceManagerError::Smmuv3)?;
         let smmuv3_device = Arc::clone(smmu.device());
@@ -4550,7 +4594,7 @@ impl DeviceManager {
             .insert(
                 Arc::clone(&smmuv3_device) as Arc<dyn BusDeviceSync>,
                 smmuv3_addr.0,
-                SMMU_V3_MMIO_SIZE,
+                mmio_size,
             )
             .map_err(DeviceManagerError::BusError)?;
 
@@ -4638,7 +4682,12 @@ impl DeviceManager {
             .ok_or(DeviceManagerError::IommufdDevIdMissing)?;
         let smmuv3 = match self.smmuv3s.get(&key) {
             Some((smmuv3, _)) => smmuv3,
-            None => self.add_smmuv3(&key, vfio_context, dev_id)?,
+            None => self.add_smmuv3(
+                &key,
+                vfio_context,
+                dev_id,
+                device_cfg.pci_common.iommu == IommuType::Smmuv3Cmdqv,
+            )?,
         };
         let viommu = Arc::clone(smmuv3.backend());
         let endpoint = Arc::clone(device) as Arc<dyn AttachHwpt>;
@@ -4680,7 +4729,7 @@ impl DeviceManager {
 
         let mut needs_dma_mapping = false;
 
-        let smmuv3_attached = device_cfg.pci_common.iommu == IommuType::Smmuv3;
+        let smmuv3_attached = device_cfg.pci_common.iommu.is_smmuv3();
 
         // Here we create a new VfioOps for two reasons:
         // 1) This is the first VFIO device, meaning we need a new VfioOps
@@ -6479,6 +6528,11 @@ impl Aml for DeviceManager {
         #[cfg(not(target_arch = "riscv64"))]
         if let Some(vmgenid_device) = self.vmgenid_device.as_ref() {
             vmgenid_device.lock().unwrap().to_aml_bytes(sink);
+        }
+
+        #[cfg(target_arch = "aarch64")]
+        for (smmu, _) in self.smmuv3s.values() {
+            smmu.acpi_info().to_aml_bytes(sink);
         }
 
         self.ged_notification_device
