@@ -56,8 +56,8 @@ pub use self::http::{start_http_fd_thread, start_http_path_thread};
 use crate::Error as VmmError;
 use crate::config::{
     Error as ConfigError, RestoreConfig, RestoredVfioConfig, Result as ConfigResult,
-    ValidationError, VmMemoryZoneUpdateData, take_inherited_fd, validate_inherited_fds,
-    validate_zone_updates,
+    ValidationError, VmMemoryZoneUpdateData, VmSnapshotConfig, take_inherited_fd,
+    validate_inherited_fds, validate_zone_updates,
 };
 use crate::device_tree::DeviceTree;
 use crate::external_fds::{ExternalFds, Target};
@@ -266,12 +266,6 @@ pub struct VmResizeZoneData {
 #[derive(Clone, Deserialize, Serialize, Default, Debug)]
 pub struct VmRemoveDeviceData {
     pub id: String,
-}
-
-#[derive(Clone, Deserialize, Serialize, Default, Debug)]
-pub struct VmSnapshotConfig {
-    /// The snapshot destination URL
-    pub destination_url: String,
 }
 
 #[derive(Clone, Deserialize, Serialize, Default, Debug)]
@@ -874,7 +868,7 @@ pub trait RequestHandler {
 
     fn vm_resume(&mut self) -> Result<(), VmError>;
 
-    fn vm_snapshot(&mut self, destination_url: &str) -> Result<(), VmError>;
+    fn vm_snapshot(&mut self, config: &VmSnapshotConfig) -> Result<(), VmError>;
 
     fn vm_restore(&mut self, restore_cfg: RestoreConfig) -> Result<(), VmError>;
 
@@ -2069,7 +2063,7 @@ impl ApiAction for VmSnapshot {
             info!("API request event: VmSnapshot {config:?}");
 
             let response = vmm
-                .vm_snapshot(&config.destination_url)
+                .vm_snapshot(&config)
                 .map_err(ApiError::VmSnapshot)
                 .map(|_| ApiResponsePayload::Empty);
 
