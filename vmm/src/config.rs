@@ -2804,9 +2804,11 @@ impl ConsoleOutput {
         "console_file",
         "console_socket",
         "console_tcp",
+        "console_tee",
         "serial_file",
         "serial_socket",
         "serial_tcp",
+        "serial_tee",
     ];
 
     pub(crate) fn parse_update(parser: &OptionParser, component: &str) -> Result<Option<Self>> {
@@ -2823,22 +2825,40 @@ impl ConsoleOutput {
         let file = get_if_set("file", ValidationError::ConsoleFileMissing)?;
         let socket = get_if_set("socket", ValidationError::ConsoleSocketPathMissing)?;
         let tcp = get_if_set("tcp", ValidationError::ConsoleTcpAddressMissing)?;
+        let tee_option = format!("{component}_tee");
+        let tee = if parser.is_set(&tee_option) {
+            Some(
+                parser
+                    .get_raw(&tee_option)
+                    .ok_or(Error::Validation(ValidationError::ConsoleTeeMissing))?,
+            )
+        } else {
+            None
+        };
 
-        let output = match (file, socket, tcp) {
-            (None, None, None) => return Ok(None),
-            (Some(file), None, None) => Self::File {
+        let output = match (file, socket, tcp, tee) {
+            (None, None, None, None) => return Ok(None),
+            (Some(file), None, None, None) => Self::File {
                 file: PathBuf::from(file),
             },
-            (None, Some(socket), None) => Self::Socket {
+            (None, Some(socket), None, None) => Self::Socket {
                 socket: PathBuf::from(socket),
             },
-            (None, None, Some(address)) => Self::Tcp {
+            (None, None, Some(address), None) => Self::Tcp {
                 tcp: TcpConsoleConfig {
                     address: parse_tcp_address(&address)
                         .map_err(|source| Error::ResolveConsoleTcpAddress { address, source })?,
                     server: true,
                 },
             },
+            (None, None, None, Some(raw)) => {
+                let map_err = if component == "serial" {
+                    Error::ParseSerial
+                } else {
+                    Error::ParseConsole
+                };
+                Self::parse_tee(raw, map_err)?
+            }
             _ => {
                 return Err(Error::Validation(
                     ValidationError::ConsoleOutputUpdateAmbiguous(component.to_owned()),
@@ -2849,8 +2869,17 @@ impl ConsoleOutput {
         Ok(Some(output))
     }
 
+    fn same_mode(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Tee { tee: current }, Self::Tee { tee: new }) => {
+                current[0].same_mode(&new[0]) && current[1].same_mode(&new[1])
+            }
+            _ => discriminant(self) == discriminant(other),
+        }
+    }
+
     fn update(&mut self, new: &Self) -> ValidationResult<()> {
-        if discriminant(self) != discriminant(new) {
+        if !self.same_mode(new) {
             return Err(ValidationError::ConsoleOutputUpdateModeMismatch(
                 self.clone(),
                 new.clone(),
@@ -3402,8 +3431,8 @@ impl RestoreConfig {
         num_ondemand_handlers=<amount>,\
         external_fds=[net(<id>)@[<fd>,...],vfio(<id>)@[<fd>],iommu@[<fd>]],resume=true|false,\
         clock_restore_mode=advance|preserve,zone_updates=<list_of_updates>,\
-        serial_file=<path>|serial_socket=<path>|serial_tcp=<ip>:<port>,\
-        console_file=<path>|console_socket=<path>|console_tcp=<ip>:<port>\"\n\
+        serial_file=<path>|serial_socket=<path>|serial_tcp=<ip>:<port>|serial_tee=[<output>,file=<path>],\
+        console_file=<path>|console_socket=<path>|console_tcp=<ip>:<port>|console_tee=[<output>,file=<path>]\"\n\
         \n`source_url` should be a valid URL (e.g file:///foo/bar or tcp://192.168.1.10/foo)\
         \n`prefault` controls eager prefaulting for the copy-based restore path \
         (disabled by default)\
@@ -6590,6 +6619,49 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             parse("serial_tcp=", "serial"),
             Err(Error::Validation(ValidationError::ConsoleTcpAddressMissing))
         );
+        assert_matches!(
+            parse("serial_tee=", "serial"),
+            Err(Error::Validation(ValidationError::ConsoleTeeMissing))
+        );
+        assert_eq!(
+            parse("serial_tee=[socket=/tmp/s.sock,file=/tmp/s.log]", "serial").unwrap(),
+            Some(ConsoleOutput::Tee {
+                tee: Box::new([
+                    ConsoleOutput::Socket {
+                        socket: PathBuf::from("/tmp/s.sock"),
+                    },
+                    ConsoleOutput::File {
+                        file: PathBuf::from("/tmp/s.log"),
+                    },
+                ]),
+            })
+        );
+        assert_eq!(
+            parse(
+                "console_tee=[\"tcp=127.0.0.1:4444,server=on\",file=/tmp/c.log]",
+                "console"
+            )
+            .unwrap(),
+            Some(ConsoleOutput::Tee {
+                tee: Box::new([
+                    ConsoleOutput::Tcp {
+                        tcp: TcpConsoleConfig {
+                            address: "127.0.0.1:4444".parse().unwrap(),
+                            server: true,
+                        },
+                    },
+                    ConsoleOutput::File {
+                        file: PathBuf::from("/tmp/c.log"),
+                    },
+                ]),
+            })
+        );
+        assert_matches!(
+            parse("serial_file=/tmp/a,serial_tee=[pty,file=/tmp/b]", "serial"),
+            Err(Error::Validation(
+                ValidationError::ConsoleOutputUpdateAmbiguous(_)
+            ))
+        );
     }
 
     #[test]
@@ -6623,6 +6695,46 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             Err(ValidationError::ConsoleTcpPortZero)
         );
         assert_eq!(output, tcp("127.0.0.1:5555"));
+
+        // Tee updates require matching modes for both inner outputs.
+        let tee = |first, second| ConsoleOutput::Tee {
+            tee: Box::new([first, second]),
+        };
+        let mut tee_output = tee(
+            ConsoleOutput::Socket {
+                socket: PathBuf::from("/tmp/old.sock"),
+            },
+            ConsoleOutput::File {
+                file: PathBuf::from("/tmp/old.log"),
+            },
+        );
+        let tee_new = tee(
+            ConsoleOutput::Socket {
+                socket: PathBuf::from("/tmp/new.sock"),
+            },
+            ConsoleOutput::File {
+                file: PathBuf::from("/tmp/new.log"),
+            },
+        );
+        tee_output.update(&tee_new).unwrap();
+        assert_eq!(tee_output, tee_new);
+
+        let tee_mismatch = tee(
+            ConsoleOutput::File {
+                file: PathBuf::from("/tmp/other.log"),
+            },
+            ConsoleOutput::File {
+                file: PathBuf::from("/tmp/new.log"),
+            },
+        );
+        assert_eq!(
+            tee_output.update(&tee_mismatch),
+            Err(ValidationError::ConsoleOutputUpdateModeMismatch(
+                tee_new.clone(),
+                tee_mismatch
+            ))
+        );
+        assert_eq!(tee_output, tee_new);
     }
 
     #[test]
@@ -6642,6 +6754,24 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
                     address: "127.0.0.1:4444".parse().unwrap(),
                     server: true,
                 },
+            },
+            ConsoleOutput::Tee {
+                tee: Box::new([
+                    ConsoleOutput::Pty { file: None },
+                    ConsoleOutput::File {
+                        file: PathBuf::from("/tmp/console.log"),
+                    },
+                ]),
+            },
+            ConsoleOutput::Tee {
+                tee: Box::new([
+                    ConsoleOutput::Socket {
+                        socket: PathBuf::from("/tmp/console.sock"),
+                    },
+                    ConsoleOutput::File {
+                        file: PathBuf::from("/tmp/console.log"),
+                    },
+                ]),
             },
             ConsoleOutput::Null,
         ];

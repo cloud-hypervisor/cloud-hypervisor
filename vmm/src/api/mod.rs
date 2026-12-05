@@ -387,8 +387,8 @@ impl VmReceiveMigrationData {
         [,external_fds=[net(<id>)@[<fd>,...],vfio(<id>)@[<fd>],iommu@[<fd>]]]\
         [,zone_updates=[<id@host_numa_node>]][,background_fetch_pages=on|off]\
         [,clock_restore_mode=advance|preserve]\
-        [,serial_file=<path>|serial_socket=<path>|serial_tcp=<ip>:<port>]\
-        [,console_file=<path>|console_socket=<path>|console_tcp=<ip>:<port>]\"\
+        [,serial_file=<path>|serial_socket=<path>|serial_tcp=<ip>:<port>|serial_tee=[<output>,file=<path>]]\
+        [,console_file=<path>|console_socket=<path>|console_tcp=<ip>:<port>|console_tee=[<output>,file=<path>]]\"\
         \n`vfio_fds=<list_of_vfio_ids_with_their_associated_fd>` and \
         `iommufd_fd=<fd>` are deprecated; use `external_fds` instead. \
         Do not combine the two formats.";
@@ -2367,6 +2367,39 @@ mod tests {
                 }),
                 external_fds: Default::default(),
             }
+        );
+
+        let data =
+            // SAFETY: This test input contains no inherited descriptors.
+            unsafe {
+                VmReceiveMigrationData::parse(
+                    "receiver_url=tcp:192.168.1.1:8080,serial_tee=[socket=/tmp/s.sock,file=/tmp/s.log],console_tee=[pty,file=/tmp/c.log]",
+                )
+            }
+            .unwrap();
+        assert_eq!(
+            data.serial,
+            Some(ConsoleOutput::Tee {
+                tee: Box::new([
+                    ConsoleOutput::Socket {
+                        socket: PathBuf::from("/tmp/s.sock"),
+                    },
+                    ConsoleOutput::File {
+                        file: PathBuf::from("/tmp/s.log"),
+                    },
+                ]),
+            })
+        );
+        assert_eq!(
+            data.console,
+            Some(ConsoleOutput::Tee {
+                tee: Box::new([
+                    ConsoleOutput::Pty { file: None },
+                    ConsoleOutput::File {
+                        file: PathBuf::from("/tmp/c.log"),
+                    },
+                ]),
+            })
         );
 
         let tls_dir = TestDir::new("receive-empty-tls");
