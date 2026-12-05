@@ -42,7 +42,13 @@ This device is always built-in, and it is enabled by default with
 
 The `--serial` parameter selects where the port is connected. Besides `off`,
 `null`, `tty`, `pty`, and `file=<path>`, the port can be exposed on a UNIX
-socket with `socket=<path>` or on a TCP listener with `tcp=<loopback_ip>:<port>`.
+socket with `socket=<path>`, on a TCP listener with `tcp=<loopback_ip>:<port>`,
+or duplicated to a log file with `tee=[<output>,file=<path>]`.
+In `tee` mode, the first output keeps full input and output handling (and
+cannot be `off` or another `tee`), while guest output is also written
+immediately to the second output (`file=<path>`). If an inner output contains a
+comma, enclose that entry in double quotes, for example
+`tee=["tcp=127.0.0.1:4444,server=on",file=/tmp/serial.log]`.
 The TCP backend only listens for incoming connections on loopback addresses,
 specified as IPv4 or IPv6 literals such as `127.0.0.1:4444` or `[::1]:4444`.
 Hostnames and port zero are not accepted. It does not connect out. Listening is the default

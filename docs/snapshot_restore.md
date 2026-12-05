@@ -106,8 +106,8 @@ clock capture to that resume, including any time spent waiting for a manual
 
 The restored VM uses the console outputs from the snapshot. If an output is not
 available on the new host, the options `serial_file`, `serial_socket`,
-`serial_tcp`, `console_file`, `console_socket`, and `console_tcp` select a new
-one in the same mode:
+`serial_tcp`, `serial_tee`, `console_file`, `console_socket`, `console_tcp`,
+and `console_tee` select a new one in the same mode:
 
 ```bash
 ./cloud-hypervisor \
