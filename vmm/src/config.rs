@@ -483,6 +483,10 @@ pub enum ValidationError {
         range = arch::layout::PCI_IO_RANGE
     )]
     DebugConsoleIoPortInPciIoRange(u16),
+    #[cfg(target_arch = "x86_64")]
+    /// Unsupported output for debug console
+    #[error("Debug console does not support {0:?}")]
+    DebugConsoleUnsupportedOutput(ConsoleOutput),
     #[cfg(feature = "sev_snp")]
     #[error("Invalid host data format")]
     InvalidHostData,
@@ -2758,6 +2762,19 @@ impl DebugConsoleConfig {
 
         Ok(Self { output, iobase })
     }
+
+    pub fn validate(&self) -> ValidationResult<()> {
+        self.output.validate()?;
+        if matches!(
+            self.output,
+            ConsoleOutput::Socket { .. } | ConsoleOutput::Tcp { .. }
+        ) {
+            return Err(ValidationError::DebugConsoleUnsupportedOutput(
+                self.output.clone(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 impl DeviceConfig {
@@ -3811,6 +3828,9 @@ impl VmConfig {
         Self::validate_identifier(&mut id_list, &self.console.pci_common.id)?;
 
         self.serial.validate()?;
+
+        #[cfg(target_arch = "x86_64")]
+        self.debug_console.validate()?;
 
         if let Some(t) = &self.cpus.topology {
             if t.threads_per_core == 0
@@ -6509,6 +6529,26 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         // The debug console has no socket or TCP backend.
         for options in ["socket=/tmp/console.sock", "tcp=127.0.0.1:4444"] {
             DebugConsoleConfig::parse(options).unwrap_err();
+        }
+        for output in [
+            ConsoleOutput::Socket {
+                socket: PathBuf::from("/tmp/console.sock"),
+            },
+            ConsoleOutput::Tcp {
+                tcp: TcpConsoleConfig {
+                    address: "127.0.0.1:4444".parse().unwrap(),
+                    server: true,
+                },
+            },
+        ] {
+            let invalid = DebugConsoleConfig {
+                output: output.clone(),
+                iobase: Some(0xe9),
+            };
+            assert_eq!(
+                invalid.validate(),
+                Err(ValidationError::DebugConsoleUnsupportedOutput(output))
+            );
         }
     }
 
