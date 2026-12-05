@@ -2803,6 +2803,7 @@ impl DeviceManager {
         let (virtio_console_device, console_resizer) = virtio_devices::Console::new(
             id.clone(),
             endpoint,
+            None,
             self.console
                 .resize_pipe
                 .as_ref()
