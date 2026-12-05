@@ -435,9 +435,9 @@ pub(crate) fn _test_guest_numa_nodes(use_fw: bool) {
         .args(["--memory", "size=0,hotplug_method=virtio-mem"])
         .args([
             "--memory-zone",
-            "id=mem0,size=1G,hotplug_size=3G",
-            "id=mem1,size=2G,hotplug_size=3G",
-            "id=mem2,size=3G,hotplug_size=3G",
+            "id=mem0,size=1G,hotplug_size=4G",
+            "id=mem1,size=2G,hotplug_size=4G",
+            "id=mem2,size=3G,hotplug_size=4G",
         ])
         .args([
             "--numa",
