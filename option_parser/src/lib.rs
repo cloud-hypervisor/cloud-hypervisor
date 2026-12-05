@@ -245,21 +245,21 @@ impl OptionParser {
         self
     }
 
+    /// Returns the unparsed value of an option without removing quotes, or
+    /// `None` if the option was not set or if its value is empty (e.g. `key=`).
+    pub fn get_raw(&self, option: &str) -> Option<&str> {
+        self.options
+            .get(option)
+            .and_then(|v| v.value.as_deref())
+            .filter(|s| !s.is_empty())
+    }
+
     /// Returns the raw string value of an option, or `None` if the option was
     /// not set or if its value is an empty string (e.g. `key=`).
     ///
     /// Surrounding double-quotes in the value are removed.
     pub fn get(&self, option: &str) -> Option<String> {
-        self.options
-            .get(option)
-            .and_then(|v| v.value.clone())
-            .and_then(|s| {
-                if s.is_empty() {
-                    None
-                } else {
-                    Some(dequote(&s))
-                }
-            })
+        self.get_raw(option).map(dequote)
     }
 
     /// Returns `true` if the option was present in the parsed input.
@@ -596,7 +596,10 @@ pub enum StringListParseError {
     InvalidValue(String),
 }
 
-fn dequote(s: &str) -> String {
+/// Removes surrounding double quotes and unescapes doubled quotes (`""`).
+///
+/// Returns an error if the quotes in `s` are unbalanced.
+pub fn try_dequote(s: &str) -> OptionParserResult<String> {
     let mut prev_char = '\0';
     let mut in_quotes = false;
     let mut out = String::new();
@@ -611,8 +614,14 @@ fn dequote(s: &str) -> String {
         }
         prev_char = c;
     }
-    assert!(!in_quotes, "split_commas didn't reject unbalanced quotes");
-    out
+    if in_quotes {
+        return Err(OptionParserError::InvalidSyntax(s.to_owned()));
+    }
+    Ok(out)
+}
+
+fn dequote(s: &str) -> String {
+    try_dequote(s).expect("split_commas didn't reject unbalanced quotes")
 }
 
 impl<T> Parseable for T
@@ -719,6 +728,21 @@ mod tests {
     #[test]
     fn check_dequote() {
         assert_eq!(dequote("a\u{3b2}\"a\"\"\""), "a\u{3b2}a\"");
+        assert_eq!(try_dequote("\"a,b\"").unwrap(), "a,b");
+        assert_matches!(
+            try_dequote("\"unbalanced"),
+            Err(OptionParserError::InvalidSyntax(_))
+        );
+    }
+
+    #[test]
+    fn test_get_raw_preserves_quotes() {
+        let mut parser = OptionParser::new();
+        parser.add("tee").add("empty");
+        parser.parse("tee=[\"a,b\",c],empty=").unwrap();
+        assert_eq!(parser.get_raw("tee"), Some("[\"a,b\",c]"));
+        assert_eq!(parser.get("tee"), Some("[a,b,c]".to_owned()));
+        assert_eq!(parser.get_raw("empty"), None);
     }
 
     #[test]
