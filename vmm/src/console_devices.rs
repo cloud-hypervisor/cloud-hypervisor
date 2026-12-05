@@ -11,6 +11,7 @@
 //
 
 use std::fs::{File, OpenOptions, read_link};
+use std::io::IsTerminal;
 use std::mem::zeroed;
 use std::net::{SocketAddr, TcpListener};
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
@@ -238,6 +239,100 @@ fn dup_stdout() -> errno::Result<File> {
     Ok(unsafe { File::from_raw_fd(stdout) })
 }
 
+#[derive(Clone, Copy)]
+enum ConsoleDeviceKind {
+    Console,
+    Serial,
+    #[cfg(target_arch = "x86_64")]
+    Debug,
+}
+
+fn create_console_transport(
+    output: &mut ConsoleOutput,
+    kind: ConsoleDeviceKind,
+    vmm: &mut Vmm,
+    original_termios_opt: &mut Option<termios>,
+) -> ConsoleDeviceResult<ConsoleTransport> {
+    match output {
+        ConsoleOutput::File { file: path } => {
+            let file = File::create(&*path).map_err(|e| ConsoleDeviceError::CreateConsoleFile {
+                path: path.clone(),
+                source: e,
+            })?;
+            Ok(ConsoleTransport::File(Arc::new(file)))
+        }
+        ConsoleOutput::Pty { file } => {
+            let (main_fd, sub_fd, path) = create_pty().map_err(ConsoleDeviceError::CreatePty)?;
+            set_raw_mode(&sub_fd.as_raw_fd(), original_termios_opt)?;
+            *file = Some(path);
+            if matches!(kind, ConsoleDeviceKind::Console) {
+                vmm.console_resize_pipe = Some(Arc::new(
+                    listen_for_sigwinch_on_tty(sub_fd, &vmm.seccomp_action)
+                        .map_err(ConsoleDeviceError::StartSigwinchListener)?,
+                ));
+            }
+            Ok(ConsoleTransport::Pty(Arc::new(main_fd)))
+        }
+        ConsoleOutput::Tty => {
+            // Duplicating stdout ensures closing the console device on shutdown
+            // or reboot does not close FD 1 and allow it to be reused.
+            let stdout = dup_stdout().map_err(ConsoleDeviceError::DupFd)?;
+
+            if matches!(kind, ConsoleDeviceKind::Console) && stdout.is_terminal() {
+                vmm.console_resize_pipe = Some(Arc::new(
+                    listen_for_sigwinch_on_tty(stdout.try_clone().unwrap(), &vmm.seccomp_action)
+                        .map_err(ConsoleDeviceError::StartSigwinchListener)?,
+                ));
+            }
+
+            // Make sure stdout is in raw mode, if it's a terminal.
+            set_raw_mode(&stdout, original_termios_opt)?;
+            Ok(ConsoleTransport::Tty(Arc::new(stdout)))
+        }
+        ConsoleOutput::Socket {
+            socket: socket_path,
+        } => {
+            let stored = match kind {
+                ConsoleDeviceKind::Console => vmm.console_socket_listener.as_ref(),
+                ConsoleDeviceKind::Serial => vmm.serial_socket_listener.as_ref(),
+                #[cfg(target_arch = "x86_64")]
+                ConsoleDeviceKind::Debug => {
+                    return Err(ConsoleDeviceError::NoSocketOptionSupportForConsoleDevice);
+                }
+            };
+            if let Some(listener) = stored
+                && listener.path() == socket_path.as_path()
+            {
+                Ok(ConsoleTransport::Socket(Arc::clone(listener)))
+            } else {
+                let listener = LockedUnixListener::bind(socket_path).map_err(|e| match e {
+                    LockedUnixListenerError::InUse(path) => match kind {
+                        ConsoleDeviceKind::Console => ConsoleDeviceError::ConsoleSocketInUse(path),
+                        _ => ConsoleDeviceError::SerialSocketInUse(path),
+                    },
+                    LockedUnixListenerError::Io { path, source } => {
+                        ConsoleDeviceError::BindConsoleSocket { path, source }
+                    }
+                })?;
+                Ok(ConsoleTransport::Socket(Arc::new(listener)))
+            }
+        }
+        ConsoleOutput::Tcp { tcp } => {
+            let stored = match kind {
+                ConsoleDeviceKind::Console => vmm.console_tcp_listener.as_ref(),
+                ConsoleDeviceKind::Serial => vmm.serial_tcp_listener.as_ref(),
+                #[cfg(target_arch = "x86_64")]
+                ConsoleDeviceKind::Debug => {
+                    return Err(ConsoleDeviceError::NoSocketOptionSupportForConsoleDevice);
+                }
+            };
+            tcp_console_transport(tcp, stored)
+        }
+        ConsoleOutput::Null => Ok(ConsoleTransport::Null),
+        ConsoleOutput::Off => Ok(ConsoleTransport::Off),
+    }
+}
+
 pub(crate) fn pre_create_console_devices(vmm: &mut Vmm) -> ConsoleDeviceResult<ConsoleInfo> {
     // Drop the previous VM's console handles. The VMM serial socket listener
     // remains available for reuse across reboot and shutdown followed by boot.
@@ -245,160 +340,29 @@ pub(crate) fn pre_create_console_devices(vmm: &mut Vmm) -> ConsoleDeviceResult<C
 
     let vm_config = Arc::clone(vmm.vm_config.as_mut().unwrap());
     let mut vmconfig = vm_config.lock().unwrap();
-    let mut original_termios_opt = vmm.original_termios_opt.lock().unwrap();
+    let original_termios = Arc::clone(&vmm.original_termios_opt);
+    let mut original_termios_opt = original_termios.lock().unwrap();
 
     let console_info = ConsoleInfo {
-        console: match &mut vmconfig.console.output {
-            ConsoleOutput::File { file: path } => {
-                let file =
-                    File::create(&*path).map_err(|e| ConsoleDeviceError::CreateConsoleFile {
-                        path: path.clone(),
-                        source: e,
-                    })?;
-                ConsoleTransport::File(Arc::new(file))
-            }
-            ConsoleOutput::Pty { file } => {
-                let (main_fd, sub_fd, path) =
-                    create_pty().map_err(ConsoleDeviceError::CreatePty)?;
-                set_raw_mode(&sub_fd.as_raw_fd(), &mut original_termios_opt)?;
-                *file = Some(path.clone());
-                vmm.console_resize_pipe = Some(Arc::new(
-                    listen_for_sigwinch_on_tty(sub_fd, &vmm.seccomp_action)
-                        .map_err(ConsoleDeviceError::StartSigwinchListener)?,
-                ));
-                ConsoleTransport::Pty(Arc::new(main_fd))
-            }
-            ConsoleOutput::Tty => {
-                // Duplicating the file descriptors like this is needed as otherwise
-                // they will be closed on a reboot and the numbers reused
-
-                let stdout = dup_stdout().map_err(ConsoleDeviceError::DupFd)?;
-
-                // SAFETY: FFI call. Trivially safe.
-                if unsafe { libc::isatty(stdout.as_raw_fd()) } == 1 {
-                    vmm.console_resize_pipe = Some(Arc::new(
-                        listen_for_sigwinch_on_tty(
-                            stdout.try_clone().unwrap(),
-                            &vmm.seccomp_action,
-                        )
-                        .map_err(ConsoleDeviceError::StartSigwinchListener)?,
-                    ));
-                }
-
-                // Make sure stdout is in raw mode, if it's a terminal.
-                set_raw_mode(&stdout, &mut original_termios_opt)?;
-                ConsoleTransport::Tty(Arc::new(stdout))
-            }
-            ConsoleOutput::Socket {
-                socket: socket_path,
-            } => {
-                if let Some(listener) = vmm.console_socket_listener.as_ref()
-                    && listener.path() == socket_path.as_path()
-                {
-                    ConsoleTransport::Socket(Arc::clone(listener))
-                } else {
-                    let listener = LockedUnixListener::bind(socket_path).map_err(|e| match e {
-                        LockedUnixListenerError::InUse(path) => {
-                            ConsoleDeviceError::ConsoleSocketInUse(path)
-                        }
-                        LockedUnixListenerError::Io { path, source } => {
-                            ConsoleDeviceError::BindConsoleSocket { path, source }
-                        }
-                    })?;
-                    ConsoleTransport::Socket(Arc::new(listener))
-                }
-            }
-            ConsoleOutput::Tcp { tcp } => {
-                tcp_console_transport(tcp, vmm.console_tcp_listener.as_ref())?
-            }
-            ConsoleOutput::Null => ConsoleTransport::Null,
-            ConsoleOutput::Off => ConsoleTransport::Off,
-        },
-        serial: match &mut vmconfig.serial.output {
-            ConsoleOutput::File { file: path } => {
-                let file =
-                    File::create(&*path).map_err(|e| ConsoleDeviceError::CreateConsoleFile {
-                        path: path.clone(),
-                        source: e,
-                    })?;
-                ConsoleTransport::File(Arc::new(file))
-            }
-            ConsoleOutput::Pty { file } => {
-                let (main_fd, sub_fd, path) =
-                    create_pty().map_err(ConsoleDeviceError::CreatePty)?;
-                set_raw_mode(&sub_fd.as_raw_fd(), &mut original_termios_opt)?;
-                *file = Some(path.clone());
-                ConsoleTransport::Pty(Arc::new(main_fd))
-            }
-            ConsoleOutput::Tty => {
-                // During vm_shutdown, when serial device is closed, FD#2(STDOUT)
-                // will be closed and FD#2 could be reused in a future boot of the
-                // guest by a different file.
-                //
-                // To ensure FD#2 always points to STANDARD OUT, a `dup` of STDOUT
-                // is passed to serial device. Doing so, even if the serial device
-                // were to be closed, FD#2 will continue to point to STANDARD OUT.
-
-                let stdout = dup_stdout().map_err(ConsoleDeviceError::DupFd)?;
-
-                // Make sure stdout is in raw mode, if it's a terminal.
-                set_raw_mode(&stdout, &mut original_termios_opt)?;
-
-                ConsoleTransport::Tty(Arc::new(stdout))
-            }
-            ConsoleOutput::Socket {
-                socket: socket_path,
-            } => {
-                if let Some(listener) = vmm.serial_socket_listener.as_ref()
-                    && listener.path() == socket_path.as_path()
-                {
-                    ConsoleTransport::Socket(Arc::clone(listener))
-                } else {
-                    let listener = LockedUnixListener::bind(socket_path).map_err(|e| match e {
-                        LockedUnixListenerError::InUse(path) => {
-                            ConsoleDeviceError::SerialSocketInUse(path)
-                        }
-                        LockedUnixListenerError::Io { path, source } => {
-                            ConsoleDeviceError::BindConsoleSocket { path, source }
-                        }
-                    })?;
-                    ConsoleTransport::Socket(Arc::new(listener))
-                }
-            }
-            ConsoleOutput::Tcp { tcp } => {
-                tcp_console_transport(tcp, vmm.serial_tcp_listener.as_ref())?
-            }
-            ConsoleOutput::Null => ConsoleTransport::Null,
-            ConsoleOutput::Off => ConsoleTransport::Off,
-        },
+        console: create_console_transport(
+            &mut vmconfig.console.output,
+            ConsoleDeviceKind::Console,
+            vmm,
+            &mut original_termios_opt,
+        )?,
+        serial: create_console_transport(
+            &mut vmconfig.serial.output,
+            ConsoleDeviceKind::Serial,
+            vmm,
+            &mut original_termios_opt,
+        )?,
         #[cfg(target_arch = "x86_64")]
-        debug: match &mut vmconfig.debug_console.output {
-            ConsoleOutput::File { file: path } => {
-                let file =
-                    File::create(&*path).map_err(|e| ConsoleDeviceError::CreateConsoleFile {
-                        path: path.clone(),
-                        source: e,
-                    })?;
-                ConsoleTransport::File(Arc::new(file))
-            }
-            ConsoleOutput::Pty { file } => {
-                let (main_fd, sub_fd, path) =
-                    create_pty().map_err(ConsoleDeviceError::CreatePty)?;
-                set_raw_mode(&sub_fd.as_raw_fd(), &mut original_termios_opt)?;
-                *file = Some(path.clone());
-                ConsoleTransport::Pty(Arc::new(main_fd))
-            }
-            ConsoleOutput::Tty => {
-                let out = dup_stdout().map_err(ConsoleDeviceError::DupFd)?;
-                set_raw_mode(&out, &mut original_termios_opt)?;
-                ConsoleTransport::Tty(Arc::new(out))
-            }
-            ConsoleOutput::Socket { .. } | ConsoleOutput::Tcp { .. } => {
-                return Err(ConsoleDeviceError::NoSocketOptionSupportForConsoleDevice);
-            }
-            ConsoleOutput::Null => ConsoleTransport::Null,
-            ConsoleOutput::Off => ConsoleTransport::Off,
-        },
+        debug: create_console_transport(
+            &mut vmconfig.debug_console.output,
+            ConsoleDeviceKind::Debug,
+            vmm,
+            &mut original_termios_opt,
+        )?,
     };
 
     vmm.serial_socket_listener = match &console_info.serial {
