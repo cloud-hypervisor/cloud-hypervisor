@@ -669,6 +669,8 @@ jobs:
     if: needs.preflight.outputs.full == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      COVERAGE_ARTIFACT: unit-test-coverage-x86-64-gnu
     strategy:
       fail-fast: false
       matrix:
@@ -683,7 +685,59 @@ jobs:
           set -eufo pipefail
           test -e /dev/kvm || { echo "::error::/dev/kvm missing on runner"; exit 1; }
       - name: Run unit tests
-        run: scripts/dev_cli.sh tests --unit --libc ${{ matrix.libc }}
+        if: matrix.libc == 'musl'
+        run: scripts/dev_cli.sh tests --unit --libc musl
+      - name: Run unit tests with coverage
+        if: matrix.libc == 'gnu'
+        run: |
+          scripts/dev_cli.sh tests --unit --coverage --libc gnu -- -- lcov
+          test -s coverage.info
+      - name: Upload unit test coverage report
+        if: matrix.libc == 'gnu'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.COVERAGE_ARTIFACT }}
+          path: coverage.info
+          if-no-files-found: error
+      - name: Summarize unit test line coverage
+        if: github.event_name == 'pull_request' && matrix.libc == 'gnu'
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          git -c core.quotePath=false ls-files | LC_ALL=C gawk '
+            function format_row(name, hits, lines) {
+              return sprintf("| %s | %d | %d | %s |", name, hits, lines, lines ? sprintf("%.2f%%", 100 * hits / lines) : "N/A")
+            }
+            BEGIN { print "## GNU unit test line coverage\n" }
+            FILENAME == "-" { tracked[$0] = 1; next }
+            /^SF:/ { source = substr($0, 4); found = hit = 0 }
+            /^LF:/ { found = substr($0, 4) + 0 }
+            /^LH:/ { hit = substr($0, 4) + 0 }
+            /^end_of_record$/ && source in tracked {
+              name = source
+              gsub(/&/, "\\&amp;", name)
+              gsub(/</, "\\&lt;", name)
+              gsub(/>/, "\\&gt;", name)
+              gsub(/[|]/, "\\&#124;", name)
+              rows[source] = rows[source] format_row(name, hit, found) "\n"
+              total_found += found
+              total_hit += hit
+              source = ""
+            }
+            END {
+              count = asorti(rows, paths, "@ind_str_asc")
+              if (!count) {
+                print "No coverage data for tracked files in the LCOV report."
+                exit
+              }
+              print "<details>\n<summary>Coverage by file</summary>\n"
+              print "| File | Covered lines | Total lines | Coverage |"
+              print "| --- | ---: | ---: | ---: |"
+              for (row = 1; row <= count; row++) printf "%s", rows[paths[row]]
+              print format_row("**Total**", total_hit, total_found)
+              print "\n</details>"
+            }
+          ' - coverage.info >> "$GITHUB_STEP_SUMMARY"
       - *cancel-run-on-failure
   # PR-only: delay integration testing until the build and quality gates pass.
   integration-x86-64-pr:
