@@ -11,6 +11,7 @@ use std::result;
 use std::time::Duration;
 
 use log::{debug, error};
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::socket::{self, SocketDev};
@@ -22,6 +23,10 @@ use crate::{
 const TPM_REQ_HDR_SIZE: usize = 10;
 const TPM_DATA_SOCKET_READ_TIMEOUT: Duration = Duration::from_millis(100);
 const TPM_RC_INITIALIZE: u32 = 0x100;
+const TPM_BAD_ORDINAL: u32 = 0x0a;
+const TPM_RETRY: u32 = 0x800;
+const STATE_BLOB_MAX_SIZE: usize = 512 * 1024;
+const LOCK_STORAGE_RETRIES: u32 = 300;
 const TPM2_STARTUP_CLEAR: [u8; 12] = [
     0x80, 0x01, // TPM_ST_NO_SESSIONS
     0x00, 0x00, 0x00, 0x0c, // commandSize
@@ -40,9 +45,22 @@ const PTM_CAP_GET_TPMESTABLISHED: u64 = 1 << 2;
 const PTM_CAP_SET_LOCALITY: u64 = 1 << 3;
 const PTM_CAP_CANCEL_TPM_CMD: u64 = 1 << 5;
 const PTM_CAP_RESET_TPMESTABLISHED: u64 = 1 << 7;
+const PTM_CAP_GET_STATEBLOB: u64 = 1 << 8;
+const PTM_CAP_SET_STATEBLOB: u64 = 1 << 9;
 const PTM_CAP_STOP: u64 = 1 << 10;
 const PTM_CAP_SET_DATAFD: u64 = 1 << 12;
 const PTM_CAP_SET_BUFFERSIZE: u64 = 1 << 13;
+const PTM_CAP_LOCK_STORAGE: u64 = 1 << 16;
+
+const PTM_BLOB_TYPE_PERMANENT: u32 = 1;
+const PTM_BLOB_TYPE_VOLATILE: u32 = 2;
+const PTM_BLOB_TYPE_SAVESTATE: u32 = 3;
+const PTM_STATE_FLAG_DECRYPTED: u32 = 1;
+const PTM_INIT_FLAG_DELETE_VOLATILE: u32 = 1;
+
+fn be_bytes(words: &[u32]) -> Vec<u8> {
+    words.iter().flat_map(|w| w.to_be_bytes()).collect()
+}
 
 ///Check if the input command is selftest
 pub fn is_selftest(input: &[u8]) -> bool {
@@ -102,9 +120,26 @@ pub enum Error {
     SelfTestShortResponse(usize),
     #[error("TPM2_Startup(CLEAR) returned error code {0:#X}")]
     StartupClearFailed(u32),
+    #[error("Invalid TPM state blob of type {0}")]
+    InvalidStateBlob(u32),
+    #[error("TPM backend cannot restore a saved state")]
+    RestoreNotSupported,
 }
 
 type Result<T> = result::Result<T, Error>;
+
+#[derive(Serialize, Deserialize)]
+pub struct StateBlob {
+    pub flags: u32,
+    pub data: Vec<u8>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct StateBlobs {
+    pub permanent: StateBlob,
+    pub volatile: StateBlob,
+    pub savestate: StateBlob,
+}
 
 pub struct BackendCmd<'a> {
     // This buffer is used for both input and output.
@@ -167,13 +202,12 @@ impl Emulator {
         let mut res: PtmResult = 0;
 
         let (data_socket, swtpm_socket) = UnixStream::pair().map_err(Error::PrepareDataFd)?;
-        self.control_socket.set_msgfd(swtpm_socket.as_raw_fd());
         debug!(
             "data fd to be configured in swtpm = {:?}",
             swtpm_socket.as_raw_fd()
         );
+        self.control_socket.set_msgfd(swtpm_socket.into());
         self.run_control_cmd(Commands::CmdSetDatafd, &mut res, 0, size_of::<u32>())?;
-        drop(swtpm_socket);
         debug!(
             "data fd in cloud-hypervisor = {:?}",
             data_socket.as_raw_fd()
@@ -236,15 +270,7 @@ impl Emulator {
         buf.extend(cmd_no);
         buf.extend(converted_req);
         debug!("full Control request {buf:02X?}");
-
-        let written = self
-            .control_socket
-            .write(&buf)
-            .map_err(|source| Error::ControlCmdWrite { cmd, source })?;
-
-        if written < buf.len() {
-            return Err(Error::ControlCmdTruncatedWrite(cmd));
-        }
+        self.write_control_cmd(cmd, &buf)?;
 
         // The largest response is 16 bytes so far.
         if msg_len_out > 16 {
@@ -306,6 +332,113 @@ impl Emulator {
         }
         debug!("Control Cmd Response : {:02X?}", &output[0..read_size]);
         Ok(())
+    }
+
+    fn write_control_cmd(&mut self, cmd: Commands, buf: &[u8]) -> Result<()> {
+        let written = self
+            .control_socket
+            .write(buf)
+            .map_err(|source| Error::ControlCmdWrite { cmd, source })?;
+        if written < buf.len() {
+            return Err(Error::ControlCmdTruncatedWrite(cmd));
+        }
+        Ok(())
+    }
+
+    fn read_control(&mut self, cmd: Commands, buf: &mut [u8]) -> Result<()> {
+        let len = buf.len();
+        self.control_socket
+            .read_exact(buf, len)
+            .map_err(|source| Error::ControlCmdRead { cmd, source })?;
+        Ok(())
+    }
+
+    fn read_control_u32(&mut self, cmd: Commands) -> Result<u32> {
+        let mut buf = [0; 4];
+        self.read_control(cmd, &mut buf)?;
+        Ok(u32::from_be_bytes(buf))
+    }
+
+    pub fn get_state_blobs(&mut self) -> Result<Option<StateBlobs>> {
+        if self.caps & PTM_CAP_GET_STATEBLOB == 0 {
+            return Ok(None);
+        }
+        let permanent = self.get_state_blob(PTM_BLOB_TYPE_PERMANENT)?;
+        let volatile = self.get_state_blob(PTM_BLOB_TYPE_VOLATILE)?;
+        if permanent.data.is_empty() {
+            return Err(Error::InvalidStateBlob(PTM_BLOB_TYPE_PERMANENT));
+        }
+        if volatile.data.is_empty() {
+            return Err(Error::InvalidStateBlob(PTM_BLOB_TYPE_VOLATILE));
+        }
+        // swtpm takes the retrieval of the savestate blob as the hand over.
+        let savestate = self.get_state_blob(PTM_BLOB_TYPE_SAVESTATE)?;
+        Ok(Some(StateBlobs {
+            permanent,
+            volatile,
+            savestate,
+        }))
+    }
+
+    fn get_state_blob(&mut self, blob_type: u32) -> Result<StateBlob> {
+        let cmd = Commands::CmdGetStateBlob;
+        let request = [cmd as u32, PTM_STATE_FLAG_DECRYPTED, blob_type, 0];
+        self.write_control_cmd(cmd, &be_bytes(&request))?;
+        // swtpm answers a refused command with the result code only.
+        let code = self.read_control_u32(cmd)?;
+        if code == TPM_BAD_ORDINAL {
+            return Err(Error::ControlCmdFailed { cmd, code });
+        }
+        let flags = self.read_control_u32(cmd)?;
+        let totlength = self.read_control_u32(cmd)?;
+        let length = self.read_control_u32(cmd)?;
+        let len = match code {
+            TPM_SUCCESS => length as usize,
+            TPM_RETRY => 0,
+            _ => return Err(Error::ControlCmdFailed { cmd, code }),
+        };
+        if totlength != length || len > STATE_BLOB_MAX_SIZE {
+            let mut left = len;
+            while left > 0 {
+                let n = left.min(4096);
+                self.read_control(cmd, &mut [0; 4096][..n])?;
+                left -= n;
+            }
+            return Err(Error::InvalidStateBlob(blob_type));
+        }
+        let mut data = vec![0; len];
+        self.read_control(cmd, &mut data)?;
+        Ok(StateBlob { flags, data })
+    }
+
+    fn set_state_blob(&mut self, blob_type: u32, blob: &StateBlob) -> Result<()> {
+        let cmd = Commands::CmdSetStateBlob;
+        let len = blob.data.len();
+        if len > STATE_BLOB_MAX_SIZE {
+            return Err(Error::InvalidStateBlob(blob_type));
+        }
+        if len == 0 {
+            return Ok(());
+        }
+        let request = [cmd as u32, blob.flags, blob_type, len as u32];
+        self.write_control_cmd(cmd, &be_bytes(&request))?;
+        self.write_control_cmd(cmd, &blob.data)?;
+        match self.read_control_u32(cmd)? {
+            TPM_SUCCESS => Ok(()),
+            code => Err(Error::ControlCmdFailed { cmd, code }),
+        }
+    }
+
+    pub fn lock_storage(&mut self) -> Result<()> {
+        if self.caps & PTM_CAP_LOCK_STORAGE == 0 {
+            return Ok(());
+        }
+        let cmd = Commands::CmdLockStorage;
+        self.write_control_cmd(cmd, &be_bytes(&[cmd as u32, LOCK_STORAGE_RETRIES]))?;
+        match self.read_control_u32(cmd)? {
+            TPM_SUCCESS => Ok(()),
+            code => Err(Error::ControlCmdFailed { cmd, code }),
+        }
     }
 
     /// Returns the value of the TPM Establishment bit as defined by the
@@ -421,12 +554,23 @@ impl Emulator {
         Ok(psbs.get_bufsize() as usize)
     }
 
-    pub fn startup_tpm(&mut self, buffersize: usize) -> Result<()> {
+    pub fn startup_tpm(&mut self, buffersize: usize, blobs: Option<&StateBlobs>) -> Result<()> {
         let mut init: PtmInit = PtmInit::new();
 
         if buffersize != 0 {
             let actual_size = self.set_buffer_size(buffersize)?;
             debug!("set tpm buffersize to {actual_size:?} during Startup");
+        }
+
+        if let Some(blobs) = blobs {
+            if self.caps & PTM_CAP_SET_STATEBLOB == 0 {
+                return Err(Error::RestoreNotSupported);
+            }
+            self.stop_tpm()?;
+            self.set_state_blob(PTM_BLOB_TYPE_PERMANENT, &blobs.permanent)?;
+            self.set_state_blob(PTM_BLOB_TYPE_VOLATILE, &blobs.volatile)?;
+            self.set_state_blob(PTM_BLOB_TYPE_SAVESTATE, &blobs.savestate)?;
+            init.init_flags = PTM_INIT_FLAG_DELETE_VOLATILE;
         }
 
         self.run_control_cmd(
@@ -436,7 +580,10 @@ impl Emulator {
             size_of::<u32>(),
         )?;
 
-        self.tpm2_startup_clear()?;
+        // The guest has already started the TPM, so no TPM2_Startup is sent.
+        if blobs.is_none() {
+            self.tpm2_startup_clear()?;
+        }
 
         // Guest commands are answered with receive_response(), which must not block.
         self.data_socket
@@ -480,7 +627,78 @@ impl Emulator {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::net::UnixListener;
+
+    use vmm_sys_util::tempdir::TempDir;
+
+    use super::Error::{ControlCmdFailed, InvalidStateBlob};
     use super::*;
+
+    fn fake_swtpm(caps: PtmCap) -> (Emulator, UnixStream, TempDir) {
+        let dir = TempDir::new().unwrap();
+        let path = dir.as_path().join("ctrl");
+        let listener = UnixListener::bind(&path).unwrap();
+        let mut control_socket = SocketDev::new();
+        control_socket.connect(&path).unwrap();
+        let (swtpm, _) = listener.accept().unwrap();
+        let emulator = Emulator {
+            caps,
+            control_socket,
+            data_socket: None,
+            established_bit_cached: false,
+            established_bit: false,
+        };
+        (emulator, swtpm, dir)
+    }
+
+    #[test]
+    fn test_get_state_blob_replies() {
+        let (mut emulator, mut swtpm, _dir) = fake_swtpm(PTM_CAP_GET_STATEBLOB);
+
+        let replies = [
+            be_bytes(&[0x9, 0, 3, 3]),
+            be_bytes(&[TPM_BAD_ORDINAL]),
+            [be_bytes(&[TPM_SUCCESS, 0, 4, 2]), vec![7; 2]].concat(),
+            [be_bytes(&[TPM_SUCCESS, 0, 3, 3]), vec![1, 2, 3]].concat(),
+            be_bytes(&[TPM_RETRY, 0, 0, 0]),
+        ];
+        swtpm.write_all(&replies.concat()).unwrap();
+
+        let mut get = |blob_type| emulator.get_state_blob(blob_type).map(|blob| blob.data);
+        assert!(matches!(get(1), Err(ControlCmdFailed { code: 0x9, .. })));
+        assert!(matches!(get(1), Err(ControlCmdFailed { code: 0xa, .. })));
+        assert!(matches!(get(1), Err(InvalidStateBlob(1))));
+        assert_eq!(get(2).unwrap(), [1, 2, 3]);
+        assert!(get(3).unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_set_state_blob_and_lock_storage() {
+        let (mut emulator, mut swtpm, _dir) = fake_swtpm(PTM_CAP_SET_STATEBLOB);
+        emulator.lock_storage().unwrap();
+        emulator.caps |= PTM_CAP_LOCK_STORAGE;
+        swtpm.write_all(&be_bytes(&[TPM_SUCCESS, 0x9])).unwrap();
+
+        let empty = StateBlob {
+            flags: 0,
+            data: Vec::new(),
+        };
+        let blob = StateBlob {
+            flags: 1,
+            data: vec![1, 2, 3],
+        };
+        emulator.set_state_blob(3, &empty).unwrap();
+        emulator.set_state_blob(2, &blob).unwrap();
+        let locked = emulator.lock_storage();
+        assert!(matches!(locked, Err(ControlCmdFailed { code: 0x9, .. })));
+
+        let set = be_bytes(&[Commands::CmdSetStateBlob as u32, 1, 2, 3]);
+        let lock = be_bytes(&[Commands::CmdLockStorage as u32, LOCK_STORAGE_RETRIES]);
+        let expected = [set, vec![1, 2, 3], lock].concat();
+        let mut sent = vec![0; expected.len()];
+        swtpm.read_exact(&mut sent).unwrap();
+        assert_eq!(sent, expected);
+    }
 
     #[test]
     fn test_startup_response_accepts_success_and_initialized() {

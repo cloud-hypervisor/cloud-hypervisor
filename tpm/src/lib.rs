@@ -40,6 +40,8 @@ pub enum Commands {
     CmdGetConfig,
     CmdSetDatafd,
     CmdSetBufferSize,
+    CmdGetInfo,
+    CmdLockStorage,
 }
 
 #[derive(Error, Debug)]
