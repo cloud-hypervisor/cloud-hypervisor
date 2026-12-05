@@ -3837,6 +3837,24 @@ pub(crate) mod tests {
                 ConsoleOutput::Null
             ))
         );
+
+        let tee = |first, second| ConsoleOutput::Tee {
+            tee: Box::new([first, second]),
+        };
+        config.serial.output = tee(
+            ConsoleOutput::Pty {
+                file: Some(PathBuf::from("/dev/pts/1")),
+            },
+            file("/tmp/serial-old.log"),
+        );
+        let updated_tee = tee(
+            ConsoleOutput::Pty { file: None },
+            file("/tmp/serial-new.log"),
+        );
+        config
+            .update_console_outputs(Some(&updated_tee), None)
+            .expect("should update tee console output");
+        assert_eq!(config.serial.output, updated_tee);
     }
 
     #[test]
