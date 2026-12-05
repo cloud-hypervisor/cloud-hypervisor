@@ -18,7 +18,7 @@ use libc::{EFD_NONBLOCK, TIOCGWINSZ};
 use log::{error, info, warn};
 use seccompiler::SeccompAction;
 use serde::{Deserialize, Serialize};
-use serial_buffer::{SerialBuffer, SocketConsole};
+use serial_buffer::{SerialBuffer, SocketConsole, TeeWriter};
 use thiserror::Error;
 use virtio_queue::{Queue, QueueT};
 use vm_memory::{Bytes, GuestAddressSpace};
@@ -162,6 +162,7 @@ impl ConsoleEpollHandler {
         in_buffer: Arc<Mutex<VecDeque<u8>>>,
         resizer: Arc<ConsoleResizer>,
         endpoint: Endpoint,
+        tee: Option<Arc<File>>,
         input_queue_evt: EventFd,
         output_queue_evt: EventFd,
         config_evt: EventFd,
@@ -170,7 +171,7 @@ impl ConsoleEpollHandler {
         pause_evt: EventFd,
         access_platform: Option<Arc<dyn AccessPlatform>>,
     ) -> Self {
-        let (socket_console, out, write_out) = if endpoint.is_socket() {
+        let (socket_console, primary_out, write_out) = if endpoint.is_socket() {
             let console = SocketConsole::new();
             let out = console.out_sink();
             (Some(console), Some(out), None)
@@ -191,6 +192,8 @@ impl ConsoleEpollHandler {
         } else {
             (None, None, None)
         };
+        let tee = tee.map(|file| Box::new(file) as Box<dyn Write + Send>);
+        let out = TeeWriter::combine(primary_out, tee);
 
         ConsoleEpollHandler {
             mem,
@@ -718,6 +721,7 @@ pub struct Console {
     resizer: Arc<ConsoleResizer>,
     resize_pipe: Option<File>,
     endpoint: Endpoint,
+    tee: Option<Arc<File>>,
     seccomp_action: SeccompAction,
     in_buffer: Arc<Mutex<VecDeque<u8>>>,
     exit_evt: EventFd,
@@ -752,9 +756,11 @@ fn get_win_size(tty: &dyn AsRawFd) -> (u16, u16) {
 
 impl Console {
     /// Create a new virtio console device
+    #[expect(clippy::too_many_arguments)]
     pub fn new(
         id: String,
         endpoint: Endpoint,
+        tee: Option<Arc<File>>,
         resize_pipe: Option<File>,
         access_platform_enabled: bool,
         seccomp_action: SeccompAction,
@@ -812,6 +818,7 @@ impl Console {
                 resizer: Arc::clone(&resizer),
                 resize_pipe,
                 endpoint,
+                tee,
                 seccomp_action,
                 in_buffer: Arc::new(Mutex::new(in_buffer)),
                 exit_evt,
@@ -888,6 +895,7 @@ impl VirtioDevice for Console {
             Arc::clone(&self.in_buffer),
             Arc::clone(&self.resizer),
             self.endpoint.clone(),
+            self.tee.clone(),
             input_queue_evt,
             output_queue_evt,
             self.resizer.config_evt.try_clone().unwrap(),
@@ -996,6 +1004,7 @@ mod tests {
             Arc::new(Mutex::new(VecDeque::new())),
             resizer,
             endpoint,
+            None,
             evt(),
             evt(),
             evt(),
@@ -1025,5 +1034,92 @@ mod tests {
         let mut received = [0u8; 5];
         mem.read_slice(&mut received, GuestAddress(0x3000)).unwrap();
         assert_eq!(&received, b"hello");
+    }
+
+    #[test]
+    fn tee_duplicates_output_and_keeps_input_on_primary() {
+        use std::fs;
+
+        use vmm_sys_util::tempdir::TempDir;
+
+        let tmp = TempDir::new().unwrap();
+        let sock_path = tmp.as_path().join("console.sock");
+        let tee_path = tmp.as_path().join("console.log");
+        let listener = UnixListener::bind(&sock_path).unwrap();
+        let tee_file = File::create(&tee_path).unwrap();
+
+        let guest_memory = GuestMemory::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
+        let mem = guest_memory.memory();
+        let rx = GuestQ::new(GuestAddress(0x1000), &*mem, 4);
+        let tx = GuestQ::new(GuestAddress(0x2000), &*mem, 4);
+        let endpoint = Endpoint::Socket(Arc::new(listener));
+        let evt = || EventFd::new(EFD_NONBLOCK).unwrap();
+        let resizer = Arc::new(ConsoleResizer {
+            config_evt: evt(),
+            tty: None,
+            config: Arc::new(Mutex::new(VirtioConsoleConfig::default())),
+            acked_features: AtomicU64::new(0),
+        });
+        let mut handler = ConsoleEpollHandler::new(
+            guest_memory.clone(),
+            rx.create_queue(),
+            tx.create_queue(),
+            Arc::new(NoopInterrupt),
+            Arc::new(Mutex::new(VecDeque::new())),
+            resizer,
+            endpoint,
+            Some(Arc::new(tee_file)),
+            evt(),
+            evt(),
+            evt(),
+            None,
+            evt(),
+            evt(),
+            None,
+        );
+        let mut helper = EpollHelper::new(&handler.kill_evt, &handler.pause_evt).unwrap();
+        let output_event = epoll::Event::new(epoll::Events::EPOLLIN, OUTPUT_QUEUE_EVENT.into());
+        let socket_event = epoll::Event::new(epoll::Events::EPOLLIN, SOCKET_EVENT.into());
+        let file_event = epoll::Event::new(epoll::Events::EPOLLIN, FILE_EVENT.into());
+
+        // Guest output reaches the tee file before any primary client connects.
+        mem.write_slice(b"boot\n", GuestAddress(0x4000)).unwrap();
+        tx.dtable[0].set(0x4000, 5, 0, 0);
+        tx.avail.ring[0].set(0);
+        tx.avail.idx.set(1);
+        handler.output_queue_evt.write(1).unwrap();
+        handler.handle_event(&mut helper, &output_event).unwrap();
+        assert_eq!(fs::read(&tee_path).unwrap(), b"boot\n");
+
+        // Primary client connects and receives buffered output.
+        let mut client = UnixStream::connect(&sock_path).unwrap();
+        handler.handle_event(&mut helper, &socket_event).unwrap();
+        let mut got = [0u8; 5];
+        client.read_exact(&mut got).unwrap();
+        assert_eq!(&got, b"boot\n");
+
+        // Live output reaches both the primary socket and the tee file.
+        mem.write_slice(b"live\n", GuestAddress(0x4100)).unwrap();
+        tx.dtable[1].set(0x4100, 5, 0, 0);
+        tx.avail.ring[1].set(1);
+        tx.avail.idx.set(2);
+        handler.output_queue_evt.write(1).unwrap();
+        handler.handle_event(&mut helper, &output_event).unwrap();
+        client.read_exact(&mut got).unwrap();
+        assert_eq!(&got, b"live\n");
+        assert_eq!(fs::read(&tee_path).unwrap(), b"boot\nlive\n");
+
+        // Input from the primary client reaches the guest without touching the tee file.
+        rx.dtable[0].set(0x3000, 16, VRING_DESC_F_WRITE as u16, 0);
+        rx.avail.ring[0].set(0);
+        rx.avail.idx.set(1);
+        client.write_all(b"cmd").unwrap();
+        client.flush().unwrap();
+        handler.handle_event(&mut helper, &file_event).unwrap();
+        assert_eq!(rx.used.idx.get(), 1);
+        let mut received = [0u8; 3];
+        mem.read_slice(&mut received, GuestAddress(0x3000)).unwrap();
+        assert_eq!(&received, b"cmd");
+        assert_eq!(fs::read(&tee_path).unwrap(), b"boot\nlive\n");
     }
 }
