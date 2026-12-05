@@ -123,13 +123,50 @@ impl Write for SerialBuffer {
     }
 }
 
+/// Duplicates writes and flushes to two sinks, even if one fails.
+pub struct TeeWriter {
+    first: Box<dyn Write + Send>,
+    second: Box<dyn Write + Send>,
+}
+
+impl TeeWriter {
+    pub fn new(first: Box<dyn Write + Send>, second: Box<dyn Write + Send>) -> Self {
+        Self { first, second }
+    }
+
+    pub fn combine(
+        first: Option<Box<dyn Write + Send>>,
+        second: Option<Box<dyn Write + Send>>,
+    ) -> Option<Box<dyn Write + Send>> {
+        match (first, second) {
+            (Some(first), Some(second)) => Some(Box::new(Self::new(first, second))),
+            (Some(sink), None) | (None, Some(sink)) => Some(sink),
+            (None, None) => None,
+        }
+    }
+}
+
+impl Write for TeeWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let first_res = self.first.write_all(buf);
+        let second_res = self.second.write_all(buf);
+        first_res.and(second_res).map(|()| buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        let first_res = self.first.flush();
+        let second_res = self.second.flush();
+        first_res.and(second_res)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::{self, Write};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
 
-    use super::SerialBuffer;
+    use super::{SerialBuffer, TeeWriter};
 
     // A writer that appends into a shared Vec so tests can inspect what the
     // buffer wrote through to its downstream sink.
@@ -227,5 +264,80 @@ mod tests {
         write_out.store(true, Ordering::Release);
         buf.flush().unwrap();
         assert!(second.taken().is_empty());
+    }
+
+    struct FailingSink;
+
+    impl Write for FailingSink {
+        fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+            Err(io::Error::from(io::ErrorKind::BrokenPipe))
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Err(io::Error::from(io::ErrorKind::BrokenPipe))
+        }
+    }
+
+    #[test]
+    fn tee_writer_duplicates_to_both_sinks() {
+        let first = TestSink::new();
+        let second = TestSink::new();
+        let mut tee = TeeWriter::new(Box::new(first.clone()), Box::new(second.clone()));
+
+        tee.write_all(b"hello console\n").unwrap();
+        tee.flush().unwrap();
+
+        assert_eq!(first.taken(), b"hello console\n");
+        assert_eq!(second.taken(), b"hello console\n");
+    }
+
+    #[test]
+    fn tee_writer_writes_second_even_when_first_fails() {
+        let second = TestSink::new();
+        let mut tee = TeeWriter::new(Box::new(FailingSink), Box::new(second.clone()));
+
+        assert_eq!(
+            tee.write_all(b"still logged").unwrap_err().kind(),
+            io::ErrorKind::BrokenPipe
+        );
+        assert_eq!(second.taken(), b"still logged");
+    }
+
+    #[test]
+    fn tee_writer_writes_first_even_when_second_fails() {
+        let first = TestSink::new();
+        let mut tee = TeeWriter::new(Box::new(first.clone()), Box::new(FailingSink));
+
+        assert_eq!(
+            tee.write_all(b"still primary").unwrap_err().kind(),
+            io::ErrorKind::BrokenPipe
+        );
+        assert_eq!(first.taken(), b"still primary");
+    }
+
+    #[test]
+    fn tee_writer_combine() {
+        assert!(TeeWriter::combine(None, None).is_none());
+
+        let only = TestSink::new();
+        let mut single = TeeWriter::combine(Some(Box::new(only.clone())), None).unwrap();
+        single.write_all(b"one").unwrap();
+        assert_eq!(only.taken(), b"one");
+
+        let only_second = TestSink::new();
+        let mut single_second =
+            TeeWriter::combine(None, Some(Box::new(only_second.clone()))).unwrap();
+        single_second.write_all(b"two").unwrap();
+        assert_eq!(only_second.taken(), b"two");
+
+        let first = TestSink::new();
+        let second = TestSink::new();
+        let mut both = TeeWriter::combine(
+            Some(Box::new(first.clone())),
+            Some(Box::new(second.clone())),
+        )
+        .unwrap();
+        both.write_all(b"both").unwrap();
+        assert_eq!(first.taken(), b"both");
+        assert_eq!(second.taken(), b"both");
     }
 }
