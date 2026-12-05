@@ -1568,7 +1568,7 @@ components:
 
     ConsoleMode:
       type: string
-      enum: ["Off", "Pty", "Tty", "File", "Socket", "Tcp", "Null"]
+      enum: ["Off", "Pty", "Tty", "File", "Socket", "Tcp", "Tee", "Null"]
 
     TcpConsoleConfig:
       required:
@@ -1606,6 +1606,16 @@ components:
           allOf:
             - $ref: "#/components/schemas/TcpConsoleConfig"
           description: Required if `mode` is `Tcp`.
+        tee:
+          type: array
+          minItems: 2
+          maxItems: 2
+          items:
+            $ref: "#/components/schemas/SerialConfig"
+          description: |
+            Required if `mode` is `Tee`. Holds two console outputs: the first
+            handles input and output (and cannot be `Off` or `Tee`) and the
+            second receives output only (currently `File`).
         mode:
           $ref: "#/components/schemas/ConsoleMode"
         iommu:
@@ -1636,6 +1646,16 @@ components:
           allOf:
             - $ref: "#/components/schemas/TcpConsoleConfig"
           description: Required if `mode` is `Tcp`.
+        tee:
+          type: array
+          minItems: 2
+          maxItems: 2
+          items:
+            $ref: "#/components/schemas/SerialConfig"
+          description: |
+            Required if `mode` is `Tee`. Holds two console outputs: the first
+            handles input and output (and cannot be `Off` or `Tee`) and the
+            second receives output only (currently `File`).
         mode:
           $ref: "#/components/schemas/ConsoleMode"
 
@@ -1647,9 +1667,18 @@ components:
         file:
           type: string
           description: Required if `mode` is `File`.
+        tee:
+          type: array
+          minItems: 2
+          maxItems: 2
+          items:
+            $ref: "#/components/schemas/SerialConfig"
+          description: |
+            Required if `mode` is `Tee`. The first output must be `File`, `Tty`
+            or `Null` and the second must be `File`.
         mode:
           type: string
-          enum: ["Off", "Tty", "File", "Null"]
+          enum: ["Off", "Tty", "File", "Tee", "Null"]
         iobase:
           type: integer
 
