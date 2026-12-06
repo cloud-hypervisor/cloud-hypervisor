@@ -19,7 +19,7 @@ use devices::legacy::Serial;
 use libc::EFD_NONBLOCK;
 use log::{error, info, warn};
 use seccompiler::{SeccompAction, apply_filter};
-use serial_buffer::{SerialBuffer, SocketConsole};
+use serial_buffer::{SerialBuffer, SocketConsole, TeeWriter};
 use thiserror::Error;
 use vmm_sys_util::errno;
 use vmm_sys_util::eventfd::EventFd;
@@ -126,6 +126,7 @@ impl SerialManager {
         #[cfg(any(target_arch = "x86_64", target_arch = "riscv64"))] serial: Arc<Mutex<Serial>>,
         #[cfg(target_arch = "aarch64")] serial: Arc<Mutex<Pl011>>,
         mut transport: ConsoleTransport,
+        tee: Option<Box<dyn io::Write + Send>>,
     ) -> Result<Option<Self>> {
         let epoll_fd = epoll::create(true).map_err(Error::Epoll)?;
         // SAFETY: epoll::create() returns a new fd that we exclusively own.
@@ -205,23 +206,23 @@ impl SerialManager {
         }
 
         let mut pty_write_out = None;
+        let mut socket_console = None;
         if let ConsoleTransport::Pty(ref file) = transport {
             let write_out = Arc::new(AtomicBool::new(false));
             pty_write_out = Some(Arc::clone(&write_out));
             let writer = file.try_clone().map_err(Error::FileClone)?;
             let buffer = SerialBuffer::new(Box::new(writer), write_out);
-            serial.lock().unwrap().set_out(Some(Box::new(buffer)));
-        }
-
-        // Install the persistent buffer as the device's sink so output produced
-        // before the first client connects is captured rather than dropped.
-        let mut socket_console = None;
-        if matches!(
+            let out = TeeWriter::combine(Some(Box::new(buffer)), tee);
+            serial.lock().unwrap().set_out(out);
+        } else if matches!(
             transport,
             ConsoleTransport::Socket(_) | ConsoleTransport::TcpListen(_)
         ) {
+            // Install the persistent buffer as the device's sink so output produced
+            // before the first client connects is captured rather than dropped.
             let console = SocketConsole::new();
-            serial.lock().unwrap().set_out(Some(console.out_sink()));
+            let out = TeeWriter::combine(Some(console.out_sink()), tee);
+            serial.lock().unwrap().set_out(out);
             socket_console = Some(console);
         }
 
