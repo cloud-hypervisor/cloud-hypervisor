@@ -17,7 +17,7 @@ use std::io::Write;
 use std::mem::zeroed;
 use std::os::unix::thread::JoinHandleExt;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Barrier, Mutex, OnceLock};
+use std::sync::{Arc, Barrier, Condvar, Mutex, OnceLock};
 use std::{any, cmp, hint, io, panic, result, thread, time};
 
 #[cfg(target_arch = "aarch64")]
@@ -820,6 +820,43 @@ struct CpuManagerState {
     active_vcpus: Vec<bool>,
 }
 
+/// A flag the vCPU thread sets to acknowledge a request of the CPU Manager.
+///
+/// Waiting on it blocks on a condition variable, so the CPU Manager wakes up
+/// as soon as the vCPU thread changes the flag instead of polling with sleeps.
+#[derive(Default)]
+struct VcpuAck {
+    value: Mutex<bool>,
+    changed: Condvar,
+}
+
+impl VcpuAck {
+    fn set(&self, value: bool) {
+        *self.value.lock().unwrap() = value;
+        self.changed.notify_all();
+    }
+
+    /// Waits until the flag equals `value`.
+    fn wait(&self, value: bool) {
+        let guard = self.value.lock().unwrap();
+        let _guard = self
+            .changed
+            .wait_while(guard, |current| *current != value)
+            .unwrap();
+    }
+
+    /// Waits until the flag equals `value` or `timeout` elapsed. Returns
+    /// whether the flag equals `value`.
+    fn wait_timeout(&self, value: bool, timeout: time::Duration) -> bool {
+        let guard = self.value.lock().unwrap();
+        let (_guard, result) = self
+            .changed
+            .wait_timeout_while(guard, timeout, |current| *current != value)
+            .unwrap();
+        !result.timed_out()
+    }
+}
+
 /// Management structure for a vCPU (thread).
 #[derive(Default)]
 struct VcpuState {
@@ -831,9 +868,9 @@ struct VcpuState {
     /// Instructs the thread to exit the run-vCPU loop.
     kill: Arc<AtomicBool>,
     /// Used to ACK interruption from the run vCPU loop to the CPU Manager.
-    vcpu_run_interrupted: Arc<AtomicBool>,
+    vcpu_run_interrupted: Arc<VcpuAck>,
     /// Used to ACK state changes from the run vCPU loop to the CPU Manager.
-    paused: Arc<AtomicBool>,
+    paused: Arc<VcpuAck>,
 }
 
 impl VcpuState {
@@ -867,22 +904,20 @@ impl VcpuState {
     /// This is the counterpart of [`Self::signal_thread`].
     fn wait_until_signal_acknowledged(&self) -> Result<()> {
         if let Some(_handle) = self.handle.as_ref() {
-            let mut count = 0;
-            loop {
-                if self.vcpu_run_interrupted.load(Ordering::SeqCst) {
+            for attempt in 1..=100 {
+                if self
+                    .vcpu_run_interrupted
+                    .wait_timeout(true, time::Duration::from_millis(10))
+                {
                     return Ok(());
                 }
-                // This is more effective than thread::yield_now() at
-                // avoiding a priority inversion with the vCPU thread
-                thread::sleep(time::Duration::from_millis(1));
-                count += 1;
-                if count >= 1000 {
-                    return Err(Error::SignalAcknowledgeTimeout);
-                } else if count % 10 == 0 {
-                    warn!("vCPU thread did not respond in {count}ms to signal - retrying");
+                if attempt < 100 {
+                    let ms = attempt * 10;
+                    warn!("vCPU thread did not respond in {ms}ms to signal - retrying");
                     self.signal_thread();
                 }
             }
+            return Err(Error::SignalAcknowledgeTimeout);
         }
         Ok(())
     }
@@ -1413,18 +1448,17 @@ impl CpuManager {
                                     lock.vcpu.set_immediate_exit(false);
                                 }
 
-                                vcpu_run_interrupted.store(true, Ordering::SeqCst);
-
-                                vcpu_paused.store(true, Ordering::SeqCst);
+                                vcpu_paused.set(true);
+                                vcpu_run_interrupted.set(true);
                                 while vcpus_pause_signalled.load(Ordering::SeqCst) {
                                     thread::park();
                                 }
-                                vcpu_paused.store(false, Ordering::SeqCst);
-                                vcpu_run_interrupted.store(false, Ordering::SeqCst);
+                                vcpu_run_interrupted.set(false);
+                                vcpu_paused.set(false);
                             }
 
                             if vcpus_kick_signalled.load(Ordering::SeqCst) {
-                                vcpu_run_interrupted.store(true, Ordering::SeqCst);
+                                vcpu_run_interrupted.set(true);
                                 #[cfg(target_arch = "x86_64")]
                                 match vcpu.lock().as_ref().unwrap().vcpu.nmi() {
                                     Ok(()) => {}
@@ -1439,7 +1473,7 @@ impl CpuManager {
                             if vcpus_kill_signalled.load(Ordering::SeqCst)
                                 || vcpu_kill.load(Ordering::SeqCst)
                             {
-                                vcpu_run_interrupted.store(true, Ordering::SeqCst);
+                                vcpu_run_interrupted.set(true);
                                 break;
                             }
 
@@ -1472,13 +1506,13 @@ impl CpuManager {
                                     VmExit::Hyperv => {}
                                     VmExit::Reset => {
                                         info!("VmExit::Reset");
-                                        vcpu_run_interrupted.store(true, Ordering::SeqCst);
+                                        vcpu_run_interrupted.set(true);
                                         reset_evt.write(1).unwrap();
                                         break;
                                     }
                                     VmExit::Shutdown => {
                                         info!("VmExit::Shutdown");
-                                        vcpu_run_interrupted.store(true, Ordering::SeqCst);
+                                        vcpu_run_interrupted.set(true);
                                         guest_exit_evt.write(1).unwrap();
                                         break;
                                     }
@@ -1489,7 +1523,7 @@ impl CpuManager {
                                         "VCPU generated error: {}",
                                         flatten_error_chain_to_string(&Error::VcpuRun(e))
                                     );
-                                    vcpu_run_interrupted.store(true, Ordering::SeqCst);
+                                    vcpu_run_interrupted.set(true);
                                     exit_evt.write(1).unwrap();
                                     break;
                                 }
@@ -1499,13 +1533,13 @@ impl CpuManager {
                             if vcpus_kill_signalled.load(Ordering::SeqCst)
                                 || vcpu_kill.load(Ordering::SeqCst)
                             {
-                                vcpu_run_interrupted.store(true, Ordering::SeqCst);
+                                vcpu_run_interrupted.set(true);
                                 break;
                             }
                         }
                     })
                     .or_else(|_| {
-                        panic_vcpu_run_interrupted.store(true, Ordering::SeqCst);
+                        panic_vcpu_run_interrupted.set(true);
                         error!("vCPU thread panicked");
                         panic_exit_evt.write(1)
                     })
@@ -2800,10 +2834,7 @@ impl Pausable for CpuManager {
         for state in self.vcpu_states.lock().unwrap().iter() {
             if state.active() {
                 // wait for vCPU to update state
-                while !state.paused.load(Ordering::SeqCst) {
-                    // To avoid a priority inversion with the vCPU thread
-                    thread::sleep(time::Duration::from_millis(1));
-                }
+                state.paused.wait(true);
             }
         }
 
@@ -2842,10 +2873,7 @@ impl Pausable for CpuManager {
         {
             for state in vcpu_states.iter() {
                 // wait for vCPU to update state
-                while state.paused.load(Ordering::SeqCst) {
-                    // To avoid a priority inversion with the vCPU thread
-                    thread::sleep(time::Duration::from_millis(1));
-                }
+                state.paused.wait(false);
             }
         }
         Ok(())
