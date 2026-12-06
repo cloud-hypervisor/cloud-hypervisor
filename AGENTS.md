@@ -81,6 +81,9 @@ reviewable, and compatible with the project's normal engineering constraints.
   `CONTRIBUTING.md`; disclosure in commit messages is not required.
   Do not add `Co-authored-by` or similar authorship trailers for AI tools or
   models.
+- When updating an existing pull request, keep a rebase and content changes in
+  separate force pushes, as described in `CONTRIBUTING.md`, so that GitHub's
+  force-push compare view shows only the actual changes.
 - Temporary allowances such as `#[allow(unused)]` or ignored tests are only
   acceptable if resolved within the same commit series or paired with a clear
   TODO referencing a ticket. Ask the developer if in doubt.
