@@ -13,12 +13,10 @@ use std::io;
 use std::os::unix::fs::FileExt;
 use std::sync::Arc;
 
-use vmm_sys_util::write_zeroes::{PunchHole, WriteZeroesAt};
+use vmm_sys_util::write_zeroes::PunchHole;
 
 use super::decoder::Decoder;
-use super::metadata::{
-    BackingRead, ClusterReadMapping, ClusterWriteMapping, DeallocAction, QcowMetadata,
-};
+use super::metadata::{BackingRead, ClusterReadMapping, DeallocAction, QcowMetadata};
 use super::qcow_raw_file::QcowRawFile;
 use crate::async_io::{AsyncIoError, AsyncIoOperation, AsyncIoResult};
 
@@ -57,13 +55,6 @@ pub(super) fn apply_dealloc_action(
             metadata.complete_punch_hole(*host_offset);
             Ok(())
         }
-        DeallocAction::WriteZeroes {
-            host_offset,
-            length,
-        } => data_file
-            .file_mut()
-            .write_zeroes_at(*host_offset, *length)
-            .map(|_| ()),
     }
 }
 
@@ -117,7 +108,6 @@ pub(super) fn cow_write_sync(
     address: u64,
     op: &AsyncIoOperation,
     metadata: &QcowMetadata,
-    data_file: &QcowRawFile,
     backing_file: &Option<Arc<dyn BackingRead>>,
     cluster_size: u64,
 ) -> AsyncIoResult<()> {
@@ -144,23 +134,14 @@ pub(super) fn cow_write_sync(
             None
         };
 
-        let mapping = metadata
-            .map_cluster_for_write(curr_addr, backing_data)
+        let mut buf = vec![0u8; count];
+        op.read_bytes_at(buf_offset, &mut buf)
             .map_err(AsyncIoError::WriteVectored)?;
 
-        match mapping {
-            ClusterWriteMapping::Allocated {
-                offset: host_offset,
-            } => {
-                let mut buf = vec![0u8; count];
-                op.read_bytes_at(buf_offset, &mut buf)
-                    .map_err(AsyncIoError::WriteVectored)?;
-                data_file
-                    .file()
-                    .write_all_at(&buf, host_offset)
-                    .map_err(AsyncIoError::WriteVectored)?;
-            }
-        }
+        metadata
+            .write_cluster(curr_addr, backing_data, &buf)
+            .map_err(AsyncIoError::WriteVectored)?;
+
         buf_offset += count;
     }
     Ok(())
