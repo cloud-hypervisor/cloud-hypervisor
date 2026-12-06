@@ -41,7 +41,7 @@ pub enum LandlockError {
     },
 
     /// Invalid Landlock access
-    #[error("Invalid Landlock access: {0}")]
+    #[error("Invalid Landlock access {0:?}, expected r, w, or rw")]
     InvalidLandlockAccess(String),
 
     /// Invalid Path
@@ -62,9 +62,7 @@ impl FromStr for LandlockAccess {
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         if s.is_empty() {
-            return Err(LandlockError::InvalidLandlockAccess(
-                "Access cannot be empty".to_string(),
-            ));
+            return Err(LandlockError::InvalidLandlockAccess(s.to_owned()));
         }
 
         let mut access = BitFlags::<AccessFs>::empty();
@@ -72,11 +70,7 @@ impl FromStr for LandlockAccess {
             match c {
                 'r' => access |= AccessFs::from_read(ABI),
                 'w' => access |= AccessFs::from_write(ABI),
-                _ => {
-                    return Err(LandlockError::InvalidLandlockAccess(
-                        format!("Invalid access: {c}").to_string(),
-                    ));
-                }
+                _ => return Err(LandlockError::InvalidLandlockAccess(s.to_owned())),
             }
         }
         Ok(LandlockAccess { access })

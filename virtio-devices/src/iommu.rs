@@ -411,12 +411,7 @@ impl Request {
         M: Deref,
         M::Target: GuestMemoryBackend,
     {
-        let desc = desc_chain
-            .next()
-            .ok_or(Error::DescriptorChainTooShort)
-            .inspect_err(|_| {
-                error!("Missing head descriptor");
-            })?;
+        let desc = desc_chain.next().ok_or(Error::DescriptorChainTooShort)?;
 
         // The descriptor contains the request type which MUST be readable.
         if desc.is_write_only() {

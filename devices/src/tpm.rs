@@ -24,8 +24,6 @@ use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottabl
 
 #[derive(Error, Debug)]
 pub enum Error {
-    #[error("Emulator doesn't implement min required capabilities")]
-    CheckCaps(#[source] anyhow::Error),
     #[error("Failed to initialize tpm")]
     Init(#[source] emulator::Error),
     #[error("Invalid TPM device state")]

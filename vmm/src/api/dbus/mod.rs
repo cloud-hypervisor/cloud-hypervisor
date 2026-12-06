@@ -3,10 +3,11 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 use std::collections::BTreeSet;
+use std::error::Error as StdError;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Sender};
-use std::{fmt, panic, thread};
+use std::{panic, thread};
 
 use futures_lite::{StreamExt, future};
 use log::error;
@@ -47,8 +48,8 @@ pub struct DBusApi {
     api_sender: Sender<ApiRequest>,
 }
 
-fn api_error(error: impl fmt::Debug + fmt::Display) -> fdo::Error {
-    fdo::Error::Failed(format!("{error}"))
+fn api_error(error: impl StdError) -> fdo::Error {
+    fdo::Error::Failed(flatten_error_chain_to_string(&error))
 }
 
 // This method is intended to ensure that the DBusApi thread has enough time to
@@ -208,8 +209,8 @@ impl DBusApi {
         }
 
         #[cfg(not(all(target_arch = "x86_64", feature = "guest_debug")))]
-        Err(api_error(
-            "VmCoredump only works on x86_64 with the `guest_debug` feature enabled",
+        Err(fdo::Error::Failed(
+            "VmCoredump only works on x86_64 with the `guest_debug` feature enabled".to_string(),
         ))
     }
 

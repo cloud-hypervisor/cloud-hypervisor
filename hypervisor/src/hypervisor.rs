@@ -29,8 +29,18 @@ pub enum HypervisorError {
     #[error("Failed to check availability of the hypervisor")]
     HypervisorAvailableCheck(#[source] anyhow::Error),
     /// hypervisor creation error
-    #[error("Failed to create the hypervisor")]
-    HypervisorCreate(#[source] anyhow::Error),
+    #[error(
+        "Failed to create the {name} hypervisor backend",
+        name = format!("{:?}", .backend).to_uppercase()
+    )]
+    HypervisorCreate {
+        backend: HypervisorType,
+        #[source]
+        source: anyhow::Error,
+    },
+    /// No hypervisor device node exists
+    #[error("No hypervisor device found, checked {device_nodes}")]
+    NoHypervisorDevice { device_nodes: String },
     /// Vm creation failure
     #[error("Failed to create Vm")]
     VmCreate(#[source] anyhow::Error),
@@ -44,18 +54,18 @@ pub enum HypervisorError {
     #[error("Incompatible API version")]
     IncompatibleApiVersion,
     /// Checking extensions failed
-    #[error("Checking extensions")]
+    #[error("Host KVM lacks a required capability")]
     CheckExtensions(#[source] anyhow::Error),
     /// Failed to check the exit hypercall capability
     #[error("Failed to check the exit hypercall capability")]
     CheckExitHypercall(#[source] anyhow::Error),
     /// KVM cannot save and restore nested vCPU state
     #[cfg(target_arch = "x86_64")]
-    #[error("Nested virtualization requires KVM nested state support")]
+    #[error("Nested virtualization (--cpus nested=on) requires KVM nested state support")]
     NestedStateNotSupported,
     /// KVM cannot preserve nested exception payloads
     #[cfg(target_arch = "x86_64")]
-    #[error("Nested virtualization requires KVM exception payload support")]
+    #[error("Nested virtualization (--cpus nested=on) requires KVM exception payload support")]
     NestedExceptionPayloadNotSupported,
     /// Failed to enable KVM exception payload support
     #[cfg(target_arch = "x86_64")]
@@ -82,7 +92,7 @@ pub enum HypervisorError {
     ///
     /// Nested virtualization requested but not supported
     ///
-    #[error("Nested virtualization requested but not supported")]
+    #[error("Nested virtualization (--cpus nested=on) is not supported by the host")]
     NestedVirtualizationNotSupported,
 }
 

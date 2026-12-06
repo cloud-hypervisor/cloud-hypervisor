@@ -26,15 +26,15 @@ pub enum Error {
     /// Setup of the device capabilities failed.
     #[error("Setup of the device capabilities failed")]
     CapabilitiesSetup(#[source] configuration::Error),
-    /// Allocating space for an IO BAR failed.
-    #[error("Allocating space for an IO BAR of size {0} failed")]
-    IoAllocationFailed(u64),
+    /// Allocating guest address space for a BAR failed.
+    #[error("Failed to allocate BAR {bar} of size {size:#x}")]
+    BarAllocationFailed { bar: usize, size: u64 },
     /// Registering an IO BAR failed.
     #[error("Registering an IO BAR at address {0:#x} failed")]
     IoRegistrationFailed(u64, #[source] configuration::Error),
-    /// Expected resource not found.
-    #[error("Expected resource not found")]
-    MissingResource,
+    /// The resources to restore do not contain the BAR.
+    #[error("Missing resource for BAR {0}")]
+    MissingResource(usize),
     /// Invalid resource.
     #[error("Invalid resource: {0:?}")]
     InvalidResource(Resource),

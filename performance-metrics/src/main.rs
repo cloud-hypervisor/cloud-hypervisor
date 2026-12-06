@@ -1886,7 +1886,7 @@ fn main() {
     #[cfg(target_arch = "aarch64")]
     {
         if overrides.vm_type == GuestVmType::Confidential {
-            eprintln!("Confidential VM is currently not supported on Arm64");
+            eprintln!("FATAL: Confidential VM is currently not supported on Arm64");
             process::exit(1);
         }
     }
@@ -1914,7 +1914,7 @@ fn main() {
                         .results
                         .push(PerformanceTestResult::failed(test.name));
                 } else {
-                    eprintln!("Aborting test due to error: '{e}'");
+                    eprintln!("FATAL: Aborting test due to error: '{e}'");
                     process::exit(1);
                 }
             }
@@ -1930,7 +1930,7 @@ fn main() {
             Box::new(
                 fs::File::create(path::Path::new(file))
                     .map_err(|e| {
-                        eprintln!("Error opening report file: {file}: {e}");
+                        eprintln!("FATAL: Error opening report file: {file}: {e}");
                         process::exit(1);
                     })
                     .unwrap(),
@@ -1946,7 +1946,7 @@ fn main() {
                 .as_bytes(),
         )
         .map_err(|e| {
-            eprintln!("Error writing report file: {e}");
+            eprintln!("FATAL: Error writing report file: {e}");
             process::exit(1);
         })
         .unwrap();

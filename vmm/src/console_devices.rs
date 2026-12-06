@@ -301,11 +301,8 @@ pub(crate) fn pre_create_console_devices(vmm: &mut Vmm) -> ConsoleDeviceResult<C
                         LockedUnixListenerError::InUse(path) => {
                             ConsoleDeviceError::ConsoleSocketInUse(path)
                         }
-                        LockedUnixListenerError::Io(source) => {
-                            ConsoleDeviceError::BindConsoleSocket {
-                                path: socket_path.clone(),
-                                source,
-                            }
+                        LockedUnixListenerError::Io { path, source } => {
+                            ConsoleDeviceError::BindConsoleSocket { path, source }
                         }
                     })?;
                     ConsoleTransport::Socket(Arc::new(listener))
@@ -361,11 +358,8 @@ pub(crate) fn pre_create_console_devices(vmm: &mut Vmm) -> ConsoleDeviceResult<C
                         LockedUnixListenerError::InUse(path) => {
                             ConsoleDeviceError::SerialSocketInUse(path)
                         }
-                        LockedUnixListenerError::Io(source) => {
-                            ConsoleDeviceError::BindConsoleSocket {
-                                path: socket_path.clone(),
-                                source,
-                            }
+                        LockedUnixListenerError::Io { path, source } => {
+                            ConsoleDeviceError::BindConsoleSocket { path, source }
                         }
                     })?;
                     ConsoleTransport::Socket(Arc::new(listener))

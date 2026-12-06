@@ -541,7 +541,6 @@ impl ReceiveAdditionalConnections {
                 Self::worker_receive_memory(&mut socket, &kill_evt, &guest_memory)
             })
             .map_err(|e| {
-                error!("Error spawning receive-memory worker: {e}");
                 MigratableError::MigrateReceive(
                     anyhow!(e).context("Error spawning receive-memory worker"),
                 )
@@ -610,9 +609,6 @@ impl ReceiveAdditionalConnections {
             };
 
             if req.command() != Command::Memory {
-                error!(
-                    "Dropping connection. Only Memory commands are allowed on additional connections."
-                );
                 return Err(MigratableError::MigrateReceive(anyhow!(
                     "Received non memory command on migration receive worker: {:?}",
                     req.command()
@@ -1172,7 +1168,7 @@ fn connect_migration_socket(
         info!("Connecting to TCP socket at {address}");
 
         let socket = TcpStream::connect(address)
-            .context("Error connecting to TCP socket")
+            .with_context(|| format!("Error connecting to TCP socket {address}"))
             .map_err(MigratableError::MigrateSend)?;
 
         set_migration_tcp_options(&socket)
@@ -1202,7 +1198,7 @@ fn connect_migration_socket(
         info!("Connecting to UNIX socket at {path:?}");
 
         let socket = UnixStream::connect(&path)
-            .context("Error connecting to UNIX socket")
+            .with_context(|| format!("Error connecting to UNIX socket {path:?}"))
             .map_err(MigratableError::MigrateSend)?;
 
         Ok(SocketStream::Unix(socket))
@@ -1235,7 +1231,7 @@ pub(crate) fn receive_migration_listener(
 ) -> Result<ReceiveListener, MigratableError> {
     if let Some(address) = receiver_url.strip_prefix("tcp:") {
         let listener = TcpListener::bind(address)
-            .context("Error binding to TCP socket")
+            .with_context(|| format!("Error binding to TCP socket {address}"))
             .map_err(MigratableError::MigrateReceive)?;
 
         if let Some(tls_dir) = tls_dir {
@@ -1250,7 +1246,7 @@ pub(crate) fn receive_migration_listener(
         let path = socket_url_to_path(receiver_url).map_err(MigratableError::MigrateReceive)?;
         UnixListener::bind(&path)
             .map(ReceiveListener::Unix)
-            .context("Error binding to UNIX socket")
+            .with_context(|| format!("Error binding to UNIX socket {path:?}"))
             .map_err(MigratableError::MigrateReceive)
     }
 }
@@ -1258,10 +1254,10 @@ pub(crate) fn receive_migration_listener(
 /// Read a response and return Ok(()) if it was a [`Response::Ok`].
 pub(crate) fn expect_ok_response(
     socket: &mut SocketStream,
-    error: MigratableError,
+    command: Command,
 ) -> Result<(), MigratableError> {
     Response::read_from(socket)?
-        .ok_or_fatal_error(error)
+        .ok_or_fatal_error(command)
         .map(|_| ())
 }
 
@@ -1269,10 +1265,9 @@ pub(crate) fn expect_ok_response(
 pub(crate) fn send_request_expect_ok(
     socket: &mut SocketStream,
     request: Request,
-    error: MigratableError,
 ) -> Result<(), MigratableError> {
     request.write_to(socket)?;
-    expect_ok_response(socket, error)
+    expect_ok_response(socket, request.command())
 }
 
 /// Serialize and send the VM configuration payload.
@@ -1288,10 +1283,7 @@ pub(crate) fn send_config(
         .write_all(&config_data)
         .map_err(MigratableError::MigrateSocket)?;
 
-    expect_ok_response(
-        socket,
-        MigratableError::MigrateSend(anyhow!("Error during config migration")),
-    )
+    expect_ok_response(socket, Command::Config)
     .inspect_err(|e| {
         let memory = &config.vm_config.lock().unwrap().memory;
         let prefault = memory.prefault || memory.zones.iter().any(|zone| zone.prefault);
@@ -1320,10 +1312,7 @@ pub(crate) fn send_state(
     socket
         .write_all(&snapshot_data)
         .map_err(MigratableError::MigrateSocket)?;
-    expect_ok_response(
-        socket,
-        MigratableError::MigrateSend(anyhow!("Error during state migration")),
-    )
+    expect_ok_response(socket, Command::State)
 }
 
 /// Buffer to significantly speed up transmission of scattered memory ranges.
@@ -1435,10 +1424,7 @@ pub(crate) fn send_memory_ranges(
     }
     tx_buffer.flush(socket)?;
 
-    expect_ok_response(
-        socket,
-        MigratableError::MigrateSend(anyhow!("Error during dirty memory migration")),
-    )
+    expect_ok_response(socket, Command::Memory)
 }
 
 /// Receive memory contents for the given range table into guest memory.

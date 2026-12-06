@@ -173,8 +173,12 @@ pub fn validate_tls_dir(
 /// Errors that can occur when establishing a TLS-encrypted migration channel.
 #[derive(Error, Debug)]
 pub enum TlsError {
-    #[error("The provided hostname could not be parsed")]
-    InvalidDnsName(#[source] InvalidDnsNameError),
+    #[error("Invalid TLS server hostname {hostname}")]
+    InvalidDnsName {
+        hostname: String,
+        #[source]
+        source: InvalidDnsNameError,
+    },
 
     #[error("Rustls protocol error")]
     RustlsError(#[from] rustls::Error),
@@ -188,8 +192,12 @@ pub enum TlsError {
     #[error("TLS handshake stalled: no read/write progress while handshake is still in progress")]
     HandshakeError,
 
-    #[error("Error handling PEM file")]
-    RustlsPemError(#[from] pem::Error),
+    #[error("Error loading PEM file {path:?}")]
+    RustlsPemError {
+        path: PathBuf,
+        #[source]
+        source: pem::Error,
+    },
 }
 
 /// Wraps the concrete rustls stream for either side (server or client) of the
@@ -248,7 +256,10 @@ impl TlsStream {
         let config = Arc::new(config);
 
         let server_name = ServerName::try_from(hostname.to_string())
-            .map_err(TlsError::InvalidDnsName)
+            .map_err(|e| TlsError::InvalidDnsName {
+                hostname: hostname.to_string(),
+                source: e,
+            })
             .map_err(MigratableError::Tls)?;
         let conn = ClientConnection::new(config, server_name)
             .map_err(TlsError::RustlsError)
@@ -468,10 +479,11 @@ fn load_root_store(cert_path: &Path) -> result::Result<RootCertStore, Migratable
     let mut root_store = RootCertStore::empty();
     let (_, ignored) = root_store.add_parsable_certificates(
         CertificateDer::pem_file_iter(cert_path)
-            .map_err(TlsError::RustlsPemError)
-            .map_err(MigratableError::Tls)?
-            .map(|cert| cert.map_err(TlsError::RustlsPemError))
-            .collect::<Result<Vec<CertificateDer<'static>>, TlsError>>()
+            .and_then(Iterator::collect::<Result<Vec<CertificateDer<'static>>, _>>)
+            .map_err(|e| TlsError::RustlsPemError {
+                path: cert_path.to_path_buf(),
+                source: e,
+            })
             .map_err(MigratableError::Tls)?,
     );
 
@@ -490,17 +502,21 @@ fn load_cert_chain(
     cert_path: &Path,
 ) -> result::Result<Vec<CertificateDer<'static>>, MigratableError> {
     CertificateDer::pem_file_iter(cert_path)
-        .map_err(TlsError::RustlsPemError)
-        .map_err(MigratableError::Tls)?
-        .map(|cert| cert.map_err(TlsError::RustlsPemError))
-        .collect::<Result<Vec<CertificateDer<'static>>, TlsError>>()
+        .and_then(Iterator::collect::<Result<Vec<CertificateDer<'static>>, _>>)
+        .map_err(|e| TlsError::RustlsPemError {
+            path: cert_path.to_path_buf(),
+            source: e,
+        })
         .map_err(MigratableError::Tls)
 }
 
 /// Loads the private key that proves ownership of the presented certificate chain.
 fn load_private_key(key_path: &Path) -> result::Result<PrivateKeyDer<'static>, MigratableError> {
     PrivateKeyDer::from_pem_file(key_path)
-        .map_err(TlsError::RustlsPemError)
+        .map_err(|e| TlsError::RustlsPemError {
+            path: key_path.to_path_buf(),
+            source: e,
+        })
         .map_err(MigratableError::Tls)
 }
 

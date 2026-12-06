@@ -28,7 +28,7 @@
 
 use std::collections::HashMap;
 use std::fmt::{self, Display, Write};
-use std::num::ParseIntError;
+use std::num::{IntErrorKind, ParseIntError};
 use std::str::FromStr;
 use std::{error, mem, result};
 
@@ -77,7 +77,7 @@ pub enum OptionParserError {
     #[error("Invalid syntax: {0}")]
     InvalidSyntax(String),
     /// A value could not be converted to the requested type.
-    #[error("Unable to convert {value} for {option}")]
+    #[error("Unable to convert {value:?} for {option}")]
     Conversion {
         option: String,
         value: String,
@@ -304,9 +304,25 @@ impl OptionParser {
 /// An empty string is treated as `false`.
 pub struct Toggle(pub bool);
 
+impl Toggle {
+    fn selectable() -> impl Iterator<Item = (&'static str, bool)> {
+        // The empty string is left out: it is accepted but not advertised.
+        [
+            ("on", true),
+            ("off", false),
+            ("true", true),
+            ("false", false),
+        ]
+        .into_iter()
+    }
+}
+
 #[derive(Error, Debug)]
 pub enum ToggleParseError {
-    #[error("Invalid value: {0}")]
+    #[error(
+        "Invalid value {0:?}, expected one of {names}",
+        names = Toggle::selectable().map(|(name, _)| name).collect::<Vec<_>>().join(", ")
+    )]
     InvalidValue(String),
 }
 
@@ -314,14 +330,14 @@ impl Parseable for Toggle {
     type Err = ToggleParseError;
 
     fn from_str(s: &str) -> result::Result<Self, Self::Err> {
-        match s.to_lowercase().as_str() {
-            "" => Ok(Toggle(false)),
-            "on" => Ok(Toggle(true)),
-            "off" => Ok(Toggle(false)),
-            "true" => Ok(Toggle(true)),
-            "false" => Ok(Toggle(false)),
-            _ => Err(ToggleParseError::InvalidValue(s.to_owned())),
+        if s.is_empty() {
+            return Ok(Toggle(false));
         }
+        let name = s.to_lowercase();
+        Toggle::selectable()
+            .find(|(n, _)| *n == name)
+            .map(|(_, value)| Toggle(value))
+            .ok_or_else(|| ToggleParseError::InvalidValue(s.to_owned()))
     }
 }
 
@@ -334,8 +350,10 @@ pub struct ByteSized(pub u64);
 
 #[derive(Error, Debug)]
 pub enum ByteSizedParseError {
-    #[error("Invalid value: {0}")]
+    #[error("Invalid size {0:?}, expected a size in bytes with an optional K, M, or G suffix")]
     InvalidValue(String),
+    #[error("Size {0:?} does not fit in 64 bits")]
+    Overflow(String),
 }
 
 impl FromStr for ByteSized {
@@ -354,14 +372,15 @@ impl FromStr for ByteSized {
         };
 
         let digits = s.trim_end_matches(['K', 'M', 'G']);
-        let value = digits
-            .parse::<u64>()
-            .map_err(|_| ByteSizedParseError::InvalidValue(s.to_owned()))?;
+        let value = digits.parse::<u64>().map_err(|e| match e.kind() {
+            IntErrorKind::PosOverflow => ByteSizedParseError::Overflow(s.to_owned()),
+            _ => ByteSizedParseError::InvalidValue(s.to_owned()),
+        })?;
 
         value
             .checked_mul(1u64 << unit_shift)
             .map(ByteSized)
-            .ok_or_else(|| ByteSizedParseError::InvalidValue(s.to_owned()))
+            .ok_or_else(|| ByteSizedParseError::Overflow(s.to_owned()))
     }
 }
 

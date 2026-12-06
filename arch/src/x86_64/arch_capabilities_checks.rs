@@ -44,7 +44,10 @@ pub(crate) fn valid_required_arch_capabilities_update(
     ) {
         Ok(())
     } else {
-        Err(Error::CpuProfileMsrIncompatibility)
+        Err(Error::CpuProfileMsrIncompatibility {
+            profile: required_arch_capabilities_msr,
+            host: host_arch_capabilities,
+        })
     }
 }
 

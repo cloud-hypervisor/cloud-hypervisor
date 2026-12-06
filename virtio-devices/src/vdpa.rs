@@ -41,8 +41,12 @@ pub enum Error {
     GetInterruptNotifier(#[source] io::Error),
     #[error("Failed to create EventFd")]
     CreateEventFd(#[source] io::Error),
-    #[error("Failed to create vhost-vdpa")]
-    CreateVhostVdpa(#[source] vhost::Error),
+    #[error("Failed to open vDPA device {path:?}")]
+    CreateVhostVdpa {
+        path: String,
+        #[source]
+        source: vhost::Error,
+    },
     #[error("Failed to map DMA range")]
     DmaMap(#[source] vhost::Error),
     #[error("Failed to unmap DMA range")]
@@ -129,7 +133,11 @@ impl Vdpa {
         num_queues: u16,
         state: Option<VdpaState>,
     ) -> Result<Self> {
-        let mut vhost = VhostKernVdpa::new(device_path, mem).map_err(Error::CreateVhostVdpa)?;
+        let mut vhost =
+            VhostKernVdpa::new(device_path, mem).map_err(|e| Error::CreateVhostVdpa {
+                path: device_path.to_owned(),
+                source: e,
+            })?;
         vhost.set_owner().map_err(Error::SetOwner)?;
 
         let (

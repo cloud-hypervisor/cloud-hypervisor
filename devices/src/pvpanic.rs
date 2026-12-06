@@ -171,13 +171,16 @@ impl PciDevice for PvPanicDevice {
                 }
             }
             if bar_addr.is_none() {
-                return Err(PciDeviceError::MissingResource);
+                return Err(PciDeviceError::MissingResource(bar_id as usize));
             }
         }
 
         let bar_addr = mmio32_allocator
             .allocate(bar_addr, region_size, Some(PVPANIC_DEVICE_MMIO_ALIGNMENT))
-            .ok_or(PciDeviceError::IoAllocationFailed(region_size))?;
+            .ok_or(PciDeviceError::BarAllocationFailed {
+                bar: bar_id as usize,
+                size: region_size,
+            })?;
 
         let bar = PciBarConfiguration::default()
             .set_index(bar_id as usize)

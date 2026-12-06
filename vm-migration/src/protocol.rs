@@ -102,7 +102,6 @@ use std::iter;
 use std::ops::RangeInclusive;
 
 use anyhow::anyhow;
-use log::error;
 use serde::{Deserialize, Serialize};
 use zerocopy::{FromBytes, Immutable, IntoBytes, TryFromBytes};
 
@@ -374,18 +373,14 @@ impl Response {
 
     /// Return the response if its status is `Ok`.
     ///
-    /// Otherwise, returns an error and logs that the receiving VMM responded
-    /// with an error, which aborts the migration.
-    pub fn ok_or_fatal_error(
-        self,
-        sender_error: MigratableError,
-    ) -> Result<Response, MigratableError> {
+    /// Otherwise, returns an error saying that the receiving VMM responded
+    /// with an error to the `command` request, which aborts the migration.
+    pub fn ok_or_fatal_error(self, command: Command) -> Result<Response, MigratableError> {
         if self.status != Status::Ok {
-            error!("Receiver reported error: aborting migration");
-            // `sender_error` identifies the sender-side operation that was in
-            // progress when the receiver reported failure; the receiver's
-            // actual error is unknown to the sender VMM.
-            return Err(sender_error);
+            // The receiver's actual error is unknown to the sender VMM.
+            return Err(MigratableError::MigrateSend(anyhow!(
+                "Receiver reported an error for the {command:?} request"
+            )));
         }
         Ok(self)
     }

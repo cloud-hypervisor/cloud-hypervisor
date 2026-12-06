@@ -31,9 +31,7 @@ use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{fs, io, result};
 
-#[cfg(target_arch = "x86_64")]
-use anyhow::Context;
-use anyhow::anyhow;
+use anyhow::{Context, anyhow};
 #[cfg(feature = "sev_snp")]
 use igvm::snp_defs::{SevSelector, SevVmsa};
 use kvm_bindings::fam_wrappers::KvmIrqRouting;
@@ -1053,7 +1051,7 @@ impl vm::Vm for KvmVm {
             };
             // SAFETY: the region was installed above and its backing is still alive.
             if let Err(rollback) = unsafe { self.fd.set_user_memory_region2(removed) } {
-                error!("Failed to roll back memory slot {slot}: {rollback}");
+                error!("FATAL: Failed to roll back memory slot {slot}: {rollback}");
                 process::exit(1);
             }
             return Err(vm::HypervisorVmError::CreateUserMemory {
@@ -1422,7 +1420,7 @@ impl KvmHypervisor {
 /// Enum for KVM related error
 #[derive(Debug, Error)]
 pub enum KvmError {
-    #[error("Capability missing: {0:?}")]
+    #[error("{0:?} is not supported")]
     CapabilityMissing(Cap),
     #[cfg(feature = "sev_snp")]
     #[error(
@@ -1437,7 +1435,12 @@ impl KvmHypervisor {
     /// Create a hypervisor based on Kvm
     #[expect(clippy::new_ret_no_self)]
     pub fn new() -> hypervisor::Result<Arc<dyn hypervisor::Hypervisor>> {
-        let kvm_obj = Kvm::new().map_err(|e| hypervisor::HypervisorError::VmCreate(e.into()))?;
+        let kvm_obj = Kvm::new().context("Failed to open /dev/kvm").map_err(|e| {
+            hypervisor::HypervisorError::HypervisorCreate {
+                backend: HypervisorType::Kvm,
+                source: e,
+            }
+        })?;
         let api_version = kvm_obj.get_api_version();
 
         if api_version != kvm_bindings::KVM_API_VERSION as i32 {

@@ -181,8 +181,11 @@ impl PciDevice for IvshmemDevice {
                     }
                 }
             }
-            if bar0_addr.is_none() || data_bar_addr.is_none() {
-                return Err(PciDeviceError::MissingResource);
+            if bar0_addr.is_none() {
+                return Err(PciDeviceError::MissingResource(IVSHMEM_BAR0_IDX));
+            }
+            if data_bar_addr.is_none() {
+                return Err(PciDeviceError::MissingResource(IVSHMEM_DATA_BAR_IDX));
             }
         }
 
@@ -194,7 +197,10 @@ impl PciDevice for IvshmemDevice {
         };
         let bar0_addr = mmio32_allocator
             .allocate(bar0_addr, IVSHMEM_REG_BAR_SIZE, bar0_alignment)
-            .ok_or(PciDeviceError::IoAllocationFailed(IVSHMEM_REG_BAR_SIZE))?;
+            .ok_or(PciDeviceError::BarAllocationFailed {
+                bar: IVSHMEM_BAR0_IDX,
+                size: IVSHMEM_REG_BAR_SIZE,
+            })?;
         debug!("ivshmem bar0 address 0x{:x}", bar0_addr.0);
 
         let bar0 = PciBarConfiguration::default()
@@ -211,7 +217,10 @@ impl PciDevice for IvshmemDevice {
         let data_bar_alignment = if restoring { None } else { Some(data_bar_size) };
         let data_bar_addr = mmio64_allocator
             .allocate(data_bar_addr, data_bar_size, data_bar_alignment)
-            .ok_or(PciDeviceError::IoAllocationFailed(data_bar_size))?;
+            .ok_or(PciDeviceError::BarAllocationFailed {
+                bar: IVSHMEM_DATA_BAR_IDX,
+                size: data_bar_size,
+            })?;
         debug!("ivshmem data BAR address 0x{:x}", data_bar_addr.0);
 
         let data_bar = PciBarConfiguration::default()

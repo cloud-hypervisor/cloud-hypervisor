@@ -52,7 +52,6 @@ use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 use std::{fmt, result};
 
-use anyhow::anyhow;
 use concat_idents::concat_idents;
 #[cfg(target_arch = "x86_64")]
 pub use cpu::CpuVendor;
@@ -90,9 +89,15 @@ pub fn new() -> result::Result<Arc<dyn Hypervisor>, HypervisorError> {
         return mshv::MshvHypervisor::new();
     }
 
-    Err(HypervisorError::HypervisorCreate(anyhow!(
-        "no supported hypervisor"
-    )))
+    let device_nodes: &[&str] = &[
+        #[cfg(feature = "kvm")]
+        "/dev/kvm",
+        #[cfg(feature = "mshv")]
+        "/dev/mshv",
+    ];
+    Err(HypervisorError::NoHypervisorDevice {
+        device_nodes: device_nodes.join(" and "),
+    })
 }
 
 // Returns a `Vec<T>` with a size in bytes at least as large as `size_in_bytes`.

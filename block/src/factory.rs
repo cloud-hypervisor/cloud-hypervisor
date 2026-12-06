@@ -211,7 +211,7 @@ fn open_flat_vmdk(
             BlockErrorKind::UnsupportedFeature,
             io::Error::new(
                 io::ErrorKind::Unsupported,
-                "VMDK images require backing files enabled",
+                "VMDK images require --disk backing_files=on",
             ),
         )
         .with_path(options.path));
