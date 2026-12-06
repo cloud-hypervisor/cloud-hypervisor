@@ -114,9 +114,9 @@ boot the image with. Cloud images of other recent distributions work as well.
 
 ```shell
 $ wget -O cloudimg-amd64.img \
-  https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img
+  https://cloud-images.ubuntu.com/resolute/current/resolute-server-cloudimg-amd64.img
 $ qemu-img convert -p -f qcow2 -O raw cloudimg-amd64.img cloudimg-amd64.raw
-$ wget https://github.com/cloud-hypervisor/rust-hypervisor-firmware/releases/latest/download/hypervisor-fw
+$ wget https://github.com/cloud-hypervisor/edk2/releases/latest/download/CLOUDHV.fd
 ```
 
 The Ubuntu cloud images do not ship with a default password so it necessary to
@@ -134,7 +134,8 @@ and assigns the host side IP address `192.168.249.1`.
 $ sudo setcap cap_net_admin+ep ./cloud-hypervisor
 $ ./scripts/create-cloud-init.sh
 $ ./cloud-hypervisor \
-	--firmware ./hypervisor-fw \
+	--firmware ./CLOUDHV.fd \
+	--serial tty \
 	--disk path=cloudimg-amd64.raw,image_type=raw \
 		path=/tmp/ubuntu-cloudinit.img,image_type=raw \
 	--cpus boot=4 \
@@ -191,11 +192,11 @@ an `ext4` root filesystem.
 ```shell
 # x86-64
 $ wget -O cloudimg-amd64.img \
-  https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img
+  https://cloud-images.ubuntu.com/resolute/current/resolute-server-cloudimg-amd64.img
 $ qemu-img convert -p -f qcow2 -O raw cloudimg-amd64.img cloudimg-amd64.raw
 # AArch64
 $ wget -O cloudimg-arm64.img \
-  https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-arm64.img
+  https://cloud-images.ubuntu.com/resolute/current/resolute-server-cloudimg-arm64.img
 $ qemu-img convert -p -f qcow2 -O raw cloudimg-arm64.img cloudimg-arm64.raw
 ```
 
