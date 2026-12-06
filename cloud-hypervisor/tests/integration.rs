@@ -2948,11 +2948,12 @@ mod common_parallel {
         Console,
     }
 
-    fn _test_socket_interaction(kind: ConsoleKind) {
+    fn _test_socket_interaction(kind: ConsoleKind, tee: bool) {
         let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
         let guest = Guest::new(Box::new(disk_config));
         let socket = guest.tmp_dir.as_path().join("socket");
         let socket_pty = guest.tmp_dir.as_path().join("socket.pty");
+        let tee_file = guest.tmp_dir.as_path().join("tee.log");
 
         let mut cmdline = DIRECT_KERNEL_BOOT_CMDLINE.to_owned();
         if let ConsoleKind::Serial = kind {
@@ -2963,10 +2964,18 @@ mod common_parallel {
             };
         }
 
-        let socket_arg = format!("socket={}", socket.to_str().unwrap());
+        let output_arg = if tee {
+            format!(
+                "tee=[socket={},file={}]",
+                socket.display(),
+                tee_file.display()
+            )
+        } else {
+            format!("socket={}", socket.display())
+        };
         let (serial, console) = match kind {
-            ConsoleKind::Serial => (socket_arg.as_str(), "null"),
-            ConsoleKind::Console => ("null", socket_arg.as_str()),
+            ConsoleKind::Serial => (output_arg.as_str(), "null"),
+            ConsoleKind::Console => ("null", output_arg.as_str()),
         };
 
         let mut child = GuestCommand::new(&guest)
@@ -2983,6 +2992,18 @@ mod common_parallel {
 
         let boot = panic::catch_unwind(|| {
             guest.wait_vm_boot().unwrap();
+            if tee {
+                // Output must reach the tee file before any client connects to the primary socket.
+                assert!(
+                    wait_until(Duration::from_secs(30), || {
+                        fs::read(&tee_file).is_ok_and(|data| {
+                            String::from_utf8_lossy(&data).contains(CONSOLE_TEST_STRING)
+                        })
+                    }),
+                    "{} should contain boot output before client connect",
+                    tee_file.display()
+                );
+            }
         });
 
         let mut socat_command = Command::new("socat");
@@ -3019,18 +3040,34 @@ mod common_parallel {
                     output.status
                 );
             }
+            if tee {
+                let data = fs::read(&tee_file).unwrap();
+                let text = String::from_utf8_lossy(&data);
+                assert!(text.contains(CONSOLE_TEST_STRING));
+                assert!(text.contains("test_pty_console"));
+            }
         });
         handle_child_output(r, &output);
     }
 
     #[test]
     fn test_serial_socket_interaction() {
-        _test_socket_interaction(ConsoleKind::Serial);
+        _test_socket_interaction(ConsoleKind::Serial, false);
     }
 
     #[test]
     fn test_console_socket_interaction() {
-        _test_socket_interaction(ConsoleKind::Console);
+        _test_socket_interaction(ConsoleKind::Console, false);
+    }
+
+    #[test]
+    fn test_serial_tee_interaction() {
+        _test_socket_interaction(ConsoleKind::Serial, true);
+    }
+
+    #[test]
+    fn test_console_tee_interaction() {
+        _test_socket_interaction(ConsoleKind::Console, true);
     }
 
     // Bridge TCP to a pty for the shared interaction check.
@@ -9512,6 +9549,57 @@ mod common_parallel {
                     write_console_marker(&guest, &[SERIAL_DEVICE, "/dev/hvc0"]);
                     assert_stream_has_console_marker(tcp);
                     assert_stream_has_console_marker(socket);
+                })
+            },
+        );
+    }
+
+    /// Moves TCP and socket tee consoles to new endpoints and tee files.
+    #[test]
+    fn test_live_migration_console_tee() {
+        let guest = basic_regular_guest!(JAMMY_IMAGE_NAME);
+        let old_socket = guest.tmp_dir.as_path().join("old.sock");
+        let new_socket = guest.tmp_dir.as_path().join("new.sock");
+        let old_serial_log = guest.tmp_dir.as_path().join("old-serial.log");
+        let new_serial_log = guest.tmp_dir.as_path().join("new-serial.log");
+        let old_console_log = guest.tmp_dir.as_path().join("old-console.log");
+        let new_console_log = guest.tmp_dir.as_path().join("new-console.log");
+        let new_port = get_available_port();
+
+        _test_live_migration_console_update(
+            &guest,
+            (
+                format!(
+                    "tee=[tcp=127.0.0.1:{},file={}]",
+                    get_available_port(),
+                    old_serial_log.display()
+                ),
+                format!(
+                    "tee=[socket={},file={}]",
+                    old_socket.display(),
+                    old_console_log.display()
+                ),
+            ),
+            &[],
+            format!(
+                "serial_tee=[tcp=127.0.0.1:{new_port},file={}],console_tee=[socket={},file={}]",
+                new_serial_log.display(),
+                new_socket.display(),
+                new_console_log.display(),
+            ),
+            || {
+                panic::catch_unwind(|| {
+                    let timeout = Some(Duration::from_secs(30));
+                    let tcp = TcpStream::connect(("127.0.0.1", new_port)).unwrap();
+                    tcp.set_read_timeout(timeout).unwrap();
+                    let socket = UnixStream::connect(&new_socket).unwrap();
+                    socket.set_read_timeout(timeout).unwrap();
+
+                    write_console_marker(&guest, &[SERIAL_DEVICE, "/dev/hvc0"]);
+                    assert_stream_has_console_marker(tcp);
+                    assert_stream_has_console_marker(socket);
+                    assert_file_has_console_marker(&new_serial_log);
+                    assert_file_has_console_marker(&new_console_log);
                 })
             },
         );

@@ -17,10 +17,9 @@ use arch::CpuProfileConfig;
 use arch::CpuidOverride;
 use block::ImageType;
 use log::warn;
-#[cfg(target_arch = "x86_64")]
-use option_parser::split_commas;
 use option_parser::{
     ByteSized, IntegerList, OptionParser, OptionParserError, StringList, Toggle, Tuple, TupleList,
+    split_commas, try_dequote,
 };
 use pci::NUM_DEVICE_IDS;
 use serde::{Deserialize, Serialize};
@@ -240,6 +239,18 @@ pub enum ValidationError {
     ConsoleTcpClientUnsupported,
     #[error("TCP console port must not be zero")]
     ConsoleTcpPortZero,
+    /// Missing outputs for tee console mode
+    #[error("Outputs missing when using tee console mode")]
+    ConsoleTeeMissing,
+    /// Tee console mode received the wrong number of outputs
+    #[error("Tee console mode requires two outputs, got {0}")]
+    ConsoleTeeOutputCount(usize),
+    /// Unsupported first output for tee console mode
+    #[error("Tee console first output cannot be {0:?}")]
+    ConsoleTeeUnsupportedFirstOutput(ConsoleOutput),
+    /// Unsupported second output for tee console mode
+    #[error("Tee console second output must be a file, got {0:?}")]
+    ConsoleTeeUnsupportedSecondOutput(ConsoleOutput),
     /// More than one new output was given for the same console
     #[error("More than one new output given for console {0}")]
     ConsoleOutputUpdateAmbiguous(String),
@@ -483,6 +494,10 @@ pub enum ValidationError {
         range = arch::layout::PCI_IO_RANGE
     )]
     DebugConsoleIoPortInPciIoRange(u16),
+    #[cfg(target_arch = "x86_64")]
+    /// Unsupported output for debug console
+    #[error("Debug console does not support {0:?}")]
+    DebugConsoleUnsupportedOutput(ConsoleOutput),
     #[cfg(feature = "sev_snp")]
     #[error("Invalid host data format")]
     InvalidHostData,
@@ -2544,60 +2559,77 @@ impl PmemConfig {
 
 impl ConsoleOutput {
     const VALUELESS_OPTIONS: &[&str] = &["off", "pty", "tty", "null"];
-    const VALUE_OPTIONS: &[&str] = &["file", "socket", "tcp", "server"];
+    const VALUE_OPTIONS: &[&str] = &["file", "socket", "tcp", "server", "tee"];
+    const MODES: &[&str] = &["off", "pty", "tty", "null", "file", "socket", "tcp", "tee"];
 
-    fn parse(console: &str, map_err: impl Fn(OptionParserError) -> Error) -> Result<Self> {
+    fn parse(console: &str, map_err: fn(OptionParserError) -> Error) -> Result<Self> {
         let mut parser = OptionParser::new();
         parser
             .add_all_valueless(Self::VALUELESS_OPTIONS)
             .add_all(Self::VALUE_OPTIONS);
-        parser.parse_subset(console).map_err(&map_err)?;
+        parser.parse(console).map_err(map_err)?;
 
-        let output = if parser.is_set("off") {
-            ConsoleOutput::Off
-        } else if parser.is_set("pty") {
-            ConsoleOutput::Pty { file: None }
-        } else if parser.is_set("tty") {
-            ConsoleOutput::Tty
-        } else if parser.is_set("null") {
-            ConsoleOutput::Null
-        } else if parser.is_set("file") {
-            let file = parser
-                .get("file")
-                .ok_or(Error::Validation(ValidationError::ConsoleFileMissing))?;
-            ConsoleOutput::File {
-                file: PathBuf::from(file),
+        Self::from_parser(&parser, map_err)
+    }
+
+    fn from_parser(parser: &OptionParser, map_err: fn(OptionParserError) -> Error) -> Result<Self> {
+        let mut modes = Self::MODES.iter().copied().filter(|opt| parser.is_set(opt));
+        let mode = match (modes.next(), modes.next()) {
+            (Some(mode), None) => mode,
+            _ => return Err(Error::ParseConsoleInvalidModeGiven),
+        };
+
+        let output = match mode {
+            "off" => ConsoleOutput::Off,
+            "pty" => ConsoleOutput::Pty { file: None },
+            "tty" => ConsoleOutput::Tty,
+            "null" => ConsoleOutput::Null,
+            "file" => {
+                let file = parser
+                    .get("file")
+                    .ok_or(Error::Validation(ValidationError::ConsoleFileMissing))?;
+                ConsoleOutput::File {
+                    file: PathBuf::from(file),
+                }
             }
-        } else if parser.is_set("socket") {
-            let socket = parser
-                .get("socket")
-                .ok_or(Error::Validation(ValidationError::ConsoleSocketPathMissing))?;
-            ConsoleOutput::Socket {
-                socket: PathBuf::from(socket),
+            "socket" => {
+                let socket = parser
+                    .get("socket")
+                    .ok_or(Error::Validation(ValidationError::ConsoleSocketPathMissing))?;
+                ConsoleOutput::Socket {
+                    socket: PathBuf::from(socket),
+                }
             }
-        } else if parser.is_set("tcp") {
-            let address = parser
-                .get("tcp")
-                .ok_or(Error::Validation(ValidationError::ConsoleTcpAddressMissing))?;
-            let server = parser
-                .convert::<Toggle>("server")
-                .map_err(&map_err)?
-                .unwrap_or(Toggle(true))
-                .0;
-            if !server {
-                return Err(Error::Validation(
-                    ValidationError::ConsoleTcpClientUnsupported,
-                ));
+            "tcp" => {
+                let address = parser
+                    .get("tcp")
+                    .ok_or(Error::Validation(ValidationError::ConsoleTcpAddressMissing))?;
+                let server = parser
+                    .convert::<Toggle>("server")
+                    .map_err(map_err)?
+                    .unwrap_or(Toggle(true))
+                    .0;
+                if !server {
+                    return Err(Error::Validation(
+                        ValidationError::ConsoleTcpClientUnsupported,
+                    ));
+                }
+                ConsoleOutput::Tcp {
+                    tcp: TcpConsoleConfig {
+                        address: parse_tcp_address(&address).map_err(|source| {
+                            Error::ResolveConsoleTcpAddress { address, source }
+                        })?,
+                        server,
+                    },
+                }
             }
-            ConsoleOutput::Tcp {
-                tcp: TcpConsoleConfig {
-                    address: parse_tcp_address(&address)
-                        .map_err(|source| Error::ResolveConsoleTcpAddress { address, source })?,
-                    server,
-                },
+            "tee" => {
+                let raw = parser
+                    .get_raw("tee")
+                    .ok_or(Error::Validation(ValidationError::ConsoleTeeMissing))?;
+                Self::parse_tee(raw, map_err)?
             }
-        } else {
-            return Err(Error::ParseConsoleInvalidModeGiven);
+            _ => unreachable!(),
         };
 
         if parser.is_set("server") && !matches!(output, ConsoleOutput::Tcp { .. }) {
@@ -2609,14 +2641,63 @@ impl ConsoleOutput {
         Ok(output)
     }
 
+    fn parse_tee(raw: &str, map_err: fn(OptionParserError) -> Error) -> Result<Self> {
+        let body = raw
+            .trim()
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .ok_or_else(|| map_err(OptionParserError::InvalidSyntax(raw.to_owned())))?
+            .trim();
+        if body.is_empty() {
+            return Err(Error::Validation(ValidationError::ConsoleTeeOutputCount(0)));
+        }
+        let items = split_commas(body).map_err(map_err)?;
+        if items.len() != 2 {
+            return Err(Error::Validation(ValidationError::ConsoleTeeOutputCount(
+                items.len(),
+            )));
+        }
+        let parse_item = |item: &str| -> Result<ConsoleOutput> {
+            let trimmed = item.trim();
+            let item = if trimmed.starts_with('"') && trimmed.ends_with('"') {
+                try_dequote(trimmed).map_err(map_err)?
+            } else {
+                trimmed.to_owned()
+            };
+            Self::parse(&item, map_err)
+        };
+        let first = parse_item(&items[0])?;
+        let second = parse_item(&items[1])?;
+        Ok(Self::Tee {
+            tee: Box::new([first, second]),
+        })
+    }
+
     pub fn validate(&self) -> ValidationResult<()> {
-        if let ConsoleOutput::Tcp { tcp } = self {
-            if !tcp.server {
-                return Err(ValidationError::ConsoleTcpClientUnsupported);
+        match self {
+            ConsoleOutput::Tcp { tcp } => {
+                if !tcp.server {
+                    return Err(ValidationError::ConsoleTcpClientUnsupported);
+                }
+                if tcp.address.port() == 0 {
+                    return Err(ValidationError::ConsoleTcpPortZero);
+                }
             }
-            if tcp.address.port() == 0 {
-                return Err(ValidationError::ConsoleTcpPortZero);
+            ConsoleOutput::Tee { tee } => {
+                if matches!(tee[0], ConsoleOutput::Off | ConsoleOutput::Tee { .. }) {
+                    return Err(ValidationError::ConsoleTeeUnsupportedFirstOutput(
+                        tee[0].clone(),
+                    ));
+                }
+                if !matches!(tee[1], ConsoleOutput::File { .. }) {
+                    return Err(ValidationError::ConsoleTeeUnsupportedSecondOutput(
+                        tee[1].clone(),
+                    ));
+                }
+                tee[0].validate()?;
+                tee[1].validate()?;
             }
+            _ => {}
         }
         Ok(())
     }
@@ -2625,9 +2706,11 @@ impl ConsoleOutput {
         "console_file",
         "console_socket",
         "console_tcp",
+        "console_tee",
         "serial_file",
         "serial_socket",
         "serial_tcp",
+        "serial_tee",
     ];
 
     pub(crate) fn parse_update(parser: &OptionParser, component: &str) -> Result<Option<Self>> {
@@ -2644,22 +2727,40 @@ impl ConsoleOutput {
         let file = get_if_set("file", ValidationError::ConsoleFileMissing)?;
         let socket = get_if_set("socket", ValidationError::ConsoleSocketPathMissing)?;
         let tcp = get_if_set("tcp", ValidationError::ConsoleTcpAddressMissing)?;
+        let tee_option = format!("{component}_tee");
+        let tee = if parser.is_set(&tee_option) {
+            Some(
+                parser
+                    .get_raw(&tee_option)
+                    .ok_or(Error::Validation(ValidationError::ConsoleTeeMissing))?,
+            )
+        } else {
+            None
+        };
 
-        let output = match (file, socket, tcp) {
-            (None, None, None) => return Ok(None),
-            (Some(file), None, None) => Self::File {
+        let output = match (file, socket, tcp, tee) {
+            (None, None, None, None) => return Ok(None),
+            (Some(file), None, None, None) => Self::File {
                 file: PathBuf::from(file),
             },
-            (None, Some(socket), None) => Self::Socket {
+            (None, Some(socket), None, None) => Self::Socket {
                 socket: PathBuf::from(socket),
             },
-            (None, None, Some(address)) => Self::Tcp {
+            (None, None, Some(address), None) => Self::Tcp {
                 tcp: TcpConsoleConfig {
                     address: parse_tcp_address(&address)
                         .map_err(|source| Error::ResolveConsoleTcpAddress { address, source })?,
                     server: true,
                 },
             },
+            (None, None, None, Some(raw)) => {
+                let map_err = if component == "serial" {
+                    Error::ParseSerial
+                } else {
+                    Error::ParseConsole
+                };
+                Self::parse_tee(raw, map_err)?
+            }
             _ => {
                 return Err(Error::Validation(
                     ValidationError::ConsoleOutputUpdateAmbiguous(component.to_owned()),
@@ -2670,8 +2771,17 @@ impl ConsoleOutput {
         Ok(Some(output))
     }
 
+    fn same_mode(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Tee { tee: current }, Self::Tee { tee: new }) => {
+                current[0].same_mode(&new[0]) && current[1].same_mode(&new[1])
+            }
+            _ => discriminant(self) == discriminant(other),
+        }
+    }
+
     fn update(&mut self, new: &Self) -> ValidationResult<()> {
-        if discriminant(self) != discriminant(new) {
+        if !self.same_mode(new) {
             return Err(ValidationError::ConsoleOutputUpdateModeMismatch(
                 self.clone(),
                 new.clone(),
@@ -2692,7 +2802,7 @@ impl ConsoleConfig {
             .add_all(PciDeviceCommonConfig::OPTIONS_IOMMU);
         parser.parse(console).map_err(Error::ParseConsole)?;
 
-        let output = ConsoleOutput::parse(console, Error::ParseConsole)?;
+        let output = ConsoleOutput::from_parser(&parser, Error::ParseConsole)?;
         let pci_common = PciDeviceCommonConfig::parse(console)?;
 
         Ok(Self { output, pci_common })
@@ -2706,12 +2816,6 @@ impl ConsoleConfig {
 
 impl SerialConfig {
     pub fn parse(serial: &str) -> Result<Self> {
-        let mut parser = OptionParser::new();
-        parser
-            .add_all_valueless(ConsoleOutput::VALUELESS_OPTIONS)
-            .add_all(ConsoleOutput::VALUE_OPTIONS);
-        parser.parse(serial).map_err(Error::ParseSerial)?;
-
         let output = ConsoleOutput::parse(serial, Error::ParseSerial)?;
         Ok(Self { output })
     }
@@ -2724,7 +2828,7 @@ impl SerialConfig {
 #[cfg(target_arch = "x86_64")]
 impl DebugConsoleConfig {
     pub const SYNTAX: &'static str = "Debug console: \
-        \"off|null|pty|tty|file=<path>,iobase=<port in hex>\"";
+        \"off|null|pty|tty|file=<path>|tee=[<output>,file=<path>],iobase=<port in hex>\"";
 
     pub fn parse(debug_console_ops: &str) -> Result<Self> {
         let mut parser = OptionParser::new();
@@ -2734,12 +2838,21 @@ impl DebugConsoleConfig {
             .add_valueless("tty")
             .add_valueless("null")
             .add("file")
+            .add("tee")
             .add("iobase");
         parser
             .parse(debug_console_ops)
             .map_err(Error::ParseConsole)?;
 
-        let output = ConsoleOutput::parse(debug_console_ops, Error::ParseConsole)?;
+        let output = ConsoleOutput::from_parser(&parser, Error::ParseConsole)?;
+        if matches!(
+            output.primary(),
+            ConsoleOutput::Socket { .. } | ConsoleOutput::Tcp { .. }
+        ) {
+            return Err(Error::Validation(
+                ValidationError::DebugConsoleUnsupportedOutput(output.primary().clone()),
+            ));
+        }
         let mut iobase: Option<u16> = None;
 
         if parser.is_set("iobase")
@@ -2757,6 +2870,29 @@ impl DebugConsoleConfig {
         }
 
         Ok(Self { output, iobase })
+    }
+
+    pub fn validate(&self) -> ValidationResult<()> {
+        self.output.validate()?;
+        match &self.output {
+            ConsoleOutput::Socket { .. } | ConsoleOutput::Tcp { .. } => {
+                return Err(ValidationError::DebugConsoleUnsupportedOutput(
+                    self.output.clone(),
+                ));
+            }
+            ConsoleOutput::Tee { tee }
+                if !matches!(
+                    tee[0],
+                    ConsoleOutput::File { .. } | ConsoleOutput::Tty | ConsoleOutput::Null
+                ) =>
+            {
+                return Err(ValidationError::DebugConsoleUnsupportedOutput(
+                    tee[0].clone(),
+                ));
+            }
+            _ => {}
+        }
+        Ok(())
     }
 }
 
@@ -3158,8 +3294,8 @@ impl RestoreConfig {
         memory_restore_mode=copy|ondemand|ondemand_no_background_fetch_pages|copyonwrite,\
         external_fds=[net(<id>)@[<fd>,...],vfio(<id>)@[<fd>],iommu@[<fd>]],resume=true|false,\
         clock_restore_mode=advance|preserve,zone_updates=<list_of_updates>,\
-        serial_file=<path>|serial_socket=<path>|serial_tcp=<ip>:<port>,\
-        console_file=<path>|console_socket=<path>|console_tcp=<ip>:<port>\"\n\
+        serial_file=<path>|serial_socket=<path>|serial_tcp=<ip>:<port>|serial_tee=[<output>,file=<path>],\
+        console_file=<path>|console_socket=<path>|console_tcp=<ip>:<port>|console_tee=[<output>,file=<path>]\"\n\
         \n`source_url` should be a valid URL (e.g file:///foo/bar or tcp://192.168.1.10/foo)\
         \n`prefault` controls eager prefaulting for the copy-based restore path \
         (disabled by default)\
@@ -3649,14 +3785,14 @@ impl VmConfig {
         // "console=hvc0 earlyprintk=ttyS0"
 
         let mut tty_consoles = Vec::new();
-        if self.console.output == ConsoleOutput::Tty {
+        if self.console.output.uses_tty() {
             tty_consoles.push("virtio-console");
         }
-        if self.serial.output == ConsoleOutput::Tty {
+        if self.serial.output.uses_tty() {
             tty_consoles.push("serial-console");
         }
         #[cfg(target_arch = "x86_64")]
-        if self.debug_console.output == ConsoleOutput::Tty {
+        if self.debug_console.output.uses_tty() {
             tty_consoles.push("debug-console");
         }
         if tty_consoles.len() > 1 {
@@ -3811,6 +3947,9 @@ impl VmConfig {
         Self::validate_identifier(&mut id_list, &self.console.pci_common.id)?;
 
         self.serial.validate()?;
+
+        #[cfg(target_arch = "x86_64")]
+        self.debug_console.validate()?;
 
         if let Some(t) = &self.cpus.topology {
             if t.threads_per_core == 0
@@ -6099,6 +6238,8 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
 
         ConsoleConfig::parse("").unwrap_err();
         ConsoleConfig::parse("badmode").unwrap_err();
+        ConsoleConfig::parse("pty,tty").unwrap_err();
+        ConsoleConfig::parse("pty,file=/tmp/console").unwrap_err();
         assert_eq!(
             ConsoleConfig::parse("off")?,
             console_config(ConsoleOutput::Off, IommuType::Off)
@@ -6257,6 +6398,49 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             parse("serial_tcp=", "serial"),
             Err(Error::Validation(ValidationError::ConsoleTcpAddressMissing))
         );
+        assert_matches!(
+            parse("serial_tee=", "serial"),
+            Err(Error::Validation(ValidationError::ConsoleTeeMissing))
+        );
+        assert_eq!(
+            parse("serial_tee=[socket=/tmp/s.sock,file=/tmp/s.log]", "serial").unwrap(),
+            Some(ConsoleOutput::Tee {
+                tee: Box::new([
+                    ConsoleOutput::Socket {
+                        socket: PathBuf::from("/tmp/s.sock"),
+                    },
+                    ConsoleOutput::File {
+                        file: PathBuf::from("/tmp/s.log"),
+                    },
+                ]),
+            })
+        );
+        assert_eq!(
+            parse(
+                "console_tee=[\"tcp=127.0.0.1:4444,server=on\",file=/tmp/c.log]",
+                "console"
+            )
+            .unwrap(),
+            Some(ConsoleOutput::Tee {
+                tee: Box::new([
+                    ConsoleOutput::Tcp {
+                        tcp: TcpConsoleConfig {
+                            address: "127.0.0.1:4444".parse().unwrap(),
+                            server: true,
+                        },
+                    },
+                    ConsoleOutput::File {
+                        file: PathBuf::from("/tmp/c.log"),
+                    },
+                ]),
+            })
+        );
+        assert_matches!(
+            parse("serial_file=/tmp/a,serial_tee=[pty,file=/tmp/b]", "serial"),
+            Err(Error::Validation(
+                ValidationError::ConsoleOutputUpdateAmbiguous(_)
+            ))
+        );
     }
 
     #[test]
@@ -6290,6 +6474,46 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             Err(ValidationError::ConsoleTcpPortZero)
         );
         assert_eq!(output, tcp("127.0.0.1:5555"));
+
+        // Tee updates require matching modes for both inner outputs.
+        let tee = |first, second| ConsoleOutput::Tee {
+            tee: Box::new([first, second]),
+        };
+        let mut tee_output = tee(
+            ConsoleOutput::Socket {
+                socket: PathBuf::from("/tmp/old.sock"),
+            },
+            ConsoleOutput::File {
+                file: PathBuf::from("/tmp/old.log"),
+            },
+        );
+        let tee_new = tee(
+            ConsoleOutput::Socket {
+                socket: PathBuf::from("/tmp/new.sock"),
+            },
+            ConsoleOutput::File {
+                file: PathBuf::from("/tmp/new.log"),
+            },
+        );
+        tee_output.update(&tee_new).unwrap();
+        assert_eq!(tee_output, tee_new);
+
+        let tee_mismatch = tee(
+            ConsoleOutput::File {
+                file: PathBuf::from("/tmp/other.log"),
+            },
+            ConsoleOutput::File {
+                file: PathBuf::from("/tmp/new.log"),
+            },
+        );
+        assert_eq!(
+            tee_output.update(&tee_mismatch),
+            Err(ValidationError::ConsoleOutputUpdateModeMismatch(
+                tee_new.clone(),
+                tee_mismatch
+            ))
+        );
+        assert_eq!(tee_output, tee_new);
     }
 
     #[test]
@@ -6309,6 +6533,24 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
                     address: "127.0.0.1:4444".parse().unwrap(),
                     server: true,
                 },
+            },
+            ConsoleOutput::Tee {
+                tee: Box::new([
+                    ConsoleOutput::Pty { file: None },
+                    ConsoleOutput::File {
+                        file: PathBuf::from("/tmp/console.log"),
+                    },
+                ]),
+            },
+            ConsoleOutput::Tee {
+                tee: Box::new([
+                    ConsoleOutput::Socket {
+                        socket: PathBuf::from("/tmp/console.sock"),
+                    },
+                    ConsoleOutput::File {
+                        file: PathBuf::from("/tmp/console.log"),
+                    },
+                ]),
             },
             ConsoleOutput::Null,
         ];
@@ -6450,6 +6692,42 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
                 }),
                 ConsoleOutput::Tcp { tcp },
             ),
+            (
+                serde_json::json!({
+                    "mode": "Tee",
+                    "tee": [
+                        { "mode": "Pty" },
+                        { "mode": "File", "file": "/tmp/console.log" }
+                    ]
+                }),
+                ConsoleOutput::Tee {
+                    tee: Box::new([
+                        ConsoleOutput::Pty { file: None },
+                        ConsoleOutput::File {
+                            file: PathBuf::from("/tmp/console.log"),
+                        },
+                    ]),
+                },
+            ),
+            (
+                serde_json::json!({
+                    "mode": "Tee",
+                    "tee": [
+                        { "mode": "Pty", "file": "/dev/pts/3" },
+                        { "mode": "File", "file": "/tmp/console.log" }
+                    ]
+                }),
+                ConsoleOutput::Tee {
+                    tee: Box::new([
+                        ConsoleOutput::Pty {
+                            file: Some(PathBuf::from("/dev/pts/3")),
+                        },
+                        ConsoleOutput::File {
+                            file: PathBuf::from("/tmp/console.log"),
+                        },
+                    ]),
+                },
+            ),
             (serde_json::json!({ "mode": "Null" }), ConsoleOutput::Null),
         ];
         for (json, output) in cases {
@@ -6475,10 +6753,127 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             }
         );
 
-        for mode in ["File", "Socket", "Tcp"] {
+        for mode in ["File", "Socket", "Tcp", "Tee"] {
             serde_json::from_value::<SerialConfig>(serde_json::json!({ "mode": mode }))
                 .unwrap_err();
         }
+        serde_json::from_value::<SerialConfig>(serde_json::json!({
+            "mode": "Tee",
+            "tee": [{ "mode": "Pty" }]
+        }))
+        .unwrap_err();
+    }
+
+    #[test]
+    fn test_console_tee_parsing_and_validation() {
+        let serial = SerialConfig::parse("tee=[pty,file=/tmp/serial.log]").unwrap();
+        assert_eq!(
+            serial.output,
+            ConsoleOutput::Tee {
+                tee: Box::new([
+                    ConsoleOutput::Pty { file: None },
+                    ConsoleOutput::File {
+                        file: PathBuf::from("/tmp/serial.log"),
+                    },
+                ]),
+            }
+        );
+        serial.validate().unwrap();
+
+        let console = ConsoleConfig::parse(
+            "tee=[\"tcp=127.0.0.1:4444,server=on\",file=\"/tmp/a,b.log\"],iommu=on,id=con0",
+        )
+        .unwrap();
+        assert_eq!(
+            console.output,
+            ConsoleOutput::Tee {
+                tee: Box::new([
+                    ConsoleOutput::Tcp {
+                        tcp: TcpConsoleConfig {
+                            address: "127.0.0.1:4444".parse().unwrap(),
+                            server: true,
+                        },
+                    },
+                    ConsoleOutput::File {
+                        file: PathBuf::from("/tmp/a,b.log"),
+                    },
+                ]),
+            }
+        );
+        assert_eq!(console.pci_common.iommu, IommuType::Virtio);
+        assert_eq!(console.pci_common.id.as_deref(), Some("con0"));
+        console.output.validate().unwrap();
+
+        let ipv6 = SerialConfig::parse("tee=[tcp=[::1]:4444,file=/tmp/v6.log]").unwrap();
+        assert_eq!(
+            ipv6.output,
+            ConsoleOutput::Tee {
+                tee: Box::new([
+                    ConsoleOutput::Tcp {
+                        tcp: TcpConsoleConfig {
+                            address: "[::1]:4444".parse().unwrap(),
+                            server: true,
+                        },
+                    },
+                    ConsoleOutput::File {
+                        file: PathBuf::from("/tmp/v6.log"),
+                    },
+                ]),
+            }
+        );
+        ipv6.validate().unwrap();
+
+        assert!(
+            SerialConfig::parse("tee=[tty,file=/tmp/tty.log]")
+                .unwrap()
+                .output
+                .uses_tty()
+        );
+        assert!(!serial.output.uses_tty());
+
+        // Malformed tee syntax.
+        for bad in [
+            "tee=",
+            "tee=[]",
+            "tee=[pty]",
+            "tee=[pty,file=/tmp/a,file=/tmp/b]",
+            "tee=pty,file=/tmp/a",
+            "tee=[pty,iommu=on]",
+            "tee=[pty,file=/tmp/a],server=on",
+            "tee=[pty,file=/tmp/a],file=/tmp/b",
+        ] {
+            SerialConfig::parse(bad).unwrap_err();
+        }
+
+        // Unsupported inner outputs rejected during validation.
+        assert_matches!(
+            SerialConfig::parse("tee=[off,file=/tmp/a]")
+                .unwrap()
+                .validate(),
+            Err(ValidationError::ConsoleTeeUnsupportedFirstOutput(
+                ConsoleOutput::Off
+            ))
+        );
+        assert_matches!(
+            SerialConfig::parse("tee=[tee=[pty,file=/tmp/a],file=/tmp/b]")
+                .unwrap()
+                .validate(),
+            Err(ValidationError::ConsoleTeeUnsupportedFirstOutput(
+                ConsoleOutput::Tee { .. }
+            ))
+        );
+        assert_matches!(
+            SerialConfig::parse("tee=[pty,tty]").unwrap().validate(),
+            Err(ValidationError::ConsoleTeeUnsupportedSecondOutput(
+                ConsoleOutput::Tty
+            ))
+        );
+        assert_matches!(
+            SerialConfig::parse("tee=[tcp=127.0.0.1:0,file=/tmp/a]")
+                .unwrap()
+                .validate(),
+            Err(ValidationError::ConsoleTcpPortZero)
+        );
     }
 
     #[cfg(target_arch = "x86_64")]
@@ -6506,10 +6901,60 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         );
         assert_eq!(serde_json::to_value(&config).unwrap(), json);
 
+        let tee = DebugConsoleConfig::parse("tee=[tty,file=/tmp/debug.log],iobase=0xe9").unwrap();
+        assert_eq!(
+            tee,
+            DebugConsoleConfig {
+                output: ConsoleOutput::Tee {
+                    tee: Box::new([
+                        ConsoleOutput::Tty,
+                        ConsoleOutput::File {
+                            file: PathBuf::from("/tmp/debug.log"),
+                        },
+                    ]),
+                },
+                iobase: Some(0xe9),
+            }
+        );
+        tee.validate().unwrap();
+
         // The debug console has no socket or TCP backend.
-        for options in ["socket=/tmp/console.sock", "tcp=127.0.0.1:4444"] {
+        for options in [
+            "socket=/tmp/console.sock",
+            "tcp=127.0.0.1:4444",
+            "tee=[socket=/tmp/console.sock,file=/tmp/debug.log]",
+            "tee=[tcp=127.0.0.1:4444,file=/tmp/debug.log]",
+        ] {
             DebugConsoleConfig::parse(options).unwrap_err();
         }
+        for output in [
+            ConsoleOutput::Socket {
+                socket: PathBuf::from("/tmp/console.sock"),
+            },
+            ConsoleOutput::Tcp {
+                tcp: TcpConsoleConfig {
+                    address: "127.0.0.1:4444".parse().unwrap(),
+                    server: true,
+                },
+            },
+        ] {
+            let invalid = DebugConsoleConfig {
+                output: output.clone(),
+                iobase: Some(0xe9),
+            };
+            assert_eq!(
+                invalid.validate(),
+                Err(ValidationError::DebugConsoleUnsupportedOutput(output))
+            );
+        }
+        assert_matches!(
+            DebugConsoleConfig::parse("tee=[pty,file=/tmp/debug.log]")
+                .unwrap()
+                .validate(),
+            Err(ValidationError::DebugConsoleUnsupportedOutput(
+                ConsoleOutput::Pty { file: None }
+            ))
+        );
     }
 
     fn device_fixture() -> DeviceConfig {
