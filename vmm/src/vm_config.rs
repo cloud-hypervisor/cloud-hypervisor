@@ -797,7 +797,31 @@ pub enum ConsoleOutput {
     Tcp {
         tcp: TcpConsoleConfig,
     },
+    Tee {
+        /// Two console outputs: the first handles input and output, the second
+        /// receives output only.
+        tee: Box<[ConsoleOutput; 2]>,
+    },
     Null,
+}
+
+impl ConsoleOutput {
+    /// Returns the primary console output, unwrapping `Tee` to its first entry.
+    pub fn primary(&self) -> &Self {
+        match self {
+            Self::Tee { tee } => &tee[0],
+            other => other,
+        }
+    }
+
+    /// Returns whether this output or any nested tee entry uses the host TTY.
+    pub fn uses_tty(&self) -> bool {
+        match self {
+            Self::Tty => true,
+            Self::Tee { tee } => tee.iter().any(Self::uses_tty),
+            _ => false,
+        }
+    }
 }
 
 impl ApplyLandlock for ConsoleOutput {
@@ -812,6 +836,11 @@ impl ApplyLandlock for ConsoleOutput {
             }
             ConsoleOutput::File { file } => landlock.add_rule_with_access(file, "rw")?,
             ConsoleOutput::Socket { socket } => landlock.add_rule_with_access(socket, "rw")?,
+            ConsoleOutput::Tee { tee } => {
+                for output in tee.iter() {
+                    output.apply_landlock(landlock)?;
+                }
+            }
             ConsoleOutput::Off
             | ConsoleOutput::Tty
             | ConsoleOutput::Tcp { .. }
@@ -830,7 +859,8 @@ pub struct SerialConfig {
 
 impl SerialConfig {
     pub const SYNTAX: &'static str = "Control serial port: \
-        \"off|null|pty|tty|file=<path>|socket=<path>|tcp=<loopback_ip>:<port>,server=on\"";
+        \"off|null|pty|tty|file=<path>|socket=<path>|tcp=<loopback_ip>:<port>,server=on|\
+        tee=[<output>,file=<path>]\"";
 }
 
 impl Default for SerialConfig {
@@ -858,7 +888,8 @@ pub struct ConsoleConfig {
 
 impl ConsoleConfig {
     pub const SYNTAX: &'static str = "Control (virtio) console: \
-        \"off|null|pty|tty|file=<path>|socket=<path>|tcp=<loopback_ip>:<port>,server=on,\
+        \"off|null|pty|tty|file=<path>|socket=<path>|tcp=<loopback_ip>:<port>,server=on|\
+        tee=[<output>,file=<path>],\
         iommu=off|virtio,id=<device_id>,pci_segment=<segment_id>,pci_device_id=<pci_slot>\"";
 }
 
