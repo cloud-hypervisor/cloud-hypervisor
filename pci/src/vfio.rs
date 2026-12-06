@@ -598,6 +598,12 @@ impl VfioBarRegion {
     fn is_p2p_mappable(&self) -> bool {
         self.length >= get_page_size()
     }
+
+    /// Records the BAR's guest address and writes it into the device BAR.
+    fn set_address(&mut self, vfio: &dyn Vfio, address: u64) {
+        self.start = GuestAddress(address);
+        write_device_bar(vfio, self.index, self.type_, address);
+    }
 }
 
 /// Shared mappable regions of a VFIO BAR exposed for peer-to-peer DMA lookups.
@@ -1133,12 +1139,12 @@ impl VfioCommon {
                 continue;
             }
             let Some(first) = region.bar_memory_regions.first() else {
-                region.start = GuestAddress(new_base);
+                region.set_address(&*self.vfio_wrapper, new_base);
                 continue;
             };
             let old_address = first.region.lock().unwrap().bar_address();
             if old_address == new_address {
-                region.start = GuestAddress(new_base);
+                region.set_address(&*self.vfio_wrapper, new_base);
                 continue;
             }
             let was_mapped: Vec<_> = region
@@ -1180,7 +1186,7 @@ impl VfioCommon {
                     return Err(e);
                 }
             }
-            region.start = GuestAddress(new_base);
+            region.set_address(&*self.vfio_wrapper, new_base);
         }
         Ok(())
     }
@@ -2949,17 +2955,33 @@ impl VfioPciDevice {
                     Vec::new()
                 };
 
+                let mmap_size = self.device.get_region_size(region.index);
+
                 // Don't try to mmap the region if it contains MSI-X table or
                 // MSI-X PBA subregion, and if we couldn't find MSIX_MAPPABLE
-                // in the list of supported capabilities.
+                // in the list of supported capabilities, unless the driver's
+                // sparse areas leave the MSI-X table unmapped.
                 if let Some(msix) = self.common.interrupt.msix.as_ref()
                     && (region.index == msix.cap.table_bir() || region.index == msix.cap.pba_bir())
                     && !caps.contains(&VfioRegionInfoCap::MsixMappable)
+                    && !caps.iter().any(|cap| match cap {
+                        VfioRegionInfoCap::SparseMmap(sparse_mmap) => {
+                            region.index != msix.cap.table_bir() || {
+                                let (offset, size) = msix.cap.table_range();
+                                sparse_areas_leave_unmapped(
+                                    &sparse_mmap.areas,
+                                    offset,
+                                    size,
+                                    mmap_size,
+                                )
+                            }
+                        }
+                        _ => false,
+                    })
                 {
                     continue;
                 }
 
-                let mmap_size = self.device.get_region_size(region.index);
                 let mmap_offset = self.device.get_region_offset(region.index);
 
                 let sparse_areas = Self::generate_sparse_areas(
@@ -3382,6 +3404,46 @@ where
     }
 }
 
+/// Writes a guest BAR address into the device's own config space.
+///
+/// BAR sizing leaves all ones in the device BAR, while the guest address lives
+/// only in the shadow config. Vendor VFIO drivers that decode region accesses
+/// against the device BAR (NVIDIA vGPU) reject every access until it is set.
+/// The expansion ROM BAR is left untouched.
+fn write_device_bar(vfio: &dyn Vfio, bar_id: u32, region_type: PciBarRegionType, addr: u64) {
+    if bar_id == VFIO_PCI_ROM_REGION_INDEX {
+        return;
+    }
+    let offset = PCI_CONFIG_BAR_OFFSET + bar_id * 4;
+    vfio.write_config_dword(offset, addr as u32);
+    if region_type == PciBarRegionType::Memory64BitRegion {
+        vfio.write_config_dword(offset + 4, (addr >> 32) as u32);
+    }
+    debug!("Programmed device BAR {bar_id} with {addr:#x}");
+}
+
+/// Whether any sparse mmap area overlaps `[offset, offset + size)`.
+fn sparse_areas_overlap(areas: &[VfioRegionSparseMmapArea], offset: u64, size: u64) -> bool {
+    areas
+        .iter()
+        .any(|area| area.offset < offset + size && offset < area.offset + area.size)
+}
+
+/// Whether mapping only `areas` leaves every page of `[offset, offset + size)`
+/// unmapped. A range beyond `region_size`, such as an MSI-X table that
+/// `fixup_msix_region()` moved into the upper half of an enlarged BAR, is not
+/// described by `areas` and never counts as unmapped.
+fn sparse_areas_leave_unmapped(
+    areas: &[VfioRegionSparseMmapArea],
+    offset: u64,
+    size: u64,
+    region_size: u64,
+) -> bool {
+    let start = align_page_size_down(offset);
+    let end = align_page_size_up(offset + size);
+    end <= region_size && !sparse_areas_overlap(areas, start, end - start)
+}
+
 #[cfg(test)]
 mod tests {
     use std::assert_matches;
@@ -3479,13 +3541,19 @@ mod tests {
     #[test]
     fn move_bar_maps_areas_only_while_assigned() {
         let page_size = get_page_size();
-        let mut common = test_vfio_common(Arc::new(DefaultVfio), None);
+        let device = MockConfigSpace::new(&[]);
+        let mut common = test_vfio_common(Arc::clone(&device), None);
         common.bars.push(unassigned_sparse_bar());
         let lookup_regions = common.mmio_regions();
 
         let base = 16 * page_size;
         common.move_bar(0, base).unwrap();
         assert_eq!(common.bars[0].start, GuestAddress(base));
+        assert_eq!(
+            u64::from(device.dword(0x10)),
+            base,
+            "the device BAR should follow the assignment"
+        );
         for entry in common.bars[0].bar_memory_regions.iter() {
             let mapping = entry.region.lock().unwrap();
             assert_eq!(mapping.bar_address(), Some(GuestAddress(base)));
@@ -3503,6 +3571,11 @@ mod tests {
 
         common.move_bar(0, UNASSIGNED_BAR_ADDRESS).unwrap();
         assert_eq!(common.bars[0].start, GuestAddress(UNASSIGNED_BAR_ADDRESS));
+        assert_eq!(
+            u64::from(device.dword(0x10)),
+            UNASSIGNED_BAR_ADDRESS,
+            "the device BAR should follow the clear"
+        );
         for entry in common.bars[0].bar_memory_regions.iter() {
             let mapping = entry.region.lock().unwrap();
             assert_eq!(mapping.bar_address(), None);
@@ -3561,7 +3634,8 @@ mod tests {
             .iter()
             .map(|entry| entry.region.lock().unwrap().slot().unwrap())
             .collect();
-        let mut common = test_vfio_common(Arc::new(DefaultVfio), None);
+        let device = MockConfigSpace::new(&[]);
+        let mut common = test_vfio_common(Arc::clone(&device), None);
         common.bars.push(VfioBarRegion {
             start: GuestAddress(page_size),
             length: 3 * page_size,
@@ -3572,6 +3646,11 @@ mod tests {
         let lookup_regions = common.mmio_regions();
 
         common.move_bar(0, 4 * page_size).unwrap_err();
+        assert_eq!(
+            device.dword(0x10),
+            0,
+            "a failed relocation must not reach the device BAR"
+        );
 
         assert_eq!(common.bars[0].start, GuestAddress(page_size));
         for (i, entry) in common.bars[0].bar_memory_regions.iter().enumerate() {
@@ -3666,7 +3745,8 @@ mod tests {
     #[test]
     fn dma_lookup_through_cloned_bar_tracks_relocation() {
         let page_size = get_page_size();
-        let mut common = test_vfio_common(Arc::new(DefaultVfio), None);
+        let device = MockConfigSpace::new(&[]);
+        let mut common = test_vfio_common(Arc::clone(&device), None);
         common.bars = sparse_mmio_regions();
         let lookup_regions = common.mmio_regions();
         let host_addresses = [
@@ -3681,6 +3761,11 @@ mod tests {
         for new_base in [10 * page_size, page_size] {
             let old_base = common.bars[0].start.raw_value();
             common.move_bar(0, new_base).unwrap();
+            assert_eq!(
+                u64::from(device.dword(0x10)),
+                new_base,
+                "the device BAR should follow the relocation"
+            );
 
             for (i, offset) in [0, 2 * page_size].into_iter().enumerate() {
                 assert!(
@@ -5065,5 +5150,194 @@ mod tests {
                 ("map", new_base, page_size as usize),
             ]
         );
+    }
+
+    #[test]
+    fn move_bar_programs_bars_without_mappings() {
+        let device = MockConfigSpace::new(&[]);
+        let mut common = test_vfio_common(Arc::clone(&device), None);
+        for (index, type_, length) in [
+            (0, PciBarRegionType::Memory32BitRegion, 0x4_0000),
+            (1, PciBarRegionType::Memory64BitRegion, 0x1000_0000),
+        ] {
+            common.bars.push(VfioBarRegion {
+                start: GuestAddress(UNASSIGNED_BAR_ADDRESS),
+                length,
+                type_,
+                index,
+                bar_memory_regions: Vec::new(),
+            });
+        }
+
+        common.move_bar(0, 0xe7ec_0000).unwrap();
+        common.move_bar(1, 0x3fff_e000_0000).unwrap();
+
+        assert_eq!(
+            device.dword(0x10),
+            0xe7ec_0000,
+            "a trapped BAR0 should still reach the device"
+        );
+        assert_eq!(
+            device.dword(0x14),
+            0xe000_0000,
+            "BAR1 should hold the low half"
+        );
+        assert_eq!(device.dword(0x18), 0x3fff, "BAR2 should hold the high half");
+    }
+
+    #[test]
+    fn write_device_bar_programs_32_and_64_bit_bars() {
+        let mock = MockConfigSpace::new(&[]);
+
+        write_device_bar(
+            mock.as_ref(),
+            0,
+            PciBarRegionType::Memory32BitRegion,
+            0xe7ec_0000,
+        );
+        write_device_bar(
+            mock.as_ref(),
+            3,
+            PciBarRegionType::Memory64BitRegion,
+            0x3fff_fc00_0000,
+        );
+
+        assert_eq!(
+            mock.dword(0x10),
+            0xe7ec_0000,
+            "BAR0 should hold the address"
+        );
+        assert_eq!(
+            mock.dword(0x14),
+            0,
+            "a 32-bit BAR0 write must not touch BAR1"
+        );
+        assert_eq!(
+            mock.dword(0x1c),
+            0xfc00_0000,
+            "BAR3 should hold the low half"
+        );
+        assert_eq!(mock.dword(0x20), 0x3fff, "BAR4 should hold the high half");
+    }
+
+    #[test]
+    fn write_device_bar_skips_the_rom_bar() {
+        let mock = MockConfigSpace::new(&[]);
+
+        write_device_bar(
+            mock.as_ref(),
+            VFIO_PCI_ROM_REGION_INDEX,
+            PciBarRegionType::Memory32BitRegion,
+            0xfeb0_0000,
+        );
+
+        assert_eq!(
+            mock.dword((PCI_ROM_EXP_BAR_INDEX * 4) as u32),
+            0,
+            "the expansion ROM BAR should be left untouched"
+        );
+    }
+
+    #[test]
+    fn sparse_areas_overlap_on_nvidia_vgpu_bar0_layout() {
+        // BAR0 of an A10M-20 vGPU VF as reported by nvidia-vgpu-vfio: the
+        // driver leaves [0xf000, 0x11000) out, and the 3-vector MSI-X table
+        // sits at 0x10000 with the PBA at 0x20000.
+        let areas = [
+            VfioRegionSparseMmapArea {
+                offset: 0,
+                size: 0xf000,
+            },
+            VfioRegionSparseMmapArea {
+                offset: 0x11000,
+                size: 0x2f000,
+            },
+        ];
+
+        assert!(
+            !sparse_areas_overlap(&areas, 0x10000, 0x30),
+            "the MSI-X table lies in the gap"
+        );
+        assert!(
+            sparse_areas_overlap(&areas, 0x20000, 0x8),
+            "the PBA lies in the second area"
+        );
+        assert!(
+            sparse_areas_overlap(&areas, 0xeff8, 0x10),
+            "a range straddling the end of the first area overlaps it"
+        );
+        assert!(
+            !sparse_areas_overlap(&areas, 0xf000, 0x2000),
+            "the exact gap overlaps nothing"
+        );
+    }
+
+    #[test]
+    fn sparse_areas_leave_unmapped_rounds_to_pages() {
+        let page = get_page_size();
+        let area = |offset, size| VfioRegionSparseMmapArea { offset, size };
+        // The NVIDIA vGPU BAR0 layout, in pages: the MSI-X table page sits in
+        // a two-page gap between the areas.
+        let areas = [area(0, 15 * page), area(17 * page, 47 * page)];
+        let region_size = 64 * page;
+
+        assert!(
+            sparse_areas_leave_unmapped(&areas, 16 * page, 0x30, region_size),
+            "a table inside the gap stays trapped"
+        );
+        assert!(
+            !sparse_areas_leave_unmapped(&areas, 32 * page, 0x8, region_size),
+            "a range inside the second area is mapped"
+        );
+        assert!(
+            !sparse_areas_leave_unmapped(
+                &[area(0, 16 * page + page / 2)],
+                16 * page + 3 * page / 4,
+                0x30,
+                region_size
+            ),
+            "a table sharing a page with an area is mapped even without byte overlap"
+        );
+        assert!(
+            !sparse_areas_leave_unmapped(&areas, region_size, 0x30, region_size),
+            "a table past the physical region, as after fixup_msix_region(), is not described by the areas"
+        );
+    }
+
+    #[test]
+    fn generate_sparse_areas_maps_driver_areas_whole() {
+        let page = get_page_size();
+        let area = |offset, size| VfioRegionSparseMmapArea { offset, size };
+        let (mut common, _) = test_msix_common(false, 3);
+        common.interrupt.msix = None;
+        common
+            .initialize_msix(
+                MsixCap::new(0, 3, (16 * page) as u32, 0, (32 * page) as u32),
+                0xb0,
+                0.into(),
+                None,
+            )
+            .unwrap();
+        // The MSI-X table page sits in the gap the driver left, and the PBA
+        // inside its second area.
+        let driver_areas = vec![area(0, 15 * page), area(17 * page, 47 * page)];
+        let caps = [VfioRegionInfoCap::SparseMmap(
+            vfio_ioctls::VfioRegionInfoCapSparseMmap {
+                areas: driver_areas.clone(),
+            },
+        )];
+
+        let areas = VfioPciDevice::generate_sparse_areas(
+            &caps,
+            VFIO_PCI_BAR0_REGION_INDEX,
+            0,
+            64 * page,
+            common.interrupt.msix.as_ref(),
+            0x8086,
+        )
+        .unwrap();
+
+        // NVIDIA's vGPU driver refuses to mmap part of a sparse area.
+        assert_eq!(areas, driver_areas, "driver areas should be mapped whole");
     }
 }
