@@ -6800,7 +6800,8 @@ mod common_parallel {
         // Before trying to run the test, verify the vdpa_sim_blk module is correctly loaded.
         assert!(exec_host_command_status("lsmod | grep vdpa_sim_blk").success());
 
-        let guest = basic_regular_guest!(JAMMY_IMAGE_NAME).with_cpu(2);
+        let mut guest = basic_regular_guest!(JAMMY_IMAGE_NAME).with_cpu(2);
+        guest.kernel_cmdline = Some(format!("{DIRECT_KERNEL_BOOT_CMDLINE} iommu.passthrough=1"));
         _test_vdpa_block(&guest);
     }
 
