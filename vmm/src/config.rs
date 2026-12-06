@@ -2649,13 +2649,17 @@ impl ConsoleOutput {
     const VALUE_OPTIONS: &[&str] = &["file", "socket", "tcp", "server"];
     const MODES: &[&str] = &["off", "pty", "tty", "null", "file", "socket", "tcp"];
 
-    fn parse(console: &str, map_err: impl Fn(OptionParserError) -> Error) -> Result<Self> {
+    fn parse(console: &str, map_err: fn(OptionParserError) -> Error) -> Result<Self> {
         let mut parser = OptionParser::new();
         parser
             .add_all_valueless(Self::VALUELESS_OPTIONS)
             .add_all(Self::VALUE_OPTIONS);
-        parser.parse_subset(console).map_err(&map_err)?;
+        parser.parse(console).map_err(map_err)?;
 
+        Self::from_parser(&parser, map_err)
+    }
+
+    fn from_parser(parser: &OptionParser, map_err: fn(OptionParserError) -> Error) -> Result<Self> {
         let mut modes = Self::MODES.iter().copied().filter(|opt| parser.is_set(opt));
         let mode = match (modes.next(), modes.next()) {
             (Some(mode), None) => mode,
@@ -2689,7 +2693,7 @@ impl ConsoleOutput {
                     .ok_or(Error::Validation(ValidationError::ConsoleTcpAddressMissing))?;
                 let server = parser
                     .convert::<Toggle>("server")
-                    .map_err(&map_err)?
+                    .map_err(map_err)?
                     .unwrap_or(Toggle(true))
                     .0;
                 if !server {
@@ -2801,7 +2805,7 @@ impl ConsoleConfig {
             .add_all(PciDeviceCommonConfig::OPTIONS_IOMMU);
         parser.parse(console).map_err(Error::ParseConsole)?;
 
-        let output = ConsoleOutput::parse(console, Error::ParseConsole)?;
+        let output = ConsoleOutput::from_parser(&parser, Error::ParseConsole)?;
         let pci_common = PciDeviceCommonConfig::parse(console)?;
 
         Ok(Self { output, pci_common })
@@ -2815,12 +2819,6 @@ impl ConsoleConfig {
 
 impl SerialConfig {
     pub fn parse(serial: &str) -> Result<Self> {
-        let mut parser = OptionParser::new();
-        parser
-            .add_all_valueless(ConsoleOutput::VALUELESS_OPTIONS)
-            .add_all(ConsoleOutput::VALUE_OPTIONS);
-        parser.parse(serial).map_err(Error::ParseSerial)?;
-
         let output = ConsoleOutput::parse(serial, Error::ParseSerial)?;
         Ok(Self { output })
     }
@@ -2848,7 +2846,7 @@ impl DebugConsoleConfig {
             .parse(debug_console_ops)
             .map_err(Error::ParseDebugConsole)?;
 
-        let output = ConsoleOutput::parse(debug_console_ops, Error::ParseDebugConsole)?;
+        let output = ConsoleOutput::from_parser(&parser, Error::ParseDebugConsole)?;
         let mut iobase: Option<u16> = None;
 
         if parser.is_set("iobase")
