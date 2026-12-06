@@ -2647,6 +2647,7 @@ impl PmemConfig {
 impl ConsoleOutput {
     const VALUELESS_OPTIONS: &[&str] = &["off", "pty", "tty", "null"];
     const VALUE_OPTIONS: &[&str] = &["file", "socket", "tcp", "server"];
+    const MODES: &[&str] = &["off", "pty", "tty", "null", "file", "socket", "tcp"];
 
     fn parse(console: &str, map_err: impl Fn(OptionParserError) -> Error) -> Result<Self> {
         let mut parser = OptionParser::new();
@@ -2655,51 +2656,57 @@ impl ConsoleOutput {
             .add_all(Self::VALUE_OPTIONS);
         parser.parse_subset(console).map_err(&map_err)?;
 
-        let output = if parser.is_set("off") {
-            ConsoleOutput::Off
-        } else if parser.is_set("pty") {
-            ConsoleOutput::Pty { file: None }
-        } else if parser.is_set("tty") {
-            ConsoleOutput::Tty
-        } else if parser.is_set("null") {
-            ConsoleOutput::Null
-        } else if parser.is_set("file") {
-            let file = parser
-                .get("file")
-                .ok_or(Error::Validation(ValidationError::ConsoleFileMissing))?;
-            ConsoleOutput::File {
-                file: PathBuf::from(file),
+        let mut modes = Self::MODES.iter().copied().filter(|opt| parser.is_set(opt));
+        let mode = match (modes.next(), modes.next()) {
+            (Some(mode), None) => mode,
+            _ => return Err(Error::ParseConsoleInvalidModeGiven),
+        };
+
+        let output = match mode {
+            "off" => ConsoleOutput::Off,
+            "pty" => ConsoleOutput::Pty { file: None },
+            "tty" => ConsoleOutput::Tty,
+            "null" => ConsoleOutput::Null,
+            "file" => {
+                let file = parser
+                    .get("file")
+                    .ok_or(Error::Validation(ValidationError::ConsoleFileMissing))?;
+                ConsoleOutput::File {
+                    file: PathBuf::from(file),
+                }
             }
-        } else if parser.is_set("socket") {
-            let socket = parser
-                .get("socket")
-                .ok_or(Error::Validation(ValidationError::ConsoleSocketPathMissing))?;
-            ConsoleOutput::Socket {
-                socket: PathBuf::from(socket),
+            "socket" => {
+                let socket = parser
+                    .get("socket")
+                    .ok_or(Error::Validation(ValidationError::ConsoleSocketPathMissing))?;
+                ConsoleOutput::Socket {
+                    socket: PathBuf::from(socket),
+                }
             }
-        } else if parser.is_set("tcp") {
-            let address = parser
-                .get("tcp")
-                .ok_or(Error::Validation(ValidationError::ConsoleTcpAddressMissing))?;
-            let server = parser
-                .convert::<Toggle>("server")
-                .map_err(&map_err)?
-                .unwrap_or(Toggle(true))
-                .0;
-            if !server {
-                return Err(Error::Validation(
-                    ValidationError::ConsoleTcpClientUnsupported,
-                ));
+            "tcp" => {
+                let address = parser
+                    .get("tcp")
+                    .ok_or(Error::Validation(ValidationError::ConsoleTcpAddressMissing))?;
+                let server = parser
+                    .convert::<Toggle>("server")
+                    .map_err(&map_err)?
+                    .unwrap_or(Toggle(true))
+                    .0;
+                if !server {
+                    return Err(Error::Validation(
+                        ValidationError::ConsoleTcpClientUnsupported,
+                    ));
+                }
+                ConsoleOutput::Tcp {
+                    tcp: TcpConsoleConfig {
+                        address: parse_tcp_address(&address).map_err(|source| {
+                            Error::ResolveConsoleTcpAddress { address, source }
+                        })?,
+                        server,
+                    },
+                }
             }
-            ConsoleOutput::Tcp {
-                tcp: TcpConsoleConfig {
-                    address: parse_tcp_address(&address)
-                        .map_err(|source| Error::ResolveConsoleTcpAddress { address, source })?,
-                    server,
-                },
-            }
-        } else {
-            return Err(Error::ParseConsoleInvalidModeGiven);
+            _ => unreachable!(),
         };
 
         if parser.is_set("server") && !matches!(output, ConsoleOutput::Tcp { .. }) {
@@ -6340,6 +6347,8 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
 
         ConsoleConfig::parse("").unwrap_err();
         ConsoleConfig::parse("badmode").unwrap_err();
+        ConsoleConfig::parse("pty,tty").unwrap_err();
+        ConsoleConfig::parse("pty,file=/tmp/console").unwrap_err();
         assert_eq!(
             ConsoleConfig::parse("off")?,
             console_config(ConsoleOutput::Off, IommuType::Off)
