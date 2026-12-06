@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0 AND BSD-3-Clause
 
 use std::io;
+use std::mem::offset_of;
 use std::num::Wrapping;
 use std::os::unix::io::{AsRawFd, RawFd};
 use std::sync::Arc;
@@ -324,30 +325,10 @@ impl RxVirtio {
             // Parse the descriptor chain into iovecs. On error, the offending
             // head descriptor is still added to the used ring with len 0
             // below, so the guest does not see a descriptor leak.
-            let parse_result: Result<(GuestAddress, Iovecs), NetQueuePairError> = (|| {
+            let parse_result: Result<Iovecs, NetQueuePairError> = (|| {
                 let desc = desc_chain
                     .next()
                     .ok_or(NetQueuePairError::DescriptorChainTooShort)?;
-
-                // num_buffers is written into the head descriptor, so it must
-                // hold the whole virtio-net header.
-                if (desc.len() as usize) < vnet_hdr_len() {
-                    return Err(NetQueuePairError::DescriptorInvalidHeader);
-                }
-
-                let num_buffers_addr = desc_chain
-                    .memory()
-                    .checked_offset(
-                        desc.addr()
-                            .translate_gva(access_platform, vnet_hdr_len(), AccessType::Write)
-                            .map_err(|e| {
-                                NetQueuePairError::GuestMemory(
-                                    vm_memory::GuestMemoryError::IOError(e),
-                                )
-                            })?,
-                        10,
-                    )
-                    .ok_or(NetQueuePairError::DescriptorInvalidHeader)?;
                 let mut next_desc = Some(desc);
 
                 while let Some(desc) = next_desc {
@@ -371,11 +352,14 @@ impl RxVirtio {
                     next_desc = desc_chain.next();
                 }
 
-                let iovecs = guest_ranges_to_iovecs(&guest_ranges, desc_chain.memory())?;
-                Ok((num_buffers_addr, iovecs))
+                if guest_ranges.iter().map(|(_, len)| *len).sum::<usize>() < vnet_hdr_len() {
+                    return Err(NetQueuePairError::DescriptorInvalidHeader);
+                }
+
+                guest_ranges_to_iovecs(&guest_ranges, desc_chain.memory())
             })();
 
-            let (num_buffers_addr, iovecs) = match parse_result {
+            let iovecs = match parse_result {
                 Ok(parsed) => parsed,
                 Err(e) => {
                     queue
@@ -408,10 +392,6 @@ impl RxVirtio {
 
                     if e.raw_os_error() == Some(libc::EINVAL) {
                         error!("net: rx: dropping undersized buffer: {e}");
-                        desc_chain
-                            .memory()
-                            .write_obj(0u16, num_buffers_addr)
-                            .map_err(NetQueuePairError::GuestMemory)?;
                         0
                     } else {
                         queue.go_to_previous_position();
@@ -423,10 +403,6 @@ impl RxVirtio {
                         "net: rx: buffer too short for virtio_net_hdr ({result} < {})",
                         vnet_hdr_len()
                     );
-                    desc_chain
-                        .memory()
-                        .write_obj(0u16, num_buffers_addr)
-                        .map_err(NetQueuePairError::GuestMemory)?;
                     0
                 } else {
                     // readv() bypasses dirty bitmap. Update the touched pages manually
@@ -445,23 +421,41 @@ impl RxVirtio {
                         remaining -= n;
                     }
 
-                    // Write num_buffers to guest memory. Always 1 because the
-                    // frame is never spread over more than one descriptor chain.
-                    if let Err(e) = desc_chain.memory().write_obj(1u16, num_buffers_addr) {
-                        // Surface the bad descriptor to the guest with len 0 so
-                        // the used ring stays consistent before bailing.
-                        queue
-                            .add_used(desc_chain.memory(), desc_chain.head_index(), 0)
-                            .map_err(NetQueuePairError::QueueAddUsed)?;
-                        return Err(NetQueuePairError::GuestMemory(e));
-                    }
-
-                    self.counter_bytes += Wrapping(result as u64 - vnet_hdr_len() as u64);
-                    self.counter_frames += Wrapping(1);
-
                     result as u32
                 }
             };
+
+            // num_buffers can straddle descriptors. A received frame uses
+            // one chain even when its header is split across several buffers.
+            let num_buffers = u16::from(len != 0).to_le_bytes();
+            let mut remaining = num_buffers.as_slice();
+            let mut offset = offset_of!(virtio_net_hdr_v1, num_buffers);
+            for (addr, range_len) in &guest_ranges {
+                if offset >= *range_len {
+                    offset -= *range_len;
+                    continue;
+                }
+                let copied = remaining.len().min(*range_len - offset);
+                if let Err(e) = desc_chain
+                    .memory()
+                    .write_slice(&remaining[..copied], GuestAddress(addr.0 + offset as u64))
+                {
+                    queue
+                        .add_used(desc_chain.memory(), desc_chain.head_index(), 0)
+                        .map_err(NetQueuePairError::QueueAddUsed)?;
+                    return Err(NetQueuePairError::GuestMemory(e));
+                }
+                remaining = &remaining[copied..];
+                if remaining.is_empty() {
+                    break;
+                }
+                offset = 0;
+            }
+
+            if len != 0 {
+                self.counter_bytes += Wrapping(u64::from(len) - vnet_hdr_len() as u64);
+                self.counter_frames += Wrapping(1);
+            }
 
             // For the sake of simplicity (keeping the handling of RX_QUEUE_EVENT and
             // RX_TAP_EVENT totally asynchronous), we always let the 'last' descriptor
@@ -846,7 +840,7 @@ mod tests {
     }
 
     #[test]
-    fn rx_rejects_head_shorter_than_header() {
+    fn rx_rejects_chain_shorter_than_header() {
         const BUF0: u64 = 0x10000;
         const BUF1: u64 = 0x20000;
         const CANARY: u8 = 0xcd;
@@ -854,7 +848,7 @@ mod tests {
         let mem =
             GuestMemoryMmap::<AtomicBitmap>::from_ranges(&[(GuestAddress(0), 0x10_0000)]).unwrap();
         mem.write_slice(&[CANARY; 16], GuestAddress(BUF0)).unwrap();
-        // One RX chain whose head holds a single byte, followed by a page
+        // One RX chain with only eleven bytes in total.
         let vq = MockSplitQueue::new(&mem, 16);
         vq.add_desc_chains(
             &[
@@ -864,7 +858,7 @@ mod tests {
                     (VRING_DESC_F_WRITE | VRING_DESC_F_NEXT) as u16,
                     1,
                 )),
-                RawDescriptor::from(Descriptor::new(BUF1, 0x1000, VRING_DESC_F_WRITE as u16, 0)),
+                RawDescriptor::from(Descriptor::new(BUF1, 10, VRING_DESC_F_WRITE as u16, 0)),
             ],
             0,
         )
