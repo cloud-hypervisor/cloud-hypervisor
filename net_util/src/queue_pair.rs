@@ -840,6 +840,86 @@ mod tests {
     }
 
     #[test]
+    fn rx_receives_split_header_across_wrapped_chain() {
+        const BUFS: [u64; 3] = [0x10000, 0x20000, 0x30000];
+        const SLOTS: [u16; 3] = [15, 0, 1];
+        const CANARY: u8 = 0xcd;
+
+        for (first, second) in [(5, 9), (11, 1), (1, 1)] {
+            for packet_len in [100, 5] {
+                let mem =
+                    GuestMemoryMmap::<AtomicBitmap>::from_ranges(&[(GuestAddress(0), 0x10_0000)])
+                        .unwrap();
+                let vq = MockSplitQueue::new(&mem, 16);
+                let lens = [first, second, 100 - first - second];
+                for i in 0..3 {
+                    mem.write_slice(&[CANARY; 101], GuestAddress(BUFS[i]))
+                        .unwrap();
+                    vq.desc_table()
+                        .store(
+                            SLOTS[i],
+                            RawDescriptor::from(Descriptor::new(
+                                BUFS[i],
+                                lens[i],
+                                (VRING_DESC_F_WRITE | if i < 2 { VRING_DESC_F_NEXT } else { 0 })
+                                    as u16,
+                                if i < 2 { SLOTS[i + 1] } else { 0 },
+                            )),
+                        )
+                        .unwrap();
+                }
+                vq.avail().ring().ref_at(15).unwrap().store(15);
+                vq.avail().idx().store(16);
+                let mut queue: Queue = vq.create_queue().unwrap();
+                queue.set_next_avail(15);
+                queue.set_next_used(15);
+                vq.used().idx().store(15);
+                let tap = {
+                    let (tx, rx) = UnixDatagram::pair().unwrap();
+                    rx.set_nonblocking(true).unwrap();
+                    tx.send(&vec![0xab; packet_len]).unwrap();
+                    Tap::new_for_fuzzing(File::from(OwnedFd::from(rx)), "test")
+                };
+                let mut rx = RxVirtio::new();
+                rx.process_desc_chain(&mem, &tap, &mut queue, &mut None, None)
+                    .unwrap();
+
+                let mut expected = [CANARY; 100];
+                expected[..packet_len].fill(0xab);
+                let valid = packet_len >= vnet_hdr_len();
+                expected[10..12].copy_from_slice(&u16::from(valid).to_le_bytes());
+                let mut received = Vec::new();
+                for (addr, len) in BUFS.iter().zip(lens) {
+                    let mut buf = vec![0; len as usize];
+                    mem.read_slice(&mut buf, GuestAddress(*addr)).unwrap();
+                    received.extend_from_slice(&buf);
+                    assert_eq!(
+                        mem.read_obj::<u8>(GuestAddress(*addr + u64::from(len)))
+                            .unwrap(),
+                        CANARY
+                    );
+                }
+                assert_eq!(received, expected);
+                assert_eq!(u16::from_le(vq.used().idx().load()), 16);
+                let used = vq.used().ring().ref_at(15).unwrap().load();
+                assert_eq!(
+                    (used.id(), used.len()),
+                    (15, if valid { packet_len as u32 } else { 0 })
+                );
+                assert_eq!(rx.counter_frames.0, u64::from(valid));
+                assert_eq!(
+                    rx.counter_bytes.0,
+                    if valid {
+                        (packet_len - vnet_hdr_len()) as u64
+                    } else {
+                        0
+                    }
+                );
+            }
+        }
+    }
+
+    #[test]
     fn rx_rejects_chain_shorter_than_header() {
         const BUF0: u64 = 0x10000;
         const BUF1: u64 = 0x20000;
