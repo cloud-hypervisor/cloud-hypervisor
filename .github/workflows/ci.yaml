@@ -144,8 +144,10 @@ jobs:
       - *cancel-run-on-failure
   lychee:
     name: lychee
-    needs: [preflight]
-    if: needs.preflight.outputs.docs == 'true' || needs.preflight.outputs.full == 'true'
+    needs: [preflight, unit-tests-x86-64]
+    if: >-
+      !cancelled() && needs.preflight.result == 'success' &&
+      (needs.preflight.outputs.docs == 'true' || needs.preflight.outputs.full == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -683,7 +685,16 @@ jobs:
           set -eufo pipefail
           test -e /dev/kvm || { echo "::error::/dev/kvm missing on runner"; exit 1; }
       - name: Run unit tests
-        run: scripts/dev_cli.sh tests --unit --libc ${{ matrix.libc }}
+        run: |
+          coverage_args=()
+          if [[ "${{ matrix.libc }}" == gnu ]]; then
+            coverage_args=(--coverage -- -- lcov)
+          fi
+          scripts/dev_cli.sh tests --unit --libc "${{ matrix.libc }}" "${coverage_args[@]}"
+      - name: Summarize unit test line coverage
+        if: matrix.libc == 'gnu'
+        continue-on-error: true
+        run: ./scripts/summarize-coverage.py coverage.info >> "$GITHUB_STEP_SUMMARY"
       - *cancel-run-on-failure
   # PR-only: delay integration testing until the build and quality gates pass.
   integration-x86-64-pr:
