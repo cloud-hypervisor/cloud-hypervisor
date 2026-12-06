@@ -60,10 +60,14 @@ pub(super) fn apply_dealloc_action(
         DeallocAction::WriteZeroes {
             host_offset,
             length,
-        } => data_file
-            .file_mut()
-            .write_zeroes_at(*host_offset, *length)
-            .map(|_| ()),
+        } => {
+            let result = data_file
+                .file_mut()
+                .write_zeroes_at(*host_offset, *length)
+                .map(|_| ());
+            metadata.complete_data_write(*host_offset);
+            result
+        }
     }
 }
 
@@ -153,12 +157,11 @@ pub(super) fn cow_write_sync(
                 offset: host_offset,
             } => {
                 let mut buf = vec![0u8; count];
-                op.read_bytes_at(buf_offset, &mut buf)
-                    .map_err(AsyncIoError::WriteVectored)?;
-                data_file
-                    .file()
-                    .write_all_at(&buf, host_offset)
-                    .map_err(AsyncIoError::WriteVectored)?;
+                let result = op
+                    .read_bytes_at(buf_offset, &mut buf)
+                    .and_then(|()| data_file.file().write_all_at(&buf, host_offset));
+                metadata.complete_data_write(host_offset);
+                result.map_err(AsyncIoError::WriteVectored)?;
             }
         }
         buf_offset += count;

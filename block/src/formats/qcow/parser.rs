@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: Apache-2.0 AND BSD-3-Clause
 
 use std::cmp::{max, min};
+use std::collections::HashMap;
 use std::fmt::{Debug, Formatter, Result as FmtResult};
 use std::fs::{OpenOptions, read_link};
 use std::os::fd::AsRawFd;
@@ -535,6 +536,7 @@ pub(crate) fn parse_qcow(
         refcounts,
         avail_clusters,
         unref_clusters: Vec::new(),
+        in_flight_writes: HashMap::new(),
     };
 
     Ok((inner, backing_file, sparse))

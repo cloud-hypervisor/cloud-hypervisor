@@ -157,7 +157,7 @@ mod tests {
     use crate::error::BlockErrorKind;
     use crate::formats::qcow;
     use crate::formats::qcow::common::apply_dealloc_action;
-    use crate::formats::qcow::metadata::{ClusterReadMapping, DeallocAction};
+    use crate::formats::qcow::metadata::{ClusterReadMapping, ClusterWriteMapping, DeallocAction};
     use crate::formats::qcow::test_util::{
         compress_allocated_clusters, header_field, read_u64_at, write_u64_at,
     };
@@ -2288,6 +2288,83 @@ mod tests {
         // Queue A resumes. Completing the old action must not touch the new
         // L2, and only now may the old data cluster enter unref_clusters.
         apply_dealloc_action(&aio.metadata, &mut aio.data_file, &actions[0]).unwrap();
+        metadata.flush().unwrap();
+        drop(aio);
+        drop(metadata);
+
+        let reopened = QcowDisk::new(file.try_clone().unwrap(), false, false, true, false).unwrap();
+        let read_back = async_read(&reopened, new_guest_offset, CLUSTER_SIZE as usize);
+        assert!(read_back.iter().all(|&byte| byte == 0x5a));
+    }
+
+    #[test]
+    fn stale_write_cannot_land_on_a_reused_cluster() {
+        const CLUSTER_SIZE: u64 = 1 << 16;
+        const L2_ENTRIES: u64 = CLUSTER_SIZE / 8;
+        const L1_SPAN: u64 = CLUSTER_SIZE * L2_ENTRIES;
+
+        let temp = TempFile::new().unwrap();
+        let file = temp.as_file().try_clone().unwrap();
+        let virtual_size = L1_SPAN + 2 * CLUSTER_SIZE;
+        qcow::create_image(&file, virtual_size, None).unwrap();
+
+        // Seed one allocated data cluster below L1[0].
+        {
+            let disk = QcowDisk::new(file.try_clone().unwrap(), false, false, true, false).unwrap();
+            async_write(&disk, 0, &vec![0x11; CLUSTER_SIZE as usize]);
+            async_fsync(&disk);
+        }
+
+        let raw = AlignedFile::new(file.try_clone().unwrap(), false);
+        let (inner, backing, sparse) = super::super::parser::parse_qcow(raw, 0, true).unwrap();
+        assert!(backing.is_none());
+        let data_file = inner.raw_file.clone();
+        let metadata = Arc::new(QcowMetadata::new(inner));
+        let mut aio = QcowSync::new(Arc::clone(&metadata), data_file.clone(), None, sparse);
+
+        // Queue A: map a write to the data cluster, then stall before the
+        // host write.
+        let ClusterWriteMapping::Allocated {
+            offset: stale_write_offset,
+        } = metadata.map_cluster_for_write(0, None).unwrap();
+
+        // Queue B: discard the same cluster, punch it and flush.
+        let actions = metadata
+            .deallocate_bytes(0, CLUSTER_SIZE as usize, true, false, None)
+            .unwrap();
+        assert_eq!(actions.len(), 1);
+        assert_matches!(
+            actions[0],
+            DeallocAction::PunchHole { host_offset, .. } if host_offset == stale_write_offset
+        );
+        apply_dealloc_action(&aio.metadata, &mut aio.data_file, &actions[0]).unwrap();
+        metadata.flush().unwrap();
+
+        // Queue B: allocate a new L2 and commit it. The cluster with the
+        // stalled write must not be selected.
+        let new_guest_offset = L1_SPAN;
+        aio.write_from_vec(
+            new_guest_offset as libc::off_t,
+            OwnedIoBuffer::from_vec(vec![0x5a; CLUSTER_SIZE as usize]),
+            77,
+        )
+        .unwrap();
+        let completion = aio.next_completed_request().unwrap();
+        assert_eq!(completion_tuple(&completion), (77, CLUSTER_SIZE as i32));
+        aio.fsync(None).unwrap();
+
+        let inspect = file.try_clone().unwrap();
+        let l1_table_offset = read_u64_at(&inspect, header_field::L1_TABLE_OFFSET as u64);
+        let committed_l2 = read_u64_at(&inspect, l1_table_offset + 8) & TEST_L1_L2_ADDR_MASK;
+        assert_ne!(committed_l2, stale_write_offset);
+
+        // Queue A resumes. The delayed guest data must not touch the new
+        // L2, and only now may the old data cluster enter unref_clusters.
+        data_file
+            .file()
+            .write_all_at(&vec![0xee; CLUSTER_SIZE as usize], stale_write_offset)
+            .unwrap();
+        metadata.complete_data_write(stale_write_offset);
         metadata.flush().unwrap();
         drop(aio);
         drop(metadata);

@@ -17,7 +17,7 @@
 //! operations upgrade to a write lock.
 
 use std::cmp::min;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::os::unix::fs::FileExt;
 use std::sync::{Arc, RwLock};
 use std::{io, mem};
@@ -285,6 +285,21 @@ pub(super) struct QcowMetadata {
     decoder: Arc<dyn Decoder>,
 }
 
+/// A host data cluster with guest writes in flight.
+///
+/// Write mappings are handed out under the metadata lock, but the data is
+/// written afterwards without it. A concurrent deallocation on another
+/// queue must not let such a cluster be allocated again before the delayed
+/// write lands, since the write would then clobber the new owner.
+#[derive(Default)]
+pub(crate) struct InFlightWrites {
+    /// Mapped guest writes whose host I/O has not completed yet.
+    writes: usize,
+    /// The cluster was fully deallocated and punched while a write was in
+    /// flight. It enters `unref_clusters` once the last write completes.
+    freed: bool,
+}
+
 /// The actual metadata state, accessible only through the RwLock.
 pub(crate) struct QcowState {
     pub(crate) header: QcowHeader,
@@ -295,6 +310,8 @@ pub(crate) struct QcowState {
     pub(crate) refcounts: RefCount,
     pub(crate) avail_clusters: Vec<u64>,
     pub(crate) unref_clusters: Vec<u64>,
+    /// Host data clusters, by cluster address, with guest writes in flight.
+    pub(crate) in_flight_writes: HashMap<u64, InFlightWrites>,
     /// Dedicated file descriptor for metadata I/O covering L2 table reads,
     /// refcount block reads and dirty eviction writes. This is a dup clone
     /// of the original fd, separate from the per queue data I/O fds.
@@ -394,13 +411,26 @@ impl QcowMetadata {
     /// unallocated and a backing file exists, the caller should have already
     /// read the backing cluster data and pass it here. If None, the new
     /// cluster is zeroed.
+    ///
+    /// The mapped cluster is kept out of the allocator until the caller
+    /// reports the data write done with complete_data_write.
     pub(super) fn map_cluster_for_write(
         &self,
         address: u64,
         backing_data: Option<Vec<u8>>,
     ) -> io::Result<ClusterWriteMapping> {
         let mut inner = self.inner.write().unwrap();
-        inner.map_write(address, backing_data)
+        let mapping = inner.map_write(address, backing_data)?;
+        let ClusterWriteMapping::Allocated { offset } = mapping;
+        inner.begin_data_write(offset);
+        Ok(mapping)
+    }
+
+    /// Reports that the host write to a cluster mapped by
+    /// map_cluster_for_write, or targeted by a DeallocAction::WriteZeroes,
+    /// has finished, whether or not it succeeded.
+    pub(super) fn complete_data_write(&self, host_offset: u64) {
+        self.inner.write().unwrap().end_data_write(host_offset);
     }
 
     pub(super) fn flush(&self) -> io::Result<()> {
@@ -512,6 +542,7 @@ impl QcowMetadata {
                 };
                 let mapping = inner.map_write(curr_addr, backing_data)?;
                 let ClusterWriteMapping::Allocated { offset } = mapping;
+                inner.begin_data_write(offset);
                 actions.push(DeallocAction::WriteZeroes {
                     host_offset: offset,
                     length: count,
@@ -531,8 +562,15 @@ impl QcowMetadata {
     /// `unref_clusters` (rather than directly to `avail_clusters`) preserves
     /// the existing rule that metadata must be flushed before a freed cluster
     /// can be allocated again.
+    ///
+    /// A cluster that another queue is still writing to stays out of the
+    /// free lists until that write completes, see InFlightWrites.
     pub(super) fn complete_punch_hole(&self, host_offset: u64) {
-        self.inner.write().unwrap().unref_clusters.push(host_offset);
+        let mut inner = self.inner.write().unwrap();
+        match inner.in_flight_writes.get_mut(&host_offset) {
+            Some(in_flight) => in_flight.freed = true,
+            None => inner.unref_clusters.push(host_offset),
+        }
     }
 
     pub(super) fn virtual_size(&self) -> u64 {
@@ -950,6 +988,33 @@ impl QcowState {
                 evicted,
             )
         })
+    }
+
+    /// Records a guest write in flight to the cluster holding host_offset.
+    fn begin_data_write(&mut self, host_offset: u64) {
+        let cluster_addr = self.raw_file.cluster_address(host_offset);
+        self.in_flight_writes
+            .entry(cluster_addr)
+            .or_default()
+            .writes += 1;
+    }
+
+    /// Drops a guest write in flight to the cluster holding host_offset. A
+    /// cluster freed in the meantime becomes eligible for reuse only now.
+    fn end_data_write(&mut self, host_offset: u64) {
+        let cluster_addr = self.raw_file.cluster_address(host_offset);
+        let Some(in_flight) = self.in_flight_writes.get_mut(&cluster_addr) else {
+            return;
+        };
+        in_flight.writes -= 1;
+        if in_flight.writes > 0 {
+            return;
+        }
+        let freed = in_flight.freed;
+        self.in_flight_writes.remove(&cluster_addr);
+        if freed {
+            self.unref_clusters.push(cluster_addr);
+        }
     }
 
     /// Allocates a new cluster from the free list or by extending the file.
