@@ -136,9 +136,13 @@ fn tcp_console_transport(
 #[derive(Clone)]
 pub struct ConsoleInfo {
     pub console: ConsoleTransport,
+    pub console_tee: Option<Arc<File>>,
     pub serial: ConsoleTransport,
+    pub serial_tee: Option<Arc<File>>,
     #[cfg(target_arch = "x86_64")]
     pub debug: ConsoleTransport,
+    #[cfg(target_arch = "x86_64")]
+    pub debug_tee: Option<Arc<File>>,
 }
 
 fn modify_mode<F: FnOnce(&mut termios)>(
@@ -338,6 +342,34 @@ fn create_console_transport(
     }
 }
 
+fn create_console_transport_with_tee(
+    output: &mut ConsoleOutput,
+    kind: ConsoleDeviceKind,
+    vmm: &mut Vmm,
+    original_termios_opt: &mut Option<termios>,
+) -> ConsoleDeviceResult<(ConsoleTransport, Option<Arc<File>>)> {
+    if let ConsoleOutput::Tee { tee } = output {
+        let [first, second] = tee.as_mut();
+        if matches!(first, ConsoleOutput::Off | ConsoleOutput::Tee { .. }) {
+            return Err(ConsoleDeviceError::UnsupportedTeeOutput(first.clone()));
+        }
+        let ConsoleOutput::File { file: tee_path } = second else {
+            return Err(ConsoleDeviceError::UnsupportedTeeOutput(second.clone()));
+        };
+        let tee_file = File::create(tee_path.as_path()).map_err(|e| {
+            ConsoleDeviceError::CreateConsoleFile {
+                path: tee_path.clone(),
+                source: e,
+            }
+        })?;
+        let primary = create_console_transport(first, kind, vmm, original_termios_opt)?;
+        return Ok((primary, Some(Arc::new(tee_file))));
+    }
+
+    let primary = create_console_transport(output, kind, vmm, original_termios_opt)?;
+    Ok((primary, None))
+}
+
 pub(crate) fn pre_create_console_devices(vmm: &mut Vmm) -> ConsoleDeviceResult<ConsoleInfo> {
     // Drop the previous VM's console handles. The VMM serial socket listener
     // remains available for reuse across reboot and shutdown followed by boot.
@@ -348,26 +380,35 @@ pub(crate) fn pre_create_console_devices(vmm: &mut Vmm) -> ConsoleDeviceResult<C
     let original_termios = Arc::clone(&vmm.original_termios_opt);
     let mut original_termios_opt = original_termios.lock().unwrap();
 
+    let (console, console_tee) = create_console_transport_with_tee(
+        &mut vmconfig.console.output,
+        ConsoleDeviceKind::Console,
+        vmm,
+        &mut original_termios_opt,
+    )?;
+    let (serial, serial_tee) = create_console_transport_with_tee(
+        &mut vmconfig.serial.output,
+        ConsoleDeviceKind::Serial,
+        vmm,
+        &mut original_termios_opt,
+    )?;
+    #[cfg(target_arch = "x86_64")]
+    let (debug, debug_tee) = create_console_transport_with_tee(
+        &mut vmconfig.debug_console.output,
+        ConsoleDeviceKind::Debug,
+        vmm,
+        &mut original_termios_opt,
+    )?;
+
     let console_info = ConsoleInfo {
-        console: create_console_transport(
-            &mut vmconfig.console.output,
-            ConsoleDeviceKind::Console,
-            vmm,
-            &mut original_termios_opt,
-        )?,
-        serial: create_console_transport(
-            &mut vmconfig.serial.output,
-            ConsoleDeviceKind::Serial,
-            vmm,
-            &mut original_termios_opt,
-        )?,
+        console,
+        console_tee,
+        serial,
+        serial_tee,
         #[cfg(target_arch = "x86_64")]
-        debug: create_console_transport(
-            &mut vmconfig.debug_console.output,
-            ConsoleDeviceKind::Debug,
-            vmm,
-            &mut original_termios_opt,
-        )?,
+        debug,
+        #[cfg(target_arch = "x86_64")]
+        debug_tee,
     };
 
     vmm.serial_socket_listener = match &console_info.serial {
