@@ -92,6 +92,10 @@ pub enum ConsoleDeviceError {
     /// Error starting sigwinch listener
     #[error("Error starting sigwinch listener")]
     StartSigwinchListener(#[source] io::Error),
+
+    /// Unsupported output inside tee console configuration
+    #[error("Unsupported tee console output {0:?}")]
+    UnsupportedTeeOutput(ConsoleOutput),
 }
 
 type ConsoleDeviceResult<T> = result::Result<T, ConsoleDeviceError>;
@@ -330,6 +334,7 @@ fn create_console_transport(
         }
         ConsoleOutput::Null => Ok(ConsoleTransport::Null),
         ConsoleOutput::Off => Ok(ConsoleTransport::Off),
+        ConsoleOutput::Tee { .. } => Err(ConsoleDeviceError::UnsupportedTeeOutput(output.clone())),
     }
 }
 
