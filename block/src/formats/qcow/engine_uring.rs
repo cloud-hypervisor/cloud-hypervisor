@@ -120,7 +120,6 @@ impl QcowAsync {
             op.offset() as u64,
             &op,
             &self.metadata,
-            &self.data_file,
             &self.backing_file,
             self.cluster_size,
         ) {

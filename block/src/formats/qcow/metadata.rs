@@ -9,12 +9,14 @@
 //! QCOW2 metadata with lock based synchronization.
 //!
 //! QcowMetadata wraps the in memory QCOW2 metadata tables behind a single
-//! coarse RwLock. This separates metadata lookup from data I/O, allowing
-//! data reads and writes to proceed without holding the metadata lock.
+//! coarse RwLock. This allows data reads to proceed without holding the
+//! metadata lock, while writes hold the write lock across the host write
+//! so a concurrent discard and flush cannot reuse the cluster before the
+//! write lands.
 //!
 //! On L2 cache hit, map_clusters_for_read only needs a read lock with
 //! pure shared reference access on the cache. Cache misses and all write
-//! operations upgrade to a write lock.
+//! operations take the write lock.
 
 use std::cmp::min;
 use std::collections::BTreeMap;
@@ -236,12 +238,8 @@ pub(super) enum ClusterReadMapping {
 }
 
 /// Describes how to satisfy a guest write for a single cluster region.
-///
-/// Returned by QcowMetadata::map_cluster_for_write. The caller performs
-/// the actual data I/O using its own per queue file descriptor without
-/// holding the metadata lock.
 #[derive(Debug)]
-pub(super) enum ClusterWriteMapping {
+enum ClusterWriteMapping {
     /// The write target is at the given host file offset.
     /// This covers both already allocated clusters and freshly allocated ones.
     /// The offset is the exact byte position combining cluster base and
@@ -262,8 +260,6 @@ pub(crate) trait BackingRead: Send + Sync {
 pub(super) enum DeallocAction {
     /// Punch a hole at the given host file offset for a full cluster.
     PunchHole { host_offset: u64, length: u64 },
-    /// Write zeros at the given host file offset for a partial cluster.
-    WriteZeroes { host_offset: u64, length: usize },
 }
 
 /// Shared QCOW2 metadata protected by a coarse RwLock.
@@ -275,11 +271,10 @@ pub(super) enum DeallocAction {
 /// One instance is shared via Arc across all virtio blk queues. Each
 /// queue holds its own QcowRawFile clone for data I/O.
 ///
-/// Steady state guest I/O is read dominant at the metadata level. Every
-/// read and every write to an already allocated cluster only needs an
-/// L1 to L2 lookup, which completes under a shared read lock. Only
-/// cluster allocation, L2 cache eviction and resize take the exclusive
-/// write lock, so contention stays low and queues scale.
+/// Cached reads only need an L1 to L2 lookup under a shared read lock and
+/// perform data I/O after releasing it. Writes hold the exclusive write
+/// lock across host data I/O so another queue cannot deallocate and reuse
+/// a cluster while a write to it is in flight.
 pub(super) struct QcowMetadata {
     inner: RwLock<QcowState>,
     decoder: Arc<dyn Decoder>,
@@ -385,22 +380,23 @@ impl QcowMetadata {
         Ok(mappings)
     }
 
-    /// Maps a guest write address to a write mapping.
-    ///
-    /// Always takes a write lock since writes may need to allocate clusters,
-    /// update L2 entries and update refcounts.
+    /// Maps a guest write address and writes `data` while holding the metadata
+    /// write lock so the cluster cannot be freed and reused before the write
+    /// lands.
     ///
     /// The backing_data parameter is the COW source. If the cluster is
     /// unallocated and a backing file exists, the caller should have already
     /// read the backing cluster data and pass it here. If None, the new
     /// cluster is zeroed.
-    pub(super) fn map_cluster_for_write(
+    pub(super) fn write_cluster(
         &self,
         address: u64,
         backing_data: Option<Vec<u8>>,
-    ) -> io::Result<ClusterWriteMapping> {
+        data: &[u8],
+    ) -> io::Result<()> {
         let mut inner = self.inner.write().unwrap();
-        inner.map_write(address, backing_data)
+        let ClusterWriteMapping::Allocated { offset } = inner.map_write(address, backing_data)?;
+        inner.raw_file.file().write_all_at(data, offset)
     }
 
     pub(super) fn flush(&self) -> io::Result<()> {
@@ -439,11 +435,12 @@ impl QcowMetadata {
         inner.resize(new_size)
     }
 
-    /// Deallocates a range of bytes. Full clusters are deallocated via metadata.
-    /// If `zero_marker` is true, full-cluster deallocation records a logical
-    /// zero instead of an empty entry where backing data could otherwise be
-    /// exposed. Partial clusters need the caller to write zeros. This method
-    /// returns a list of actions the caller should take.
+    /// Deallocates a range of bytes. Full clusters are deallocated via metadata
+    /// and returned as punch-hole actions for the caller. If `zero_marker` is
+    /// true, full-cluster deallocation records a logical zero instead of an
+    /// empty entry where backing data could otherwise be exposed. Partial
+    /// clusters (and v2 clusters that cannot use a zero flag) are zeroed
+    /// directly while holding the metadata write lock.
     pub(crate) fn deallocate_bytes(
         &self,
         address: u64,
@@ -512,10 +509,7 @@ impl QcowMetadata {
                 };
                 let mapping = inner.map_write(curr_addr, backing_data)?;
                 let ClusterWriteMapping::Allocated { offset } = mapping;
-                actions.push(DeallocAction::WriteZeroes {
-                    host_offset: offset,
-                    length: count,
-                });
+                inner.raw_file.file_mut().write_zeroes_at(offset, count)?;
             }
 
             nwritten += count;
@@ -1790,10 +1784,13 @@ mod tests {
                     Some(&UnreadableBacking),
                 )
                 .unwrap();
+            assert!(actions.is_empty());
+            let mappings = metadata
+                .map_clusters_for_read(0, cluster_size as usize, true)
+                .unwrap();
             assert_matches!(
-                actions.as_slice(),
-                [super::DeallocAction::WriteZeroes { length, .. }]
-                    if *length == cluster_size as usize
+                mappings.as_slice(),
+                [super::ClusterReadMapping::Allocated { length, .. }] if *length == cluster_size
             );
         }
     }
