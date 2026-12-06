@@ -144,8 +144,10 @@ jobs:
       - *cancel-run-on-failure
   lychee:
     name: lychee
-    needs: [preflight]
-    if: needs.preflight.outputs.docs == 'true' || needs.preflight.outputs.full == 'true'
+    needs: [preflight, unit-tests-x86-64]
+    if: >-
+      !cancelled() && needs.preflight.result == 'success' &&
+      (needs.preflight.outputs.docs == 'true' || needs.preflight.outputs.full == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
