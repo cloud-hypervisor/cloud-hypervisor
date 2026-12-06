@@ -2874,7 +2874,7 @@ impl DeviceManager {
                 | ConsoleTransport::Tty(_)
                 | ConsoleTransport::Socket(_)
                 | ConsoleTransport::TcpListen(_) => {
-                    let serial_manager = SerialManager::new(serial, console_info.serial)
+                    let serial_manager = SerialManager::new(serial, console_info.serial, None)
                         .map_err(DeviceManagerError::CreateSerialManager)?;
                     if let Some(mut serial_manager) = serial_manager {
                         serial_manager
