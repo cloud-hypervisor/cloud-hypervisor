@@ -109,6 +109,7 @@ use rate_limiter::group;
 use rate_limiter::group::RateLimiterGroup;
 use seccompiler::SeccompAction;
 use serde::{Deserialize, Serialize};
+use serial_buffer::TeeWriter;
 use thiserror::Error;
 use tracer::trace_scoped;
 use util::flatten_error_chain_to_string;
@@ -2748,6 +2749,7 @@ impl DeviceManager {
     fn add_virtio_console_device(
         &mut self,
         transport: ConsoleTransport,
+        tee: Option<Arc<File>>,
         resize_pipe: Option<Arc<File>>,
         snapshot: Option<&Snapshot>,
     ) -> DeviceManagerResult<Option<Arc<virtio_devices::ConsoleResizer>>> {
@@ -2803,7 +2805,7 @@ impl DeviceManager {
         let (virtio_console_device, console_resizer) = virtio_devices::Console::new(
             id.clone(),
             endpoint,
-            None,
+            tee,
             self.console
                 .resize_pipe
                 .as_ref()
@@ -2833,11 +2835,11 @@ impl DeviceManager {
             .insert(id.clone(), device_node!(id, virtio_console_device));
 
         // Only provide a resizer (for SIGWINCH handling) if the console is attached to the TTY
-        Ok(if matches!(console_config.output, ConsoleOutput::Tty) {
-            Some(console_resizer)
+        if matches!(console_config.output.primary(), ConsoleOutput::Tty) {
+            Ok(Some(console_resizer))
         } else {
-            None
-        })
+            Ok(None)
+        }
     }
 
     /// Adds all devices that behave like a console with respect to the VM
@@ -2856,15 +2858,18 @@ impl DeviceManager {
             return Err(DeviceManagerError::InvalidConsoleInfo);
         };
 
-        let serial_writer: Option<Box<dyn io::Write + Send>> = match console_info.serial {
-            ConsoleTransport::File(ref file) | ConsoleTransport::Tty(ref file) => {
-                Some(Box::new(Arc::clone(file)))
-            }
-            ConsoleTransport::Off
-            | ConsoleTransport::Null
-            | ConsoleTransport::Pty(_)
+        let serial_tee: Option<Box<dyn io::Write + Send>> =
+            console_info.serial_tee.map(|file| Box::new(file) as _);
+        let (serial_writer, manager_tee) = match &console_info.serial {
+            ConsoleTransport::File(file) | ConsoleTransport::Tty(file) => (
+                TeeWriter::combine(Some(Box::new(Arc::clone(file))), serial_tee),
+                None,
+            ),
+            ConsoleTransport::Null => (serial_tee, None),
+            ConsoleTransport::Pty(_)
             | ConsoleTransport::Socket(_)
-            | ConsoleTransport::TcpListen(_) => None,
+            | ConsoleTransport::TcpListen(_) => (None, serial_tee),
+            ConsoleTransport::Off => (None, None),
         };
 
         if !matches!(console_info.serial, ConsoleTransport::Off) {
@@ -2874,8 +2879,9 @@ impl DeviceManager {
                 | ConsoleTransport::Tty(_)
                 | ConsoleTransport::Socket(_)
                 | ConsoleTransport::TcpListen(_) => {
-                    let serial_manager = SerialManager::new(serial, console_info.serial, None)
-                        .map_err(DeviceManagerError::CreateSerialManager)?;
+                    let serial_manager =
+                        SerialManager::new(serial, console_info.serial, manager_tee)
+                            .map_err(DeviceManagerError::CreateSerialManager)?;
                     if let Some(mut serial_manager) = serial_manager {
                         serial_manager
                             .start_thread(
@@ -2896,10 +2902,14 @@ impl DeviceManager {
 
         #[cfg(target_arch = "x86_64")]
         {
+            let debug_tee: Option<Box<dyn io::Write + Send>> =
+                console_info.debug_tee.map(|file| Box::new(file) as _);
             let debug_console_writer: Option<Box<dyn io::Write + Send>> = match console_info.debug {
-                ConsoleTransport::File(file) | ConsoleTransport::Tty(file) => Some(Box::new(file)),
+                ConsoleTransport::File(file) | ConsoleTransport::Tty(file) => {
+                    TeeWriter::combine(Some(Box::new(file)), debug_tee)
+                }
+                ConsoleTransport::Null => debug_tee,
                 ConsoleTransport::Off
-                | ConsoleTransport::Null
                 | ConsoleTransport::Pty(_)
                 | ConsoleTransport::Socket(_)
                 | ConsoleTransport::TcpListen(_) => None,
@@ -2909,8 +2919,12 @@ impl DeviceManager {
             }
         }
 
-        self.console.console_resizer =
-            self.add_virtio_console_device(console_info.console, console_resize_pipe, snapshot)?;
+        self.console.console_resizer = self.add_virtio_console_device(
+            console_info.console,
+            console_info.console_tee,
+            console_resize_pipe,
+            snapshot,
+        )?;
 
         Ok(())
     }
