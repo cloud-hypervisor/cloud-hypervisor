@@ -3080,6 +3080,26 @@ pub enum MemoryRestoreMode {
     CopyOnWrite,
 }
 
+/// What a snapshot writes for guest memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, Default)]
+pub enum SnapshotMode {
+    /// Write all guest memory.
+    #[default]
+    Full,
+    /// Write only the pages that changed since a copy-on-write restore. The
+    /// caller provides the restore source as the base before a restore.
+    Delta,
+}
+
+#[derive(Clone, Deserialize, Serialize, Default, Debug)]
+pub struct VmSnapshotConfig {
+    /// The snapshot destination URL
+    pub destination_url: String,
+    /// The snapshot mode
+    #[serde(default)]
+    pub mode: SnapshotMode,
+}
+
 #[derive(Debug, Error)]
 pub enum MemoryRestoreModeParseError {
     #[error("Invalid value: {0}")]
