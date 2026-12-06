@@ -6814,8 +6814,11 @@ mod tests {
             EventFd::new(EFD_NONBLOCK).unwrap(),
             Some(ConsoleInfo {
                 console: ConsoleTransport::Null,
+                console_tee: None,
                 serial: ConsoleTransport::Null,
+                serial_tee: None,
                 debug: ConsoleTransport::Off,
+                debug_tee: None,
             }),
             None,
             Arc::new(Mutex::new(None)),
