@@ -7,18 +7,16 @@
 use std::cmp::min;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Barrier};
-use std::time::Duration;
-use std::{mem, thread};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-// https://github.com/rust-lang/libc/issues/1848
-#[cfg_attr(target_env = "musl", allow(deprecated))]
-use libc::time_t;
-use libc::{CLOCK_REALTIME, clock_gettime, gmtime_r, timespec, tm};
 use log::{debug, info};
 use serde::{Deserialize, Serialize};
 use vm_device::BusDevice;
 use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
 use vmm_sys_util::eventfd::EventFd;
+
+use crate::time::UtcTime;
 
 const INDEX_MASK: u8 = 0x7f;
 const INDEX_OFFSET: u64 = 0x0;
@@ -143,54 +141,31 @@ impl BusDevice for Cmos {
         data[0] = match offset {
             INDEX_OFFSET => self.index,
             DATA_OFFSET => {
-                let seconds;
-                let minutes;
-                let hours;
-                let week_day;
-                let day;
-                let month;
-                let year;
-                // SAFETY: The clock_gettime and gmtime_r calls are safe as long as the structs they are
-                // given are large enough, and neither of them fail. It is safe to zero initialize
-                // the tm and timespec struct because it contains only plain data.
-                let update_in_progress = unsafe {
-                    let mut timespec: timespec = mem::zeroed();
-                    clock_gettime(CLOCK_REALTIME, &raw mut timespec);
+                let now = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default();
+                let time = UtcTime::from_unix_seconds(now.as_secs() as i64);
 
-                    // https://github.com/rust-lang/libc/issues/1848
-                    #[cfg_attr(target_env = "musl", allow(deprecated))]
-                    let now: time_t = timespec.tv_sec;
-                    let mut tm: tm = mem::zeroed();
-                    gmtime_r(&now, &raw mut tm);
+                // Update in Progress bit held for last 224us of each second
+                const NANOSECONDS_PER_SECOND: i64 = 1_000_000_000;
+                const UIP_HOLD_LENGTH: i64 = 8 * NANOSECONDS_PER_SECOND / 32768;
+                let update_in_progress =
+                    i64::from(now.subsec_nanos()) >= NANOSECONDS_PER_SECOND - UIP_HOLD_LENGTH;
 
-                    // The following lines of code are safe but depend on tm being in scope.
-                    seconds = tm.tm_sec;
-                    minutes = tm.tm_min;
-                    hours = tm.tm_hour;
-                    week_day = tm.tm_wday + 1;
-                    day = tm.tm_mday;
-                    month = tm.tm_mon + 1;
-                    year = tm.tm_year;
-
-                    // Update in Progress bit held for last 224us of each second
-                    const NANOSECONDS_PER_SECOND: i64 = 1_000_000_000;
-                    const UIP_HOLD_LENGTH: i64 = 8 * NANOSECONDS_PER_SECOND / 32768;
-                    timespec.tv_nsec >= (NANOSECONDS_PER_SECOND - UIP_HOLD_LENGTH)
-                };
                 match self.index {
-                    0x00 => to_bcd(seconds as u8),
-                    0x02 => to_bcd(minutes as u8),
-                    0x04 => to_bcd(hours as u8),
-                    0x06 => to_bcd(week_day as u8),
-                    0x07 => to_bcd(day as u8),
-                    0x08 => to_bcd(month as u8),
-                    0x09 => to_bcd((year % 100) as u8),
+                    0x00 => to_bcd(time.second),
+                    0x02 => to_bcd(time.minute),
+                    0x04 => to_bcd(time.hour),
+                    0x06 => to_bcd(time.weekday + 1),
+                    0x07 => to_bcd(time.day),
+                    0x08 => to_bcd(time.month),
+                    0x09 => to_bcd((time.year % 100) as u8),
                     // Bit 5 for 32kHz clock. Bit 7 for Update in Progress
                     0x0a => (1 << 5) | ((update_in_progress as u8) << 7),
                     // Bit 0-6 are reserved and must be 0.
                     // Bit 7 must be 1 (CMOS has power)
                     0x0d => 1 << 7,
-                    0x32 => to_bcd(((year + 1900) / 100) as u8),
+                    0x32 => to_bcd((time.year / 100) as u8),
                     _ => {
                         // self.index is always guaranteed to be in range via INDEX_MASK.
                         self.data[(self.index & INDEX_MASK) as usize]

@@ -4,7 +4,6 @@
 
 use std::sync::{Arc, Barrier};
 use std::time::{SystemTime, UNIX_EPOCH};
-use std::{mem, ptr};
 
 use acpi_tables::{Aml, AmlSink, aml};
 use log::debug;
@@ -13,6 +12,8 @@ use vm_device::BusDevice;
 use vm_memory::GuestAddress;
 use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
 use zerocopy::{FromBytes, Immutable, IntoBytes};
+
+use crate::time::{UtcTime, unix_seconds};
 
 pub const ACPI_TAD_MMIO_SIZE: u64 = 20;
 pub const ACPI_TAD_SNAPSHOT_ID: &str = "__acpi_tad";
@@ -76,20 +77,17 @@ impl BusDevice for AcpiTadDevice {
                 .unwrap()
                 .as_secs() as i64)
                 .saturating_add(self.state.offset_seconds);
-            // SAFETY: A zeroed tm is valid and both pointers remain valid during the call.
-            let (tm, valid) = unsafe {
-                let mut tm = mem::zeroed::<libc::tm>();
-                let valid = !libc::gmtime_r(&seconds, &mut tm).is_null();
-                (tm, valid)
-            };
+            let time = UtcTime::from_unix_seconds(seconds);
+            // A year the structure cannot hold makes the time invalid.
+            let year = u16::try_from(time.year);
             self.state.time = AcpiTime {
-                year: (tm.tm_year + 1900) as u16,
-                month: (tm.tm_mon + 1) as u8,
-                day: tm.tm_mday as u8,
-                hour: tm.tm_hour as u8,
-                minute: tm.tm_min as u8,
-                second: tm.tm_sec as u8,
-                valid: u8::from(valid),
+                year: year.unwrap_or_default(),
+                month: time.month,
+                day: time.day,
+                hour: time.hour,
+                minute: time.minute,
+                second: time.second,
+                valid: u8::from(year.is_ok()),
                 timezone: 2047,
                 ..Default::default()
             };
@@ -129,24 +127,15 @@ impl BusDevice for AcpiTadDevice {
             return None;
         }
 
-        let mut tm = libc::tm {
-            tm_sec: time.second.into(),
-            tm_min: time.minute.into(),
-            tm_hour: time.hour.into(),
-            tm_mday: time.day.into(),
-            tm_mon: i32::from(time.month) - 1,
-            tm_year: i32::from(time.year) - 1900,
-            tm_wday: 0,
-            tm_yday: 0,
-            tm_isdst: 0,
-            tm_gmtoff: 0,
-            tm_zone: ptr::null(),
-        };
-        // SAFETY: tm is initialized and writable for the duration of the call.
-        let seconds = unsafe { libc::timegm(&mut tm) };
-        if tm.tm_mon != i32::from(time.month) - 1 || tm.tm_mday != i32::from(time.day) {
-            return None;
-        }
+        // The day must exist in that month, e.g. no February 30.
+        let seconds = unix_seconds(
+            i64::from(time.year),
+            time.month,
+            time.day,
+            time.hour,
+            time.minute,
+            time.second,
+        )?;
 
         self.state.offset_seconds = seconds
             - SystemTime::now()
