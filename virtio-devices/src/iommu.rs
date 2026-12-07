@@ -602,85 +602,7 @@ impl Request {
                         return Err(Error::InvalidMapRequestRange);
                     }
 
-                    // Copy the value to use it as a proper reference.
-                    let domain_id = req.domain;
-
-                    let endpoint_ids =
-                        if let Some(domain) = mapping.domains.read().unwrap().get(&domain_id) {
-                            if domain.bypass {
-                                return Err(Error::InvalidMapRequestBypassDomain);
-                            }
-                            domain.endpoint_ids.iter().copied().collect::<Vec<_>>()
-                        } else {
-                            return Err(Error::InvalidMapRequestMissingDomain);
-                        };
-
-                    let Some(size) = req
-                        .virt_end
-                        .checked_sub(req.virt_start)
-                        .and_then(|delta| delta.checked_add(1))
-                    else {
-                        return Err(Error::InvalidMapRequestRange);
-                    };
-
-                    if req.phys_start > u64::MAX - size || req.virt_start > u64::MAX - size {
-                        return Err(Error::InvalidMapRequestRange);
-                    }
-
-                    let mask = VIRTIO_IOMMU_PAGE_GRANULE - 1;
-                    if (req.virt_start & mask) != 0
-                        || (req.phys_start & mask) != 0
-                        || (size & mask) != 0
-                    {
-                        return Err(Error::InvalidMapRequestRange);
-                    }
-
-                    if let Some(domain) = mapping.domains.read().unwrap().get(&domain_id) {
-                        domain.validate_map(req.virt_start, req.virt_end)?;
-                    }
-
-                    let mut mapped: Vec<EndpointId> = Vec::new();
-                    let rollback = |mapped: &[EndpointId], ext_mapping: &mut ExternalMappings| {
-                        for endpoint_id in mapped {
-                            if let Some(pmap) = ext_mapping.get_mut(endpoint_id)
-                                && let Err(e) = pmap.unmap(req.virt_start, size)
-                            {
-                                warn!(
-                                    "Failed to roll back external DMA mapping for endpoint {endpoint_id}: {e}"
-                                );
-                            }
-                        }
-                    };
-                    // For viommu all endpoints receive their own VFIO container, as a result
-                    // Each endpoint within the domain needs to be separately mapped, as the
-                    // mapping is done on a per-container level, not a per-domain level
-                    for endpoint_id in endpoint_ids {
-                        if let Some(ext_map) = ext_mapping.get_mut(&endpoint_id) {
-                            if let Err(e) = ext_map.map(req.virt_start, req.phys_start, size) {
-                                rollback(&mapped, ext_mapping);
-                                return Err(Error::ExternalMapping(e));
-                            }
-                            mapped.push(endpoint_id);
-                        }
-                    }
-
-                    let mut domains = mapping.domains.write().unwrap();
-                    let Some(domain) = domains.get_mut(&domain_id) else {
-                        rollback(&mapped, ext_mapping);
-                        return Err(Error::InvalidMapRequestMissingDomain);
-                    };
-                    if domain.mappings.len() >= MAX_MAPPINGS_PER_DOMAIN {
-                        rollback(&mapped, ext_mapping);
-                        return Err(Error::MappingCountExceeded);
-                    }
-                    domain.mappings.insert(
-                        req.virt_start,
-                        Mapping {
-                            gpa: req.phys_start,
-                            size,
-                            flags: req.flags,
-                        },
-                    );
+                    mapping.map_domain(&req, ext_mapping)?;
                 }
                 VIRTIO_IOMMU_T_UNMAP => {
                     if desc_size_left != size_of::<VirtioIommuReqUnmap>() {
@@ -700,52 +622,7 @@ impl Request {
                         return Err(Error::InvalidUnmapRequestRange);
                     }
 
-                    // Copy the value to use it as a proper reference.
-                    let domain_id = req.domain;
-                    let virt_start = req.virt_start;
-                    let virt_end = req.virt_end;
-
-                    if let Some(domain) = mapping.domains.read().unwrap().get(&domain_id) {
-                        if domain.bypass {
-                            return Err(Error::InvalidUnmapRequestBypassDomain);
-                        }
-                    } else {
-                        return Err(Error::InvalidUnmapRequestMissingDomain);
-                    }
-
-                    let Some(size) = virt_end
-                        .checked_sub(virt_start)
-                        .and_then(|d| d.checked_add(1))
-                    else {
-                        return Err(Error::InvalidUnmapRequestRange);
-                    };
-
-                    // An UNMAP that would split an existing mapping must be
-                    // rejected with VIRTIO_IOMMU_S_RANGE without removing
-                    // anything. Inspect bookkeeping before touching VFIO so
-                    // a rejection cannot leave VFIO out of sync.
-                    let endpoint_ids = {
-                        let domains = mapping.domains.read().unwrap();
-                        let Some(domain) = domains.get(&domain_id) else {
-                            return Err(Error::InvalidUnmapRequestMissingDomain);
-                        };
-                        domain.validate_unmap(virt_start, virt_end)?;
-                        domain.endpoint_ids.iter().copied().collect::<Vec<_>>()
-                    };
-
-                    for endpoint_id in endpoint_ids {
-                        if let Some(backend) = ext_mapping.get_mut(&endpoint_id) {
-                            backend
-                                .unmap(virt_start, size)
-                                .map_err(Error::ExternalUnmapping)?;
-                        }
-                    }
-
-                    let mut domains = mapping.domains.write().unwrap();
-                    let Some(domain) = domains.get_mut(&domain_id) else {
-                        return Err(Error::InvalidUnmapRequestMissingDomain);
-                    };
-                    domain.remove_mappings(virt_start, virt_end);
+                    mapping.unmap_domain(&req, ext_mapping)?;
                 }
                 VIRTIO_IOMMU_T_PROBE => {
                     if desc_size_left != size_of::<VirtioIommuReqProbe>() {
@@ -1099,6 +976,137 @@ impl IommuMapping {
             .unwrap()
             .get(&domain_id)
             .is_some_and(|domain| domain.bypass)
+    }
+
+    fn map_domain(
+        &self,
+        req: &VirtioIommuReqMap,
+        ext_mapping: &mut ExternalMappings,
+    ) -> result::Result<(), Error> {
+        let domain_id = req.domain;
+        let (size, endpoint_ids) = {
+            let domains = self.domains.read().unwrap();
+            let domain = domains
+                .get(&domain_id)
+                .ok_or(Error::InvalidMapRequestMissingDomain)?;
+            if domain.bypass {
+                return Err(Error::InvalidMapRequestBypassDomain);
+            }
+
+            let size = req
+                .virt_end
+                .checked_sub(req.virt_start)
+                .and_then(|delta| delta.checked_add(1))
+                .ok_or(Error::InvalidMapRequestRange)?;
+
+            if req.phys_start > u64::MAX - size || req.virt_start > u64::MAX - size {
+                return Err(Error::InvalidMapRequestRange);
+            }
+
+            let mask = VIRTIO_IOMMU_PAGE_GRANULE - 1;
+            if (req.virt_start & mask) != 0 || (req.phys_start & mask) != 0 || (size & mask) != 0 {
+                return Err(Error::InvalidMapRequestRange);
+            }
+
+            domain.validate_map(req.virt_start, req.virt_end)?;
+            (
+                size,
+                domain.endpoint_ids.iter().copied().collect::<Vec<_>>(),
+            )
+        };
+
+        let mut mapped: Vec<EndpointId> = Vec::new();
+        let rollback = |mapped: &[EndpointId], ext_mapping: &mut ExternalMappings| {
+            for endpoint_id in mapped {
+                if let Some(pmap) = ext_mapping.get_mut(endpoint_id)
+                    && let Err(e) = pmap.unmap(req.virt_start, size)
+                {
+                    warn!(
+                        "Failed to roll back external DMA mapping for endpoint {endpoint_id}: {e}"
+                    );
+                }
+            }
+        };
+        // For viommu all endpoints receive their own VFIO container, as a result
+        // Each endpoint within the domain needs to be separately mapped, as the
+        // mapping is done on a per-container level, not a per-domain level
+        for endpoint_id in endpoint_ids {
+            if let Some(ext_map) = ext_mapping.get_mut(&endpoint_id) {
+                if let Err(e) = ext_map.map(req.virt_start, req.phys_start, size) {
+                    rollback(&mapped, ext_mapping);
+                    return Err(Error::ExternalMapping(e));
+                }
+                mapped.push(endpoint_id);
+            }
+        }
+
+        let mut domains = self.domains.write().unwrap();
+        let Some(domain) = domains.get_mut(&domain_id) else {
+            rollback(&mapped, ext_mapping);
+            return Err(Error::InvalidMapRequestMissingDomain);
+        };
+        if domain.mappings.len() >= MAX_MAPPINGS_PER_DOMAIN {
+            rollback(&mapped, ext_mapping);
+            return Err(Error::MappingCountExceeded);
+        }
+        domain.mappings.insert(
+            req.virt_start,
+            Mapping {
+                gpa: req.phys_start,
+                size,
+                flags: req.flags,
+            },
+        );
+        Ok(())
+    }
+
+    fn unmap_domain(
+        &self,
+        req: &VirtioIommuReqUnmap,
+        ext_mapping: &mut ExternalMappings,
+    ) -> result::Result<(), Error> {
+        let domain_id = req.domain;
+        let virt_start = req.virt_start;
+        let virt_end = req.virt_end;
+        let (size, endpoint_ids) = {
+            let domains = self.domains.read().unwrap();
+            let domain = domains
+                .get(&domain_id)
+                .ok_or(Error::InvalidUnmapRequestMissingDomain)?;
+            if domain.bypass {
+                return Err(Error::InvalidUnmapRequestBypassDomain);
+            }
+
+            let size = virt_end
+                .checked_sub(virt_start)
+                .and_then(|delta| delta.checked_add(1))
+                .ok_or(Error::InvalidUnmapRequestRange)?;
+
+            // An UNMAP that would split an existing mapping must be
+            // rejected with VIRTIO_IOMMU_S_RANGE without removing
+            // anything. Inspect bookkeeping before touching VFIO so
+            // a rejection cannot leave VFIO out of sync.
+            domain.validate_unmap(virt_start, virt_end)?;
+            (
+                size,
+                domain.endpoint_ids.iter().copied().collect::<Vec<_>>(),
+            )
+        };
+
+        for endpoint_id in endpoint_ids {
+            if let Some(backend) = ext_mapping.get_mut(&endpoint_id) {
+                backend
+                    .unmap(virt_start, size)
+                    .map_err(Error::ExternalUnmapping)?;
+            }
+        }
+
+        let mut domains = self.domains.write().unwrap();
+        let domain = domains
+            .get_mut(&domain_id)
+            .ok_or(Error::InvalidUnmapRequestMissingDomain)?;
+        domain.remove_mappings(virt_start, virt_end);
+        Ok(())
     }
 }
 
