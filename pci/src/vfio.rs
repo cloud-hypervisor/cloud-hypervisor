@@ -1296,6 +1296,21 @@ impl VfioCommon {
         }
     }
 
+    /// Copy one BAR register from the PCI shadow into the VFIO device.
+    ///
+    /// `bar_id` is the VFIO region index. The expansion ROM is region 6
+    /// and config dword 0x30.
+    fn write_shadow_bar_to_device(&self, bar_id: u32) {
+        let reg_idx = if bar_id == VFIO_PCI_ROM_REGION_INDEX {
+            PCI_ROM_EXP_BAR_INDEX
+        } else {
+            PCI_CONFIG_BAR0_INDEX + bar_id as usize
+        };
+        let value = self.configuration.read_reg(reg_idx);
+        self.vfio_wrapper
+            .write_config_dword((reg_idx * PCI_CONFIG_REGISTER_SIZE) as u32, value);
+    }
+
     pub(crate) fn configure_bars(
         &mut self,
         resources: Option<&[Resource]>,
@@ -1451,6 +1466,16 @@ impl VfioCommon {
                     self.configuration
                         .add_pci_bar(&bar)
                         .map_err(|e| PciDeviceError::IoRegistrationFailed(bar_address, e))?;
+                }
+            }
+
+            if restored_bar_address.is_some() {
+                // The guest does not program BARs again on restore. Put the
+                // saved values into the device: a vendor driver that emulates
+                // config space uses them as the guest BAR base.
+                self.write_shadow_bar_to_device(bar_id);
+                if region_type == PciBarRegionType::Memory64BitRegion {
+                    self.write_shadow_bar_to_device(bar_id + 1);
                 }
             }
 
@@ -2244,15 +2269,19 @@ impl VfioCommon {
         offset: u64,
         data: &[u8],
     ) -> (Vec<BarReprogrammingParams>, Option<Arc<Barrier>>) {
-        // When the guest wants to write to a BAR, we trap it into
-        // our local configuration space. We're not reprogramming
-        // VFIO device.
+        // BAR reads come back from the shadow (see read_config_register()).
+        // The same write is also sent to the device. vfio-pci ignores BAR
+        // writes. A vendor driver that emulates config space, such as
+        // NVIDIA vGPU, takes the BAR register as the guest's BAR base.
+        // configure_bars() leaves 0xffffffff there after it sizes the BAR,
+        // and the guest now chooses the address, so that write has to
+        // reach the device or every later region access is off by the
+        // sizing mask.
         if (PCI_CONFIG_BAR0_INDEX..PCI_CONFIG_BAR0_INDEX + BAR_NUMS).contains(&reg_idx)
             || reg_idx == PCI_ROM_EXP_BAR_INDEX
         {
-            // We keep our local cache updated with the BARs.
-            // We'll read it back from there when the guest is asking
-            // for BARs (see read_config_register()).
+            let reg = (reg_idx * PCI_CONFIG_REGISTER_SIZE) as u64;
+            self.vfio_wrapper.write_config((reg + offset) as u32, data);
             return (
                 self.configuration
                     .write_config_register(reg_idx, offset, data),
@@ -4374,6 +4403,42 @@ mod tests {
 
         let got = common.configuration.read_reg(COMMAND_REG) & 0xFFFF;
         assert_eq!(got as u16, cmd);
+    }
+
+    #[test]
+    fn bar_writes_reach_the_device() {
+        let mock = MockConfigSpace::new(&[]);
+        let mut common = test_vfio_common(Arc::clone(&mock), None);
+
+        common.write_config_register(PCI_CONFIG_BAR0_INDEX, 0, &0xc000_0000u32.to_le_bytes());
+        assert_eq!(mock.dword(PCI_CONFIG_BAR_OFFSET), 0xc000_0000);
+
+        // A short write covers only the bytes the guest stored.
+        common.write_config_register(PCI_CONFIG_BAR0_INDEX + 1, 2, &0x0cb4u16.to_le_bytes());
+        assert_eq!(mock.dword(PCI_CONFIG_BAR_OFFSET + 4), 0x0cb4_0000);
+
+        common.write_config_register(PCI_ROM_EXP_BAR_INDEX, 0, &0xfe00_0001u32.to_le_bytes());
+        assert_eq!(mock.dword((PCI_ROM_EXP_BAR_INDEX * 4) as u32), 0xfe00_0001);
+    }
+
+    #[test]
+    fn restored_shadow_bar_is_written_to_the_device() {
+        let mock = MockConfigSpace::new(&[]);
+        let mut common = test_vfio_common(Arc::clone(&mock), None);
+        let bar = PciBarConfiguration::default()
+            .set_index(0)
+            .set_address(0xc000_0000)
+            .set_size(0x1000)
+            .set_region_type(PciBarRegionType::Memory32BitRegion);
+        common.configuration.add_pci_bar(&bar).unwrap();
+
+        common.write_shadow_bar_to_device(0);
+
+        assert_eq!(
+            mock.dword(PCI_CONFIG_BAR_OFFSET),
+            common.configuration.read_reg(PCI_CONFIG_BAR0_INDEX)
+        );
+        assert_eq!(mock.dword(PCI_CONFIG_BAR_OFFSET) & 0xffff_fff0, 0xc000_0000);
     }
 
     // Extended capability handling, driven through a mock Vfio wrapper backed
