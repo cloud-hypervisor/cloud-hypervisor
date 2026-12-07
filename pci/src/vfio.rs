@@ -2278,13 +2278,21 @@ impl VfioCommon {
             );
         }
 
+        let old_command = self.configuration.read_reg(COMMAND_REG);
         let update_p2p = reg_idx == COMMAND_REG && self.has_p2p_mappings();
         let was_enabled = update_p2p && self.is_memory_space_enabled();
         if !self.write_non_bar_config_register(reg_idx, offset, data) {
             return (Vec::new(), None);
         }
 
-        let pending = self.configuration.drain_pending_bar_reprogram();
+        let mut pending = if reg_idx == COMMAND_REG {
+            let new_command = self.configuration.read_reg(COMMAND_REG);
+            self.configuration
+                .unmap_disabled_bars(old_command, new_command)
+        } else {
+            Vec::new()
+        };
+        pending.extend(self.configuration.drain_pending_bar_reprogram());
         if update_p2p {
             self.update_p2p_mappings(was_enabled, &pending);
         }
@@ -4983,11 +4991,15 @@ mod tests {
         let enable = COMMAND_REG_MEMORY_SPACE_MASK as u16;
         let disable = 0u16;
 
-        // Enabling memory decoding maps the assigned BAR; disabling unmaps it.
+        // Enabling memory decoding maps the assigned BAR. Disabling emits an
+        // unmap that removes the mapping and P2P entry via move_bar().
         let (pending, _) = common.write_config_register(COMMAND_REG, 0, &enable.to_le_bytes());
         assert!(pending.is_empty());
         let (pending, _) = common.write_config_register(COMMAND_REG, 0, &disable.to_le_bytes());
-        assert!(pending.is_empty());
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].old_base, old_base);
+        assert_eq!(pending[0].new_base, UNASSIGNED_BAR_ADDRESS);
+        common.move_bar(0, pending[0].new_base).unwrap();
 
         // Reprogramming the BAR while decoding is off queues the move; re-enabling
         // decoding must not map at `old_base` before `move_bar()` maps `new_base`.
@@ -4999,6 +5011,8 @@ mod tests {
         assert!(pending.is_empty());
         let (pending, _) = common.write_config_register(COMMAND_REG, 0, &enable.to_le_bytes());
         assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].old_base, UNASSIGNED_BAR_ADDRESS);
+        assert_eq!(pending[0].new_base, new_base);
         assert_eq!(
             *ops.events.lock().unwrap(),
             vec![
