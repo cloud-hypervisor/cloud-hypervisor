@@ -1850,6 +1850,36 @@ impl Vmm {
             vm.notify_started_migration()?;
         }
 
+        // For postcopy, serve faults before sending State so the destination
+        // can fault pages in during restore.
+        let postcopy_handles = if matches!(memory_mode, MigrationMode::Postcopy) {
+            let mut handles = Vec::with_capacity(send_data_migration.connections.get() as usize);
+            for _ in 0..send_data_migration.connections.get() {
+                let fault_stream = transport::open_fault_connection(
+                    &send_data_migration.destination_url,
+                    send_data_migration.tls_dir.as_deref(),
+                )?;
+                let guest_memory = vm.guest_memory();
+
+                let seccomp_filters_clone = seccomp_filters.clone();
+                let handle = thread::Builder::new()
+                    .name("migrate-send-postcopy".to_owned())
+                    .spawn(move || {
+                        Self::serve_postcopy(
+                            &seccomp_filters_clone.postcopy_server,
+                            fault_stream,
+                            guest_memory,
+                        )
+                    })
+                    .context("Spawning postcopy serve thread")
+                    .map_err(MigratableError::MigrateSend)?;
+                handles.push(handle);
+            }
+            Some(handles)
+        } else {
+            None
+        };
+
         // Memory transfer
         match (memory_mode, &mut socket) {
             (
@@ -1918,36 +1948,6 @@ impl Vmm {
                 MigratableError::UnlockError(anyhow!("{}", flatten_error_chain_to_string(&e)))
             })?;
         }
-
-        // For postcopy, serve faults before sending State so the destination
-        // can fault pages in during restore.
-        let postcopy_handles = if matches!(memory_mode, MigrationMode::Postcopy) {
-            let mut handles = Vec::with_capacity(send_data_migration.connections.get() as usize);
-            for _ in 0..send_data_migration.connections.get() {
-                let fault_stream = transport::open_fault_connection(
-                    &send_data_migration.destination_url,
-                    send_data_migration.tls_dir.as_deref(),
-                )?;
-                let guest_memory = vm.guest_memory();
-
-                let seccomp_filters_clone = seccomp_filters.clone();
-                let handle = thread::Builder::new()
-                    .name("migrate-send-postcopy".to_owned())
-                    .spawn(move || {
-                        Self::serve_postcopy(
-                            &seccomp_filters_clone.postcopy_server,
-                            fault_stream,
-                            guest_memory,
-                        )
-                    })
-                    .context("Spawning postcopy serve thread")
-                    .map_err(MigratableError::MigrateSend)?;
-                handles.push(handle);
-            }
-            Some(handles)
-        } else {
-            None
-        };
 
         let (vm_snapshot, snapshot_duration) = measure_ok(|| {
             // Capture snapshot. This may have side effects, e.g. vhost-user backend inflight drain
