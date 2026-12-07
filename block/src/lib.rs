@@ -47,6 +47,7 @@ use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
 use crate::async_io::AsyncIoError;
 use crate::error::{BlockError, BlockErrorKind, BlockResult, ErrorOp};
+use crate::factory::DiskOpenOptions;
 use crate::formats::vhdx::VhdxError;
 use crate::request::SECTOR_SIZE;
 
@@ -567,6 +568,18 @@ pub fn validate_image_type(f: &mut File, image_type: ImageType) -> BlockResult<b
     }
 }
 
+/// Guest block size that the guest cannot use with a disk.
+#[derive(Debug, Error)]
+pub enum GuestBlockSizeError {
+    #[error(
+        "Guest block size {guest_block_size} is below the required backend block size {backend_block_size}"
+    )]
+    BelowBackend {
+        guest_block_size: u64,
+        backend_block_size: u64,
+    },
+}
+
 #[derive(Debug)]
 pub struct DiskTopology {
     pub logical_block_size: u64,
@@ -630,6 +643,30 @@ enum BlockSize {
 }
 
 impl DiskTopology {
+    /// Checks that the guest can use the disk with `guest_block_size`, taken
+    /// from the config override or from the saved state of a restored device.
+    ///
+    /// Under direct I/O, a guest block size below the backend block size is
+    /// refused for writable disks and for read-only raw and fixed VHD disks.
+    pub fn validate_guest_block_size(
+        &self,
+        options: &DiskOpenOptions<'_>,
+        image_type: ImageType,
+        guest_block_size: Option<u64>,
+    ) -> Result<(), GuestBlockSizeError> {
+        if let Some(guest_block_size) = guest_block_size
+            && options.direct
+            && (!options.readonly || matches!(image_type, ImageType::Raw | ImageType::FixedVhd))
+            && guest_block_size < self.logical_block_size
+        {
+            return Err(GuestBlockSizeError::BelowBackend {
+                guest_block_size,
+                backend_block_size: self.logical_block_size,
+            });
+        }
+        Ok(())
+    }
+
     /// Overrides the logical block size advertised to the guest with `block_size`.
     /// The physical block size and minimum I/O size are raised to `block_size`
     /// when smaller, since neither can be below one logical block.
@@ -700,6 +737,67 @@ mod tests {
 
     use super::*;
     use crate::async_io::OwnedIoBuffer;
+
+    // ZFS with the default recordsize requires 128KiB direct I/O alignment.
+    const ZFS_TOPOLOGY: DiskTopology = DiskTopology {
+        logical_block_size: 128 * 1024,
+        physical_block_size: 128 * 1024,
+        minimum_io_size: 128 * 1024,
+        optimal_io_size: 0,
+    };
+
+    fn disk_options(readonly: bool, direct: bool) -> DiskOpenOptions<'static> {
+        DiskOpenOptions {
+            path: Path::new("/img/disk"),
+            readonly,
+            direct,
+            sparse: false,
+            backing_files: false,
+            disable_io_uring: false,
+            disable_aio: false,
+        }
+    }
+
+    #[test]
+    fn guest_block_size_below_backend() {
+        // Also covers a restored device on storage with a larger alignment
+        // than where it was saved, as the saved block size is passed in.
+        for (readonly, image_type) in [
+            (false, ImageType::Raw),
+            (false, ImageType::FlatVmdk),
+            (true, ImageType::Raw),
+            (true, ImageType::FixedVhd),
+        ] {
+            assert!(
+                matches!(
+                    ZFS_TOPOLOGY.validate_guest_block_size(
+                        &disk_options(readonly, true),
+                        image_type,
+                        Some(4096)
+                    ),
+                    Err(GuestBlockSizeError::BelowBackend {
+                        guest_block_size: 4096,
+                        backend_block_size: 131072,
+                    })
+                ),
+                "{readonly} {image_type}"
+            );
+        }
+
+        // Read-only VMDK and qcow2 serve reads smaller than the alignment.
+        for image_type in [ImageType::FlatVmdk, ImageType::Qcow2] {
+            ZFS_TOPOLOGY
+                .validate_guest_block_size(&disk_options(true, true), image_type, Some(4096))
+                .unwrap();
+        }
+        // The host page cache absorbs the alignment without direct I/O.
+        ZFS_TOPOLOGY
+            .validate_guest_block_size(&disk_options(false, false), ImageType::Raw, Some(4096))
+            .unwrap();
+        ZFS_TOPOLOGY
+            .validate_guest_block_size(&disk_options(false, true), ImageType::Raw, Some(131072))
+            .unwrap();
+    }
 
     #[test]
     fn with_block_size_raises_physical_and_min_io() {
