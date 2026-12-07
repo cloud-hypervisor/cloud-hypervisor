@@ -14,7 +14,7 @@ use vm_device::PciBarType;
 use vm_migration::{MigratableError, Pausable, Snapshot, Snapshottable};
 
 use crate::MsixConfig;
-use crate::device::BarReprogrammingParams;
+use crate::device::{BarReprogrammingParams, UNASSIGNED_BAR_ADDRESS};
 
 // The number of 32bit registers in the config space, 4096 bytes.
 const NUM_CONFIGURATION_REGISTERS: usize = 1024;
@@ -1144,6 +1144,8 @@ impl PciConfiguration {
             }
         }
 
+        let old_command = (reg_idx == COMMAND_REG).then(|| self.read_reg(COMMAND_REG));
+
         match data.len() {
             1 => self.write_byte(reg_idx * 4 + offset as usize, data[0]),
             2 => self.write_word(
@@ -1161,7 +1163,74 @@ impl PciConfiguration {
             self.enqueue_bar_reprogramming(param);
         }
 
-        self.drain_pending_bar_reprogram()
+        let mut reprogram = if let Some(old_command) = old_command {
+            let new_command = self.read_reg(COMMAND_REG);
+            self.unmap_disabled_bars(old_command, new_command)
+        } else {
+            Vec::new()
+        };
+        reprogram.extend(self.drain_pending_bar_reprogram());
+        reprogram
+    }
+
+    /// Unmap BARs whose address space decoding transitioned from enabled to
+    /// disabled, queuing a remap for when decoding is re-enabled.
+    pub(crate) fn unmap_disabled_bars(
+        &mut self,
+        old_command: u32,
+        new_command: u32,
+    ) -> Vec<BarReprogrammingParams> {
+        let disabled = old_command
+            & !new_command
+            & (COMMAND_REG_MEMORY_SPACE_MASK | COMMAND_REG_IO_SPACE_MASK);
+        if disabled == 0 {
+            return Vec::new();
+        }
+
+        let mut bars = Vec::new();
+        for bar_idx in (0..NUM_BAR_REGS).chain([ROM_BAR_IDX]) {
+            let Some((addr, len, region_type)) = self.bar_region(bar_idx) else {
+                continue;
+            };
+            if disabled & region_type.command_decode_mask() == 0 {
+                continue;
+            }
+
+            let pending_idx = self
+                .pending_bar_reprogram
+                .iter()
+                .position(|p| p.bar_idx == Some(bar_idx));
+            let mapped_base =
+                pending_idx.map_or(addr, |idx| self.pending_bar_reprogram[idx].old_base);
+            if mapped_base == UNASSIGNED_BAR_ADDRESS {
+                continue;
+            }
+
+            if let Some(idx) = pending_idx {
+                self.pending_bar_reprogram[idx].old_base = UNASSIGNED_BAR_ADDRESS;
+                if self.pending_bar_reprogram[idx].new_base == UNASSIGNED_BAR_ADDRESS {
+                    self.pending_bar_reprogram.remove(idx);
+                }
+            } else {
+                self.pending_bar_reprogram.push(BarReprogrammingParams {
+                    bar_idx: Some(bar_idx),
+                    old_base: UNASSIGNED_BAR_ADDRESS,
+                    new_base: addr,
+                    len,
+                    region_type,
+                });
+            }
+
+            bars.push(BarReprogrammingParams {
+                bar_idx: Some(bar_idx),
+                old_base: mapped_base,
+                new_base: UNASSIGNED_BAR_ADDRESS,
+                len,
+                region_type,
+            });
+        }
+
+        bars
     }
 
     pub(crate) fn has_pending_bar_reprogram(&self, bar_idx: usize) -> bool {
@@ -1340,6 +1409,23 @@ impl PciConfiguration {
         let i = params
             .bar_idx
             .expect("bar_idx is set on detection and on restore");
+
+        // If unmapping on decoding disable failed, the BAR register still
+        // holds old_base and the mapping remains active, so drop the queued
+        // remap rather than modifying the BAR register.
+        if params.new_base == UNASSIGNED_BAR_ADDRESS
+            && params.old_base != UNASSIGNED_BAR_ADDRESS
+            && self
+                .bar_region(i)
+                .is_some_and(|(addr, _, _)| addr == params.old_base)
+        {
+            self.pending_bar_reprogram.retain(|p| {
+                !(p.bar_idx == Some(i)
+                    && p.old_base == UNASSIGNED_BAR_ADDRESS
+                    && p.new_base == params.old_base)
+            });
+            return;
+        }
 
         if !self
             .bar_region(i)
@@ -2158,5 +2244,115 @@ mod tests {
             "Must not fabricate phantom 64-bit BAR reprogramming!"
         );
         assert_eq!(cfg.get_bar_addr(0), bar_addr);
+    }
+
+    #[test]
+    fn disabling_decoding_unmaps_bars_and_queues_remap() {
+        let mut cfg = reloc_config(None);
+        let io_bar = PciBarConfiguration::new(
+            0,
+            0x100,
+            PciBarRegionType::IoRegion,
+            PciBarPrefetchable::NotPrefetchable,
+        )
+        .set_address(0xc000);
+        cfg.add_pci_bar(&io_bar).unwrap();
+        let mem32_bar = PciBarConfiguration::new(
+            1,
+            RELOC_BAR_SIZE,
+            PciBarRegionType::Memory32BitRegion,
+            PciBarPrefetchable::NotPrefetchable,
+        )
+        .set_address(0xd000_0000);
+        cfg.add_pci_bar(&mem32_bar).unwrap();
+        let mem64_bar = PciBarConfiguration::new(
+            2,
+            RELOC_BAR_SIZE,
+            PciBarRegionType::Memory64BitRegion,
+            PciBarPrefetchable::NotPrefetchable,
+        )
+        .set_address(0x4_e000_0000);
+        cfg.add_pci_bar(&mem64_bar).unwrap();
+        let rom_bar = PciBarConfiguration::new(
+            ROM_BAR_IDX,
+            RELOC_BAR_SIZE,
+            PciBarRegionType::Memory32BitRegion,
+            PciBarPrefetchable::NotPrefetchable,
+        )
+        .set_address(0xf000_0000);
+        cfg.add_pci_rom_bar(&rom_bar, 1).unwrap();
+
+        let both = COMMAND_REG_IO_SPACE_MASK | COMMAND_REG_MEMORY_SPACE_MASK;
+        cfg.write_reg(COMMAND_REG, both);
+
+        // Clearing memory decoding unmaps only memory BARs and queues their remaps.
+        let unmaps = cfg.write_config_register(
+            COMMAND_REG,
+            0,
+            &(COMMAND_REG_IO_SPACE_MASK as u16).to_le_bytes(),
+        );
+        assert_eq!(unmaps.len(), 3);
+        assert_eq!(unmaps[0].bar_idx, Some(1));
+        assert_eq!(unmaps[0].old_base, 0xd000_0000);
+        assert_eq!(unmaps[0].new_base, UNASSIGNED_BAR_ADDRESS);
+        assert_eq!(unmaps[1].bar_idx, Some(2));
+        assert_eq!(unmaps[1].old_base, 0x4_e000_0000);
+        assert_eq!(unmaps[1].new_base, UNASSIGNED_BAR_ADDRESS);
+        assert_eq!(unmaps[2].bar_idx, Some(ROM_BAR_IDX));
+        assert_eq!(unmaps[2].old_base, 0xf000_0000);
+        assert_eq!(unmaps[2].new_base, UNASSIGNED_BAR_ADDRESS);
+        assert_eq!(cfg.pending_bar_reprogram.len(), 3);
+
+        // Reprogramming BAR 1 while disabled updates its pending destination.
+        assert!(
+            cfg.write_config_register(BAR0_REG + 1, 0, &0xd100_0000u32.to_le_bytes())
+                .is_empty()
+        );
+
+        // Clearing I/O decoding unmaps only the I/O BAR.
+        let io_unmaps = cfg.write_config_register(COMMAND_REG, 0, &0u16.to_le_bytes());
+        assert_eq!(io_unmaps.len(), 1);
+        assert_eq!(io_unmaps[0].bar_idx, Some(0));
+        assert_eq!(io_unmaps[0].old_base, 0xc000);
+        assert_eq!(io_unmaps[0].new_base, UNASSIGNED_BAR_ADDRESS);
+
+        // Re-enabling memory decoding maps BAR 1 at its new address and BAR 2/ROM at theirs.
+        let remaps = cfg.write_config_register(
+            COMMAND_REG,
+            0,
+            &(COMMAND_REG_MEMORY_SPACE_MASK as u16).to_le_bytes(),
+        );
+        assert_eq!(remaps.len(), 3);
+        assert_eq!(remaps[0].bar_idx, Some(1));
+        assert_eq!(remaps[0].old_base, UNASSIGNED_BAR_ADDRESS);
+        assert_eq!(remaps[0].new_base, 0xd100_0000);
+        assert_eq!(remaps[1].bar_idx, Some(2));
+        assert_eq!(remaps[1].old_base, UNASSIGNED_BAR_ADDRESS);
+        assert_eq!(remaps[1].new_base, 0x4_e000_0000);
+        assert_eq!(remaps[2].bar_idx, Some(ROM_BAR_IDX));
+        assert_eq!(remaps[2].old_base, UNASSIGNED_BAR_ADDRESS);
+        assert_eq!(remaps[2].new_base, 0xf000_0000);
+
+        // Re-enabling I/O decoding maps the I/O BAR back.
+        let io_remaps = cfg.write_config_register(COMMAND_REG, 0, &(both as u16).to_le_bytes());
+        assert_eq!(io_remaps.len(), 1);
+        assert_eq!(io_remaps[0].bar_idx, Some(0));
+        assert_eq!(io_remaps[0].old_base, UNASSIGNED_BAR_ADDRESS);
+        assert_eq!(io_remaps[0].new_base, 0xc000);
+    }
+
+    #[test]
+    fn failed_disable_unmap_drops_queued_remap_and_preserves_bar_addr() {
+        let mut cfg = reloc_config(None);
+        add_reloc_bar(&mut cfg, 0, 0xc000_0000);
+        cfg.write_reg(COMMAND_REG, COMMAND_REG_MEMORY_SPACE_MASK);
+
+        let unmaps = cfg.write_config_register(COMMAND_REG, 0, &0u16.to_le_bytes());
+        assert_eq!(unmaps.len(), 1);
+        assert_eq!(cfg.pending_bar_reprogram.len(), 1);
+
+        cfg.restore_bar_addr(&unmaps[0]);
+        assert_eq!(cfg.get_bar_addr(0), 0xc000_0000);
+        assert!(cfg.pending_bar_reprogram.is_empty());
     }
 }
