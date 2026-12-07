@@ -112,6 +112,34 @@ impl VhostUserNetThread {
     fn set_epoll_fd(&mut self, fd: RawFd) {
         self.net.epoll_fd = Some(fd);
     }
+
+    fn unregister_rx_tap_listener(&mut self) -> Result<()> {
+        if self.net.rx_tap_listening {
+            net_util::unregister_listener(
+                self.net.epoll_fd.unwrap(),
+                self.net.tap.as_raw_fd(),
+                epoll::Events::EPOLLIN,
+                u64::from(self.net.tap_rx_event_id),
+            )
+            .map_err(Error::UnregisterTapListener)?;
+            self.net.rx_tap_listening = false;
+        }
+        Ok(())
+    }
+
+    fn unregister_tx_tap_listener(&mut self) -> Result<()> {
+        if self.net.tx_tap_listening {
+            net_util::unregister_listener(
+                self.net.epoll_fd.unwrap(),
+                self.net.tap_for_write_epoll.as_raw_fd(),
+                epoll::Events::EPOLLOUT,
+                u64::from(self.net.tap_tx_event_id),
+            )
+            .map_err(Error::UnregisterTapListener)?;
+            self.net.tx_tap_listening = false;
+        }
+        Ok(())
+    }
 }
 
 pub struct VhostUserNetBackend {
@@ -266,16 +294,7 @@ impl VhostUserBackendMut for VhostUserNetBackend {
             1 | 4 => {
                 let mut vring = vrings[1].get_mut();
                 if !vring.get_queue().ready() {
-                    if thread.net.tx_tap_listening {
-                        net_util::unregister_listener(
-                            thread.net.epoll_fd.unwrap(),
-                            thread.net.tap_for_write_epoll.as_raw_fd(),
-                            epoll::Events::EPOLLOUT,
-                            u64::from(thread.net.tap_tx_event_id),
-                        )
-                        .map_err(Error::UnregisterTapListener)?;
-                        thread.net.tx_tap_listening = false;
-                    }
+                    thread.unregister_tx_tap_listener()?;
                     return Ok(());
                 }
                 if thread
@@ -291,16 +310,7 @@ impl VhostUserBackendMut for VhostUserNetBackend {
             3 => {
                 let mut vring = vrings[0].get_mut();
                 if !vring.get_queue().ready() {
-                    if thread.net.rx_tap_listening {
-                        net_util::unregister_listener(
-                            thread.net.epoll_fd.unwrap(),
-                            thread.net.tap.as_raw_fd(),
-                            epoll::Events::EPOLLIN,
-                            u64::from(thread.net.tap_rx_event_id),
-                        )
-                        .map_err(Error::UnregisterTapListener)?;
-                        thread.net.rx_tap_listening = false;
-                    }
+                    thread.unregister_rx_tap_listener()?;
                     return Ok(());
                 }
                 if thread
