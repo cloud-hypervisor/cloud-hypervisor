@@ -568,6 +568,15 @@ pub fn validate_image_type(f: &mut File, image_type: ImageType) -> BlockResult<b
     }
 }
 
+/// Largest logical block size presented to a guest, as Linux guests refuse
+/// larger ones.
+pub const MAX_GUEST_BLOCK_SIZE: u64 = 64 * 1024;
+
+/// Whether `block_size` can be presented to a guest as its logical block size.
+pub fn is_valid_guest_block_size(block_size: u64) -> bool {
+    block_size.is_power_of_two() && (SECTOR_SIZE..=MAX_GUEST_BLOCK_SIZE).contains(&block_size)
+}
+
 /// Guest block size that the guest cannot use with a disk.
 #[derive(Debug, Error)]
 pub enum GuestBlockSizeError {
@@ -578,6 +587,10 @@ pub enum GuestBlockSizeError {
         guest_block_size: u64,
         backend_block_size: u64,
     },
+    #[error(
+        "Probed block size {0} is not a power of 2 between 512 and {MAX_GUEST_BLOCK_SIZE}, use direct=off"
+    )]
+    InvalidProbed(u64),
 }
 
 #[derive(Debug)]
@@ -646,6 +659,7 @@ impl DiskTopology {
     /// Checks that the guest can use the disk with `guest_block_size`, taken
     /// from the config override or from the saved state of a restored device.
     ///
+    /// Without one, the guest sees the probed block size, which must be valid.
     /// Under direct I/O, a guest block size below the backend block size is
     /// refused for writable disks and for read-only raw and fixed VHD disks.
     pub fn validate_guest_block_size(
@@ -654,8 +668,13 @@ impl DiskTopology {
         image_type: ImageType,
         guest_block_size: Option<u64>,
     ) -> Result<(), GuestBlockSizeError> {
-        if let Some(guest_block_size) = guest_block_size
-            && options.direct
+        let Some(guest_block_size) = guest_block_size else {
+            if !is_valid_guest_block_size(self.logical_block_size) {
+                return Err(GuestBlockSizeError::InvalidProbed(self.logical_block_size));
+            }
+            return Ok(());
+        };
+        if options.direct
             && (!options.readonly || matches!(image_type, ImageType::Raw | ImageType::FixedVhd))
             && guest_block_size < self.logical_block_size
         {
@@ -756,6 +775,36 @@ mod tests {
             disable_io_uring: false,
             disable_aio: false,
         }
+    }
+
+    #[test]
+    fn valid_guest_block_sizes() {
+        for valid in [512, 4096, 65536] {
+            assert!(is_valid_guest_block_size(valid), "{valid}");
+        }
+        for invalid in [0, 256, 1000, 131072] {
+            assert!(!is_valid_guest_block_size(invalid), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn probed_block_size_above_guest_maximum() {
+        assert!(matches!(
+            ZFS_TOPOLOGY.validate_guest_block_size(
+                &disk_options(false, true),
+                ImageType::Raw,
+                None
+            ),
+            Err(GuestBlockSizeError::InvalidProbed(131072))
+        ));
+        // An override or the saved block size of a restored device replaces
+        // the probed block size.
+        ZFS_TOPOLOGY
+            .validate_guest_block_size(&disk_options(true, true), ImageType::FlatVmdk, Some(4096))
+            .unwrap();
+        DiskTopology::default()
+            .validate_guest_block_size(&disk_options(false, true), ImageType::Raw, None)
+            .unwrap();
     }
 
     #[test]
