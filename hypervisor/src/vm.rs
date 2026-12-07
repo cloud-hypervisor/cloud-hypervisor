@@ -369,8 +369,8 @@ pub trait Vm: Send + Sync + Any {
     fn snapshot_clock(&self, _boot_vcpu: &dyn Vcpu) -> Result<Option<ClockState>> {
         Ok(None)
     }
-    /// Re-establish the guest clock before the vCPUs resume. On snapshot restore
-    /// or incoming migration, the restore mode determines whether to advance it.
+    /// Re-establish the guest clock before the vCPUs resume. `mode` decides
+    /// whether the guest sees the time it spent paused or off host.
     fn restore_clock(
         &self,
         _vcpus: &[&dyn Vcpu],

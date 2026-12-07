@@ -2851,7 +2851,9 @@ impl Vm {
             .context("Could not capture guest clock")
             .map_err(MigratableError::Pause)?
             .map(|state| SavedClock {
-                mode: hypervisor::ClockRestoreMode::SameHostResume,
+                mode: hypervisor::ClockRestoreMode::SameHostResume(
+                    hypervisor::SnapshotClockMode::Advance,
+                ),
                 state,
             }))
     }
