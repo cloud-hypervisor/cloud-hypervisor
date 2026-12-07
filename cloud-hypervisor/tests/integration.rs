@@ -11728,6 +11728,181 @@ mod common_parallel {
 
         handle_child_output(r, &output);
     }
+
+    #[test]
+    fn test_snapshot_restore_hotplug_virtiomem() {
+        snapshot_restore_common::_test_snapshot_restore(
+            snapshot_restore_common::SnapshotRestoreTest {
+                use_hotplug: true,
+                ..Default::default()
+            },
+        );
+    }
+
+    #[test]
+    fn test_snapshot_restore_basic() {
+        snapshot_restore_common::_test_snapshot_restore(
+            snapshot_restore_common::SnapshotRestoreTest::default(),
+        );
+    }
+
+    #[test]
+    fn test_snapshot_restore_prefault() {
+        snapshot_restore_common::_test_snapshot_restore(
+            snapshot_restore_common::SnapshotRestoreTest {
+                use_prefault: true,
+                ..Default::default()
+            },
+        );
+    }
+
+    #[test]
+    fn test_snapshot_restore_vmgenid() {
+        snapshot_restore_common::_test_snapshot_restore(
+            snapshot_restore_common::SnapshotRestoreTest {
+                check_vmgenid: true,
+                ..Default::default()
+            },
+        );
+    }
+
+    #[test]
+    fn test_snapshot_restore_new_console_file() {
+        snapshot_restore_common::_test_snapshot_restore(
+            snapshot_restore_common::SnapshotRestoreTest {
+                use_new_console_file: true,
+                ..Default::default()
+            },
+        );
+    }
+
+    #[test]
+    fn test_snapshot_restore_with_resume() {
+        snapshot_restore_common::_test_snapshot_restore(
+            snapshot_restore_common::SnapshotRestoreTest {
+                use_resume_option: true,
+                ..Default::default()
+            },
+        );
+    }
+
+    #[test]
+    #[cfg(not(feature = "mshv"))]
+    fn test_snapshot_restore_copyonwrite() {
+        snapshot_restore_common::_test_snapshot_restore(
+            snapshot_restore_common::SnapshotRestoreTest {
+                memory_restore_mode: Some("copyonwrite"),
+                ..Default::default()
+            },
+        );
+    }
+
+    #[test]
+    #[cfg(not(feature = "mshv"))]
+    fn test_snapshot_check_guest_time() {
+        snapshot_restore_common::_test_snapshot_restore(
+            snapshot_restore_common::SnapshotRestoreTest {
+                use_resume_option: true,
+                check_clock: Some(SnapshotClockMode::Advance),
+                ..Default::default()
+            },
+        );
+    }
+
+    #[test]
+    #[cfg(not(feature = "mshv"))]
+    fn test_snapshot_check_guest_time_preserve() {
+        snapshot_restore_common::_test_snapshot_restore(
+            snapshot_restore_common::SnapshotRestoreTest {
+                use_resume_option: true,
+                check_clock: Some(SnapshotClockMode::Preserve),
+                ..Default::default()
+            },
+        );
+    }
+
+    // aarch64 same-host pause/resume must keep the guest clock correct: the
+    // architected counter free-runs across the pause, so the resume clock path
+    // must not perturb it. The test network is isolated, so the guest cannot
+    // NTP-correct itself -- any drift would be the pause path's doing. x86_64
+    // has its own kvmclock path and is covered separately.
+    #[test]
+    #[cfg(all(not(feature = "mshv"), target_arch = "aarch64"))]
+    fn test_pause_resume_guest_time() {
+        let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
+        let guest = Guest::new(Box::new(disk_config));
+        let api_socket = temp_api_path(&guest.tmp_dir);
+        let kernel_path = direct_kernel_boot_path();
+
+        let mut child = GuestCommand::new(&guest)
+            .args(["--api-socket", &api_socket])
+            .args(["--cpus", "boot=2"])
+            .args(["--memory", "size=1G"])
+            .args(["--kernel", kernel_path.to_str().unwrap()])
+            .default_disks()
+            .args(["--net", guest.default_net_string().as_str()])
+            .args(["--cmdline", DIRECT_KERNEL_BOOT_CMDLINE])
+            .capture_output()
+            .spawn()
+            .unwrap();
+
+        let r = panic::catch_unwind(|| {
+            guest.wait_vm_boot().unwrap();
+
+            // Pause for an off-host interval, then resume on the same host.
+            assert!(remote_command(&api_socket, "pause", None));
+            thread::sleep(Duration::from_secs(
+                snapshot_restore_common::CLOCK_DOWNTIME_SECS,
+            ));
+            assert!(remote_command(&api_socket, "resume", None));
+
+            // The counter advanced across the pause, so the guest wall clock must
+            // still match the host.
+            let host_secs = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_secs() as i64;
+            let guest_secs = guest
+                .ssh_command("date -u +%s")
+                .unwrap()
+                .trim()
+                .parse::<i64>()
+                .unwrap();
+            let skew = (host_secs - guest_secs).abs();
+            assert!(
+                skew <= snapshot_restore_common::CLOCK_SKEW_TOLERANCE_SECS,
+                "guest clock is {skew}s from host after pause/resume \
+                 (host={host_secs}, guest={guest_secs})"
+            );
+        });
+
+        kill_child(&mut child);
+        let output = child.wait_with_output().unwrap();
+        handle_child_output(r, &output);
+    }
+
+    #[test]
+    #[cfg(not(feature = "mshv"))]
+    fn test_snapshot_restore_uffd() {
+        snapshot_restore_common::_test_snapshot_restore_uffd("size=2G", &[], 1_920_000);
+    }
+
+    #[test]
+    #[cfg(not(feature = "mshv"))]
+    fn test_snapshot_restore_uffd_shared_memory() {
+        snapshot_restore_common::_test_snapshot_restore_uffd("size=512M,shared=on", &[], 480_000);
+    }
+
+    #[test]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    fn test_snapshot_restore_pvpanic() {
+        snapshot_restore_common::_test_snapshot_restore_devices(true);
+    }
+
+    #[test]
+    fn test_virtio_pmem_persist_writes() {
+        test_virtio_pmem(false, false);
+    }
 }
 
 mod dbus_api {
@@ -12228,181 +12403,6 @@ mod ivshmem {
     #[test]
     fn test_live_migration_ivshmem_memfds() {
         _test_live_migration_ivshmem(true);
-    }
-
-    #[test]
-    fn test_snapshot_restore_hotplug_virtiomem() {
-        snapshot_restore_common::_test_snapshot_restore(
-            snapshot_restore_common::SnapshotRestoreTest {
-                use_hotplug: true,
-                ..Default::default()
-            },
-        );
-    }
-
-    #[test]
-    fn test_snapshot_restore_basic() {
-        snapshot_restore_common::_test_snapshot_restore(
-            snapshot_restore_common::SnapshotRestoreTest::default(),
-        );
-    }
-
-    #[test]
-    fn test_snapshot_restore_prefault() {
-        snapshot_restore_common::_test_snapshot_restore(
-            snapshot_restore_common::SnapshotRestoreTest {
-                use_prefault: true,
-                ..Default::default()
-            },
-        );
-    }
-
-    #[test]
-    fn test_snapshot_restore_vmgenid() {
-        snapshot_restore_common::_test_snapshot_restore(
-            snapshot_restore_common::SnapshotRestoreTest {
-                check_vmgenid: true,
-                ..Default::default()
-            },
-        );
-    }
-
-    #[test]
-    fn test_snapshot_restore_new_console_file() {
-        snapshot_restore_common::_test_snapshot_restore(
-            snapshot_restore_common::SnapshotRestoreTest {
-                use_new_console_file: true,
-                ..Default::default()
-            },
-        );
-    }
-
-    #[test]
-    fn test_snapshot_restore_with_resume() {
-        snapshot_restore_common::_test_snapshot_restore(
-            snapshot_restore_common::SnapshotRestoreTest {
-                use_resume_option: true,
-                ..Default::default()
-            },
-        );
-    }
-
-    #[test]
-    #[cfg(not(feature = "mshv"))]
-    fn test_snapshot_restore_copyonwrite() {
-        snapshot_restore_common::_test_snapshot_restore(
-            snapshot_restore_common::SnapshotRestoreTest {
-                memory_restore_mode: Some("copyonwrite"),
-                ..Default::default()
-            },
-        );
-    }
-
-    #[test]
-    #[cfg(not(feature = "mshv"))]
-    fn test_snapshot_check_guest_time() {
-        snapshot_restore_common::_test_snapshot_restore(
-            snapshot_restore_common::SnapshotRestoreTest {
-                use_resume_option: true,
-                check_clock: Some(SnapshotClockMode::Advance),
-                ..Default::default()
-            },
-        );
-    }
-
-    #[test]
-    #[cfg(not(feature = "mshv"))]
-    fn test_snapshot_check_guest_time_preserve() {
-        snapshot_restore_common::_test_snapshot_restore(
-            snapshot_restore_common::SnapshotRestoreTest {
-                use_resume_option: true,
-                check_clock: Some(SnapshotClockMode::Preserve),
-                ..Default::default()
-            },
-        );
-    }
-
-    // aarch64 same-host pause/resume must keep the guest clock correct: the
-    // architected counter free-runs across the pause, so the resume clock path
-    // must not perturb it. The test network is isolated, so the guest cannot
-    // NTP-correct itself -- any drift would be the pause path's doing. x86_64
-    // has its own kvmclock path and is covered separately.
-    #[test]
-    #[cfg(all(not(feature = "mshv"), target_arch = "aarch64"))]
-    fn test_pause_resume_guest_time() {
-        let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
-        let guest = Guest::new(Box::new(disk_config));
-        let api_socket = temp_api_path(&guest.tmp_dir);
-        let kernel_path = direct_kernel_boot_path();
-
-        let mut child = GuestCommand::new(&guest)
-            .args(["--api-socket", &api_socket])
-            .args(["--cpus", "boot=2"])
-            .args(["--memory", "size=1G"])
-            .args(["--kernel", kernel_path.to_str().unwrap()])
-            .default_disks()
-            .args(["--net", guest.default_net_string().as_str()])
-            .args(["--cmdline", DIRECT_KERNEL_BOOT_CMDLINE])
-            .capture_output()
-            .spawn()
-            .unwrap();
-
-        let r = panic::catch_unwind(|| {
-            guest.wait_vm_boot().unwrap();
-
-            // Pause for an off-host interval, then resume on the same host.
-            assert!(remote_command(&api_socket, "pause", None));
-            thread::sleep(Duration::from_secs(
-                snapshot_restore_common::CLOCK_DOWNTIME_SECS,
-            ));
-            assert!(remote_command(&api_socket, "resume", None));
-
-            // The counter advanced across the pause, so the guest wall clock must
-            // still match the host.
-            let host_secs = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_secs() as i64;
-            let guest_secs = guest
-                .ssh_command("date -u +%s")
-                .unwrap()
-                .trim()
-                .parse::<i64>()
-                .unwrap();
-            let skew = (host_secs - guest_secs).abs();
-            assert!(
-                skew <= snapshot_restore_common::CLOCK_SKEW_TOLERANCE_SECS,
-                "guest clock is {skew}s from host after pause/resume \
-                 (host={host_secs}, guest={guest_secs})"
-            );
-        });
-
-        kill_child(&mut child);
-        let output = child.wait_with_output().unwrap();
-        handle_child_output(r, &output);
-    }
-
-    #[test]
-    #[cfg(not(feature = "mshv"))]
-    fn test_snapshot_restore_uffd() {
-        snapshot_restore_common::_test_snapshot_restore_uffd("size=2G", &[], 1_920_000);
-    }
-
-    #[test]
-    #[cfg(not(feature = "mshv"))]
-    fn test_snapshot_restore_uffd_shared_memory() {
-        snapshot_restore_common::_test_snapshot_restore_uffd("size=512M,shared=on", &[], 480_000);
-    }
-
-    #[test]
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-    fn test_snapshot_restore_pvpanic() {
-        snapshot_restore_common::_test_snapshot_restore_devices(true);
-    }
-
-    #[test]
-    fn test_virtio_pmem_persist_writes() {
-        test_virtio_pmem(false, false);
     }
 }
 
