@@ -994,7 +994,7 @@ pub struct VsockConfig {
 impl ApplyLandlock for VsockConfig {
     fn apply_landlock(&self, landlock: &mut Landlock) -> LandlockResult<()> {
         if let Some(parent) = self.socket.parent() {
-            landlock.add_rule(parent, AccessFs::MakeSock.into())?;
+            landlock.add_rule(parent, AccessFs::MakeSock | AccessFs::RemoveFile)?;
         }
 
         landlock.add_rule_with_access(&self.socket, "rw")?;
