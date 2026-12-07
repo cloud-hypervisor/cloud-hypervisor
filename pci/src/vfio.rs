@@ -2786,6 +2786,35 @@ impl VfioPciDevice {
         Self::carve_out_sparse_areas(sparse_areas, region_size, &inter_ranges)
     }
 
+    /// True when the region's sparse mmap areas stay clear of the MSI-X table.
+    ///
+    /// A driver that cannot map the table publishes those areas instead of
+    /// `MSIX_MAPPABLE`. vfio-pci did this before Linux 4.16, and NVIDIA's
+    /// vGPU driver does it for BAR0. The areas may cover the PBA. They are
+    /// checked rather than trimmed: the driver can reject any other mapping.
+    fn sparse_mmap_excludes_msix_table(
+        caps: &[VfioRegionInfoCap],
+        region_index: u32,
+        msix_cap: &MsixCap,
+    ) -> bool {
+        let Some(areas) = caps.iter().find_map(|cap| match cap {
+            VfioRegionInfoCap::SparseMmap(sparse_mmap) => Some(&sparse_mmap.areas),
+            _ => None,
+        }) else {
+            return false;
+        };
+        if region_index != msix_cap.table_bir() {
+            return true;
+        }
+
+        let (table_offset, table_size) = msix_cap.table_range();
+        let table_start = align_page_size_down(table_offset);
+        let table_end = align_page_size_up(table_offset + table_size);
+        areas
+            .iter()
+            .all(|area| area.offset + area.size <= table_start || area.offset >= table_end)
+    }
+
     fn generate_sparse_areas(
         caps: &[VfioRegionInfoCap],
         region_index: u32,
@@ -2872,12 +2901,14 @@ impl VfioPciDevice {
                     Vec::new()
                 };
 
-                // Don't try to mmap the region if it contains MSI-X table or
-                // MSI-X PBA subregion, and if we couldn't find MSIX_MAPPABLE
-                // in the list of supported capabilities.
+                // Don't mmap a BAR that holds the MSI-X table or PBA unless
+                // the kernel advertises MSIX_MAPPABLE, or the sparse mmap
+                // list already leaves the table out. Table accesses must
+                // still trap so MSI-X can be emulated.
                 if let Some(msix) = self.common.interrupt.msix.as_ref()
                     && (region.index == msix.cap.table_bir() || region.index == msix.cap.pba_bir())
                     && !caps.contains(&VfioRegionInfoCap::MsixMappable)
+                    && !Self::sparse_mmap_excludes_msix_table(&caps, region.index, &msix.cap)
                 {
                     continue;
                 }
@@ -4833,6 +4864,70 @@ mod tests {
         assert_eq!(sparse_areas[0].size, hole_start);
         assert_eq!(sparse_areas[1].offset, hole_end);
         assert_eq!(sparse_areas[1].size, region_size - hole_end);
+    }
+
+    fn sparse_mmap_caps(areas: &[(u64, u64)]) -> Vec<VfioRegionInfoCap> {
+        vec![VfioRegionInfoCap::SparseMmap(
+            vfio_ioctls::VfioRegionInfoCapSparseMmap {
+                areas: areas
+                    .iter()
+                    .map(|&(offset, size)| VfioRegionSparseMmapArea { offset, size })
+                    .collect(),
+            },
+        )]
+    }
+
+    #[test]
+    fn sparse_mmap_around_msix_table_is_mapped() {
+        // Three vectors, table at 0x10000. On an NVIDIA A2-4C the published
+        // areas are [0, 0xf000) and [0x11000, 0x40000), with the PBA at
+        // 0x20000 inside the second area. The gap is one host page here so
+        // the same check holds for a 4KiB or 64KiB page.
+        let msix_cap = MsixCap::new(0, 3, 0x10000, 0, 0x20000);
+        let (table_offset, table_size) = msix_cap.table_range();
+        let table_start = align_page_size_down(table_offset);
+        let table_end = align_page_size_up(table_offset + table_size);
+        let caps = sparse_mmap_caps(&[(0, table_start), (table_end, get_page_size())]);
+
+        assert!(VfioPciDevice::sparse_mmap_excludes_msix_table(
+            &caps, 0, &msix_cap
+        ));
+    }
+
+    #[test]
+    fn sparse_mmap_over_msix_table_is_not_mapped() {
+        let msix_cap = MsixCap::new(0, 3, 0x10000, 0, 0x20000);
+        let (table_offset, table_size) = msix_cap.table_range();
+        let table_start = align_page_size_down(table_offset);
+        let table_end = align_page_size_up(table_offset + table_size);
+
+        let whole_bar = sparse_mmap_caps(&[(0, table_end + get_page_size())]);
+        assert!(!VfioPciDevice::sparse_mmap_excludes_msix_table(
+            &whole_bar, 0, &msix_cap
+        ));
+
+        let table_page = sparse_mmap_caps(&[(table_start, table_end - table_start)]);
+        assert!(!VfioPciDevice::sparse_mmap_excludes_msix_table(
+            &table_page,
+            0,
+            &msix_cap
+        ));
+
+        assert!(!VfioPciDevice::sparse_mmap_excludes_msix_table(
+            &[],
+            0,
+            &msix_cap
+        ));
+    }
+
+    #[test]
+    fn sparse_mmap_of_pba_only_bar_is_mapped() {
+        let msix_cap = MsixCap::new(0, 3, 0x10000, 2, 0);
+        let caps = sparse_mmap_caps(&[(0, 0x1000)]);
+
+        assert!(VfioPciDevice::sparse_mmap_excludes_msix_table(
+            &caps, 2, &msix_cap
+        ));
     }
 
     #[cfg(feature = "kvm")]
