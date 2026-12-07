@@ -496,3 +496,272 @@ impl Migratable for GenericVhostUser {
         self.vu_common.notify_completed_migration()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::fs::File;
+    use std::io::Write;
+    use std::os::unix::io::RawFd;
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::{assert_matches, thread};
+
+    use hypervisor::Vm;
+    use vhost::vhost_user::message::{FrontendReq, VhostUserHeaderFlag, VhostUserVirtioFeatures};
+    use vm_allocator::page_size::get_page_size;
+    use vm_memory::GuestAddress;
+    use vm_virtio::VirtioDeviceType;
+    use vmm_sys_util::tempdir::TempDir;
+
+    use super::*;
+    use crate::VirtioSharedMemory;
+    use crate::device::tests::{MockVm, new_test_slot_allocator};
+    use crate::vhost_user::tests::{read_request, write_reply};
+    use crate::vsock::tests::NoopVirtioInterrupt;
+
+    struct RawFdWrapper(RawFd);
+    impl AsRawFd for RawFdWrapper {
+        fn as_raw_fd(&self) -> RawFd {
+            self.0
+        }
+    }
+
+    fn serve_shmem_handshake(stream: &mut UnixStream, shmem_cfg: Option<(u32, &[(usize, u64)])>) {
+        let protocol_features = VhostUserVirtioFeatures::PROTOCOL_FEATURES.bits();
+        let shmem = VhostUserProtocolFeatures::SHMEM.bits();
+        assert!(read_request(stream, FrontendReq::SET_OWNER).is_empty());
+        assert!(read_request(stream, FrontendReq::GET_FEATURES).is_empty());
+        write_reply(stream, FrontendReq::GET_FEATURES, protocol_features);
+        assert!(read_request(stream, FrontendReq::GET_PROTOCOL_FEATURES).is_empty());
+        write_reply(stream, FrontendReq::GET_PROTOCOL_FEATURES, shmem);
+        assert_eq!(
+            read_request(stream, FrontendReq::SET_PROTOCOL_FEATURES),
+            shmem.to_ne_bytes()
+        );
+        if let Some((nregions, entries)) = shmem_cfg {
+            assert!(read_request(stream, FrontendReq::GET_SHMEM_CONFIG).is_empty());
+            let payload_len = 8 + 256 * 8;
+            for field in [
+                u32::from(FrontendReq::GET_SHMEM_CONFIG),
+                VhostUserHeaderFlag::REPLY.bits() | 1,
+                payload_len as u32,
+            ] {
+                stream.write_all(&field.to_ne_bytes()).unwrap();
+            }
+            let mut payload = vec![0u8; payload_len];
+            payload[0..4].copy_from_slice(&nregions.to_ne_bytes());
+            for &(idx, size) in entries {
+                let off = 8 + idx * 8;
+                payload[off..off + 8].copy_from_slice(&size.to_ne_bytes());
+            }
+            stream.write_all(&payload).unwrap();
+        }
+    }
+
+    fn connect_test_device(
+        socket_path: &str,
+        state: Option<State>,
+    ) -> Result<(GenericVhostUser, Vec<u64>)> {
+        GenericVhostUser::new(
+            "test-shmem".to_string(),
+            socket_path,
+            vec![256],
+            VirtioDeviceType::Gpu as u32,
+            SeccompAction::Allow,
+            EventFd::new(libc::EFD_NONBLOCK).unwrap(),
+            false,
+            state,
+            None,
+        )
+    }
+
+    fn make_mmap_req(
+        shmid: u8,
+        shm_offset: u64,
+        fd_offset: u64,
+        len: u64,
+        flags: u64,
+    ) -> VhostUserMMap {
+        VhostUserMMap {
+            shmid,
+            padding: [0; 7],
+            fd_offset,
+            shm_offset,
+            len,
+            flags,
+        }
+    }
+
+    #[test]
+    fn generic_vhost_user_invalid_shmem_region_count_returns_error() {
+        let page = get_page_size();
+        for bad_nregions in [0u32, 2u32, 257u32] {
+            let temp_dir = TempDir::new_with_prefix("/tmp/vhost-user-shmem-invalid-").unwrap();
+            let socket_path = temp_dir.as_path().join("backend.sock");
+            let listener = UnixListener::bind(&socket_path).unwrap();
+            let backend = thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                serve_shmem_handshake(&mut stream, Some((bad_nregions, &[(2, page)])));
+            });
+            let err = connect_test_device(socket_path.to_str().unwrap(), None)
+                .err()
+                .expect("expected BadShmemRegionCount error");
+            assert_matches!(err, Error::BadShmemRegionCount(n) if n == bad_nregions);
+            backend.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn generic_vhost_user_shmem_snapshot_restore() {
+        let page = get_page_size();
+        let temp_dir = TempDir::new_with_prefix("/tmp/vhost-user-shmem-snap-").unwrap();
+        let socket_path = temp_dir.as_path().join("backend.sock");
+        let listener = UnixListener::bind(&socket_path).unwrap();
+        let backend = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            serve_shmem_handshake(&mut stream, Some((1, &[(2, page)])));
+            drop(stream);
+
+            // Restore skips GET_SHMEM_CONFIG and reuses saved region sizes.
+            let (mut stream2, _) = listener.accept().unwrap();
+            serve_shmem_handshake(&mut stream2, None);
+        });
+
+        let (mut device, shmem_sizes) =
+            connect_test_device(socket_path.to_str().unwrap(), None).unwrap();
+        let mut expected_sizes = vec![0u64; 256];
+        expected_sizes[2] = page;
+        assert_eq!(shmem_sizes, expected_sizes);
+
+        let shm_list = VirtioSharedMemoryList::new(
+            page,
+            expected_sizes
+                .iter()
+                .map(|&len| VirtioSharedMemory { offset: 0, len })
+                .collect(),
+            MockVm::new() as Arc<dyn Vm>,
+            new_test_slot_allocator(),
+        )
+        .unwrap();
+        device.set_shm_regions(shm_list).unwrap();
+
+        let state: VhostUserState<()> = device.snapshot().unwrap().to_state().unwrap();
+        assert_eq!(state.shmem_sizes, expected_sizes);
+        drop(device);
+
+        let (_restored, restored_sizes) =
+            connect_test_device(socket_path.to_str().unwrap(), Some(state)).unwrap();
+        assert_eq!(restored_sizes, expected_sizes);
+        backend.join().unwrap();
+    }
+
+    #[test]
+    fn generic_vhost_user_shmem_handler_boundary_and_reset() {
+        let page = get_page_size();
+        let temp_dir = TempDir::new_with_prefix("/tmp/vhost-user-shmem-map-").unwrap();
+        let file = File::options()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(temp_dir.as_path().join("blob"))
+            .unwrap();
+        file.set_len(3 * page).unwrap();
+
+        let socket_path = temp_dir.as_path().join("backend.sock");
+        let listener = UnixListener::bind(&socket_path).unwrap();
+        let backend = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            serve_shmem_handshake(&mut stream, Some((2, &[(0, 2 * page), (2, page)])));
+        });
+        let (mut device, _) = connect_test_device(socket_path.to_str().unwrap(), None).unwrap();
+        backend.join().unwrap();
+
+        let vm = MockVm::new();
+        let bar_base = 0x10 * page;
+        let shm_list = VirtioSharedMemoryList::new(
+            3 * page,
+            vec![
+                VirtioSharedMemory {
+                    offset: 0,
+                    len: 2 * page,
+                },
+                VirtioSharedMemory {
+                    offset: 2 * page,
+                    len: 0,
+                },
+                VirtioSharedMemory {
+                    offset: 2 * page,
+                    len: page,
+                },
+            ],
+            Arc::clone(&vm) as Arc<dyn Vm>,
+            new_test_slot_allocator(),
+        )
+        .unwrap();
+        shm_list.assign(GuestAddress(bar_base)).unwrap();
+        device.set_shm_regions(shm_list.clone()).unwrap();
+
+        let handler = BackendReqHandler {
+            interrupt_cb: Arc::new(NoopVirtioInterrupt {}),
+            shm_regions: device.get_shm_regions(),
+        };
+        let rw = VhostUserMMapFlags::WRITABLE.bits();
+        let req_rw = make_mmap_req(0, 0, 0, page, rw);
+        let req_ro = make_mmap_req(2, 0, page, page, 0);
+
+        // Wrapper-level validation: unknown flag bit, negative fd, and unconfigured BAR.
+        assert_eq!(
+            handler
+                .shmem_map(&make_mmap_req(0, 0, 0, page, 1 << 1), &file)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            handler
+                .shmem_map(&req_rw, &RawFdWrapper(-1))
+                .unwrap_err()
+                .raw_os_error(),
+            Some(libc::EBADF)
+        );
+        let no_bar = BackendReqHandler {
+            interrupt_cb: Arc::new(NoopVirtioInterrupt {}),
+            shm_regions: None,
+        };
+        assert_eq!(
+            no_bar.shmem_map(&req_rw, &file).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            no_bar.shmem_unmap(&req_rw).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+
+        // Basic map/unmap delegation across sparse shmids with writable flag plumbing.
+        assert_eq!(handler.shmem_map(&req_rw, &file).unwrap(), 0);
+        assert_eq!(handler.shmem_map(&req_ro, &file).unwrap(), 0);
+        let active = vm.active_slots();
+        assert_eq!(active.len(), 2);
+        assert_eq!((active[0].1.gpa, active[0].1.readonly), (bar_base, false));
+        assert_eq!(
+            (active[1].1.gpa, active[1].1.readonly),
+            (bar_base + 2 * page, true)
+        );
+        assert_eq!(handler.shmem_unmap(&req_rw).unwrap(), 0);
+        assert_eq!(shm_list.mapped_count(), 1);
+
+        // Failed hypervisor slot registration propagates without recording the mapping.
+        vm.fail_next_create_at(bar_base + page);
+        let req_fail = make_mmap_req(0, page, page, page, 0);
+        assert_eq!(
+            handler.shmem_map(&req_fail, &file).unwrap_err().kind(),
+            io::ErrorKind::Other
+        );
+        assert_eq!(shm_list.mapped_count(), 1);
+        assert_eq!(vm.active_slot_count(), 1);
+
+        // Reset clears remaining mappings from both tracking state and hypervisor.
+        device.reset();
+        assert_eq!(shm_list.mapped_count(), 0);
+        assert_eq!(vm.active_slot_count(), 0);
+    }
+}
