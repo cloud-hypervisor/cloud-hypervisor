@@ -563,6 +563,17 @@ pub enum PciBarRegionType {
     Memory64BitRegion = 0x04,
 }
 
+impl PciBarRegionType {
+    fn command_decode_mask(self) -> u32 {
+        match self {
+            PciBarRegionType::IoRegion => COMMAND_REG_IO_SPACE_MASK,
+            PciBarRegionType::Memory32BitRegion | PciBarRegionType::Memory64BitRegion => {
+                COMMAND_REG_MEMORY_SPACE_MASK
+            }
+        }
+    }
+}
+
 impl From<PciBarType> for PciBarRegionType {
     fn from(type_: PciBarType) -> Self {
         match type_ {
@@ -1156,14 +1167,7 @@ impl PciConfiguration {
         let command = self.read_config_register(COMMAND_REG);
         let (ready, pending): (Vec<_>, Vec<_>) = mem::take(&mut self.pending_bar_reprogram)
             .into_iter()
-            .partition(|param| {
-                let decode = if param.region_type == PciBarRegionType::IoRegion {
-                    COMMAND_REG_IO_SPACE_MASK
-                } else {
-                    COMMAND_REG_MEMORY_SPACE_MASK
-                };
-                command & decode == decode
-            });
+            .partition(|param| command & param.region_type.command_decode_mask() != 0);
         self.pending_bar_reprogram = pending;
 
         if !ready.is_empty() {
