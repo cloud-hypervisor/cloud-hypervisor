@@ -11,8 +11,70 @@ use std::ptr::null_mut;
 
 use libc::size_t;
 use log::warn;
+use thiserror::Error;
 
-use crate::page_size::get_page_size;
+use crate::page_size::{get_page_size, is_page_size_aligned};
+
+/// Errors returned when validating `mmap()` file offset and length parameters.
+#[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
+pub enum FileMappingError {
+    /// Mapping length is zero.
+    #[error("Mapping length must be non-zero")]
+    ZeroLength,
+    /// Mapping length does not fit in both `isize` and `libc::size_t`.
+    #[error("Mapping length must fit in both isize and libc::size_t")]
+    LengthOverflow,
+    /// File offset or end offset does not fit in `libc::off_t`.
+    #[error("File mapping range must fit in libc::off_t")]
+    OffsetOverflow,
+    /// Mapping length is not a multiple of the host page size.
+    #[error("Mapping length is not page-aligned")]
+    UnalignedLength,
+    /// File offset is not a multiple of the host page size.
+    #[error("File offset is not page-aligned")]
+    UnalignedOffset,
+}
+
+/// Validates that a file mapping's `(offset, len)` has non-zero length, fits
+/// in `isize` and `libc::size_t`, and spans an end offset within `libc::off_t`.
+pub fn validate_file_mapping_bounds(
+    offset: u64,
+    len: u64,
+) -> Result<(libc::off_t, size_t), FileMappingError> {
+    if len == 0 {
+        return Err(FileMappingError::ZeroLength);
+    }
+    if isize::try_from(len).is_err() {
+        return Err(FileMappingError::LengthOverflow);
+    }
+    let len_size = size_t::try_from(len).map_err(|_| FileMappingError::LengthOverflow)?;
+    let off = libc::off_t::try_from(offset).map_err(|_| FileMappingError::OffsetOverflow)?;
+    let end = offset
+        .checked_add(len)
+        .ok_or(FileMappingError::OffsetOverflow)?;
+    libc::off_t::try_from(end).map_err(|_| FileMappingError::OffsetOverflow)?;
+    Ok((off, len_size))
+}
+
+/// Validates file mapping bounds and requires both `offset` and `len` to be
+/// multiples of the host page size.
+///
+/// Linux `mmap()` rejects unaligned offsets but silently rounds unaligned
+/// lengths up to a page boundary (exposing trailing bytes), and hypervisors
+/// reject unaligned memory slot sizes.
+pub fn validate_page_aligned_file_mapping(
+    offset: u64,
+    len: u64,
+) -> Result<(libc::off_t, size_t), FileMappingError> {
+    let (off, len_size) = validate_file_mapping_bounds(offset, len)?;
+    if !is_page_size_aligned(len) {
+        return Err(FileMappingError::UnalignedLength);
+    }
+    if !is_page_size_aligned(offset) {
+        return Err(FileMappingError::UnalignedOffset);
+    }
+    Ok((off, len_size))
+}
 
 /// # SAFETY
 ///
@@ -201,21 +263,14 @@ impl AlignedMapping {
         offset1: u64,
         offset2: u64,
     ) -> io::Result<Self> {
-        const BAD_LENGTH: &str = "Offsets must fit in libc::off_t";
-        const BAD_OFFSET: &str = "Mapping length must fit \
-in both isize and libc::size_t";
         let Some(offset) = offset1.checked_add(offset2) else {
-            return Err(Error::new(ErrorKind::InvalidInput, BAD_OFFSET));
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                FileMappingError::OffsetOverflow,
+            ));
         };
-        let Ok(offset) = libc::off_t::try_from(offset) else {
-            return Err(Error::new(ErrorKind::InvalidInput, BAD_OFFSET));
-        };
-        if isize::try_from(len).is_err() {
-            return Err(Error::new(ErrorKind::InvalidInput, BAD_LENGTH));
-        }
-        let Ok(len) = libc::size_t::try_from(len) else {
-            return Err(Error::new(ErrorKind::InvalidInput, BAD_LENGTH));
-        };
+        let (offset, len) = validate_file_mapping_bounds(offset, len)
+            .map_err(|err| Error::new(ErrorKind::InvalidInput, err))?;
 
         assert_eq!(
             (prot & !(libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC)),
@@ -289,5 +344,39 @@ mod tests {
         assert_eq!(tail_addr, base_addr + page_size * 513);
         assert_eq!(tail_addr % page_size, 0);
         assert_eq!(tail_addr + tail_len, base_addr + len + alignment);
+    }
+
+    #[test]
+    fn validate_file_mapping_bounds_and_alignment() {
+        let page = get_page_size();
+        let near_max = (libc::off_t::MAX as u64) & !(page - 1);
+        for (offset, len, expected) in [
+            (0, 0, FileMappingError::ZeroLength),
+            (0, (isize::MAX as u64) + 1, FileMappingError::LengthOverflow),
+            (
+                (libc::off_t::MAX as u64) + 1,
+                page,
+                FileMappingError::OffsetOverflow,
+            ),
+            (near_max, 2 * page, FileMappingError::OffsetOverflow),
+        ] {
+            assert_eq!(validate_file_mapping_bounds(offset, len), Err(expected));
+        }
+        assert_eq!(
+            validate_file_mapping_bounds(1, 3),
+            Ok((1 as libc::off_t, 3usize))
+        );
+        assert_eq!(
+            validate_page_aligned_file_mapping(0, page + 1),
+            Err(FileMappingError::UnalignedLength)
+        );
+        assert_eq!(
+            validate_page_aligned_file_mapping(1, page),
+            Err(FileMappingError::UnalignedOffset)
+        );
+        assert_eq!(
+            validate_page_aligned_file_mapping(page, 2 * page),
+            Ok((page as libc::off_t, (2 * page) as usize))
+        );
     }
 }
