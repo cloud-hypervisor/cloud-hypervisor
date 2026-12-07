@@ -1034,6 +1034,7 @@ pub(crate) struct VfioCommon {
     pub(crate) vfio_wrapper: Arc<dyn Vfio>,
     pub(crate) patches: HashMap<usize, ConfigPatch>,
     pub(crate) vendor_id: u16,
+    device_id: u16,
     x_nv_gpudirect_clique: Option<u8>,
     x_exclude_mmap_bars: Box<[u8]>,
     pub(crate) migration_flags: Option<u64>,
@@ -1222,6 +1223,7 @@ impl VfioCommon {
         };
 
         let vendor_id = vfio_wrapper.read_config_word(PCI_CONFIG_VENDOR_ID_OFFSET);
+        let device_id = vfio_wrapper.read_config_word(PCI_CONFIG_DEVICE_ID_OFFSET);
 
         let mut vfio_common = VfioCommon {
             bars: Vec::new(),
@@ -1236,6 +1238,7 @@ impl VfioCommon {
             vfio_wrapper,
             patches: HashMap::new(),
             vendor_id,
+            device_id,
             x_nv_gpudirect_clique: config.x_nv_gpudirect_clique,
             x_exclude_mmap_bars: config.x_exclude_mmap_bars,
             migration_flags,
@@ -2066,12 +2069,14 @@ impl VfioCommon {
         Ok(())
     }
 
-    fn is_nvidia_bar0_config_mirror(&self, region_index: u32, offset: u64) -> bool {
-        self.vendor_id == VENDOR_NVIDIA
-            && region_index == VFIO_PCI_BAR0_REGION_INDEX
-            && (NVIDIA_BAR0_CONFIG_MIRROR_OFFSET
-                ..NVIDIA_BAR0_CONFIG_MIRROR_OFFSET + NVIDIA_BAR0_CONFIG_MIRROR_SIZE)
-                .contains(&offset)
+    fn nvidia_bar0_config_offset(&self, region_index: u32, offset: u64) -> Option<u64> {
+        if self.vendor_id != VENDOR_NVIDIA || region_index != VFIO_PCI_BAR0_REGION_INDEX {
+            return None;
+        }
+
+        offset
+            .checked_sub(nvidia_bar0_config_mirror_offset(self.device_id))
+            .filter(|config_offset| *config_offset < NVIDIA_BAR0_CONFIG_MIRROR_SIZE)
     }
 
     pub(crate) fn read_bar(&mut self, bar_idx: usize, offset: u64, data: &mut [u8]) {
@@ -2083,8 +2088,8 @@ impl VfioCommon {
         {
             if self.interrupt.msix_table_accessed(region_index, offset) {
                 self.interrupt.msix_read_table(offset, data);
-            } else if self.is_nvidia_bar0_config_mirror(region_index, offset) {
-                let config_offset = offset - NVIDIA_BAR0_CONFIG_MIRROR_OFFSET;
+            } else if let Some(config_offset) = self.nvidia_bar0_config_offset(region_index, offset)
+            {
                 let reg_idx = (config_offset / PCI_CONFIG_REGISTER_SIZE as u64) as usize;
                 let reg_off = (config_offset % PCI_CONFIG_REGISTER_SIZE as u64) as usize;
                 if matches!(data.len(), 1 | 2 | 4)
@@ -2126,14 +2131,14 @@ impl VfioCommon {
                 if let Err(e) = self.update_msix_vectors(Some(offset)) {
                     error!("Could not update MSI-X vectors: {e}");
                 }
-            } else if self.is_nvidia_bar0_config_mirror(region_index, offset) {
+            } else if let Some(config_offset) = self.nvidia_bar0_config_offset(region_index, offset)
+            {
                 // Route writes to the NVIDIA BAR0 config space mirror through
                 // write_non_bar_config_register() so config patches, MSI/MSI-X
                 // updates, and shadow synchronization apply consistently, while
                 // ignoring writes to BAR registers to prevent guest BAR
                 // reprogramming via the mirror and avoiding draining
                 // pending_bar_reprogram where write_bar() cannot return it.
-                let config_offset = offset - NVIDIA_BAR0_CONFIG_MIRROR_OFFSET;
                 let reg_idx = (config_offset / PCI_CONFIG_REGISTER_SIZE as u64) as usize;
                 let reg_off = config_offset % PCI_CONFIG_REGISTER_SIZE as u64;
                 if matches!(data.len(), 1 | 2 | 4)
@@ -2774,10 +2779,10 @@ impl VfioPciDevice {
     fn update_sparse_areas_nvidia_mirror(
         sparse_areas: &mut Vec<VfioRegionSparseMmapArea>,
         region_size: u64,
+        mirror_base: u64,
     ) -> Result<(), VfioPciError> {
-        let start = align_page_size_down(NVIDIA_BAR0_CONFIG_MIRROR_OFFSET);
-        let end =
-            align_page_size_up(NVIDIA_BAR0_CONFIG_MIRROR_OFFSET + NVIDIA_BAR0_CONFIG_MIRROR_SIZE);
+        let start = align_page_size_down(mirror_base);
+        let end = align_page_size_up(mirror_base + NVIDIA_BAR0_CONFIG_MIRROR_SIZE);
         let mut inter_ranges = BTreeMap::new();
         if start < region_size {
             inter_ranges.insert(start, end - start);
@@ -2792,6 +2797,7 @@ impl VfioPciDevice {
         region_size: u64,
         vfio_msix: Option<&VfioMsix>,
         vendor_id: u16,
+        device_id: u16,
     ) -> Result<Vec<VfioRegionSparseMmapArea>, VfioPciError> {
         let mut sparse_areas = vec![VfioRegionSparseMmapArea {
             offset: 0,
@@ -2821,7 +2827,8 @@ impl VfioPciDevice {
         }
 
         if vendor_id == VENDOR_NVIDIA && region_index == VFIO_PCI_BAR0_REGION_INDEX {
-            Self::update_sparse_areas_nvidia_mirror(&mut sparse_areas, region_size)?;
+            let mirror_base = nvidia_bar0_config_mirror_offset(device_id);
+            Self::update_sparse_areas_nvidia_mirror(&mut sparse_areas, region_size, mirror_base)?;
         }
 
         Ok(sparse_areas)
@@ -2891,6 +2898,7 @@ impl VfioPciDevice {
                     mmap_size,
                     self.common.interrupt.msix.as_ref(),
                     self.common.vendor_id,
+                    self.common.device_id,
                 )?;
 
                 let page_size = get_page_size();
@@ -3033,6 +3041,8 @@ impl Drop for VfioPciDevice {
 
 // Offset of the 16-bit vendor ID register in the PCI configuration space.
 const PCI_CONFIG_VENDOR_ID_OFFSET: u32 = 0x00;
+// Offset of the 16-bit device ID register in the PCI configuration space.
+const PCI_CONFIG_DEVICE_ID_OFFSET: u32 = 0x02;
 // Offset of the 16-bit status register in the PCI configuration space.
 const PCI_CONFIG_STATUS_OFFSET: u32 = 0x06;
 // Status bit indicating the presence of a capabilities list.
@@ -3067,8 +3077,24 @@ const VENDOR_NVIDIA: u16 = 0x10de;
 // (NV_PCFG, 0x88000..0x89000) within NVIDIA BAR0.
 // Reference: NVIDIA open-gpu-kernel-modules (NV_PCFG in dev_nv_xve.h) and
 // QEMU's vfio_probe_nvidia_bar0_quirk() in hw/vfio/pci-quirks.c.
-const NVIDIA_BAR0_CONFIG_MIRROR_OFFSET: u64 = 0x88000;
+const NVIDIA_BAR0_CONFIG_MIRROR_DEFAULT_OFFSET: u64 = 0x88000;
 const NVIDIA_BAR0_CONFIG_MIRROR_SIZE: u64 = 0x1000;
+
+fn nvidia_bar0_config_mirror_offset(device_id: u16) -> u64 {
+    match device_id {
+        // GH100 (H100, H200, H800, H20, and GH200).
+        0x2302 | 0x230c | 0x230e | 0x2313 | 0x2321 | 0x2322 | 0x2324 | 0x2328 | 0x2329 | 0x232c
+        | 0x2330 | 0x2331 | 0x2335 | 0x2336 | 0x2337 | 0x2338 | 0x2339 | 0x233a | 0x233b
+        | 0x233d | 0x2342 | 0x2343 | 0x2345 | 0x2348 | 0x237e | 0x237f | 0x23b0 | 0x23f0 => 0x92000,
+        // GB202, GB203, GB206, GB207, GB10, and GB205.
+        0x2b85 | 0x2b87 | 0x2b8c | 0x2bb1 | 0x2bb2 | 0x2bb3 | 0x2bb4 | 0x2bb5 | 0x2bb9 | 0x2bbc
+        | 0x2c02 | 0x2c05 | 0x2c18 | 0x2c19 | 0x2c31 | 0x2c33 | 0x2c34 | 0x2c38 | 0x2c39
+        | 0x2c3a | 0x2c58 | 0x2c59 | 0x2c77 | 0x2c79 | 0x2d04 | 0x2d05 | 0x2d18 | 0x2d19
+        | 0x2d30 | 0x2d39 | 0x2d58 | 0x2d59 | 0x2d79 | 0x2d83 | 0x2d98 | 0x2db8 | 0x2db9
+        | 0x2dd8 | 0x2df9 | 0x2e12 | 0x2f04 | 0x2f06 | 0x2f18 | 0x2f38 | 0x2f58 => 0x92000,
+        _ => NVIDIA_BAR0_CONFIG_MIRROR_DEFAULT_OFFSET,
+    }
+}
 
 impl PciDevice for VfioPciDevice {
     fn configure_bars(
@@ -4110,6 +4136,7 @@ mod tests {
             vfio_wrapper,
             patches: HashMap::new(),
             vendor_id: 0,
+            device_id: 0,
             x_nv_gpudirect_clique: None,
             x_exclude_mmap_bars: Box::new([]),
             migration_flags,
@@ -4653,6 +4680,7 @@ mod tests {
         let mock = MockNvidiaDevice::new();
         let mut common = test_vfio_common(Arc::clone(&mock), None);
         common.vendor_id = VENDOR_NVIDIA;
+        common.device_id = mock.read_config_word(PCI_CONFIG_DEVICE_ID_OFFSET);
 
         let bar0_gpa: u64 = 0xc000_0000;
         let bar0_size: u64 = 0x10_0000;
@@ -4721,6 +4749,7 @@ mod tests {
         let mock = MockNvidiaDevice::new();
         let mut common = test_vfio_common(Arc::clone(&mock), None);
         common.vendor_id = VENDOR_NVIDIA;
+        common.device_id = mock.read_config_word(PCI_CONFIG_DEVICE_ID_OFFSET);
 
         let bar0 = VFIO_PCI_BAR0_REGION_INDEX as usize;
         let bar0_gpa: u64 = 0xc000_0000;
@@ -4768,9 +4797,10 @@ mod tests {
     #[test]
     fn generate_sparse_areas_carves_out_nvidia_bar0_config_mirror() {
         let region_size: u64 = 0x400_0000; // 64 MiB BAR0
-        let hole_start = align_page_size_down(NVIDIA_BAR0_CONFIG_MIRROR_OFFSET);
-        let hole_end =
-            align_page_size_up(NVIDIA_BAR0_CONFIG_MIRROR_OFFSET + NVIDIA_BAR0_CONFIG_MIRROR_SIZE);
+        let hole_start = align_page_size_down(NVIDIA_BAR0_CONFIG_MIRROR_DEFAULT_OFFSET);
+        let hole_end = align_page_size_up(
+            NVIDIA_BAR0_CONFIG_MIRROR_DEFAULT_OFFSET + NVIDIA_BAR0_CONFIG_MIRROR_SIZE,
+        );
 
         // 1. NVIDIA BAR0 without capabilities still carves out the mirror window.
         let areas = VfioPciDevice::generate_sparse_areas(
@@ -4779,6 +4809,7 @@ mod tests {
             region_size,
             None,
             VENDOR_NVIDIA,
+            0x307e,
         )
         .unwrap();
         assert_eq!(areas.len(), 2);
@@ -4794,6 +4825,7 @@ mod tests {
             region_size,
             None,
             0x8086,
+            0,
         )
         .unwrap();
         assert_eq!(non_nv.len(), 1);
@@ -4807,6 +4839,7 @@ mod tests {
             region_size,
             None,
             VENDOR_NVIDIA,
+            0x307e,
         )
         .unwrap();
         assert_eq!(nv_bar2.len(), 1);
@@ -4826,6 +4859,7 @@ mod tests {
             region_size,
             None,
             VENDOR_NVIDIA,
+            0x307e,
         )
         .unwrap();
         assert_eq!(sparse_areas.len(), 2);
