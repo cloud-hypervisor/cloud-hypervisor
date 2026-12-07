@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0 AND BSD-3-Clause
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Deref;
 use std::os::unix::io::AsRawFd;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -528,12 +528,7 @@ impl Request {
 
                     let old_domain_id = mapping.endpoint_domain_id(endpoint_id);
                     if let Some(old_domain_id) = old_domain_id.filter(|&old| old != domain_id) {
-                        detach_endpoint_from_domain(
-                            endpoint_id,
-                            old_domain_id,
-                            mapping,
-                            ext_mapping,
-                        )?;
+                        mapping.detach_endpoint(endpoint_id, old_domain_id, ext_mapping)?;
                     }
 
                     if bypass
@@ -545,12 +540,7 @@ impl Request {
                             .map_err(Error::ExternalMapping)?;
                     }
 
-                    // Add endpoint associated with specific domain
-                    mapping
-                        .endpoints
-                        .write()
-                        .unwrap()
-                        .insert(endpoint_id, domain_id);
+                    mapping.attach_endpoint(endpoint_id, domain_id, bypass)?;
 
                     // If any other mappings exist in the domain for other containers,
                     // make sure to issue these mappings for the new endpoint/container
@@ -565,22 +555,6 @@ impl Request {
                                 .map_err(Error::ExternalMapping)?;
                         }
                     }
-
-                    // Add new domain with no mapping if the entry didn't exist yet
-                    let mut domains = mapping.domains.write().unwrap();
-                    if !domains.contains_key(&domain_id) && domains.len() >= MAX_DOMAINS {
-                        // Defensive re-check under write lock. Single-threaded
-                        // today, but keeps the invariant if processing ever
-                        // becomes concurrent. Drop the domains write lock
-                        // before taking the endpoints write lock so we never
-                        // hold both simultaneously.
-                        let count = domains.len();
-                        drop(domains);
-                        mapping.endpoints.write().unwrap().remove(&endpoint_id);
-                        return Err(Error::DomainCountExceeded(count));
-                    }
-                    let domain = Domain::new(BTreeMap::new(), bypass);
-                    domains.entry(domain_id).or_insert_with(|| domain);
                 }
                 VIRTIO_IOMMU_T_DETACH => {
                     if desc_size_left != size_of::<VirtioIommuReqDetach>() {
@@ -604,7 +578,7 @@ impl Request {
                     }
 
                     // Remove endpoint associated with specific domain
-                    detach_endpoint_from_domain(endpoint_id, domain_id, mapping, ext_mapping)?;
+                    mapping.detach_endpoint(endpoint_id, domain_id, ext_mapping)?;
                 }
                 VIRTIO_IOMMU_T_MAP => {
                     if desc_size_left != size_of::<VirtioIommuReqMap>() {
@@ -631,23 +605,15 @@ impl Request {
                     // Copy the value to use it as a proper reference.
                     let domain_id = req.domain;
 
-                    if let Some(domain) = mapping.domains.read().unwrap().get(&domain_id) {
-                        if domain.bypass {
-                            return Err(Error::InvalidMapRequestBypassDomain);
-                        }
-                    } else {
-                        return Err(Error::InvalidMapRequestMissingDomain);
-                    }
-
-                    // Find the list of endpoints attached to the given domain.
-                    let endpoint_ids: Vec<EndpointId> = mapping
-                        .endpoints
-                        .write()
-                        .unwrap()
-                        .iter()
-                        .filter(|&(_, &id)| id == domain_id)
-                        .map(|(&e, _)| e)
-                        .collect();
+                    let endpoint_ids =
+                        if let Some(domain) = mapping.domains.read().unwrap().get(&domain_id) {
+                            if domain.bypass {
+                                return Err(Error::InvalidMapRequestBypassDomain);
+                            }
+                            domain.endpoint_ids.iter().copied().collect::<Vec<_>>()
+                        } else {
+                            return Err(Error::InvalidMapRequestMissingDomain);
+                        };
 
                     let Some(size) = req
                         .virt_end
@@ -775,7 +741,7 @@ impl Request {
                     // rejected with VIRTIO_IOMMU_S_RANGE without removing
                     // anything. Inspect bookkeeping before touching VFIO so
                     // a rejection cannot leave VFIO out of sync.
-                    {
+                    let endpoint_ids = {
                         let domains = mapping.domains.read().unwrap();
                         let Some(domain) = domains.get(&domain_id) else {
                             return Err(Error::InvalidUnmapRequestMissingDomain);
@@ -798,17 +764,8 @@ impl Request {
                         if split_after {
                             return Err(Error::InvalidUnmapRequestPartialOverlap);
                         }
-                    }
-
-                    // Find the list of endpoints attached to the given domain.
-                    let endpoint_ids: Vec<EndpointId> = mapping
-                        .endpoints
-                        .write()
-                        .unwrap()
-                        .iter()
-                        .filter(|&(_, &id)| id == domain_id)
-                        .map(|(&e, _)| e)
-                        .collect();
+                        domain.endpoint_ids.iter().copied().collect::<Vec<_>>()
+                    };
 
                     for endpoint_id in endpoint_ids {
                         if let Some(backend) = ext_mapping.get_mut(&endpoint_id) {
@@ -921,30 +878,6 @@ impl Request {
 
         Ok(reply_len)
     }
-}
-
-fn detach_endpoint_from_domain(
-    endpoint_id: EndpointId,
-    domain_id: DomainId,
-    mapping: &Arc<IommuMapping>,
-    ext_mapping: &mut ExternalMappings,
-) -> result::Result<(), Error> {
-    if let Some(ext_map) = ext_mapping.get_mut(&endpoint_id) {
-        ext_map.unmap_all().map_err(Error::ExternalUnmapping)?;
-    }
-    mapping.endpoints.write().unwrap().remove(&endpoint_id);
-    if mapping
-        .endpoints
-        .write()
-        .unwrap()
-        .iter()
-        .filter(|&(_, &id)| id == domain_id)
-        .count()
-        == 0
-    {
-        mapping.domains.write().unwrap().remove(&domain_id);
-    }
-    Ok(())
 }
 
 struct IommuEpollHandler {
@@ -1073,12 +1006,17 @@ impl Mapping {
 #[derive(Clone, Debug)]
 struct Domain {
     mappings: BTreeMap<u64, Mapping>,
+    endpoint_ids: BTreeSet<EndpointId>,
     bypass: bool,
 }
 
 impl Domain {
     fn new(mappings: BTreeMap<u64, Mapping>, bypass: bool) -> Self {
-        Self { mappings, bypass }
+        Self {
+            mappings,
+            endpoint_ids: BTreeSet::new(),
+            bypass,
+        }
     }
 }
 
@@ -1097,6 +1035,47 @@ pub struct IommuMapping {
 impl IommuMapping {
     fn endpoint_domain_id(&self, endpoint_id: EndpointId) -> Option<DomainId> {
         self.endpoints.read().unwrap().get(&endpoint_id).copied()
+    }
+
+    fn attach_endpoint(
+        &self,
+        endpoint_id: EndpointId,
+        domain_id: DomainId,
+        bypass: bool,
+    ) -> result::Result<(), Error> {
+        let mut endpoints = self.endpoints.write().unwrap();
+        let mut domains = self.domains.write().unwrap();
+        if !domains.contains_key(&domain_id) && domains.len() >= MAX_DOMAINS {
+            return Err(Error::DomainCountExceeded(domains.len()));
+        }
+        domains
+            .entry(domain_id)
+            .or_insert_with(|| Domain::new(BTreeMap::new(), bypass))
+            .endpoint_ids
+            .insert(endpoint_id);
+        endpoints.insert(endpoint_id, domain_id);
+        Ok(())
+    }
+
+    fn detach_endpoint(
+        &self,
+        endpoint_id: EndpointId,
+        domain_id: DomainId,
+        ext_mapping: &mut ExternalMappings,
+    ) -> result::Result<(), Error> {
+        if let Some(ext_map) = ext_mapping.get_mut(&endpoint_id) {
+            ext_map.unmap_all().map_err(Error::ExternalUnmapping)?;
+        }
+        let mut endpoints = self.endpoints.write().unwrap();
+        let mut domains = self.domains.write().unwrap();
+        endpoints.remove(&endpoint_id);
+        if let Some(domain) = domains.get_mut(&domain_id) {
+            domain.endpoint_ids.remove(&endpoint_id);
+            if domain.endpoint_ids.is_empty() {
+                domains.remove(&domain_id);
+            }
+        }
+        Ok(())
     }
 
     fn is_endpoint_in_bypass_domain(&self, endpoint_id: EndpointId) -> bool {
@@ -1363,7 +1342,7 @@ impl Iommu {
                 (
                     state.avail_features,
                     state.acked_features,
-                    state.endpoints.into_iter().collect(),
+                    state.endpoints.into_iter().collect::<BTreeMap<_, _>>(),
                     state
                         .domains
                         .into_iter()
@@ -1390,6 +1369,13 @@ impl Iommu {
                     None,
                 )
             };
+
+        let mut domains = domains;
+        for (&endpoint_id, domain_id) in &endpoints {
+            if let Some(domain) = domains.get_mut(domain_id) {
+                domain.endpoint_ids.insert(endpoint_id);
+            }
+        }
 
         // A restored guest sized its PROBE buffers from the probe_size it read
         // before, so report no more reserved regions than that holds.
@@ -1450,25 +1436,30 @@ impl Iommu {
     }
 
     fn state(&self) -> IommuState {
+        let endpoints = self.mapping.endpoints.read().unwrap();
+        let domains = self.mapping.domains.read().unwrap();
         IommuState {
             avail_features: self.common.avail_features,
             acked_features: self.common.acked_features,
-            endpoints: self
-                .mapping
-                .endpoints
-                .read()
-                .unwrap()
+            endpoints: endpoints
                 .iter()
                 .map(|(&endpoint_id, &domain_id)| (endpoint_id, domain_id))
                 .collect(),
-            domains: self
-                .mapping
-                .domains
-                .read()
-                .unwrap()
-                .clone()
-                .into_iter()
-                .map(|(k, v)| (k, (v.mappings.into_iter().collect(), v.bypass)))
+            domains: domains
+                .iter()
+                .map(|(&id, domain)| {
+                    (
+                        id,
+                        (
+                            domain
+                                .mappings
+                                .iter()
+                                .map(|(&iova, &mapping)| (iova, mapping))
+                                .collect(),
+                            domain.bypass,
+                        ),
+                    )
+                })
                 .collect(),
             probe_size: self.config.probe_size,
         }
@@ -1732,7 +1723,9 @@ mod tests {
             let flags = Mapping::unrestricted_flags();
             mappings.insert(iova, Mapping { gpa, size, flags });
         }
-        let domains = BTreeMap::from([(0, Domain::new(mappings, false))]);
+        let mut domain = Domain::new(mappings, false);
+        domain.endpoint_ids.insert(0);
+        let domains = BTreeMap::from([(0, domain)]);
         let mut endpoints = BTreeMap::new();
         endpoints.insert(0, 0);
         IommuMapping {
@@ -2271,7 +2264,7 @@ mod tests {
     fn eject_unmaps_only_remaining_backend_ranges() {
         let mut iommu = new_iommu();
         iommu.mapping = Arc::new(iommu_mapping(&[]));
-        iommu.mapping.endpoints.write().unwrap().insert(7, 0);
+        iommu.mapping.attach_endpoint(7, 0, false).unwrap();
         let calls = Arc::new(Mutex::new(Vec::new()));
         for endpoint_id in [0, 7] {
             iommu
@@ -2378,7 +2371,7 @@ mod tests {
             (0x2000, 0x5000, 0x2000),
             (0x5000, 0x8000, 0x1000),
         ]));
-        mapping.endpoints.write().unwrap().insert(7, 0);
+        mapping.attach_endpoint(7, 0, false).unwrap();
         let calls = Arc::new(Mutex::new(Vec::new()));
         let mut ext = BTreeMap::from([0, 7].map(|endpoint_id| {
             (
@@ -2456,7 +2449,7 @@ mod tests {
     #[test]
     fn unmap_only_removes_whole_tracked_ranges() {
         let mapping = Arc::new(iommu_mapping(&[(0x1000, 0x4000, 0x1000)]));
-        mapping.endpoints.write().unwrap().insert(7, 0);
+        mapping.attach_endpoint(7, 0, false).unwrap();
         let calls = Arc::new(Mutex::new(Vec::new()));
         let mut backends = ExternalMappings::new();
         for (endpoint_id, size) in [(0, 0x1000), (7, 0x2000)] {
