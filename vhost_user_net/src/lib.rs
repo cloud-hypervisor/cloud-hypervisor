@@ -10,13 +10,13 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::ops::Deref;
 use std::os::unix::io::{AsRawFd, FromRawFd, IntoRawFd, RawFd};
 use std::sync::{Arc, Mutex, RwLock};
-use std::{io, process, result};
+use std::{io, process, result, slice};
 
 use libc::EFD_NONBLOCK;
 use log::{debug, error};
 use net_util::{
-    MacAddr, NetCounters, NetQueuePair, OpenTapError, RxVirtio, Tap, TxVirtio, VirtioNetConfig,
-    open_tap,
+    MacAddr, NetCounters, NetQueuePair, OpenTapError, RxVirtio, Tap, TapError, TxVirtio,
+    VirtioNetConfig, associate_taps, open_tap,
 };
 use option_parser::{OptionParser, OptionParserError, Toggle};
 use thiserror::Error;
@@ -64,6 +64,9 @@ pub enum Error {
     /// Failed to register the TAP listener.
     #[error("Failed to register the TAP listener")]
     RegisterTapListener(#[source] io::Error),
+    /// Failed to attach or detach the TAP queue.
+    #[error("Failed to attach or detach the TAP queue")]
+    SetTapQueue(#[source] TapError),
     /// Failed to unregister the TAP listener.
     #[error("Failed to unregister the TAP listener")]
     UnregisterTapListener(#[source] io::Error),
@@ -83,12 +86,16 @@ impl From<Error> for io::Error {
 struct VhostUserNetThread {
     net: NetQueuePair,
     kill_evt: EventFd,
+    tap_attached: bool,
 }
 
 impl VhostUserNetThread {
     /// Create a new virtio network device with the given TAP interface.
     fn new(tap: Tap) -> Result<Self> {
+        // Only an enabled queue pair drains its TAP queue, so start detached.
+        associate_taps(slice::from_ref(&tap), 0).map_err(Error::SetTapQueue)?;
         Ok(VhostUserNetThread {
+            tap_attached: false,
             kill_evt: EventFd::new(EFD_NONBLOCK).map_err(Error::CreateKillEventFd)?,
             net: NetQueuePair {
                 tap_for_write_epoll: tap.clone(),
@@ -111,6 +118,22 @@ impl VhostUserNetThread {
 
     fn set_epoll_fd(&mut self, fd: RawFd) {
         self.net.epoll_fd = Some(fd);
+    }
+
+    fn attach_tap_queue(
+        &mut self,
+        rx_vring: &VringRwLock<GuestMemoryAtomic<GuestMemoryMmap>>,
+    ) -> Result<()> {
+        if self.tap_attached {
+            return Ok(());
+        }
+        // A stopped vring stays enabled, so it must also be ready.
+        let rx_vring = rx_vring.get_ref();
+        if rx_vring.is_enabled() && rx_vring.get_queue().ready() {
+            associate_taps(slice::from_ref(&self.net.tap), 1).map_err(Error::SetTapQueue)?;
+            self.tap_attached = true;
+        }
+        Ok(())
     }
 
     fn unregister_rx_tap_listener(&mut self) -> Result<()> {
@@ -280,7 +303,8 @@ impl VhostUserBackendMut for VhostUserNetBackend {
         let thread = self.threads[thread_id].get_mut().unwrap();
         match device_event {
             0 => {
-                if !thread.net.rx_tap_listening {
+                thread.attach_tap_queue(&vrings[0])?;
+                if thread.tap_attached && !thread.net.rx_tap_listening {
                     net_util::register_listener(
                         thread.net.epoll_fd.unwrap(),
                         thread.net.tap.as_raw_fd(),
@@ -292,6 +316,7 @@ impl VhostUserBackendMut for VhostUserNetBackend {
                 }
             }
             1 | 4 => {
+                thread.attach_tap_queue(&vrings[0])?;
                 let mut vring = vrings[1].get_mut();
                 if !vring.get_queue().ready() {
                     thread.unregister_tx_tap_listener()?;
@@ -309,7 +334,7 @@ impl VhostUserBackendMut for VhostUserNetBackend {
             }
             3 => {
                 let mut vring = vrings[0].get_mut();
-                if !vring.get_queue().ready() {
+                if !thread.tap_attached || !vring.get_queue().ready() {
                     thread.unregister_rx_tap_listener()?;
                     return Ok(());
                 }
@@ -326,6 +351,24 @@ impl VhostUserBackendMut for VhostUserNetBackend {
             _ => return Err(Error::HandleEventUnknownEvent.into()),
         }
 
+        Ok(())
+    }
+
+    fn stop_vring(&mut self, queue_index: u32) -> VhostUserBackendResult<()> {
+        if !queue_index.is_multiple_of(2) {
+            return Ok(());
+        }
+        let Some(thread) = self.threads.get_mut(queue_index as usize / 2) else {
+            return Ok(());
+        };
+        let thread = thread.get_mut().unwrap();
+        if thread.tap_attached {
+            // A detached queue polls as an error, so remove its listeners first.
+            thread.unregister_rx_tap_listener()?;
+            thread.unregister_tx_tap_listener()?;
+            associate_taps(slice::from_ref(&thread.net.tap), 0).map_err(Error::SetTapQueue)?;
+            thread.tap_attached = false;
+        }
         Ok(())
     }
 
