@@ -482,8 +482,8 @@ pub struct KvmVm {
 
 impl KvmVm {
     /// Puts kvmclock and the TSC of every vCPU back to their values at the
-    /// pause, so the guest sees no time pass while it was paused, whether it
-    /// reads kvm-clock or the TSC.
+    /// pause, so the guest sees no time pass while it was paused or waiting
+    /// to resume after a restore, whether it reads kvm-clock or the TSC.
     #[cfg(target_arch = "x86_64")]
     fn restore_clock_at_pause(
         &self,
@@ -1307,6 +1307,18 @@ impl vm::Vm for KvmVm {
             return self.restore_clock_at_pause(vcpus, state);
         }
         if mode == ClockRestoreMode::SnapshotRestore(SnapshotClockMode::Preserve) {
+            // The TSC was loaded at restore and has counted since; rewind it
+            // like a pause. Older snapshots and kernels only reset kvmclock.
+            let tsc_offset_supported = match vcpus.first() {
+                Some(vcpu) => vcpu
+                    .tsc_offset()
+                    .map_err(|e| vm::HypervisorVmError::SetClock(e.into()))?
+                    .is_some(),
+                None => false,
+            };
+            if state.tsc.is_some() && tsc_offset_supported {
+                return self.restore_clock_at_pause(vcpus, state);
+            }
             // KVM_SET_CLOCK adds elapsed wall time when KVM_CLOCK_REALTIME is set.
             let mut data = kvm_clock_data::from(state.data);
             data.flags &= !kvm_bindings::KVM_CLOCK_REALTIME;
@@ -3954,6 +3966,28 @@ mod tests {
         assert!((saved..saved + 1_800_000_000_000).contains(&restored));
         assert!(vm.read_msr(msr_index::MSR_IA32_TSC) < deadline);
         assert_eq!(vm.read_msr(msr_index::MSR_IA32_TSC_DEADLINE), deadline);
+    }
+
+    /// After a restore, SnapshotRestore(Preserve) also takes back the time
+    /// the TSC counted while the VM waited to resume.
+    #[test]
+    #[cfg(target_arch = "x86_64")]
+    fn test_restore_clock_preserve_rewinds_tsc() {
+        let vm = TscDeadlineVm::new();
+        let state = vm.vm.snapshot_clock(vm.vcpu.as_ref()).unwrap().unwrap();
+        let saved_tsc = state.tsc.unwrap();
+        thread::sleep(Duration::from_secs(1));
+
+        vm.vm
+            .restore_clock(
+                &[vm.vcpu.as_ref()],
+                &state,
+                ClockRestoreMode::SnapshotRestore(SnapshotClockMode::Preserve),
+            )
+            .unwrap();
+
+        let tsc = vm.read_msr(msr_index::MSR_IA32_TSC);
+        assert!((saved_tsc..saved_tsc + vm.tsc_hz / 10).contains(&tsc));
     }
 
     #[test]
