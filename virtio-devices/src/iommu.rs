@@ -407,10 +407,10 @@ impl Request {
     // mappings required from various devices such as VFIO or vhost-user ones,
     // this function might update the hashmap table of external mappings per
     // domain.
-    // Basically, the VMM knows about the device_id <=> mapping relationship
+    // Basically, the VMM knows about the endpoint_id <=> mapping relationship
     // before running the VM, but at runtime, a new domain <=> mapping hashmap
     // is created based on the information provided from the guest driver for
-    // virtio-iommu (giving the link device_id <=> domain).
+    // virtio-iommu (giving the link endpoint_id <=> domain).
     fn parse<M>(
         desc_chain: &mut DescriptorChain<M>,
         guest_memory: &GuestMemory,
@@ -503,7 +503,7 @@ impl Request {
 
                     // Copy the value to use it as a proper reference.
                     let domain_id = req.domain;
-                    let endpoint = req.endpoint;
+                    let endpoint_id = req.endpoint;
                     let bypass =
                         (req.flags & VIRTIO_IOMMU_ATTACH_F_BYPASS) == VIRTIO_IOMMU_ATTACH_F_BYPASS;
 
@@ -523,14 +523,20 @@ impl Request {
                         }
                     }
 
-                    let old_domain_id = mapping.endpoints.read().unwrap().get(&endpoint).copied();
+                    let old_domain_id =
+                        mapping.endpoints.read().unwrap().get(&endpoint_id).copied();
                     if let Some(old_domain_id) = old_domain_id.filter(|&old| old != domain_id) {
-                        detach_endpoint_from_domain(endpoint, old_domain_id, mapping, ext_mapping)?;
+                        detach_endpoint_from_domain(
+                            endpoint_id,
+                            old_domain_id,
+                            mapping,
+                            ext_mapping,
+                        )?;
                     }
 
                     if bypass
                         && old_domain_id != Some(domain_id)
-                        && let Some(ext_map) = ext_mapping.get_mut(&endpoint)
+                        && let Some(ext_map) = ext_mapping.get_mut(&endpoint_id)
                     {
                         ext_map
                             .map_identity(guest_memory)
@@ -542,14 +548,14 @@ impl Request {
                         .endpoints
                         .write()
                         .unwrap()
-                        .insert(endpoint, domain_id);
+                        .insert(endpoint_id, domain_id);
 
                     // If any other mappings exist in the domain for other containers,
                     // make sure to issue these mappings for the new endpoint/container
                     if !bypass
                         && let Some(domain_mappings) =
                             mapping.domains.read().unwrap().get(&domain_id)
-                        && let Some(ext_map) = ext_mapping.get_mut(&endpoint)
+                        && let Some(ext_map) = ext_mapping.get_mut(&endpoint_id)
                     {
                         for (virt_start, addr_map) in &domain_mappings.mappings {
                             ext_map
@@ -568,7 +574,7 @@ impl Request {
                         // hold both simultaneously.
                         let count = domains.len();
                         drop(domains);
-                        mapping.endpoints.write().unwrap().remove(&endpoint);
+                        mapping.endpoints.write().unwrap().remove(&endpoint_id);
                         return Err(Error::DomainCountExceeded(count));
                     }
                     let domain = Domain {
@@ -591,15 +597,15 @@ impl Request {
 
                     // Copy the value to use it as a proper reference.
                     let domain_id = req.domain;
-                    let endpoint = req.endpoint;
+                    let endpoint_id = req.endpoint;
 
                     // The endpoint must be attached to this very domain.
-                    if mapping.endpoints.read().unwrap().get(&endpoint) != Some(&domain_id) {
+                    if mapping.endpoints.read().unwrap().get(&endpoint_id) != Some(&domain_id) {
                         return Err(Error::InvalidDetachRequestWrongDomain);
                     }
 
                     // Remove endpoint associated with specific domain
-                    detach_endpoint_from_domain(endpoint, domain_id, mapping, ext_mapping)?;
+                    detach_endpoint_from_domain(endpoint_id, domain_id, mapping, ext_mapping)?;
                 }
                 VIRTIO_IOMMU_T_MAP => {
                     if desc_size_left != size_of::<VirtioIommuReqMap>() {
@@ -635,7 +641,7 @@ impl Request {
                     }
 
                     // Find the list of endpoints attached to the given domain.
-                    let endpoints: Vec<u32> = mapping
+                    let endpoint_ids: Vec<u32> = mapping
                         .endpoints
                         .write()
                         .unwrap()
@@ -687,12 +693,12 @@ impl Request {
 
                     let mut mapped: Vec<u32> = Vec::new();
                     let rollback = |mapped: &[u32], ext_mapping: &mut ExternalMappings| {
-                        for ep in mapped {
-                            if let Some(pmap) = ext_mapping.get_mut(ep)
+                        for endpoint_id in mapped {
+                            if let Some(pmap) = ext_mapping.get_mut(endpoint_id)
                                 && let Err(e) = pmap.unmap(req.virt_start, size)
                             {
                                 warn!(
-                                    "Failed to roll back external DMA mapping for endpoint {ep}: {e}"
+                                    "Failed to roll back external DMA mapping for endpoint {endpoint_id}: {e}"
                                 );
                             }
                         }
@@ -700,13 +706,13 @@ impl Request {
                     // For viommu all endpoints receive their own VFIO container, as a result
                     // Each endpoint within the domain needs to be separately mapped, as the
                     // mapping is done on a per-container level, not a per-domain level
-                    for endpoint in endpoints {
-                        if let Some(ext_map) = ext_mapping.get_mut(&endpoint) {
+                    for endpoint_id in endpoint_ids {
+                        if let Some(ext_map) = ext_mapping.get_mut(&endpoint_id) {
                             if let Err(e) = ext_map.map(req.virt_start, req.phys_start, size) {
                                 rollback(&mapped, ext_mapping);
                                 return Err(Error::ExternalMapping(e));
                             }
-                            mapped.push(endpoint);
+                            mapped.push(endpoint_id);
                         }
                     }
 
@@ -796,7 +802,7 @@ impl Request {
                     }
 
                     // Find the list of endpoints attached to the given domain.
-                    let endpoints: Vec<u32> = mapping
+                    let endpoint_ids: Vec<u32> = mapping
                         .endpoints
                         .write()
                         .unwrap()
@@ -805,8 +811,8 @@ impl Request {
                         .map(|(&e, _)| e)
                         .collect();
 
-                    for endpoint in endpoints {
-                        if let Some(backend) = ext_mapping.get_mut(&endpoint) {
+                    for endpoint_id in endpoint_ids {
+                        if let Some(backend) = ext_mapping.get_mut(&endpoint_id) {
                             backend
                                 .unmap(virt_start, size)
                                 .map_err(Error::ExternalUnmapping)?;
@@ -919,15 +925,15 @@ impl Request {
 }
 
 fn detach_endpoint_from_domain(
-    endpoint: u32,
+    endpoint_id: u32,
     domain_id: u32,
     mapping: &Arc<IommuMapping>,
     ext_mapping: &mut ExternalMappings,
 ) -> result::Result<(), Error> {
-    if let Some(ext_map) = ext_mapping.get_mut(&endpoint) {
+    if let Some(ext_map) = ext_mapping.get_mut(&endpoint_id) {
         ext_map.unmap_all().map_err(Error::ExternalUnmapping)?;
     }
-    mapping.endpoints.write().unwrap().remove(&endpoint);
+    mapping.endpoints.write().unwrap().remove(&endpoint_id);
     if mapping
         .endpoints
         .write()
@@ -1084,8 +1090,8 @@ pub struct IommuMapping {
 }
 
 impl IommuMapping {
-    fn is_endpoint_in_bypass_domain(&self, device_id: u32) -> bool {
-        let Some(domain_id) = self.endpoints.read().unwrap().get(&device_id).copied() else {
+    fn is_endpoint_in_bypass_domain(&self, endpoint_id: u32) -> bool {
+        let Some(domain_id) = self.endpoints.read().unwrap().get(&endpoint_id).copied() else {
             return false;
         };
         self.domains
@@ -1154,14 +1160,14 @@ fn translate_contiguous_range(
 impl DmaRemapping for IommuMapping {
     fn translate_gva(
         &self,
-        id: u32,
+        endpoint_id: u32,
         addr: u64,
         size: u64,
         access_type: AccessType,
     ) -> io::Result<u64> {
         debug!("Translate GVA addr 0x{addr:x} size 0x{size:x} access {access_type:?}");
         let end = span_end(addr, size)?;
-        if let Some(domain_id) = self.endpoints.read().unwrap().get(&id) {
+        if let Some(domain_id) = self.endpoints.read().unwrap().get(&endpoint_id) {
             if let Some(domain) = self.domains.read().unwrap().get(domain_id) {
                 // Directly return identity mapping in case the domain is in
                 // bypass mode.
@@ -1185,10 +1191,10 @@ impl DmaRemapping for IommuMapping {
         )))
     }
 
-    fn translate_gpa(&self, id: u32, addr: u64, size: u64) -> io::Result<u64> {
+    fn translate_gpa(&self, endpoint_id: u32, addr: u64, size: u64) -> io::Result<u64> {
         debug!("Translate GPA addr 0x{addr:x} size 0x{size:x}");
         let end = span_end(addr, size)?;
-        if let Some(domain_id) = self.endpoints.read().unwrap().get(&id) {
+        if let Some(domain_id) = self.endpoints.read().unwrap().get(&endpoint_id) {
             if let Some(domain) = self.domains.read().unwrap().get(domain_id) {
                 // Directly return identity mapping in case the domain is in
                 // bypass mode.
@@ -1218,15 +1224,24 @@ impl DmaRemapping for IommuMapping {
 }
 
 impl InterruptRemapping for IommuMapping {
-    fn translate_msi(&self, dev_id: u32, cfg: MsiIrqSourceConfig) -> Option<MsiIrqSourceConfig> {
+    fn translate_msi(
+        &self,
+        endpoint_id: u32,
+        cfg: MsiIrqSourceConfig,
+    ) -> Option<MsiIrqSourceConfig> {
         let addr = (u64::from(cfg.high_addr) << 32) | u64::from(cfg.low_addr);
         let (start, end) = self.msi_iova_space;
         let gpa = if (start..=end).contains(&addr) {
             addr
         } else {
             // An MSI is a device write to the doorbell.
-            self.translate_gva(dev_id, addr, size_of::<u32>() as u64, AccessType::Write)
-                .ok()?
+            self.translate_gva(
+                endpoint_id,
+                addr,
+                size_of::<u32>() as u64,
+                AccessType::Write,
+            )
+            .ok()?
         };
 
         Some(MsiIrqSourceConfig {
@@ -1239,22 +1254,26 @@ impl InterruptRemapping for IommuMapping {
 
 #[derive(Debug)]
 pub struct AccessPlatformMapping {
-    id: u32,
+    endpoint_id: u32,
     mapping: Arc<IommuMapping>,
 }
 
 impl AccessPlatformMapping {
-    pub fn new(id: u32, mapping: Arc<IommuMapping>) -> Self {
-        AccessPlatformMapping { id, mapping }
+    pub fn new(endpoint_id: u32, mapping: Arc<IommuMapping>) -> Self {
+        AccessPlatformMapping {
+            endpoint_id,
+            mapping,
+        }
     }
 }
 
 impl AccessPlatform for AccessPlatformMapping {
     fn translate_gva(&self, base: u64, size: u64, access_type: AccessType) -> io::Result<u64> {
-        self.mapping.translate_gva(self.id, base, size, access_type)
+        self.mapping
+            .translate_gva(self.endpoint_id, base, size, access_type)
     }
     fn translate_gpa(&self, base: u64, size: u64) -> io::Result<u64> {
-        self.mapping.translate_gpa(self.id, base, size)
+        self.mapping.translate_gpa(self.endpoint_id, base, size)
     }
 }
 
@@ -1468,25 +1487,25 @@ impl Iommu {
 
     pub fn add_external_mapping(
         &mut self,
-        device_id: u32,
+        endpoint_id: u32,
         mapping: Arc<dyn ExternalDmaMapping>,
     ) -> result::Result<(), ExternalDmaMappingError> {
         let mut mappings = self.ext_mapping.lock().unwrap();
         let mut backend = ExternalMapping::new(mapping);
-        if self.mapping.is_endpoint_in_bypass_domain(device_id) {
+        if self.mapping.is_endpoint_in_bypass_domain(endpoint_id) {
             backend.map_identity(&self.guest_memory)?;
         }
-        mappings.insert(device_id, backend);
+        mappings.insert(endpoint_id, backend);
         Ok(())
     }
 
     /// Unmaps tracked DMA ranges before releasing the backend.
     pub fn remove_external_mapping(
         &mut self,
-        device_id: u32,
+        endpoint_id: u32,
     ) -> result::Result<Option<Arc<dyn ExternalDmaMapping>>, ExternalDmaMappingError> {
         let mut mappings = self.ext_mapping.lock().unwrap();
-        let Some(mut mapping) = mappings.remove(&device_id) else {
+        let Some(mut mapping) = mappings.remove(&endpoint_id) else {
             return Ok(None);
         };
         mapping.unmap_all()?;
@@ -2124,7 +2143,7 @@ mod tests {
 
     struct UnmapRecorder {
         unmaps: Arc<Mutex<Vec<(u32, u64, u64)>>>,
-        id: u32,
+        endpoint_id: u32,
     }
 
     impl ExternalDmaMapping for UnmapRecorder {
@@ -2133,7 +2152,10 @@ mod tests {
         }
 
         fn unmap(&self, iova: u64, size: u64) -> Result<(), ExternalDmaMappingError> {
-            self.unmaps.lock().unwrap().push((self.id, iova, size));
+            self.unmaps
+                .lock()
+                .unwrap()
+                .push((self.endpoint_id, iova, size));
             Ok(())
         }
     }
@@ -2255,13 +2277,13 @@ mod tests {
         iommu.mapping = Arc::new(iommu_mapping(&[]));
         iommu.mapping.endpoints.write().unwrap().insert(7, 0);
         let calls = Arc::new(Mutex::new(Vec::new()));
-        for id in [0, 7] {
+        for endpoint_id in [0, 7] {
             iommu
                 .add_external_mapping(
-                    id,
+                    endpoint_id,
                     Arc::new(UnmapRecorder {
                         unmaps: Arc::clone(&calls),
-                        id,
+                        endpoint_id,
                     }),
                 )
                 .unwrap();
@@ -2362,13 +2384,13 @@ mod tests {
         ]));
         mapping.endpoints.write().unwrap().insert(7, 0);
         let calls = Arc::new(Mutex::new(Vec::new()));
-        let mut ext = BTreeMap::from([0, 7].map(|id| {
+        let mut ext = BTreeMap::from([0, 7].map(|endpoint_id| {
             (
-                id,
+                endpoint_id,
                 ExternalMapping {
                     backend: Arc::new(UnmapRecorder {
                         unmaps: Arc::clone(&calls),
-                        id,
+                        endpoint_id,
                     }),
                     ranges: BTreeMap::from([(0x1000, 0x1000), (0x2000, 0x2000), (0x5000, 0x1000)]),
                 },
@@ -2414,7 +2436,7 @@ mod tests {
             ExternalMapping {
                 backend: Arc::new(UnmapRecorder {
                     unmaps: Arc::clone(&calls),
-                    id: 0,
+                    endpoint_id: 0,
                 }),
                 ranges: BTreeMap::from([
                     (0x1000, 0x1000),
@@ -2441,13 +2463,13 @@ mod tests {
         mapping.endpoints.write().unwrap().insert(7, 0);
         let calls = Arc::new(Mutex::new(Vec::new()));
         let mut backends = ExternalMappings::new();
-        for (id, size) in [(0, 0x1000), (7, 0x2000)] {
+        for (endpoint_id, size) in [(0, 0x1000), (7, 0x2000)] {
             let mut backend = ExternalMapping::new(Arc::new(UnmapRecorder {
                 unmaps: Arc::clone(&calls),
-                id,
+                endpoint_id,
             }));
             backend.map(0x1000, 0x4000, size).unwrap();
-            backends.insert(id, backend);
+            backends.insert(endpoint_id, backend);
         }
 
         let request = VirtioIommuReqUnmap {
@@ -2476,7 +2498,7 @@ mod tests {
             ExternalMapping {
                 backend: Arc::new(UnmapRecorder {
                     unmaps: Arc::clone(&calls),
-                    id: 0,
+                    endpoint_id: 0,
                 }),
                 ranges: BTreeMap::from([(0x2000, 0x2000), (0x5000, 0x2000)]),
             },
@@ -2518,7 +2540,7 @@ mod tests {
             ExternalMapping {
                 backend: Arc::new(UnmapRecorder {
                     unmaps: Arc::clone(&calls),
-                    id: 0,
+                    endpoint_id: 0,
                 }),
                 ranges: BTreeMap::from([(0x2000, 0x1000), (0x5000, 0x1000)]),
             },
