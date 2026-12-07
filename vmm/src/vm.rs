@@ -2915,9 +2915,6 @@ impl Vm {
             .valid_transition(new_state)
             .map_err(|e| MigratableError::Resume(anyhow!("Invalid transition: {e}")))?;
 
-        // Restore the guest clock before the vCPUs start running.
-        self.restore_guest_clock(clock_mode)?;
-
         if current_state == VmState::Paused {
             self.vm
                 .resume()
@@ -2926,6 +2923,8 @@ impl Vm {
         }
 
         self.device_manager.lock().unwrap().resume()?;
+        // Restore the guest clock as late as possible before the vCPUs run.
+        self.restore_guest_clock(clock_mode)?;
         self.cpu_manager.lock().unwrap().resume()?;
 
         // And we're back to the Running state.
