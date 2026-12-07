@@ -26,6 +26,7 @@ use vhost_user_backend::bitmap::BitmapMmapRegion;
 use vhost_user_backend::{VhostUserBackendMut, VhostUserDaemon, VringRwLock, VringT};
 use virtio_bindings::virtio_config::{VIRTIO_F_NOTIFY_ON_EMPTY, VIRTIO_F_VERSION_1};
 use virtio_bindings::virtio_net::*;
+use virtio_queue::QueueT;
 use vm_memory::{GuestAddressSpace, GuestMemoryAtomic};
 use vmm_sys_util::epoll::EventSet;
 use vmm_sys_util::event::{EventConsumer, EventNotifier};
@@ -63,6 +64,9 @@ pub enum Error {
     /// Failed to register the TAP listener.
     #[error("Failed to register the TAP listener")]
     RegisterTapListener(#[source] io::Error),
+    /// Failed to unregister the TAP listener.
+    #[error("Failed to unregister the TAP listener")]
+    UnregisterTapListener(#[source] io::Error),
 }
 
 pub const SYNTAX: &str = "vhost-user-net backend parameters \
@@ -261,6 +265,19 @@ impl VhostUserBackendMut for VhostUserNetBackend {
             }
             1 | 4 => {
                 let mut vring = vrings[1].get_mut();
+                if !vring.get_queue().ready() {
+                    if thread.net.tx_tap_listening {
+                        net_util::unregister_listener(
+                            thread.net.epoll_fd.unwrap(),
+                            thread.net.tap_for_write_epoll.as_raw_fd(),
+                            epoll::Events::EPOLLOUT,
+                            u64::from(thread.net.tap_tx_event_id),
+                        )
+                        .map_err(Error::UnregisterTapListener)?;
+                        thread.net.tx_tap_listening = false;
+                    }
+                    return Ok(());
+                }
                 if thread
                     .net
                     .process_tx(self.mem.memory().deref(), vring.get_queue_mut())
@@ -273,6 +290,19 @@ impl VhostUserBackendMut for VhostUserNetBackend {
             }
             3 => {
                 let mut vring = vrings[0].get_mut();
+                if !vring.get_queue().ready() {
+                    if thread.net.rx_tap_listening {
+                        net_util::unregister_listener(
+                            thread.net.epoll_fd.unwrap(),
+                            thread.net.tap.as_raw_fd(),
+                            epoll::Events::EPOLLIN,
+                            u64::from(thread.net.tap_rx_event_id),
+                        )
+                        .map_err(Error::UnregisterTapListener)?;
+                        thread.net.rx_tap_listening = false;
+                    }
+                    return Ok(());
+                }
                 if thread
                     .net
                     .process_rx(self.mem.memory().deref(), vring.get_queue_mut())
