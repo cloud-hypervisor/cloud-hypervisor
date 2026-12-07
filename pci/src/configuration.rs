@@ -797,18 +797,10 @@ impl PciConfiguration {
     }
 
     fn find_bar_idx_by_addr(&self, base_addr: u64, region_type: PciBarRegionType) -> Option<usize> {
-        (0..NUM_BAR_REGS)
-            .find(|&idx| {
-                self.bars[idx].used
-                    && self.get_bar_addr(idx) == base_addr
-                    && self.bars[idx].r#type == Some(region_type)
-            })
-            .or_else(|| {
-                (self.rom_bar_used
-                    && u64::from(self.rom_bar_addr & self.writable_bits[ROM_BAR_REG]) == base_addr
-                    && region_type == PciBarRegionType::Memory32BitRegion)
-                    .then_some(ROM_BAR_IDX)
-            })
+        (0..NUM_BAR_REGS).chain([ROM_BAR_IDX]).find(|&idx| {
+            self.bar_region(idx)
+                .is_some_and(|(addr, _, ty)| addr == base_addr && ty == region_type)
+        })
     }
 
     fn state(&self) -> PciConfigurationState {
@@ -1043,6 +1035,26 @@ impl PciConfiguration {
         }
 
         addr
+    }
+
+    /// Return `(addr, len, region_type)` for an active regular or ROM BAR.
+    fn bar_region(&self, bar_idx: usize) -> Option<(u64, u64, PciBarRegionType)> {
+        if bar_idx == ROM_BAR_IDX {
+            if !self.rom_bar_used {
+                return None;
+            }
+            let addr = u64::from(self.rom_bar_addr & self.writable_bits[ROM_BAR_REG]);
+            let len = decode_32_bits_bar_size(self.rom_bar_size).map(u64::from)?;
+            return Some((addr, len, PciBarRegionType::Memory32BitRegion));
+        }
+
+        let region_type = self.bars.get(bar_idx)?.r#type?;
+        let len = if region_type == PciBarRegionType::Memory64BitRegion {
+            decode_64_bits_bar_size(self.bars.get(bar_idx + 1)?.size, self.bars[bar_idx].size)
+        } else {
+            decode_32_bits_bar_size(self.bars[bar_idx].size).map(u64::from)
+        }?;
+        Some((self.get_bar_addr(bar_idx), len, region_type))
     }
 
     /// Adds the capability `cap_data` to the list of capabilities.
@@ -1329,52 +1341,42 @@ impl PciConfiguration {
             .bar_idx
             .expect("bar_idx is set on detection and on restore");
 
-        if i < NUM_BAR_REGS {
-            match params.region_type {
-                PciBarRegionType::Memory64BitRegion => {
-                    // 64-bit BAR spans two slots: bars[i] (low, type Memory64BitRegion)
-                    // and bars[i+1] (high, type None). Mirror detect_bar_reprogramming
-                    // by matching the combined address and restoring both halves.
-                    if i + 1 >= NUM_BAR_REGS
-                        || self.bars[i].r#type != Some(PciBarRegionType::Memory64BitRegion)
-                    {
-                        return;
-                    }
-                    let low_mask = self.writable_bits[BAR0_REG + i];
-                    let high_mask = self.writable_bits[BAR0_REG + i + 1];
-                    let current = (u64::from(self.bars[i + 1].addr & high_mask) << 32)
-                        | u64::from(self.bars[i].addr & low_mask);
-                    if current == params.new_base {
-                        let old_low = params.old_base as u32;
-                        let old_high = (params.old_base >> 32) as u32;
-                        self.bars[i].addr = old_low;
-                        self.bars[i + 1].addr = old_high;
-                        self.registers[BAR0_REG + i] =
-                            (self.registers[BAR0_REG + i] & !low_mask) | (old_low & low_mask);
-                        self.registers[BAR0_REG + i + 1] = (self.registers[BAR0_REG + i + 1]
-                            & !high_mask)
-                            | (old_high & high_mask);
-                    }
-                }
-                _ => {
-                    // 32-bit Memory or IO BAR
-                    let mask = self.writable_bits[BAR0_REG + i];
-                    if self.bars[i].r#type == Some(params.region_type)
-                        && u64::from(self.bars[i].addr & mask) == params.new_base
-                    {
-                        let old = params.old_base as u32;
-                        self.bars[i].addr = old;
-                        self.registers[BAR0_REG + i] =
-                            (self.registers[BAR0_REG + i] & !mask) | (old & mask);
-                    }
-                }
-            }
-        } else if i == ROM_BAR_IDX && self.rom_bar_used {
+        if !self
+            .bar_region(i)
+            .is_some_and(|(addr, _, ty)| addr == params.new_base && ty == params.region_type)
+        {
+            return;
+        }
+
+        if i == ROM_BAR_IDX {
             let mask = self.writable_bits[ROM_BAR_REG];
-            if u64::from(self.rom_bar_addr & mask) == params.new_base {
+            let old = params.old_base as u32;
+            self.registers[ROM_BAR_REG] = (self.registers[ROM_BAR_REG] & !mask) | (old & mask);
+            self.rom_bar_addr = self.registers[ROM_BAR_REG];
+            return;
+        }
+
+        match params.region_type {
+            PciBarRegionType::Memory64BitRegion => {
+                // 64-bit BAR spans two slots: bars[i] (low) and bars[i+1] (high).
+                let low_mask = self.writable_bits[BAR0_REG + i];
+                let high_mask = self.writable_bits[BAR0_REG + i + 1];
+                let old_low = params.old_base as u32;
+                let old_high = (params.old_base >> 32) as u32;
+                self.bars[i].addr = old_low;
+                self.bars[i + 1].addr = old_high;
+                self.registers[BAR0_REG + i] =
+                    (self.registers[BAR0_REG + i] & !low_mask) | (old_low & low_mask);
+                self.registers[BAR0_REG + i + 1] =
+                    (self.registers[BAR0_REG + i + 1] & !high_mask) | (old_high & high_mask);
+            }
+            _ => {
+                // 32-bit Memory or IO BAR
+                let mask = self.writable_bits[BAR0_REG + i];
                 let old = params.old_base as u32;
-                self.registers[ROM_BAR_REG] = (self.registers[ROM_BAR_REG] & !mask) | (old & mask);
-                self.rom_bar_addr = self.registers[ROM_BAR_REG];
+                self.bars[i].addr = old;
+                self.registers[BAR0_REG + i] =
+                    (self.registers[BAR0_REG + i] & !mask) | (old & mask);
             }
         }
     }
