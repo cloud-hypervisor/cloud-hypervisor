@@ -101,7 +101,7 @@ impl RequestHandler for StubApiRequestHandler {
         Ok(())
     }
 
-    fn vm_resume(&mut self) -> Result<(), VmError> {
+    fn vm_resume(&mut self, _: Option<hypervisor::SnapshotClockMode>) -> Result<(), VmError> {
         Ok(())
     }
 
