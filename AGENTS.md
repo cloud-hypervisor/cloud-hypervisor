@@ -29,6 +29,9 @@ reviewable, and compatible with the project's normal engineering constraints.
   backend can be okay if the other backend still functions properly and could
   be extended or modified later.
 - Follow Rust best practices and the style already present in the touched code.
+- Do not add comments unless they tell the reader what the code cannot: why
+  it is written that way, or what an item means. Do not restate the code or
+  an item's name. If in doubt, leave the comment out. See `CONTRIBUTING.md`.
 - Avoid new dependencies unless the benefit is clear and local alternatives are
   not enough.
 - Preserve existing behavior unless the requested change explicitly needs a
