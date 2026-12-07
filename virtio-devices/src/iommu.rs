@@ -635,25 +635,8 @@ impl Request {
                         return Err(Error::InvalidMapRequestRange);
                     }
 
-                    {
-                        let domains = mapping.domains.read().unwrap();
-
-                        // Going forward MAP rejects overlap, so within a domain
-                        // mappings are disjoint and the rightmost mapping with
-                        // start <= virt_end is the only candidate to overlap.
-                        if let Some(d) = domains.get(&domain_id)
-                            && let Some((&start, m)) = d.mappings.range(..=req.virt_end).next_back()
-                            && let Some(end) = inclusive_end(start, m.size)
-                            && end >= req.virt_start
-                        {
-                            return Err(Error::InvalidMapRequest);
-                        }
-
-                        if let Some(d) = domains.get(&domain_id)
-                            && d.mappings.len() >= MAX_MAPPINGS_PER_DOMAIN
-                        {
-                            return Err(Error::MappingCountExceeded);
-                        }
+                    if let Some(domain) = mapping.domains.read().unwrap().get(&domain_id) {
+                        domain.validate_map(req.virt_start, req.virt_end)?;
                     }
 
                     let mut mapped: Vec<EndpointId> = Vec::new();
@@ -746,24 +729,7 @@ impl Request {
                         let Some(domain) = domains.get(&domain_id) else {
                             return Err(Error::InvalidUnmapRequestMissingDomain);
                         };
-                        let split_before = domain
-                            .mappings
-                            .range(..virt_start)
-                            .next_back()
-                            .and_then(|(&start, m)| inclusive_end(start, m.size))
-                            .is_some_and(|end| end >= virt_start);
-                        if split_before {
-                            return Err(Error::InvalidUnmapRequestPartialOverlap);
-                        }
-                        let split_after = domain
-                            .mappings
-                            .range(virt_start..=virt_end)
-                            .next_back()
-                            .and_then(|(&start, m)| inclusive_end(start, m.size))
-                            .is_some_and(|end| end > virt_end);
-                        if split_after {
-                            return Err(Error::InvalidUnmapRequestPartialOverlap);
-                        }
+                        domain.validate_unmap(virt_start, virt_end)?;
                         domain.endpoint_ids.iter().copied().collect::<Vec<_>>()
                     };
 
@@ -779,11 +745,7 @@ impl Request {
                     let Some(domain) = domains.get_mut(&domain_id) else {
                         return Err(Error::InvalidUnmapRequestMissingDomain);
                     };
-                    while let Some((&start, _)) =
-                        domain.mappings.range(virt_start..=virt_end).next()
-                    {
-                        domain.mappings.remove(&start);
-                    }
+                    domain.remove_mappings(virt_start, virt_end);
                 }
                 VIRTIO_IOMMU_T_PROBE => {
                     if desc_size_left != size_of::<VirtioIommuReqProbe>() {
@@ -1016,6 +978,56 @@ impl Domain {
             mappings,
             endpoint_ids: BTreeSet::new(),
             bypass,
+        }
+    }
+
+    fn overlapping_mappings(
+        &self,
+        virt_start: u64,
+        virt_end: u64,
+    ) -> impl DoubleEndedIterator<Item = (&u64, &Mapping)> {
+        let preceding =
+            self.mappings
+                .range(..virt_start)
+                .next_back()
+                .filter(|&(&start, mapping)| {
+                    inclusive_end(start, mapping.size).is_some_and(|end| end >= virt_start)
+                });
+        preceding
+            .into_iter()
+            .chain(self.mappings.range(virt_start..=virt_end))
+    }
+
+    fn validate_map(&self, virt_start: u64, virt_end: u64) -> result::Result<(), Error> {
+        if self
+            .overlapping_mappings(virt_start, virt_end)
+            .next()
+            .is_some()
+        {
+            return Err(Error::InvalidMapRequest);
+        }
+        if self.mappings.len() >= MAX_MAPPINGS_PER_DOMAIN {
+            return Err(Error::MappingCountExceeded);
+        }
+        Ok(())
+    }
+
+    fn validate_unmap(&self, virt_start: u64, virt_end: u64) -> result::Result<(), Error> {
+        let mut overlaps = self.overlapping_mappings(virt_start, virt_end);
+        if let Some((&first, mapping)) = overlaps.next() {
+            let (&last, mapping) = overlaps.next_back().unwrap_or((&first, mapping));
+            if first < virt_start
+                || inclusive_end(last, mapping.size).is_some_and(|end| end > virt_end)
+            {
+                return Err(Error::InvalidUnmapRequestPartialOverlap);
+            }
+        }
+        Ok(())
+    }
+
+    fn remove_mappings(&mut self, virt_start: u64, virt_end: u64) {
+        while let Some((&start, _)) = self.mappings.range(virt_start..=virt_end).next() {
+            self.mappings.remove(&start);
         }
     }
 }
@@ -1926,6 +1938,29 @@ mod tests {
                 VIRTIO_IOMMU_S_NOENT,
             ),
             (valid_map, VIRTIO_IOMMU_S_OK),
+            (valid_map, VIRTIO_IOMMU_S_INVAL),
+            (
+                VirtioIommuReqMap {
+                    virt_start: 0,
+                    ..valid_map
+                },
+                VIRTIO_IOMMU_S_INVAL,
+            ),
+            (
+                VirtioIommuReqMap {
+                    virt_end: 0x2fff,
+                    ..valid_map
+                },
+                VIRTIO_IOMMU_S_INVAL,
+            ),
+            (
+                VirtioIommuReqMap {
+                    virt_start: 0x2000,
+                    virt_end: 0x2fff,
+                    ..valid_map
+                },
+                VIRTIO_IOMMU_S_OK,
+            ),
         ] {
             let (len, status) =
                 process_request(VIRTIO_IOMMU_T_MAP, request, &mapping, &mut BTreeMap::new());
