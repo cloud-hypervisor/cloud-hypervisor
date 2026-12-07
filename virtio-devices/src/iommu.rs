@@ -37,6 +37,9 @@ use crate::seccomp_filters::Thread;
 use crate::thread_helper::PauseCommon;
 use crate::{DmaRemapping, GuestMemory, VirtioInterrupt, VirtioInterruptType};
 
+type EndpointId = u32;
+type DomainId = u32;
+
 /// Queues sizes
 const QUEUE_SIZE: u16 = 256;
 const NUM_QUEUES: u16 = 2;
@@ -147,8 +150,8 @@ struct VirtioIommuReqTail {
 #[derive(Copy, Clone, Debug, Default, FromBytes, Immutable, IntoBytes)]
 #[repr(C, packed)]
 struct VirtioIommuReqAttach {
-    domain: u32,
-    endpoint: u32,
+    domain: DomainId,
+    endpoint: EndpointId,
     flags: u32,
     reserved: [u8; 4],
 }
@@ -159,8 +162,8 @@ const VIRTIO_IOMMU_ATTACH_F_BYPASS: u32 = 1;
 #[derive(Copy, Clone, Debug, Default, FromBytes, Immutable, IntoBytes)]
 #[repr(C, packed)]
 struct VirtioIommuReqDetach {
-    domain: u32,
-    endpoint: u32,
+    domain: DomainId,
+    endpoint: EndpointId,
     _reserved: [u8; 8],
 }
 
@@ -175,7 +178,7 @@ const VIRTIO_IOMMU_MAP_F_MASK: u32 =
 #[derive(Copy, Clone, Debug, Default, FromBytes, Immutable, IntoBytes)]
 #[repr(C, packed)]
 struct VirtioIommuReqMap {
-    domain: u32,
+    domain: DomainId,
     virt_start: u64,
     virt_end: u64,
     phys_start: u64,
@@ -186,7 +189,7 @@ struct VirtioIommuReqMap {
 #[derive(Copy, Clone, Debug, Default, FromBytes, Immutable, IntoBytes)]
 #[repr(C, packed)]
 struct VirtioIommuReqUnmap {
-    domain: u32,
+    domain: DomainId,
     virt_start: u64,
     virt_end: u64,
     _reserved: [u8; 4],
@@ -203,7 +206,7 @@ const VIRTIO_IOMMU_PROBE_T_MASK: u16 = 0xfff;
 #[derive(Copy, Clone, Debug, Default, FromBytes, Immutable, IntoBytes)]
 #[repr(C, packed)]
 struct VirtioIommuReqProbe {
-    endpoint: u32,
+    endpoint: EndpointId,
     _reserved: [u64; 8],
 }
 
@@ -253,7 +256,7 @@ struct VirtioIommuFault {
     reason: u8,
     reserved: [u8; 3],
     flags: u32,
-    endpoint: u32,
+    endpoint: EndpointId,
     reserved2: [u8; 4],
     address: u64,
 }
@@ -398,7 +401,7 @@ impl ExternalMapping {
     }
 }
 
-type ExternalMappings = BTreeMap<u32, ExternalMapping>;
+type ExternalMappings = BTreeMap<EndpointId, ExternalMapping>;
 
 struct Request {}
 
@@ -523,8 +526,7 @@ impl Request {
                         }
                     }
 
-                    let old_domain_id =
-                        mapping.endpoints.read().unwrap().get(&endpoint_id).copied();
+                    let old_domain_id = mapping.endpoint_domain_id(endpoint_id);
                     if let Some(old_domain_id) = old_domain_id.filter(|&old| old != domain_id) {
                         detach_endpoint_from_domain(
                             endpoint_id,
@@ -577,10 +579,7 @@ impl Request {
                         mapping.endpoints.write().unwrap().remove(&endpoint_id);
                         return Err(Error::DomainCountExceeded(count));
                     }
-                    let domain = Domain {
-                        mappings: BTreeMap::new(),
-                        bypass,
-                    };
+                    let domain = Domain::new(BTreeMap::new(), bypass);
                     domains.entry(domain_id).or_insert_with(|| domain);
                 }
                 VIRTIO_IOMMU_T_DETACH => {
@@ -600,7 +599,7 @@ impl Request {
                     let endpoint_id = req.endpoint;
 
                     // The endpoint must be attached to this very domain.
-                    if mapping.endpoints.read().unwrap().get(&endpoint_id) != Some(&domain_id) {
+                    if mapping.endpoint_domain_id(endpoint_id) != Some(domain_id) {
                         return Err(Error::InvalidDetachRequestWrongDomain);
                     }
 
@@ -641,12 +640,12 @@ impl Request {
                     }
 
                     // Find the list of endpoints attached to the given domain.
-                    let endpoint_ids: Vec<u32> = mapping
+                    let endpoint_ids: Vec<EndpointId> = mapping
                         .endpoints
                         .write()
                         .unwrap()
                         .iter()
-                        .filter(|&(_, &d)| d == domain_id)
+                        .filter(|&(_, &id)| id == domain_id)
                         .map(|(&e, _)| e)
                         .collect();
 
@@ -691,8 +690,8 @@ impl Request {
                         }
                     }
 
-                    let mut mapped: Vec<u32> = Vec::new();
-                    let rollback = |mapped: &[u32], ext_mapping: &mut ExternalMappings| {
+                    let mut mapped: Vec<EndpointId> = Vec::new();
+                    let rollback = |mapped: &[EndpointId], ext_mapping: &mut ExternalMappings| {
                         for endpoint_id in mapped {
                             if let Some(pmap) = ext_mapping.get_mut(endpoint_id)
                                 && let Err(e) = pmap.unmap(req.virt_start, size)
@@ -802,12 +801,12 @@ impl Request {
                     }
 
                     // Find the list of endpoints attached to the given domain.
-                    let endpoint_ids: Vec<u32> = mapping
+                    let endpoint_ids: Vec<EndpointId> = mapping
                         .endpoints
                         .write()
                         .unwrap()
                         .iter()
-                        .filter(|&(_, &d)| d == domain_id)
+                        .filter(|&(_, &id)| id == domain_id)
                         .map(|(&e, _)| e)
                         .collect();
 
@@ -925,8 +924,8 @@ impl Request {
 }
 
 fn detach_endpoint_from_domain(
-    endpoint_id: u32,
-    domain_id: u32,
+    endpoint_id: EndpointId,
+    domain_id: DomainId,
     mapping: &Arc<IommuMapping>,
     ext_mapping: &mut ExternalMappings,
 ) -> result::Result<(), Error> {
@@ -939,7 +938,7 @@ fn detach_endpoint_from_domain(
         .write()
         .unwrap()
         .iter()
-        .filter(|&(_, &d)| d == domain_id)
+        .filter(|&(_, &id)| id == domain_id)
         .count()
         == 0
     {
@@ -1077,12 +1076,18 @@ struct Domain {
     bypass: bool,
 }
 
+impl Domain {
+    fn new(mappings: BTreeMap<u64, Mapping>, bypass: bool) -> Self {
+        Self { mappings, bypass }
+    }
+}
+
 #[derive(Debug)]
 pub struct IommuMapping {
     // Domain related to an endpoint.
-    endpoints: Arc<RwLock<BTreeMap<u32, u32>>>,
+    endpoints: Arc<RwLock<BTreeMap<EndpointId, DomainId>>>,
     // Information related to each domain.
-    domains: Arc<RwLock<BTreeMap<u32, Domain>>>,
+    domains: Arc<RwLock<BTreeMap<DomainId, Domain>>>,
     // Global flag indicating if endpoints that are not attached to any domain
     // are in bypass mode.
     bypass: AtomicBool,
@@ -1090,8 +1095,12 @@ pub struct IommuMapping {
 }
 
 impl IommuMapping {
-    fn is_endpoint_in_bypass_domain(&self, endpoint_id: u32) -> bool {
-        let Some(domain_id) = self.endpoints.read().unwrap().get(&endpoint_id).copied() else {
+    fn endpoint_domain_id(&self, endpoint_id: EndpointId) -> Option<DomainId> {
+        self.endpoints.read().unwrap().get(&endpoint_id).copied()
+    }
+
+    fn is_endpoint_in_bypass_domain(&self, endpoint_id: EndpointId) -> bool {
+        let Some(domain_id) = self.endpoint_domain_id(endpoint_id) else {
             return false;
         };
         self.domains
@@ -1160,7 +1169,7 @@ fn translate_contiguous_range(
 impl DmaRemapping for IommuMapping {
     fn translate_gva(
         &self,
-        endpoint_id: u32,
+        endpoint_id: EndpointId,
         addr: u64,
         size: u64,
         access_type: AccessType,
@@ -1191,7 +1200,7 @@ impl DmaRemapping for IommuMapping {
         )))
     }
 
-    fn translate_gpa(&self, endpoint_id: u32, addr: u64, size: u64) -> io::Result<u64> {
+    fn translate_gpa(&self, endpoint_id: EndpointId, addr: u64, size: u64) -> io::Result<u64> {
         debug!("Translate GPA addr 0x{addr:x} size 0x{size:x}");
         let end = span_end(addr, size)?;
         if let Some(domain_id) = self.endpoints.read().unwrap().get(&endpoint_id) {
@@ -1226,7 +1235,7 @@ impl DmaRemapping for IommuMapping {
 impl InterruptRemapping for IommuMapping {
     fn translate_msi(
         &self,
-        endpoint_id: u32,
+        endpoint_id: EndpointId,
         cfg: MsiIrqSourceConfig,
     ) -> Option<MsiIrqSourceConfig> {
         let addr = (u64::from(cfg.high_addr) << 32) | u64::from(cfg.low_addr);
@@ -1254,12 +1263,12 @@ impl InterruptRemapping for IommuMapping {
 
 #[derive(Debug)]
 pub struct AccessPlatformMapping {
-    endpoint_id: u32,
+    endpoint_id: EndpointId,
     mapping: Arc<IommuMapping>,
 }
 
 impl AccessPlatformMapping {
-    pub fn new(endpoint_id: u32, mapping: Arc<IommuMapping>) -> Self {
+    pub fn new(endpoint_id: EndpointId, mapping: Arc<IommuMapping>) -> Self {
         AccessPlatformMapping {
             endpoint_id,
             mapping,
@@ -1291,8 +1300,8 @@ pub struct Iommu {
     input_range: Option<(u64, u64)>,
 }
 
-type EndpointsState = Vec<(u32, u32)>;
-type DomainsState = Vec<(u32, (Vec<(u64, Mapping)>, bool))>;
+type EndpointsState = Vec<(EndpointId, DomainId)>;
+type DomainsState = Vec<(DomainId, (Vec<(u64, Mapping)>, bool))>;
 
 #[derive(Serialize, Deserialize)]
 pub struct IommuState {
@@ -1359,13 +1368,7 @@ impl Iommu {
                         .domains
                         .into_iter()
                         .map(|(k, (entries, bypass))| {
-                            Ok((
-                                k,
-                                Domain {
-                                    mappings: restore_domain_mappings(entries)?,
-                                    bypass,
-                                },
-                            ))
+                            Ok((k, Domain::new(restore_domain_mappings(entries)?, bypass)))
                         })
                         .collect::<io::Result<BTreeMap<_, _>>>()?,
                     true,
@@ -1455,8 +1458,8 @@ impl Iommu {
                 .endpoints
                 .read()
                 .unwrap()
-                .clone()
-                .into_iter()
+                .iter()
+                .map(|(&endpoint_id, &domain_id)| (endpoint_id, domain_id))
                 .collect(),
             domains: self
                 .mapping
@@ -1487,7 +1490,7 @@ impl Iommu {
 
     pub fn add_external_mapping(
         &mut self,
-        endpoint_id: u32,
+        endpoint_id: EndpointId,
         mapping: Arc<dyn ExternalDmaMapping>,
     ) -> result::Result<(), ExternalDmaMappingError> {
         let mut mappings = self.ext_mapping.lock().unwrap();
@@ -1502,7 +1505,7 @@ impl Iommu {
     /// Unmaps tracked DMA ranges before releasing the backend.
     pub fn remove_external_mapping(
         &mut self,
-        endpoint_id: u32,
+        endpoint_id: EndpointId,
     ) -> result::Result<Option<Arc<dyn ExternalDmaMapping>>, ExternalDmaMappingError> {
         let mut mappings = self.ext_mapping.lock().unwrap();
         let Some(mut mapping) = mappings.remove(&endpoint_id) else {
@@ -1649,11 +1652,11 @@ mod tests {
     use zerocopy::{FromBytes, Immutable, IntoBytes};
 
     use super::{
-        Domain, Error, ExternalMapping, ExternalMappings, Iommu, IommuMapping, Mapping, Request,
-        VIRTIO_IOMMU_S_DEVERR, VIRTIO_IOMMU_S_INVAL, VIRTIO_IOMMU_S_NOENT, VIRTIO_IOMMU_S_OK,
-        VIRTIO_IOMMU_S_RANGE, VIRTIO_IOMMU_T_ATTACH, VIRTIO_IOMMU_T_DETACH, VIRTIO_IOMMU_T_MAP,
-        VIRTIO_IOMMU_T_UNMAP, VirtioIommuReqAttach, VirtioIommuReqDetach, VirtioIommuReqHead,
-        VirtioIommuReqMap, VirtioIommuReqTail, VirtioIommuReqUnmap,
+        Domain, EndpointId, Error, ExternalMapping, ExternalMappings, Iommu, IommuMapping, Mapping,
+        Request, VIRTIO_IOMMU_S_DEVERR, VIRTIO_IOMMU_S_INVAL, VIRTIO_IOMMU_S_NOENT,
+        VIRTIO_IOMMU_S_OK, VIRTIO_IOMMU_S_RANGE, VIRTIO_IOMMU_T_ATTACH, VIRTIO_IOMMU_T_DETACH,
+        VIRTIO_IOMMU_T_MAP, VIRTIO_IOMMU_T_UNMAP, VirtioIommuReqAttach, VirtioIommuReqDetach,
+        VirtioIommuReqHead, VirtioIommuReqMap, VirtioIommuReqTail, VirtioIommuReqUnmap,
     };
     use crate::{DmaRemapping, GuestMemory};
 
@@ -1729,14 +1732,7 @@ mod tests {
             let flags = Mapping::unrestricted_flags();
             mappings.insert(iova, Mapping { gpa, size, flags });
         }
-        let mut domains = BTreeMap::new();
-        domains.insert(
-            0,
-            Domain {
-                mappings,
-                bypass: false,
-            },
-        );
+        let domains = BTreeMap::from([(0, Domain::new(mappings, false))]);
         let mut endpoints = BTreeMap::new();
         endpoints.insert(0, 0);
         IommuMapping {
@@ -1905,7 +1901,7 @@ mod tests {
         );
         assert_eq!(len.unwrap(), TAIL_LEN);
         assert_eq!(status, VIRTIO_IOMMU_S_INVAL);
-        assert_eq!(mapping.endpoints.read().unwrap().get(&0), Some(&0));
+        assert_eq!(mapping.endpoint_domain_id(0), Some(0));
 
         let valid_map = VirtioIommuReqMap {
             domain: 0,
@@ -2072,7 +2068,7 @@ mod tests {
         );
         assert_eq!(len.unwrap(), 0);
         assert_eq!(status, INITIAL_STATUS);
-        assert_eq!(mapping.endpoints.read().unwrap().get(&0), Some(&0));
+        assert_eq!(mapping.endpoint_domain_id(0), Some(0));
     }
 
     #[test]
@@ -2143,7 +2139,7 @@ mod tests {
 
     struct UnmapRecorder {
         unmaps: Arc<Mutex<Vec<(u32, u64, u64)>>>,
-        endpoint_id: u32,
+        endpoint_id: EndpointId,
     }
 
     impl ExternalDmaMapping for UnmapRecorder {
