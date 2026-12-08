@@ -21,6 +21,9 @@ use crate::{DEVICE_FEATURES_OK, VirtioDevice};
 
 pub const VIRTIO_PCI_COMMON_CONFIG_ID: &str = "virtio_pci_common_config";
 
+const VIRTIO_PCI_COMMON_MSIX_CONFIG: u64 = 0x10;
+const VIRTIO_PCI_COMMON_QUEUE_MSIX_VECTOR: u64 = 0x1a;
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct VirtioPciCommonConfigState {
     pub driver_status: u8,
@@ -277,11 +280,11 @@ impl VirtioPciCommonConfig {
     fn read_common_config_word(&self, offset: u64, queues: &[Queue]) -> u16 {
         debug!("read_common_config_word: offset 0x{offset:x}");
         match offset {
-            0x10 => self.msix_config.load(Ordering::Acquire),
+            VIRTIO_PCI_COMMON_MSIX_CONFIG => self.msix_config.load(Ordering::Acquire),
             0x12 => queues.len() as u16, // num_queues
             0x16 => self.queue_select,
             0x18 => self.with_queue(queues, |q| q.size()).unwrap_or(0),
-            0x1a => self
+            VIRTIO_PCI_COMMON_QUEUE_MSIX_VECTOR => self
                 .msix_queues
                 .lock()
                 .unwrap()
@@ -300,10 +303,10 @@ impl VirtioPciCommonConfig {
     fn write_common_config_word(&mut self, offset: u64, value: u16, queues: &mut [Queue]) {
         debug!("write_common_config_word: offset 0x{offset:x}");
         match offset {
-            0x10 => self.msix_config.store(value, Ordering::Release),
+            VIRTIO_PCI_COMMON_MSIX_CONFIG => self.msix_config.store(value, Ordering::Release),
             0x16 => self.queue_select = value,
             0x18 => self.with_queue_mut(queues, |q| q.set_size(value)),
-            0x1a => {
+            VIRTIO_PCI_COMMON_QUEUE_MSIX_VECTOR => {
                 if let Some(entry) = self
                     .msix_queues
                     .lock()
@@ -607,11 +610,15 @@ mod tests {
 
         // Read queue_msix_vector — must not panic, should return VIRTQ_MSI_NO_VECTOR.
         let mut read_back = [0x00, 0x00];
-        regs.read(0x1a, &mut read_back, &queues);
+        regs.read(VIRTIO_PCI_COMMON_QUEUE_MSIX_VECTOR, &mut read_back, &queues);
         assert_eq!(u16::from_le_bytes(read_back), VIRTQ_MSI_NO_VECTOR);
 
         // Write queue_msix_vector — must not panic.
-        regs.write(0x1a, &[0xAB, 0xCD], &mut queues);
+        regs.write(
+            VIRTIO_PCI_COMMON_QUEUE_MSIX_VECTOR,
+            &[0xAB, 0xCD],
+            &mut queues,
+        );
     }
 
     #[test]
