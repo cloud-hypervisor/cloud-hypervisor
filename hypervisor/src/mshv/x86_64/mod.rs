@@ -45,9 +45,31 @@ pub struct VcpuMshvState {
     pub vp_states: AllVpStateComponents,
 }
 
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MshvClockData {
+    /// Partition reference time, in 100 ns units.
     pub ref_time: u64,
+    /// Host `CLOCK_REALTIME` in nanoseconds when `ref_time` was captured, or 0
+    /// if not recorded (snapshots taken before this field existed).
+    #[serde(default)]
+    pub host_realtime_ns: u64,
+}
+
+impl MshvClockData {
+    /// Returns the clock advanced by the host wall time elapsed between
+    /// `host_realtime_ns` and `now_ns`. Unchanged if no capture time was
+    /// recorded or the host clock went backwards.
+    #[must_use]
+    pub fn advanced_to(self, now_ns: u64) -> Self {
+        if self.host_realtime_ns == 0 {
+            return self;
+        }
+        let elapsed_ns = now_ns.saturating_sub(self.host_realtime_ns);
+        Self {
+            ref_time: self.ref_time.wrapping_add(elapsed_ns / 100),
+            ..self
+        }
+    }
 }
 
 impl fmt::Display for VcpuMshvState {
@@ -272,5 +294,52 @@ impl From<MsrEntry> for msr_entry {
             data: e.data,
             ..Default::default()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_clock_advanced_to_adds_elapsed_100ns_units() {
+        let clock = MshvClockData {
+            ref_time: 1_000,
+            host_realtime_ns: 5_000_000_000,
+        };
+        // 300 s elapsed is 3_000_000_000 units of 100 ns; a sub-100 ns remainder is dropped.
+        let advanced = clock.advanced_to(305_000_000_099);
+        assert_eq!(advanced.ref_time, 1_000 + 3_000_000_000);
+        assert_eq!(advanced.host_realtime_ns, clock.host_realtime_ns);
+    }
+
+    #[test]
+    fn test_clock_advanced_to_ignores_host_clock_going_backwards() {
+        let clock = MshvClockData {
+            ref_time: 1_000,
+            host_realtime_ns: 5_000_000_000,
+        };
+        assert_eq!(clock.advanced_to(4_000_000_000), clock);
+    }
+
+    #[test]
+    fn test_clock_advanced_to_without_capture_time_is_unchanged() {
+        let clock = MshvClockData {
+            ref_time: 1_000,
+            host_realtime_ns: 0,
+        };
+        assert_eq!(clock.advanced_to(u64::MAX), clock);
+    }
+
+    #[test]
+    fn test_clock_data_from_snapshot_without_host_realtime() {
+        let clock: MshvClockData = serde_json::from_str(r#"{"ref_time":42}"#).unwrap();
+        assert_eq!(
+            clock,
+            MshvClockData {
+                ref_time: 42,
+                host_realtime_ns: 0,
+            }
+        );
     }
 }

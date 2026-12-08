@@ -9,6 +9,8 @@ use std::num::NonZeroUsize;
 #[cfg(feature = "sev_snp")]
 use std::ptr;
 use std::sync::{Arc, Mutex};
+#[cfg(target_arch = "x86_64")]
+use std::time::{SystemTime, UNIX_EPOCH};
 use std::{fs, io, result};
 
 use anyhow::{Context, anyhow};
@@ -82,7 +84,7 @@ use crate::arch::aarch64::regs;
 #[cfg(target_arch = "x86_64")]
 use crate::arch::x86::{CpuIdEntry, FpuState, MsrEntry};
 #[cfg(target_arch = "x86_64")]
-use crate::{ClockData, ClockRestoreMode, ClockState};
+use crate::{ClockData, ClockRestoreMode, ClockState, SnapshotClockMode};
 use crate::{CpuState, IoEventAddress, IrqRoutingEntry, MpState};
 
 pub const PAGE_SHIFT: usize = 12;
@@ -2166,7 +2168,11 @@ impl vm::Vm for MshvVm {
             .fd
             .get_partition_property(hv_partition_property_code_HV_PARTITION_PROPERTY_REFERENCE_TIME)
             .map_err(|e| vm::HypervisorVmError::GetClock(e.into()))?;
-        Ok(MshvClockData { ref_time: val }.into())
+        Ok(MshvClockData {
+            ref_time: val,
+            host_realtime_ns: 0,
+        }
+        .into())
     }
 
     /// Set guest clock.
@@ -2190,15 +2196,24 @@ impl vm::Vm for MshvVm {
         }))
     }
 
-    /// Restore the partition reference time before the vCPUs resume.
+    /// Restore the partition reference time before the vCPUs resume. Snapshot
+    /// restore in `Advance` mode adds the host wall time elapsed since capture.
     #[cfg(target_arch = "x86_64")]
     fn restore_clock(
         &self,
         _vcpus: &[&dyn cpu::Vcpu],
         state: &ClockState,
-        _mode: ClockRestoreMode,
+        mode: ClockRestoreMode,
     ) -> vm::Result<()> {
-        self.set_clock(&state.data)
+        let mut data = MshvClockData::from(state.data);
+        if mode == ClockRestoreMode::SnapshotRestore(SnapshotClockMode::Advance) {
+            let now_ns = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(|e| vm::HypervisorVmError::SetClock(e.into()))?
+                .as_nanos() as u64;
+            data = data.advanced_to(now_ns);
+        }
+        self.set_clock(&data.into())
     }
 
     /// Downcast to the underlying MshvVm type

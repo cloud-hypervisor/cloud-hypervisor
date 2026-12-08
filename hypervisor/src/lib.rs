@@ -48,7 +48,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 #[cfg(target_arch = "x86_64")]
 use std::time::SystemTime;
-#[cfg(all(target_arch = "x86_64", feature = "kvm"))]
+#[cfg(all(target_arch = "x86_64", any(feature = "kvm", feature = "mshv")))]
 use std::time::UNIX_EPOCH;
 use std::{fmt, result};
 
@@ -219,6 +219,8 @@ impl ClockData {
         match self {
             #[cfg(feature = "kvm")]
             ClockData::Kvm(s) => s.flags & kvm_bindings::KVM_CLOCK_REALTIME != 0,
+            #[cfg(feature = "mshv")]
+            ClockData::Mshv(s) => s.host_realtime_ns != 0,
             #[allow(unreachable_patterns)]
             _ => false,
         }
@@ -233,6 +235,12 @@ impl ClockData {
                     s.flags |= kvm_bindings::KVM_CLOCK_REALTIME;
                 }
             }
+            #[cfg(feature = "mshv")]
+            ClockData::Mshv(s) => {
+                if let Ok(time_since_epoch) = realtime.duration_since(UNIX_EPOCH) {
+                    s.host_realtime_ns = time_since_epoch.as_nanos() as u64;
+                }
+            }
             #[allow(unreachable_patterns)]
             _ => {
                 let _ = realtime;
@@ -242,7 +250,7 @@ impl ClockData {
 
     /// Returns the clock with `CLOCK_REALTIME` filled from the host wall clock
     /// when absent, so a later restore can advance the guest to current wall
-    /// time. No-op for backends without a realtime field (e.g. MSHV).
+    /// time.
     #[must_use]
     pub fn with_realtime_filled(mut self) -> Self {
         if !self.has_realtime() {
