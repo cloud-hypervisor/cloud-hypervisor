@@ -600,6 +600,7 @@ dependencies = [
  "hypervisor",
  "iommufd-bindings",
  "iommufd-ioctls",
+ "jiff",
  "libc",
  "linux-loader",
  "log",
