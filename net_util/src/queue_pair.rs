@@ -146,23 +146,22 @@ impl TxVirtio {
                 let mut guest_ranges: SmallVec<[(GuestAddress, usize); CHAIN_INLINE_DESCS]> =
                     SmallVec::new();
                 while let Some(desc) = next_desc {
+                    if desc.is_write_only() || desc.len() == 0 {
+                        error!(
+                            "Invalid descriptor chain: address = 0x{:x} length = {} write_only = {}",
+                            desc.addr().0,
+                            desc.len(),
+                            desc.is_write_only()
+                        );
+                        return Err(NetQueuePairError::DescriptorChainInvalid);
+                    }
                     let desc_addr = desc
                         .addr()
                         .translate_gva(access_platform, desc.len() as usize, AccessType::Read)
                         .map_err(|e| {
                             NetQueuePairError::GuestMemory(vm_memory::GuestMemoryError::IOError(e))
                         })?;
-                    if !desc.is_write_only() && desc.len() > 0 {
-                        guest_ranges.push((desc_addr, desc.len() as usize));
-                    } else {
-                        error!(
-                            "Invalid descriptor chain: address = 0x{:x} length = {} write_only = {}",
-                            desc_addr.0,
-                            desc.len(),
-                            desc.is_write_only()
-                        );
-                        return Err(NetQueuePairError::DescriptorChainInvalid);
-                    }
+                    guest_ranges.push((desc_addr, desc.len() as usize));
                     next_desc = desc_chain.next();
                 }
                 // Copy the header out of the guest ranges because the guest
@@ -332,23 +331,22 @@ impl RxVirtio {
                 let mut next_desc = Some(desc);
 
                 while let Some(desc) = next_desc {
+                    if !desc.is_write_only() || desc.len() == 0 {
+                        error!(
+                            "Invalid descriptor chain: address = 0x{:x} length = {} write_only = {}",
+                            desc.addr().0,
+                            desc.len(),
+                            desc.is_write_only()
+                        );
+                        return Err(NetQueuePairError::DescriptorChainInvalid);
+                    }
                     let desc_addr = desc
                         .addr()
                         .translate_gva(access_platform, desc.len() as usize, AccessType::Write)
                         .map_err(|e| {
                             NetQueuePairError::GuestMemory(vm_memory::GuestMemoryError::IOError(e))
                         })?;
-                    if desc.is_write_only() && desc.len() > 0 {
-                        guest_ranges.push((desc_addr, desc.len() as usize));
-                    } else {
-                        error!(
-                            "Invalid descriptor chain: address = 0x{:x} length = {} write_only = {}",
-                            desc_addr.0,
-                            desc.len(),
-                            desc.is_write_only()
-                        );
-                        return Err(NetQueuePairError::DescriptorChainInvalid);
-                    }
+                    guest_ranges.push((desc_addr, desc.len() as usize));
                     next_desc = desc_chain.next();
                 }
 
@@ -958,5 +956,57 @@ mod tests {
         let mut buf = [0u8; 16];
         mem.read_slice(&mut buf, GuestAddress(BUF0)).unwrap();
         assert_eq!(buf, [CANARY; 16]);
+    }
+
+    #[derive(Debug)]
+    struct RejectEmptyTranslation;
+
+    impl AccessPlatform for RejectEmptyTranslation {
+        fn translate_gva(&self, base: u64, size: u64, _access_type: AccessType) -> io::Result<u64> {
+            assert!(size > 0, "translate_gva called with zero size at {base:#x}");
+            Ok(base)
+        }
+
+        fn translate_gpa(&self, base: u64, _size: u64) -> io::Result<u64> {
+            Ok(base)
+        }
+    }
+
+    #[test]
+    fn tx_and_rx_skip_zero_length_translation() {
+        let mem =
+            GuestMemoryMmap::<AtomicBitmap>::from_ranges(&[(GuestAddress(0), 0x10_0000)]).unwrap();
+        let (tx_sock, rx_sock) = UnixDatagram::pair().unwrap();
+        rx_sock.set_nonblocking(true).unwrap();
+        let tap = Tap::new_for_fuzzing(File::from(OwnedFd::from(rx_sock)), "test");
+        let _keep = tx_sock;
+        let platform = RejectEmptyTranslation;
+
+        let vq = MockSplitQueue::new(&mem, 16);
+        vq.add_desc_chains(&[RawDescriptor::from(Descriptor::new(0, 0, 0, 0))], 0)
+            .unwrap();
+        let mut queue: Queue = vq.create_queue().unwrap();
+        let res =
+            TxVirtio::new(0).process_desc_chain(&mem, &tap, &mut queue, &mut None, Some(&platform));
+        assert_matches!(res, Err(NetQueuePairError::DescriptorChainInvalid));
+
+        let vq = MockSplitQueue::new(&mem, 16);
+        vq.add_desc_chains(
+            &[
+                RawDescriptor::from(Descriptor::new(
+                    0x10000,
+                    vnet_hdr_len() as u32,
+                    (VRING_DESC_F_WRITE | VRING_DESC_F_NEXT) as u16,
+                    1,
+                )),
+                RawDescriptor::from(Descriptor::new(0, 0, VRING_DESC_F_WRITE as u16, 0)),
+            ],
+            0,
+        )
+        .unwrap();
+        let mut queue: Queue = vq.create_queue().unwrap();
+        let res =
+            RxVirtio::new().process_desc_chain(&mem, &tap, &mut queue, &mut None, Some(&platform));
+        assert_matches!(res, Err(NetQueuePairError::DescriptorChainInvalid));
     }
 }
