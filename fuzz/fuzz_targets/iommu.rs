@@ -370,11 +370,9 @@ fuzz_target!(|bytes: &[u8]| -> Corpus {
             let _ = restored.snapshot();
         }
     }
-    let removed = iommu.remove_external_mapping(41).unwrap();
-    if let Some(ext_map) = removed {
-        let _ = iommu.add_external_mapping(41, ext_map);
-    }
-    iommu.remove_external_mapping(u32::MAX).unwrap();
+    iommu.eject_endpoint(41).unwrap();
+    let _ = iommu.add_external_mapping(41, Arc::new(FuzzExternalMapping::new(true, false)));
+    iommu.eject_endpoint(u32::MAX).unwrap();
     iommu.reset();
 
     Corpus::Keep
