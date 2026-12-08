@@ -200,6 +200,7 @@ struct BlockEpollHandler {
     access_platform: Option<Arc<dyn AccessPlatform>>,
     host_cpus: Option<Box<[usize]>>,
     acked_features: u64,
+    write_zeroes_may_unmap: bool,
 }
 
 fn has_feature(features: u64, feature_flag: u64) -> bool {
@@ -361,6 +362,7 @@ impl BlockEpollHandler {
             }
 
             request.writeback = self.writeback.load(Ordering::Acquire);
+            request.may_unmap = self.write_zeroes_may_unmap;
 
             let result = request.execute_async(
                 self.mem.memory().into_inner(),
@@ -1266,6 +1268,7 @@ impl VirtioDevice for Block {
                 access_platform: self.common.access_platform(),
                 host_cpus: self.queue_affinity.get(&queue_idx).cloned(),
                 acked_features: self.common.acked_features,
+                write_zeroes_may_unmap: self.config.write_zeroes_may_unmap != 0,
                 active_request_count: Arc::clone(&self.active_request_count),
                 draining_active_requests: Arc::clone(&self.draining_active_requests),
             };
@@ -1547,6 +1550,7 @@ mod tests {
             access_platform: None,
             host_cpus: None,
             acked_features,
+            write_zeroes_may_unmap: false,
         }
     }
 
