@@ -105,15 +105,26 @@ pub(crate) fn read_disk_data(
     data_address: GuestAddress,
     len: usize,
 ) -> Vec<u8> {
+    read_disk_range(io, mem, data_address, 0, len, len as u64)
+}
+
+pub(crate) fn read_disk_range(
+    io: &mut dyn AsyncIo,
+    mem: &Arc<GuestMemoryMmap<()>>,
+    data_address: GuestAddress,
+    offset: u64,
+    len: usize,
+    disk_size: u64,
+) -> Vec<u8> {
     let mut data = vec![0x5a; len];
     mem.write_slice(&data, data_address).unwrap();
     execute_virtio_blk_request(
         io,
         mem,
         VIRTIO_BLK_T_IN,
-        0,
+        offset,
         (data_address, len),
-        len as u64,
+        disk_size,
         1,
     );
     mem.read_slice(&mut data, data_address).unwrap();
