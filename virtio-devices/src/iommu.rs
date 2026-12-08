@@ -261,7 +261,7 @@ struct VirtioIommuFault {
 }
 
 #[derive(Error, Debug)]
-enum Error {
+pub enum Error {
     #[error("Guest gave us bad memory addresses")]
     GuestMemory(#[source] GuestMemoryError),
     #[error("Guest gave us a write only descriptor that protocol says to read from")]
@@ -1527,17 +1527,16 @@ impl Iommu {
         Ok(())
     }
 
-    /// Unmaps tracked DMA ranges before releasing the backend.
-    pub fn remove_external_mapping(
-        &mut self,
-        endpoint_id: EndpointId,
-    ) -> result::Result<Option<Arc<dyn ExternalDmaMapping>>, ExternalDmaMappingError> {
+    pub fn eject_endpoint(&mut self, endpoint_id: EndpointId) -> result::Result<(), Error> {
         let mut mappings = self.ext_mapping.lock().unwrap();
-        let Some(mut mapping) = mappings.remove(&endpoint_id) else {
-            return Ok(None);
-        };
-        mapping.unmap_all()?;
-        Ok(Some(mapping.backend))
+        if let Some(domain_id) = self.mapping.endpoint_domain_id(endpoint_id) {
+            self.mapping
+                .detach_endpoint(endpoint_id, domain_id, &mut mappings)?;
+        } else if let Some(mapping) = mappings.get_mut(&endpoint_id) {
+            mapping.unmap_all().map_err(Error::ExternalUnmapping)?;
+        }
+        mappings.remove(&endpoint_id);
+        Ok(())
     }
 
     #[cfg(fuzzing)]
@@ -1724,7 +1723,7 @@ mod tests {
 
     /// Tests removing a mapping works and releases the ref.
     #[test]
-    fn remove_external_mapping() {
+    fn eject_endpoint() {
         let mut iommu = new_iommu();
 
         let mapping: Arc<dyn ExternalDmaMapping> = Arc::new(MockMapping);
@@ -1733,24 +1732,23 @@ mod tests {
         iommu.add_external_mapping(0x100, mapping).unwrap();
 
         // Removing the mapping succeeds.
-        let removed = iommu.remove_external_mapping(0x100).unwrap();
-        assert!(removed.is_some());
+        iommu.eject_endpoint(0x100).unwrap();
 
-        // Dropping the returned Arc drops the last reference.
-        drop(removed);
         assert!(
             weak.upgrade().is_none(),
             "iommu must not retain a reference after removal"
         );
 
         // Removing the same id again is a nop.
-        assert!(
-            iommu.remove_external_mapping(0x100).unwrap().is_none(),
-            "removal is idempotent"
-        );
+        iommu.eject_endpoint(0x100).unwrap();
 
         // Removing a bogus ID doesn't crash.
-        assert!(iommu.remove_external_mapping(0x999).unwrap().is_none());
+        iommu.eject_endpoint(0x999).unwrap();
+
+        iommu.mapping = Arc::new(iommu_mapping(&[]));
+        iommu.eject_endpoint(0).unwrap();
+        assert_eq!(iommu.mapping.endpoint_domain_id(0), None);
+        assert!(iommu.mapping.domains.read().unwrap().is_empty());
     }
 
     /// Build an IommuMapping with endpoint 0 attached to a single domain whose
@@ -2365,7 +2363,7 @@ mod tests {
             len.unwrap();
             assert_eq!(status, VIRTIO_IOMMU_S_OK);
         }
-        assert!(iommu.remove_external_mapping(0).unwrap().is_some());
+        iommu.eject_endpoint(0).unwrap();
         assert_eq!(
             *calls.lock().unwrap(),
             vec![
@@ -2380,6 +2378,7 @@ mod tests {
     #[test]
     fn failed_eject_returns_cleanup_error() {
         let mut iommu = new_iommu();
+        iommu.mapping = Arc::new(iommu_mapping(&[(0x1000, 0x4000, 0x1000)]));
         iommu
             .add_external_mapping(0, Arc::new(FailingMapping))
             .unwrap();
@@ -2393,13 +2392,18 @@ mod tests {
             .insert(0x1000, 0x1000);
 
         assert!(matches!(
-            iommu.remove_external_mapping(0),
-            Err(ExternalDmaMappingError::Unmap {
+            iommu.eject_endpoint(0),
+            Err(Error::ExternalUnmapping(ExternalDmaMappingError::Unmap {
                 iova: 0x1000,
                 size: 0x1000,
                 ..
-            })
+            }))
         ));
+        assert_eq!(iommu.mapping.endpoint_domain_id(0), Some(0));
+        assert_eq!(
+            iommu.ext_mapping.lock().unwrap()[&0].ranges[&0x1000],
+            0x1000
+        );
     }
 
     fn run_unmap(
