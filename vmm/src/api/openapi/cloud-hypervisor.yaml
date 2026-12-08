@@ -1547,6 +1547,9 @@ components:
         discard_writes:
           type: boolean
           default: false
+        readonly:
+          type: boolean
+          default: false
         pci_segment:
           type: integer
           format: int16

@@ -178,6 +178,11 @@ allows bypassing the guest page cache and improve the guest memory footprint.
 This device is always built-in, and it is enabled based on the presence of the
 flag `--pmem`.
 
+Setting `readonly=on` maps the backing file read only (`PROT_READ` with
+`MAP_SHARED`) and registers a read only memory slot, keeping pages shared with
+the host page cache without copy-on-write allocations. Because `virtio-pmem`
+has no read only feature bit, guests should mount the device read only.
+
 ### virtio-rng
 
 A VM does not generate entropy like a real machine would, which is an issue

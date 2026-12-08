@@ -3683,7 +3683,7 @@ impl DeviceManager {
         });
 
         let (custom_flags, set_len) = if pmem_cfg.file.is_dir() {
-            if pmem_cfg.discard_writes {
+            if pmem_cfg.discard_writes || pmem_cfg.readonly {
                 return Err(DeviceManagerError::PmemWithDirectoryNotWritable(
                     pmem_cfg.file.clone(),
                 ));
@@ -3700,7 +3700,7 @@ impl DeviceManager {
 
         let mut file = OpenOptions::new()
             .read(true)
-            .write(!pmem_cfg.discard_writes)
+            .write(!pmem_cfg.discard_writes && !pmem_cfg.readonly)
             .custom_flags(custom_flags)
             .open(&pmem_cfg.file)
             .map_err(|e| DeviceManagerError::PmemFileOpen {
@@ -3732,11 +3732,20 @@ impl DeviceManager {
             });
         }
 
-        let cloned_file = file.try_clone().map_err(DeviceManagerError::CloneFile)?;
+        let (mmap_file, disk) = if pmem_cfg.readonly || pmem_cfg.discard_writes {
+            (file, None)
+        } else {
+            let cloned_file = file.try_clone().map_err(DeviceManagerError::CloneFile)?;
+            (cloned_file, Some(file))
+        };
         let mmap_region = MmapRegion::build(
-            Some(FileOffset::new(cloned_file, 0)),
+            Some(FileOffset::new(mmap_file, 0)),
             size as usize,
-            PROT_READ | PROT_WRITE,
+            if pmem_cfg.readonly {
+                PROT_READ
+            } else {
+                PROT_READ | PROT_WRITE
+            },
             MAP_NORESERVE
                 | if pmem_cfg.discard_writes {
                     MAP_PRIVATE
@@ -3751,7 +3760,7 @@ impl DeviceManager {
             Arc::clone(&self.address_manager.vm),
             Arc::clone(self.memory_manager.lock().unwrap().memory_slot_allocator()),
             false,
-            false,
+            pmem_cfg.readonly,
             false,
             hypervisor::MemoryVisibility::Shared,
         )
@@ -3768,7 +3777,7 @@ impl DeviceManager {
         let virtio_pmem_device = Arc::new(Mutex::new(
             virtio_devices::Pmem::new(
                 id.clone(),
-                Some(file),
+                disk,
                 mapping,
                 legacy_base.is_none(),
                 self.force_access_platform | pmem_cfg.pci_common.iommu.attached(),
