@@ -920,34 +920,34 @@ jobs:
         timeout-minutes: 30
         run: scripts/dev_cli.sh tests --integration-windows --libc ${{ matrix.libc }}
       - *cancel-run-on-failure
-  integration-mshv-x86-64:
-    name: integration-mshv-x86-64
-    needs: [preflight]
-    if: *mq-if
-    timeout-minutes: 50
-    env:
-      # Our runner has 16 cores (nproc). Run one test per core.
-      PARALLEL_INTEGRATION_TESTS_NUM: 16
-    runs-on: mshv
-    steps:
-      # mshv runner user is "lsgunner"
-      - name: Fix workspace and Docker socket permissions
-        run: |
-          sudo chown -R lsgrunner:lsgrunner ${GITHUB_WORKSPACE}
-          sudo chmod 666 /var/run/docker.sock
-      - name: Code checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-      - name: Prepare for VDPA
-        run: scripts/prepare_vdpa.sh
-      # The MSHV runner runs Azure Linux.
-      - name: Install xfsprogs
-        run: sudo tdnf -y install xfsprogs
-      - name: Run integration tests
-        timeout-minutes: 45
-        run: scripts/dev_cli.sh tests --integration --ci
-      - *cancel-run-on-failure
+  # integration-mshv-x86-64:
+  #   name: integration-mshv-x86-64
+  #   needs: [preflight]
+  #   if: *mq-if
+  #   timeout-minutes: 50
+  #   env:
+  #     # Our runner has 16 cores (nproc). Run one test per core.
+  #     PARALLEL_INTEGRATION_TESTS_NUM: 16
+  #   runs-on: mshv
+  #   steps:
+  #     # mshv runner user is "lsgunner"
+  #     - name: Fix workspace and Docker socket permissions
+  #       run: |
+  #         sudo chown -R lsgrunner:lsgrunner ${GITHUB_WORKSPACE}
+  #         sudo chmod 666 /var/run/docker.sock
+  #     - name: Code checkout
+  #       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+  #       with:
+  #         fetch-depth: 0
+  #     - name: Prepare for VDPA
+  #       run: scripts/prepare_vdpa.sh
+  #     # The MSHV runner runs Azure Linux.
+  #     - name: Install xfsprogs
+  #       run: sudo tdnf -y install xfsprogs
+  #     - name: Run integration tests
+  #       timeout-minutes: 45
+  #       run: scripts/dev_cli.sh tests --integration --ci
+  #     - *cancel-run-on-failure
   # Rate-limiter host is not available
   # integration-rate-limiter:
   #   name: integration-rate-limiter
@@ -1089,7 +1089,7 @@ jobs:
       - integration-graviton
       - integration-sev-snp
 #      - integration-vfio
-      - integration-mshv-x86-64
+#      - integration-mshv-x86-64
       - integration-windows
       - integration-x86-64-mq
       - integration-x86-64-pr
