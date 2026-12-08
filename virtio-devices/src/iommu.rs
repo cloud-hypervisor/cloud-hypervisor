@@ -510,51 +510,13 @@ impl Request {
                     let bypass =
                         (req.flags & VIRTIO_IOMMU_ATTACH_F_BYPASS) == VIRTIO_IOMMU_ATTACH_F_BYPASS;
 
-                    {
-                        let domains = mapping.domains.read().unwrap();
-                        if let Some(d) = domains.get(&domain_id)
-                            && d.bypass != bypass
-                        {
-                            return Err(Error::InvalidAttachRequest);
-                        }
-
-                        // Refuse before mutating any state so a failed ATTACH
-                        // does not leave a phantom endpoint pointing at a
-                        // domain that was never created.
-                        if !domains.contains_key(&domain_id) && domains.len() >= MAX_DOMAINS {
-                            return Err(Error::DomainCountExceeded(domains.len()));
-                        }
-                    }
-
-                    let old_domain_id = mapping.endpoint_domain_id(endpoint_id);
-                    if let Some(old_domain_id) = old_domain_id.filter(|&old| old != domain_id) {
-                        mapping.detach_endpoint(endpoint_id, old_domain_id, ext_mapping)?;
-                    }
-
-                    if bypass
-                        && old_domain_id != Some(domain_id)
-                        && let Some(ext_map) = ext_mapping.get_mut(&endpoint_id)
-                    {
-                        ext_map
-                            .map_identity(guest_memory)
-                            .map_err(Error::ExternalMapping)?;
-                    }
-
-                    mapping.attach_endpoint(endpoint_id, domain_id, bypass)?;
-
-                    // If any other mappings exist in the domain for other containers,
-                    // make sure to issue these mappings for the new endpoint/container
-                    if !bypass
-                        && let Some(domain_mappings) =
-                            mapping.domains.read().unwrap().get(&domain_id)
-                        && let Some(ext_map) = ext_mapping.get_mut(&endpoint_id)
-                    {
-                        for (virt_start, addr_map) in &domain_mappings.mappings {
-                            ext_map
-                                .map(*virt_start, addr_map.gpa, addr_map.size)
-                                .map_err(Error::ExternalMapping)?;
-                        }
-                    }
+                    mapping.attach_endpoint(
+                        endpoint_id,
+                        domain_id,
+                        bypass,
+                        guest_memory,
+                        ext_mapping,
+                    )?;
                 }
                 VIRTIO_IOMMU_T_DETACH => {
                     if desc_size_left != size_of::<VirtioIommuReqDetach>() {
@@ -927,6 +889,61 @@ impl IommuMapping {
     }
 
     fn attach_endpoint(
+        &self,
+        endpoint_id: EndpointId,
+        domain_id: DomainId,
+        bypass: bool,
+        guest_memory: &GuestMemory,
+        ext_mapping: &mut ExternalMappings,
+    ) -> result::Result<(), Error> {
+        {
+            let domains = self.domains.read().unwrap();
+            if let Some(d) = domains.get(&domain_id)
+                && d.bypass != bypass
+            {
+                return Err(Error::InvalidAttachRequest);
+            }
+
+            // Refuse before mutating any state so a failed ATTACH
+            // does not leave a phantom endpoint pointing at a
+            // domain that was never created.
+            if !domains.contains_key(&domain_id) && domains.len() >= MAX_DOMAINS {
+                return Err(Error::DomainCountExceeded(domains.len()));
+            }
+        }
+
+        let old_domain_id = self.endpoint_domain_id(endpoint_id);
+        if let Some(old_domain_id) = old_domain_id.filter(|&old| old != domain_id) {
+            self.detach_endpoint(endpoint_id, old_domain_id, ext_mapping)?;
+        }
+
+        if bypass
+            && old_domain_id != Some(domain_id)
+            && let Some(ext_map) = ext_mapping.get_mut(&endpoint_id)
+        {
+            ext_map
+                .map_identity(guest_memory)
+                .map_err(Error::ExternalMapping)?;
+        }
+
+        self.attach_to_domain(endpoint_id, domain_id, bypass)?;
+
+        // If any other mappings exist in the domain for other containers,
+        // make sure to issue these mappings for the new endpoint/container
+        if !bypass
+            && let Some(domain_mappings) = self.domains.read().unwrap().get(&domain_id)
+            && let Some(ext_map) = ext_mapping.get_mut(&endpoint_id)
+        {
+            for (virt_start, addr_map) in &domain_mappings.mappings {
+                ext_map
+                    .map(*virt_start, addr_map.gpa, addr_map.size)
+                    .map_err(Error::ExternalMapping)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn attach_to_domain(
         &self,
         endpoint_id: EndpointId,
         domain_id: DomainId,
@@ -2307,7 +2324,7 @@ mod tests {
     fn eject_unmaps_only_remaining_backend_ranges() {
         let mut iommu = new_iommu();
         iommu.mapping = Arc::new(iommu_mapping(&[]));
-        iommu.mapping.attach_endpoint(7, 0, false).unwrap();
+        iommu.mapping.attach_to_domain(7, 0, false).unwrap();
         let calls = Arc::new(Mutex::new(Vec::new()));
         for endpoint_id in [0, 7] {
             iommu
@@ -2414,7 +2431,7 @@ mod tests {
             (0x2000, 0x5000, 0x2000),
             (0x5000, 0x8000, 0x1000),
         ]));
-        mapping.attach_endpoint(7, 0, false).unwrap();
+        mapping.attach_to_domain(7, 0, false).unwrap();
         let calls = Arc::new(Mutex::new(Vec::new()));
         let mut ext = BTreeMap::from([0, 7].map(|endpoint_id| {
             (
@@ -2492,7 +2509,7 @@ mod tests {
     #[test]
     fn unmap_only_removes_whole_tracked_ranges() {
         let mapping = Arc::new(iommu_mapping(&[(0x1000, 0x4000, 0x1000)]));
-        mapping.attach_endpoint(7, 0, false).unwrap();
+        mapping.attach_to_domain(7, 0, false).unwrap();
         let calls = Arc::new(Mutex::new(Vec::new()));
         let mut backends = ExternalMappings::new();
         for (endpoint_id, size) in [(0, 0x1000), (7, 0x2000)] {
