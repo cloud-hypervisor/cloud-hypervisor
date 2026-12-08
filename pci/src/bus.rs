@@ -495,10 +495,10 @@ impl PciConfigMmio {
     }
 
     fn config_space_read(&self, config_address: u32) -> u32 {
-        let (bus, device, _function, register) = parse_mmio_config_address(config_address);
+        let (bus, device, function, register) = parse_mmio_config_address(config_address);
 
-        // Only support one bus.
-        if bus != 0 {
+        // Only support bus 0 and single-function devices.
+        if bus != 0 || function > 0 {
             return 0xffff_ffff;
         }
 
@@ -522,10 +522,10 @@ impl PciConfigMmio {
             return None;
         }
 
-        let (bus, device, _function, register) = parse_mmio_config_address(config_address);
+        let (bus, device, function, register) = parse_mmio_config_address(config_address);
 
-        // Only support one bus.
-        if bus != 0 {
+        // Only support bus 0 and single-function devices.
+        if bus != 0 || function > 0 {
             return None;
         }
 
@@ -769,5 +769,35 @@ mod tests {
         }
         let result = bus.allocate_device_id(None);
         assert_matches!(result, Err(PciRootError::NoPciDeviceSlotAvailable));
+    }
+
+    #[test]
+    fn ecam_rejects_unsupported_functions() {
+        let pci_bus = Arc::new(Mutex::new(setup_bus()));
+        let mut ecam = PciConfigMmio::new(pci_bus);
+
+        let mut vendor_device = [0u8; 4];
+        ecam.read(0, 0, &mut vendor_device);
+        assert_ne!(u32::from_le_bytes(vendor_device), 0xffff_ffff);
+
+        // Bus 1 and functions 1..=7 return all ones and ignore writes.
+        let mut buf = [0u8; 4];
+        ecam.read(0, 1 << 20, &mut buf);
+        assert_eq!(u32::from_le_bytes(buf), 0xffff_ffff);
+
+        for function in 1..8u64 {
+            let fn_base = function << 12;
+            ecam.read(0, fn_base, &mut buf);
+            assert_eq!(u32::from_le_bytes(buf), 0xffff_ffff);
+            ecam.write(0, fn_base + 0x0c, &[0x40]);
+        }
+
+        let mut cache_line = [0u8; 1];
+        ecam.read(0, 0x0c, &mut cache_line);
+        assert_eq!(cache_line[0], 0);
+
+        ecam.write(0, 0x0c, &[0x40]);
+        ecam.read(0, 0x0c, &mut cache_line);
+        assert_eq!(cache_line[0], 0x40);
     }
 }
