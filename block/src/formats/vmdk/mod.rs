@@ -100,19 +100,31 @@ impl disk_file::AsyncDiskFile for VmdkDisk {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
     use std::fs::OpenOptions;
     use std::io::Write;
+    use std::os::unix::fs::FileExt;
     use std::os::unix::io::AsRawFd;
     use std::path::PathBuf;
+    use std::sync::Arc;
 
+    use virtio_bindings::virtio_blk::{VIRTIO_BLK_T_FLUSH, VIRTIO_BLK_T_OUT};
+    use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
     use vmm_sys_util::tempdir::TempDir;
 
     use super::*;
-    use crate::async_io::OwnedIoBuffer;
+    use crate::ImageType;
+    use crate::async_io::{AsyncIoError, OwnedIoBuffer};
     use crate::disk_file::{AsyncDiskFile, DiskFd, DiskSize, PhysicalSize, Resizable};
+    use crate::factory::{DiskOpenOptions, open_disk};
     use crate::formats::vmdk::descriptor::ExtentAccess;
+    use crate::test_util::shared::QemuImgCommand;
+    use crate::test_util::{
+        execute_virtio_blk_request, read_disk_data, read_disk_range, require_direct_io,
+    };
 
     const SECTOR: u64 = 512;
+    const DATA_ADDRESS: GuestAddress = GuestAddress(0x10000);
 
     // Builds a flat VMDK in `dir`: a descriptor plus one backing data file per
     // extent. When `allocate` is true the extent files are filled with real
@@ -196,6 +208,210 @@ mod tests {
         df.write_all(desc.as_bytes()).unwrap();
         df.sync_all().unwrap();
         desc_path
+    }
+
+    fn round_trip_options(path: &Path, direct: bool) -> DiskOpenOptions<'_> {
+        DiskOpenOptions {
+            path,
+            readonly: false,
+            direct,
+            sparse: false,
+            backing_files: true,
+            disable_io_uring: true,
+            disable_aio: true,
+        }
+    }
+
+    fn write_and_flush(
+        io: &mut dyn AsyncIo,
+        mem: &Arc<GuestMemoryMmap<()>>,
+        offset: u64,
+        payload: &[u8],
+        disk_size: u64,
+    ) {
+        mem.write_slice(payload, DATA_ADDRESS).unwrap();
+        execute_virtio_blk_request(
+            io,
+            mem,
+            VIRTIO_BLK_T_OUT,
+            offset,
+            (DATA_ADDRESS, payload.len()),
+            disk_size,
+            2,
+        );
+        execute_virtio_blk_request(
+            io,
+            mem,
+            VIRTIO_BLK_T_FLUSH,
+            0,
+            (DATA_ADDRESS, 0),
+            disk_size,
+            3,
+        );
+    }
+
+    fn assert_data_round_trip(split: bool, direct: bool) {
+        const EXTENT_SIZE: usize = 1024 * 1024;
+        const DISK_SIZE: usize = 2 * EXTENT_SIZE;
+        const IO_SIZE: usize = 4096;
+
+        let dir = TempDir::new().unwrap();
+        let mut expected: Vec<u8> = (0..DISK_SIZE).map(|offset| (offset % 251) as u8).collect();
+        let image = if split {
+            fs::write(
+                dir.as_path().join("first-flat.vmdk"),
+                &expected[..EXTENT_SIZE],
+            )
+            .unwrap();
+            fs::write(
+                dir.as_path().join("second-flat.vmdk"),
+                &expected[EXTENT_SIZE..],
+            )
+            .unwrap();
+            write_descriptor(
+                dir.as_path(),
+                "\"twoGbMaxExtentFlat\"",
+                &[
+                    "RW 2048 FLAT \"first-flat.vmdk\" 0",
+                    "RW 2048 FLAT \"second-flat.vmdk\" 0",
+                ],
+            )
+        } else {
+            let raw = dir.as_path().join("source.raw");
+            let image = dir.as_path().join("disk.vmdk");
+            fs::write(&raw, &expected).unwrap();
+            QemuImgCommand::new()
+                .convert("raw", "vmdk", "subformat=monolithicFlat")
+                .args(&[raw.to_str().unwrap(), image.to_str().unwrap()])
+                .run("Failed to create monolithic flat VMDK fixture");
+            image
+        };
+
+        let options = round_trip_options(&image, direct);
+        let mem = Arc::new(
+            GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), DISK_SIZE + 0x20000)]).unwrap(),
+        );
+        let disk = open_disk(&options, ImageType::FlatVmdk).unwrap();
+        assert_eq!(disk.logical_size().unwrap(), DISK_SIZE as u64);
+        let mut io = disk.create_async_io(1).unwrap();
+        assert_eq!(
+            read_disk_data(io.as_mut(), &mem, DATA_ADDRESS, DISK_SIZE),
+            expected
+        );
+
+        let offset = EXTENT_SIZE - IO_SIZE;
+        let payload = &mut expected[offset..offset + 2 * IO_SIZE];
+        payload[..IO_SIZE].fill(0xa0);
+        payload[IO_SIZE..].fill(0xb1);
+        write_and_flush(io.as_mut(), &mem, offset as u64, payload, DISK_SIZE as u64);
+        drop(io);
+        drop(disk);
+
+        let disk = open_disk(&options, ImageType::FlatVmdk).unwrap();
+        let mut io = disk.create_async_io(1).unwrap();
+        assert_eq!(
+            read_disk_data(io.as_mut(), &mem, DATA_ADDRESS, DISK_SIZE),
+            expected
+        );
+        for offset in [DISK_SIZE - IO_SIZE, DISK_SIZE] {
+            let buffer = OwnedIoBuffer::from_vec(vec![0xcc; 2 * IO_SIZE]);
+            let error = io
+                .write_from_vec(offset as libc::off_t, buffer, 4)
+                .unwrap_err();
+            assert!(matches!(error, AsyncIoError::WriteVectored(source)
+                if source.kind() == io::ErrorKind::InvalidData));
+        }
+        assert_eq!(disk.logical_size().unwrap(), DISK_SIZE as u64);
+        drop(io);
+        drop(disk);
+
+        let image_path = image.to_str().unwrap();
+        QemuImgCommand::new()
+            .check(image_path)
+            .run("Flat VMDK fixture failed its consistency check");
+        let readback = dir.as_path().join("readback.raw");
+        QemuImgCommand::new()
+            .convert("vmdk", "raw", "")
+            .args(&[image_path, readback.to_str().unwrap()])
+            .run("Failed to read flat VMDK fixture with qemu-img");
+        assert_eq!(fs::read(readback).unwrap(), expected);
+    }
+
+    #[test]
+    fn flat_vmdk_data_round_trip() {
+        for split in [false, true] {
+            assert_data_round_trip(split, false);
+        }
+    }
+
+    #[test]
+    fn flat_vmdk_direct_io_data_round_trip() {
+        require_direct_io!();
+        for split in [false, true] {
+            assert_data_round_trip(split, true);
+        }
+    }
+
+    fn assert_two_gib_extent_round_trip(direct: bool) {
+        const BOUNDARY: u64 = 2 << 30;
+        const IO_SIZE: usize = 4096;
+        let dir = TempDir::new().unwrap();
+        let image = write_flat_vmdk(
+            dir.as_path(),
+            "twoGbMaxExtentFlat",
+            &[
+                ("first-flat.vmdk", "RW", BOUNDARY / SECTOR),
+                ("second-flat.vmdk", "RW", IO_SIZE as u64 / SECTOR),
+            ],
+        );
+        let options = round_trip_options(&image, direct);
+        let disk_size = BOUNDARY + IO_SIZE as u64;
+        let offset = BOUNDARY - IO_SIZE as u64;
+        let mem =
+            Arc::new(GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), 0x20000)]).unwrap());
+        let mut payload = [0xa0; 2 * IO_SIZE];
+        payload[IO_SIZE..].fill(0xb1);
+        let disk = open_disk(&options, ImageType::FlatVmdk).unwrap();
+        assert_eq!(disk.logical_size().unwrap(), disk_size);
+        let mut io = disk.create_async_io(1).unwrap();
+        write_and_flush(io.as_mut(), &mem, offset, &payload, disk_size);
+        drop(io);
+        drop(disk);
+
+        let disk = open_disk(&options, ImageType::FlatVmdk).unwrap();
+        let mut io = disk.create_async_io(1).unwrap();
+        assert_eq!(
+            read_disk_range(
+                io.as_mut(),
+                &mem,
+                DATA_ADDRESS,
+                offset,
+                payload.len(),
+                disk_size
+            ),
+            payload
+        );
+
+        for (name, file_offset, expected) in [
+            ("first-flat.vmdk", offset, &payload[..IO_SIZE]),
+            ("second-flat.vmdk", 0, &payload[IO_SIZE..]),
+        ] {
+            let file = File::open(dir.as_path().join(name)).unwrap();
+            let mut extent_data = [0; IO_SIZE];
+            file.read_exact_at(&mut extent_data, file_offset).unwrap();
+            assert_eq!(extent_data, expected);
+        }
+    }
+
+    #[test]
+    fn flat_vmdk_two_gib_extent_round_trip() {
+        assert_two_gib_extent_round_trip(false);
+    }
+
+    #[test]
+    fn flat_vmdk_two_gib_extent_direct_io_round_trip() {
+        require_direct_io!();
+        assert_two_gib_extent_round_trip(true);
     }
 
     #[test]
