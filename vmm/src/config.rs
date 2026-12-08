@@ -548,6 +548,9 @@ pub enum ValidationError {
     /// Invalid block device serial length
     #[error("Block device serial length ({0}) exceeds maximum allowed length ({1})")]
     InvalidSerialLength(usize, usize),
+    /// Persistent memory device sets both readonly and discard_writes
+    #[error("Persistent memory cannot set both readonly and discard_writes")]
+    PmemReadOnlyWithDiscardWrites,
     #[cfg(feature = "ivshmem")]
     /// Invalid Ivshmem input size
     #[error("Invalid ivshmem input size: {0}")]
@@ -2550,7 +2553,7 @@ impl FwCfgItem {
 impl PmemConfig {
     pub const SYNTAX: &'static str = "Persistent memory parameters \
         \"file=<backing_file_path>,size=<persistent_memory_size>,iommu=off|virtio,\
-        discard_writes=on|off,id=<device_id>,\
+        discard_writes=on|off,readonly=on|off,id=<device_id>,\
         pci_segment=<segment_id>,pci_device_id=<pci_slot>\"";
 
     pub fn parse(pmem: &str) -> Result<Self> {
@@ -2559,6 +2562,7 @@ impl PmemConfig {
             .add("size")
             .add("file")
             .add("discard_writes")
+            .add("readonly")
             .add_all(PciDeviceCommonConfig::OPTIONS_IOMMU);
         parser.parse(pmem).map_err(Error::ParsePersistentMemory)?;
 
@@ -2573,16 +2577,25 @@ impl PmemConfig {
             .map_err(Error::ParsePersistentMemory)?
             .unwrap_or(Toggle(false))
             .0;
+        let readonly = parser
+            .convert::<Toggle>("readonly")
+            .map_err(Error::ParsePersistentMemory)?
+            .unwrap_or(Toggle(false))
+            .0;
 
         Ok(PmemConfig {
             pci_common,
             file,
             size,
             discard_writes,
+            readonly,
         })
     }
 
     pub fn validate(&self, vm_config: &VmConfig) -> ValidationResult<()> {
+        if self.readonly && self.discard_writes {
+            return Err(ValidationError::PmemReadOnlyWithDiscardWrites);
+        }
         self.pci_common.validate(vm_config, true)
     }
 }
@@ -6135,6 +6148,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             file: PathBuf::from("/tmp/pmem"),
             size: Some(128 << 20),
             discard_writes: false,
+            readonly: false,
         }
     }
 
@@ -6165,6 +6179,13 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
                     ..Default::default()
                 },
                 discard_writes: true,
+                ..pmem_fixture()
+            }
+        );
+        assert_eq!(
+            PmemConfig::parse("file=/tmp/pmem,size=128M,readonly=on")?,
+            PmemConfig {
+                readonly: true,
                 ..pmem_fixture()
             }
         );
@@ -8667,6 +8688,24 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         assert_eq!(
             invalid_config.validate(),
             Err(ValidationError::OnIommuSegment(1))
+        );
+
+        let mut still_valid_config = valid_config.clone();
+        still_valid_config.pmem = vec![PmemConfig {
+            readonly: true,
+            ..pmem_fixture()
+        }];
+        still_valid_config.validate().unwrap();
+
+        let mut invalid_config = valid_config.clone();
+        invalid_config.pmem = vec![PmemConfig {
+            readonly: true,
+            discard_writes: true,
+            ..pmem_fixture()
+        }];
+        assert_eq!(
+            invalid_config.validate(),
+            Err(ValidationError::PmemReadOnlyWithDiscardWrites)
         );
 
         let mut invalid_config = valid_config.clone();
