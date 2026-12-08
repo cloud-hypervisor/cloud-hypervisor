@@ -14,6 +14,7 @@ bitflags = { workspace = true }
 event_monitor = { path = "../event_monitor" }
 getrandom = { workspace = true }
 hypervisor = { path = "../hypervisor" }
+jiff = { workspace = true }
 libc = { workspace = true }
 log = { workspace = true }
 pci = { path = "../pci" }
