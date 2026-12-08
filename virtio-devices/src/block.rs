@@ -316,7 +316,7 @@ impl BlockEpollHandler {
                 warn!("Request check failed: {request:x?} {e}");
                 desc_chain
                     .memory()
-                    .write_slice((VIRTIO_BLK_S_IOERR as u8).as_bytes(), status_addr)
+                    .write_slice(e.status().as_bytes(), status_addr)
                     .map_err(Error::RequestStatus)?;
 
                 // If no asynchronous operation has been submitted, we can
@@ -1983,5 +1983,28 @@ mod tests {
             mem.read_obj::<u8>(GuestAddress(REQ_STATUS_ADDR)).unwrap(),
             VIRTIO_BLK_S_IOERR as u8
         );
+    }
+
+    #[test]
+    fn discard_and_write_zeroes_error_status() {
+        let ro = 1u64 << VIRTIO_BLK_F_RO;
+        let discard = 1u64 << VIRTIO_BLK_F_DISCARD;
+        let write_zeroes = 1u64 << VIRTIO_BLK_F_WRITE_ZEROES;
+
+        for (req_type, features, expected) in [
+            (VIRTIO_BLK_T_DISCARD, 0, VIRTIO_BLK_S_UNSUPP),
+            (VIRTIO_BLK_T_DISCARD, ro, VIRTIO_BLK_S_IOERR),
+            (VIRTIO_BLK_T_DISCARD, ro | discard, VIRTIO_BLK_S_IOERR),
+            (VIRTIO_BLK_T_WRITE_ZEROES, 0, VIRTIO_BLK_S_UNSUPP),
+            (VIRTIO_BLK_T_WRITE_ZEROES, ro, VIRTIO_BLK_S_IOERR),
+            (
+                VIRTIO_BLK_T_WRITE_ZEROES,
+                ro | write_zeroes,
+                VIRTIO_BLK_S_IOERR,
+            ),
+        ] {
+            let status = process_one_request(req_type, features);
+            assert_eq!(status[0], expected as u8);
+        }
     }
 }
