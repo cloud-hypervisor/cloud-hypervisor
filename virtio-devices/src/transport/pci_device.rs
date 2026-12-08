@@ -1781,6 +1781,41 @@ mod tests {
         .unwrap()
     }
 
+    #[test]
+    fn msix_vector_mapping_checks_table_bounds() {
+        let mut dev = make_virtio_pci_device_with_queues(1);
+        dev.write_bar(
+            VIRTIO_CONFIG_BAR_INDEX,
+            COMMON_CONFIG_BAR_OFFSET + 0x14,
+            &[DEVICE_ACKNOWLEDGE as u8],
+        );
+
+        for offset in [
+            VIRTIO_PCI_COMMON_MSIX_CONFIG,
+            VIRTIO_PCI_COMMON_QUEUE_MSIX_VECTOR,
+        ] {
+            let offset = COMMON_CONFIG_BAR_OFFSET + offset;
+            for (vector, expected) in [
+                (0u16, 0u16),
+                (1, 1),
+                (2, VIRTQ_MSI_NO_VECTOR),
+                (0xf000, VIRTQ_MSI_NO_VECTOR),
+                (0, 0),
+                (VIRTQ_MSI_NO_VECTOR, VIRTQ_MSI_NO_VECTOR),
+                (1, 1),
+            ] {
+                dev.write_bar(VIRTIO_CONFIG_BAR_INDEX, offset, &vector.to_le_bytes());
+                let mut read_back = [0; 2];
+                dev.read_bar(VIRTIO_CONFIG_BAR_INDEX, offset, &mut read_back);
+                assert_eq!(
+                    u16::from_le_bytes(read_back),
+                    expected,
+                    "offset {offset:#x}, vector {vector:#x}"
+                );
+            }
+        }
+    }
+
     // A doorbell that reaches write_bar (e.g. delivered through the
     // VIRTIO_PCI_CAP_PCI_CFG window rather than a mapped BAR) must signal the
     // matching queue eventfd, not be dropped.
