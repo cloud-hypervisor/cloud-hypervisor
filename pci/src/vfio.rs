@@ -1186,6 +1186,13 @@ impl VfioCommon {
                 }
             }
         }
+        // Unassigning a BAR, as disabling address decoding does, leaves the
+        // device BAR at its last address.
+        if new_base != UNASSIGNED_BAR_ADDRESS
+            && let Some(region_type) = self.configuration.get_bar_type(bar_idx)
+        {
+            write_device_bar(&*self.vfio_wrapper, bar_idx as u32, region_type, new_base);
+        }
         Ok(())
     }
 
@@ -3338,6 +3345,24 @@ where
     }
 }
 
+/// Writes a guest BAR address into the device's own config space.
+///
+/// Guest BAR writes land in the shadow config space, which the device does
+/// not see. Some vendor VFIO drivers resolve region accesses against the BAR
+/// address in the device: NVIDIA's vGPU driver adds it to the region offset
+/// to find the register. The expansion ROM BAR is left untouched.
+fn write_device_bar(vfio: &dyn Vfio, bar_id: u32, region_type: PciBarRegionType, addr: u64) {
+    if bar_id == VFIO_PCI_ROM_REGION_INDEX {
+        return;
+    }
+    let offset = PCI_CONFIG_BAR_OFFSET + bar_id * 4;
+    vfio.write_config_dword(offset, addr as u32);
+    if region_type == PciBarRegionType::Memory64BitRegion {
+        vfio.write_config_dword(offset + 4, (addr >> 32) as u32);
+    }
+    debug!("Programmed device BAR {bar_id} with {addr:#x}");
+}
+
 #[cfg(test)]
 mod tests {
     use std::assert_matches;
@@ -3433,12 +3458,24 @@ mod tests {
     #[test]
     fn move_bar_maps_areas_only_while_assigned() {
         let page_size = get_page_size();
-        let mut common = test_vfio_common(Arc::new(DefaultVfio), None);
+        let device = MockConfigSpace::new(&[]);
+        let mut common = test_vfio_common(Arc::clone(&device), None);
         common.bars.push(unassigned_sparse_bar());
+        add_config_bar(
+            &mut common,
+            0,
+            4 * page_size,
+            PciBarRegionType::Memory32BitRegion,
+        );
         let lookup_regions = common.mmio_regions();
 
         let base = 16 * page_size;
         common.move_bar(0, base).unwrap();
+        assert_eq!(
+            u64::from(device.dword(0x10)),
+            base,
+            "the device BAR should follow the assignment"
+        );
         for entry in common.bars[0].bar_memory_regions.iter() {
             let mapping = entry.region.lock().unwrap();
             assert_eq!(mapping.bar_address(), Some(GuestAddress(base)));
@@ -3455,6 +3492,11 @@ mod tests {
         );
 
         common.move_bar(0, UNASSIGNED_BAR_ADDRESS).unwrap();
+        assert_eq!(
+            u64::from(device.dword(0x10)),
+            base,
+            "unassigning the BAR should leave the device BAR alone"
+        );
         for entry in common.bars[0].bar_memory_regions.iter() {
             let mapping = entry.region.lock().unwrap();
             assert_eq!(mapping.bar_address(), None);
@@ -3513,15 +3555,27 @@ mod tests {
             .iter()
             .map(|entry| entry.region.lock().unwrap().slot().unwrap())
             .collect();
-        let mut common = test_vfio_common(Arc::new(DefaultVfio), None);
+        let device = MockConfigSpace::new(&[]);
+        let mut common = test_vfio_common(Arc::clone(&device), None);
         common.bars.push(VfioBarRegion {
             length: 3 * page_size,
             index: 0,
             bar_memory_regions: regions,
         });
+        add_config_bar(
+            &mut common,
+            0,
+            4 * page_size,
+            PciBarRegionType::Memory32BitRegion,
+        );
         let lookup_regions = common.mmio_regions();
 
         common.move_bar(0, 4 * page_size).unwrap_err();
+        assert_eq!(
+            device.dword(0x10),
+            0,
+            "a failed relocation must not reach the device BAR"
+        );
 
         for (i, entry) in common.bars[0].bar_memory_regions.iter().enumerate() {
             let mapping = entry.region.lock().unwrap();
@@ -3613,8 +3667,15 @@ mod tests {
     #[test]
     fn dma_lookup_through_cloned_bar_tracks_relocation() {
         let page_size = get_page_size();
-        let mut common = test_vfio_common(Arc::new(DefaultVfio), None);
+        let device = MockConfigSpace::new(&[]);
+        let mut common = test_vfio_common(Arc::clone(&device), None);
         common.bars = sparse_mmio_regions();
+        add_config_bar(
+            &mut common,
+            0,
+            4 * page_size,
+            PciBarRegionType::Memory32BitRegion,
+        );
         let lookup_regions = common.mmio_regions();
         let host_addresses = [
             lookup_regions
@@ -3634,6 +3695,11 @@ mod tests {
                 .unwrap()
                 .raw_value();
             common.move_bar(0, new_base).unwrap();
+            assert_eq!(
+                u64::from(device.dword(0x10)),
+                new_base,
+                "the device BAR should follow the relocation"
+            );
 
             for (i, offset) in [0, 2 * page_size].into_iter().enumerate() {
                 assert!(
@@ -4169,6 +4235,23 @@ mod tests {
             dma_logging_page_size: None,
             extended_caps: Vec::new(),
         }
+    }
+
+    fn add_config_bar(
+        common: &mut VfioCommon,
+        index: usize,
+        size: u64,
+        region_type: PciBarRegionType,
+    ) {
+        common
+            .configuration
+            .add_pci_bar(
+                &PciBarConfiguration::default()
+                    .set_index(index)
+                    .set_size(size)
+                    .set_region_type(region_type),
+            )
+            .unwrap();
     }
 
     #[test]
@@ -4944,6 +5027,129 @@ mod tests {
                 ("unmap", old_base, page_size as usize),
                 ("map", new_base, page_size as usize),
             ]
+        );
+    }
+
+    #[test]
+    fn move_bar_programs_bars_without_mappings() {
+        let device = MockConfigSpace::new(&[]);
+        let mut common = test_vfio_common(Arc::clone(&device), None);
+        for (index, region_type, length) in [
+            (0, PciBarRegionType::Memory32BitRegion, 0x4_0000),
+            (1, PciBarRegionType::Memory64BitRegion, 0x1000_0000),
+        ] {
+            common.bars.push(VfioBarRegion {
+                length,
+                index,
+                bar_memory_regions: Vec::new(),
+            });
+            add_config_bar(&mut common, index as usize, length, region_type);
+        }
+
+        common.move_bar(0, 0xe7ec_0000).unwrap();
+        common.move_bar(1, 0x3fff_e000_0000).unwrap();
+
+        assert_eq!(
+            device.dword(0x10),
+            0xe7ec_0000,
+            "a trapped BAR0 should still reach the device"
+        );
+        assert_eq!(
+            device.dword(0x14),
+            0xe000_0000,
+            "BAR1 should hold the low half"
+        );
+        assert_eq!(device.dword(0x18), 0x3fff, "BAR2 should hold the high half");
+    }
+
+    #[test]
+    fn device_bar_keeps_its_address_while_decoding_is_disabled() {
+        let device = MockConfigSpace::new(&[]);
+        let mut common = test_vfio_common(Arc::clone(&device), None);
+        let base = 0xe7ec_0000;
+        common
+            .configuration
+            .add_pci_bar(
+                &PciBarConfiguration::default()
+                    .set_index(0)
+                    .set_address(base)
+                    .set_size(0x4_0000)
+                    .set_region_type(PciBarRegionType::Memory32BitRegion),
+            )
+            .unwrap();
+        common.bars.push(VfioBarRegion {
+            length: 0x4_0000,
+            index: 0,
+            bar_memory_regions: Vec::new(),
+        });
+        common.move_bar(0, base).unwrap();
+
+        let enable = COMMAND_REG_MEMORY_SPACE_MASK as u16;
+        for command in [enable, 0, enable] {
+            let (pending, _) = common.write_config_register(COMMAND_REG, 0, &command.to_le_bytes());
+            for params in pending {
+                common
+                    .move_bar(params.bar_idx.unwrap(), params.new_base)
+                    .unwrap();
+            }
+            assert_eq!(
+                u64::from(device.dword(0x10)),
+                base,
+                "toggling address decoding should not change the device BAR"
+            );
+        }
+    }
+
+    #[test]
+    fn write_device_bar_programs_32_and_64_bit_bars() {
+        let mock = MockConfigSpace::new(&[]);
+
+        write_device_bar(
+            mock.as_ref(),
+            0,
+            PciBarRegionType::Memory32BitRegion,
+            0xe7ec_0000,
+        );
+        write_device_bar(
+            mock.as_ref(),
+            3,
+            PciBarRegionType::Memory64BitRegion,
+            0x3fff_fc00_0000,
+        );
+
+        assert_eq!(
+            mock.dword(0x10),
+            0xe7ec_0000,
+            "BAR0 should hold the address"
+        );
+        assert_eq!(
+            mock.dword(0x14),
+            0,
+            "a 32-bit BAR0 write must not touch BAR1"
+        );
+        assert_eq!(
+            mock.dword(0x1c),
+            0xfc00_0000,
+            "BAR3 should hold the low half"
+        );
+        assert_eq!(mock.dword(0x20), 0x3fff, "BAR4 should hold the high half");
+    }
+
+    #[test]
+    fn write_device_bar_skips_the_rom_bar() {
+        let mock = MockConfigSpace::new(&[]);
+
+        write_device_bar(
+            mock.as_ref(),
+            VFIO_PCI_ROM_REGION_INDEX,
+            PciBarRegionType::Memory32BitRegion,
+            0xfeb0_0000,
+        );
+
+        assert_eq!(
+            mock.dword((PCI_ROM_EXP_BAR_INDEX * 4) as u32),
+            0,
+            "the expansion ROM BAR should be left untouched"
         );
     }
 }
