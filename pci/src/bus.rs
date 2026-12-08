@@ -410,25 +410,11 @@ impl PciConfigIo {
     }
 
     fn set_config_address(&mut self, offset: u64, data: &[u8]) {
-        if offset as usize + data.len() > 4 {
-            return;
+        if offset == 0
+            && let Some(&bytes) = data.as_array::<4>()
+        {
+            self.config_address = u32::from_le_bytes(bytes);
         }
-        let (mask, value): (u32, u32) = match data.len() {
-            1 => (
-                0x0000_00ff << (offset * 8),
-                u32::from(data[0]) << (offset * 8),
-            ),
-            2 => (
-                0x0000_ffff << (offset * 8),
-                ((u32::from(data[1]) << 8) | u32::from(data[0])) << (offset * 8),
-            ),
-            4 => (
-                0xffff_ffff,
-                u32::from_le_bytes(*data.as_array().expect("data should be 4 bytes")),
-            ),
-            _ => return,
-        };
-        self.config_address = (self.config_address & !mask) | value;
     }
 }
 
@@ -641,21 +627,22 @@ mod tests {
 
     #[test]
     fn set_config_address() {
+        let initial = 0x1122_3344;
         let test_cases: &[(u64, &[u8], u32)] = &[
-            (0, &[0xaa], 0x1122_33aa),
-            (1, &[0xaa], 0x1122_aa44),
-            (2, &[0xaa], 0x11aa_3344),
-            (3, &[0xaa], 0xaa22_3344),
-            (0, &[0xaa, 0x55], 0x1122_55aa),
-            (1, &[0xaa, 0x55], 0x1155_aa44),
-            (2, &[0xaa, 0x55], 0x55aa_3344),
+            (0, &[0xaa], initial),
+            (1, &[0xaa], initial),
+            (2, &[0xaa], initial),
+            (3, &[0xaa], initial),
+            (0, &[0xaa, 0x55], initial),
+            (1, &[0xaa, 0x55], initial),
+            (2, &[0xaa, 0x55], initial),
             (0, &[0xaa, 0x55, 0xcc, 0x77], 0x77cc_55aa),
         ];
 
         for (offset, data, expected) in test_cases {
             let pci_bus = Arc::new(Mutex::new(setup_bus()));
             let mut config_io = PciConfigIo::new(pci_bus, None);
-            config_io.config_address = 0x1122_3344;
+            config_io.config_address = initial;
 
             config_io.write(0, *offset, data);
 
