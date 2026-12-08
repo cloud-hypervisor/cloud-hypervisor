@@ -515,6 +515,10 @@ pub enum DeviceManagerError {
     #[error("Trying to use directory {0:?} for pmem but no size specified")]
     PmemWithDirectorySizeMissing(PathBuf),
 
+    /// Trying to use a directory for non-writable pmem
+    #[error("Directory {0:?} cannot be used for non-writable persistent memory")]
+    PmemWithDirectoryNotWritable(PathBuf),
+
     /// Trying to use a size that is not multiple of 2MiB
     #[error("Size {size:#x} of persistent memory file {path:?} is not a multiple of 2MiB")]
     PmemSizeNotAligned { path: PathBuf, size: u64 },
@@ -3679,6 +3683,11 @@ impl DeviceManager {
         });
 
         let (custom_flags, set_len) = if pmem_cfg.file.is_dir() {
+            if pmem_cfg.discard_writes {
+                return Err(DeviceManagerError::PmemWithDirectoryNotWritable(
+                    pmem_cfg.file.clone(),
+                ));
+            }
             if pmem_cfg.size.is_none() {
                 return Err(DeviceManagerError::PmemWithDirectorySizeMissing(
                     pmem_cfg.file.clone(),
