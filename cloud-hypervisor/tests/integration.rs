@@ -4203,7 +4203,7 @@ mod common_parallel {
 
     #[test]
     fn test_memory_prefault() {
-        let guest_memory_region_size_kb = 128 * 1024;
+        let guest_memory_region_size_kb = 256 * 1024;
         let guest_memory_size_kb = 2 * guest_memory_region_size_kb;
         let guest = basic_regular_guest!(JAMMY_IMAGE_NAME);
         let mut child = GuestCommand::new(&guest)
@@ -4211,8 +4211,8 @@ mod common_parallel {
             .args(["--memory", "size=0"])
             .args([
                 "--memory-zone",
-                "id=mem0,size=128M,prefault=on,host_numa_node=0",
-                "id=mem1,size=128M,prefault=on",
+                "id=mem0,size=256M,prefault=on,host_numa_node=0",
+                "id=mem1,size=256M,prefault=on",
             ])
             .default_kernel_cmdline()
             .default_disks()
