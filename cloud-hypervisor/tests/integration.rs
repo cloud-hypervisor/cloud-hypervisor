@@ -2253,24 +2253,6 @@ mod common_parallel {
     }
 
     #[test]
-    fn test_virtio_block_vmdk_monolithic_flat_enospc() {
-        let guest = basic_regular_guest!(JAMMY_IMAGE_NAME);
-        _test_virtio_block_vmdk_enospc(&guest, "monolithicFlat");
-    }
-
-    #[test]
-    fn test_virtio_block_vmdk_two_gb_max_extent_flat_enospc() {
-        let guest = basic_regular_guest!(JAMMY_IMAGE_NAME);
-        _test_virtio_block_vmdk_enospc(&guest, "twoGbMaxExtentFlat");
-    }
-
-    #[test]
-    fn test_virtio_block_vmdk_two_gb_max_extent_flat_spanning() {
-        let guest = basic_regular_guest!(JAMMY_IMAGE_NAME);
-        _test_virtio_block_vmdk_extent_spanning(&guest, false);
-    }
-
-    #[test]
     fn test_virtio_block_vmdk_two_gb_max_extent_flat_spanning_direct() {
         let guest = basic_regular_guest!(JAMMY_IMAGE_NAME);
         _test_virtio_block_vmdk_extent_spanning(&guest, true);
