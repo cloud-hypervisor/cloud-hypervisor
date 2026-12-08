@@ -21,8 +21,8 @@ use crate::{DEVICE_FEATURES_OK, VirtioDevice};
 
 pub const VIRTIO_PCI_COMMON_CONFIG_ID: &str = "virtio_pci_common_config";
 
-const VIRTIO_PCI_COMMON_MSIX_CONFIG: u64 = 0x10;
-const VIRTIO_PCI_COMMON_QUEUE_MSIX_VECTOR: u64 = 0x1a;
+pub(super) const VIRTIO_PCI_COMMON_MSIX_CONFIG: u64 = 0x10;
+pub(super) const VIRTIO_PCI_COMMON_QUEUE_MSIX_VECTOR: u64 = 0x1a;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct VirtioPciCommonConfigState {

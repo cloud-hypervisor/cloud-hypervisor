@@ -37,7 +37,9 @@ use vmm_sys_util::eventfd::EventFd;
 use zerocopy::little_endian::U32 as Le32;
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
-use super::pci_common_config::VirtioPciCommonConfigState;
+use super::pci_common_config::{
+    VIRTIO_PCI_COMMON_MSIX_CONFIG, VIRTIO_PCI_COMMON_QUEUE_MSIX_VECTOR, VirtioPciCommonConfigState,
+};
 use crate::transport::{VIRTIO_PCI_COMMON_CONFIG_ID, VirtioPciCommonConfig};
 use crate::{
     ActivateResult, ActivationContext, DEVICE_ACKNOWLEDGE, DEVICE_DRIVER, DEVICE_DRIVER_OK,
@@ -824,6 +826,18 @@ impl VirtioPciDevice {
         Arc::clone(&self.device)
     }
 
+    fn write_common_config(&mut self, offset: u64, data: &[u8]) {
+        let data = match (offset, data) {
+            (VIRTIO_PCI_COMMON_MSIX_CONFIG | VIRTIO_PCI_COMMON_QUEUE_MSIX_VECTOR, [low, high])
+                if u16::from_le_bytes([*low, *high]) >= self.msix_num =>
+            {
+                &const { VIRTQ_MSI_NO_VECTOR.to_le_bytes() }
+            }
+            _ => data,
+        };
+        self.common_config.write(offset, data, &mut self.queues);
+    }
+
     fn prepare_activator(
         &mut self,
         barrier: Option<Arc<Barrier>>,
@@ -1198,8 +1212,7 @@ impl PciDevice for VirtioPciDevice {
         let initial_ready = self.is_driver_ready();
         match offset {
             o if o < COMMON_CONFIG_BAR_OFFSET + COMMON_CONFIG_SIZE => {
-                self.common_config
-                    .write(o - COMMON_CONFIG_BAR_OFFSET, data, &mut self.queues);
+                self.write_common_config(o - COMMON_CONFIG_BAR_OFFSET, data);
             }
             o if (ISR_CONFIG_BAR_OFFSET..ISR_CONFIG_BAR_OFFSET + ISR_CONFIG_SIZE).contains(&o) => {
                 if let Some(v) = data.first() {
