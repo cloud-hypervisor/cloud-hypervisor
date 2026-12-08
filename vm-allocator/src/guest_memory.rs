@@ -288,7 +288,7 @@ impl GuestRegion {
                 guest_phys_addr,
                 memory_size,
                 userspace_addr,
-                false, // Read-only flags are ignored when removing a region.
+                self.readonly,
             )
         }
         .map_err(Error::RemoveRegion)?;
