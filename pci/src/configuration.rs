@@ -22,8 +22,19 @@ const NUM_CONFIGURATION_REGISTERS: usize = 1024;
 pub(crate) const COMMAND_REG: usize = 1;
 pub(crate) const COMMAND_REG_IO_SPACE_MASK: u32 = 0x0000_0001;
 pub(crate) const COMMAND_REG_MEMORY_SPACE_MASK: u32 = 0x0000_0002;
+const COMMAND_REG_BUS_MASTER_MASK: u32 = 0x0000_0004;
+const COMMAND_REG_PARITY_ERROR_RESPONSE_MASK: u32 = 0x0000_0040;
+const COMMAND_REG_SERR_ENABLE_MASK: u32 = 0x0000_0100;
+const COMMAND_REG_INTX_DISABLE_MASK: u32 = 0x0000_0400;
+const COMMAND_REG_WRITABLE_MASK: u32 = COMMAND_REG_IO_SPACE_MASK
+    | COMMAND_REG_MEMORY_SPACE_MASK
+    | COMMAND_REG_BUS_MASTER_MASK
+    | COMMAND_REG_PARITY_ERROR_RESPONSE_MASK
+    | COMMAND_REG_SERR_ENABLE_MASK
+    | COMMAND_REG_INTX_DISABLE_MASK;
 const STATUS_REG: usize = 1;
 const STATUS_REG_CAPABILITIES_USED_MASK: u32 = 0x0010_0000;
+const STATUS_REG_W1C_MASK: u32 = 0xf900_0000;
 const BAR0_REG: usize = 4;
 const ROM_BAR_REG: usize = 12;
 const ROM_BAR_IDX: usize = 6;
@@ -675,8 +686,7 @@ impl PciConfiguration {
             let mut registers = [0u32; NUM_CONFIGURATION_REGISTERS];
             let mut writable_bits = [0u32; NUM_CONFIGURATION_REGISTERS];
             registers[0] = (u32::from(device_id) << 16) | u32::from(vendor_id);
-            // TODO(dverkamp): Status should be write-1-to-clear
-            writable_bits[1] = 0x0000_ffff; // Status (r/o), command (r/w)
+            writable_bits[COMMAND_REG] = COMMAND_REG_WRITABLE_MASK;
             let pi = if let Some(pi) = programming_interface {
                 pi.get_register_value()
             } else {
@@ -748,6 +758,9 @@ impl PciConfiguration {
         if let Some(r) = self.registers.get_mut(reg_idx) {
             let mask = self.writable_bits[reg_idx];
             *r = (*r & !mask) | (value & mask);
+            if reg_idx == STATUS_REG {
+                *r &= !(value & STATUS_REG_W1C_MASK);
+            }
         } else {
             debug!("bad PCI register write {reg_idx}");
         }
@@ -768,8 +781,11 @@ impl PciConfiguration {
         if let Some(r) = self.registers.get_mut(reg_idx) {
             let writable_mask = self.writable_bits[reg_idx];
             let mask = (0xffffu32 << shift) & writable_mask;
-            let shifted_value = (u32::from(value) << shift) & writable_mask;
-            *r = *r & !mask | shifted_value;
+            let shifted_value = u32::from(value) << shift;
+            *r = (*r & !mask) | (shifted_value & writable_mask);
+            if reg_idx == STATUS_REG {
+                *r &= !(shifted_value & STATUS_REG_W1C_MASK);
+            }
         } else {
             debug!("bad PCI config write offset {offset}");
         }
@@ -792,8 +808,11 @@ impl PciConfiguration {
                 0xffff_ffff
             };
             let mask = (0xffu32 << shift) & writable_mask;
-            let shifted_value = (u32::from(value) << shift) & writable_mask;
-            *r = *r & !mask | shifted_value;
+            let shifted_value = u32::from(value) << shift;
+            *r = (*r & !mask) | (shifted_value & writable_mask);
+            if apply_writable_mask && reg_idx == STATUS_REG {
+                *r &= !(shifted_value & STATUS_REG_W1C_MASK);
+            }
         } else {
             debug!("bad PCI config write offset {offset}");
         }
@@ -1670,5 +1689,34 @@ mod tests {
         let state: PciConfigurationState = serde_json::from_value(value).unwrap();
         let restored = reloc_config(Some(state));
         assert_eq!(restored.bar_address(0), Some(0xc000_0000));
+    }
+
+    #[test]
+    fn command_and_status_write_semantics() {
+        let mut cfg = reloc_config(None);
+
+        // Command writes keep only implemented PCIe bits across all widths.
+        cfg.write_config_register(COMMAND_REG, 0, &0xffffu16.to_le_bytes());
+        assert_eq!(cfg.read_reg(COMMAND_REG), COMMAND_REG_WRITABLE_MASK);
+        cfg.write_config_register(COMMAND_REG, 0, &0u32.to_le_bytes());
+        cfg.write_config_register(COMMAND_REG, 0, &[0xff]);
+        assert_eq!(cfg.read_reg(COMMAND_REG), COMMAND_REG_WRITABLE_MASK & 0xff);
+        cfg.write_config_register(COMMAND_REG, 1, &[0xff]);
+        assert_eq!(cfg.read_reg(COMMAND_REG), COMMAND_REG_WRITABLE_MASK);
+
+        // Status clears written RW1C bits and preserves read only bits.
+        cfg.registers[STATUS_REG] |= STATUS_REG_W1C_MASK | STATUS_REG_CAPABILITIES_USED_MASK;
+        cfg.write_config_register(STATUS_REG, 3, &[0x80]);
+        assert_eq!(
+            cfg.read_reg(STATUS_REG) & 0xffff_0000,
+            (STATUS_REG_W1C_MASK & !0x8000_0000) | STATUS_REG_CAPABILITIES_USED_MASK
+        );
+        cfg.write_config_register(STATUS_REG, 2, &0x4110u16.to_le_bytes());
+        assert_eq!(
+            cfg.read_reg(STATUS_REG) & 0xffff_0000,
+            (STATUS_REG_W1C_MASK & !0xc100_0000) | STATUS_REG_CAPABILITIES_USED_MASK
+        );
+        cfg.write_config_register(STATUS_REG, 0, &0xffff_0000u32.to_le_bytes());
+        assert_eq!(cfg.read_reg(STATUS_REG), STATUS_REG_CAPABILITIES_USED_MASK);
     }
 }
