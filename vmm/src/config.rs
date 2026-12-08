@@ -525,6 +525,10 @@ pub enum ValidationError {
     #[cfg(feature = "sev_snp")]
     #[error("vDPA devices are not supported with SEV-SNP")]
     SevSnpNoVdpa,
+    /// virtio-pmem devices are not supported with SEV-SNP
+    #[cfg(feature = "sev_snp")]
+    #[error("Persistent memory devices are not supported with SEV-SNP")]
+    SevSnpNoPmem,
     /// Passthrough devices require iommufd with SEV-SNP
     #[cfg(feature = "sev_snp")]
     #[error("Passthrough devices require --platform iommufd=on with SEV-SNP")]
@@ -3708,6 +3712,10 @@ impl VmConfig {
 
                 if !self.vdpa.is_empty() {
                     return Err(ValidationError::SevSnpNoVdpa);
+                }
+
+                if !self.pmem.is_empty() {
+                    return Err(ValidationError::SevSnpNoPmem);
                 }
 
                 if !self.devices.is_empty() && !self.platform.as_ref().is_none_or(|p| p.iommufd) {
@@ -9127,6 +9135,13 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             assert_eq!(
                 invalid_config.validate(),
                 Err(ValidationError::SevSnpNoVdpa)
+            );
+
+            let mut invalid_config = sev_snp_config.clone();
+            invalid_config.pmem = vec![pmem_fixture()];
+            assert_eq!(
+                invalid_config.validate(),
+                Err(ValidationError::SevSnpNoPmem)
             );
 
             let mut invalid_config = sev_snp_config.clone();
