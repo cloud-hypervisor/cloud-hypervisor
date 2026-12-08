@@ -12,6 +12,7 @@
 use std::fs::{File, OpenOptions, copy};
 use std::io::{BufRead, BufReader, Read, Seek, Write};
 use std::net::TcpListener;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::io::AsRawFd;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
@@ -2607,6 +2608,71 @@ mod common_parallel {
     }
 
     #[test]
+    fn test_virtio_pmem_readonly() {
+        let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
+        let guest = Guest::new(Box::new(disk_config));
+
+        let pmem_temp_file = pmem_backing_file(128 << 20);
+        const MARKER: &str = "READONLY-PMEM";
+        let fs_dir = guest.tmp_dir.as_path().join("pmem_fs");
+        fs::create_dir(&fs_dir).unwrap();
+        fs::write(fs_dir.join("marker"), MARKER).unwrap();
+
+        let output = Command::new("mkfs.ext4")
+            .args(["-b", "4096", "-d"])
+            .arg(&fs_dir)
+            .arg(pmem_temp_file.as_path())
+            .output()
+            .expect("Expect creating disk image to succeed");
+        assert!(
+            output.status.success(),
+            "mkfs.ext4 failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        fs::set_permissions(pmem_temp_file.as_path(), fs::Permissions::from_mode(0o444)).unwrap();
+
+        let mut child = GuestCommand::new(&guest)
+            .default_cpus()
+            .default_memory()
+            .default_kernel_cmdline()
+            .default_disks()
+            .default_net()
+            .args([
+                "--pmem",
+                format!(
+                    "file={},readonly=on",
+                    pmem_temp_file.as_path().to_str().unwrap()
+                )
+                .as_str(),
+            ])
+            .capture_output()
+            .spawn()
+            .unwrap();
+
+        let r = panic::catch_unwind(|| {
+            guest.wait_vm_boot().unwrap();
+
+            assert_eq!(
+                guest.ssh_command("ls /dev/pmem0").unwrap().trim(),
+                "/dev/pmem0"
+            );
+            assert_eq!(
+                guest
+                    .ssh_command("sudo mount -o ro,dax /dev/pmem0 /mnt")
+                    .unwrap(),
+                ""
+            );
+            assert_eq!(guest.ssh_command("sudo cat /mnt/marker").unwrap(), MARKER);
+            assert_eq!(guest.ssh_command("sudo umount /mnt").unwrap(), "");
+        });
+
+        kill_child(&mut child);
+        let output = child.wait_with_output().unwrap();
+
+        handle_child_output(r, &output);
+    }
+
+    #[test]
     fn test_boot_from_virtio_pmem() {
         let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
         let guest = Guest::new(Box::new(disk_config));
@@ -4345,6 +4411,85 @@ mod common_parallel {
             }));
             guest
                 .ssh_command("sudo dd if=/dev/vdc of=/dev/null bs=1M iflag=direct count=16")
+                .unwrap();
+        });
+
+        kill_child(&mut child);
+        let output = child.wait_with_output().unwrap();
+
+        handle_child_output(r, &output);
+    }
+
+    #[test]
+    // Landlock must grant a readonly=on pmem device read access only. Re-adding
+    // the file without readonly=on must fail with EACCES, and re-adding it with
+    // readonly=on must succeed.
+    fn test_landlock_readonly_pmem() {
+        let mut guest = basic_regular_guest!(JAMMY_IMAGE_NAME);
+        // Device hotplug needs ACPI on aarch64.
+        if cfg!(target_arch = "aarch64") {
+            guest.kernel_cmdline = Some(format!("{DIRECT_KERNEL_BOOT_CMDLINE} acpi=on"));
+        }
+        let api_socket = temp_api_path(&guest.tmp_dir);
+        let ro_pmem = pmem_backing_file(128 << 20);
+        let ro_pmem_path = ro_pmem.as_path().to_str().unwrap();
+
+        let mut child = GuestCommand::new(&guest)
+            .args(["--api-socket", &api_socket])
+            .default_cpus()
+            .default_memory()
+            .default_kernel_cmdline()
+            .args(["--landlock"])
+            .default_disks()
+            .args([
+                "--pmem",
+                format!("file={ro_pmem_path},id=ro_pmem,readonly=on").as_str(),
+            ])
+            .default_net()
+            .capture_output()
+            .spawn()
+            .unwrap();
+
+        let r = panic::catch_unwind(|| {
+            guest.wait_vm_boot().unwrap();
+
+            guest
+                .ssh_command("sudo dd if=/dev/pmem0 of=/dev/null bs=1M iflag=direct count=1")
+                .unwrap();
+
+            assert!(remote_command(
+                &api_socket,
+                "remove-device",
+                Some("ro_pmem")
+            ));
+            assert!(wait_until(Duration::from_secs(10), || {
+                guest
+                    .ssh_command("lsblk | grep -c pmem0 || true")
+                    .is_ok_and(|s| s.trim().parse::<u32>().unwrap_or(1) == 0)
+            }));
+
+            let (cmd_success, _, cmd_stderr) = remote_command_w_output(
+                &api_socket,
+                "add-pmem",
+                Some(format!("file={ro_pmem_path},id=rw_pmem").as_str()),
+            );
+            let cmd_stderr = String::from_utf8_lossy(&cmd_stderr);
+            assert!(!cmd_success, "readonly=off re-add succeeded");
+            assert!(cmd_stderr.contains("Permission denied"), "{cmd_stderr}");
+
+            let (cmd_success, _, cmd_stderr) = remote_command_w_output(
+                &api_socket,
+                "add-pmem",
+                Some(format!("file={ro_pmem_path},id=ro_pmem2,readonly=on").as_str()),
+            );
+            assert!(cmd_success, "{}", String::from_utf8_lossy(&cmd_stderr));
+            assert!(wait_until(Duration::from_secs(10), || {
+                guest
+                    .ssh_command("lsblk | grep pmem0 | grep -c 128M")
+                    .is_ok_and(|s| s.trim().parse::<u32>().unwrap_or_default() == 1)
+            }));
+            guest
+                .ssh_command("sudo dd if=/dev/pmem0 of=/dev/null bs=1M iflag=direct count=1")
                 .unwrap();
         });
 
