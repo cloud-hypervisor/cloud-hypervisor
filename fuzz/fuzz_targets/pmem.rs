@@ -50,6 +50,13 @@ struct ChainCase {
     status_flags: u16,
 }
 
+#[derive(Copy, Clone)]
+enum FlushBacking {
+    File,
+    FailFile,
+    None,
+}
+
 fuzz_target!(|bytes: &[u8]| -> Corpus {
     if bytes.is_empty() || bytes.len() > 4096 {
         return Corpus::Reject;
@@ -57,10 +64,11 @@ fuzz_target!(|bytes: &[u8]| -> Corpus {
 
     let mut cursor = FuzzCursor::new(bytes);
     let mut keep = false;
-    keep |= run_pmem_case(&mut cursor, false, false, false, false);
-    keep |= run_pmem_case(&mut cursor, false, true, false, false);
-    keep |= run_pmem_case(&mut cursor, true, true, false, false);
-    keep |= run_pmem_case(&mut cursor, false, true, true, true);
+    keep |= run_pmem_case(&mut cursor, false, false, FlushBacking::File, false);
+    keep |= run_pmem_case(&mut cursor, false, true, FlushBacking::File, false);
+    keep |= run_pmem_case(&mut cursor, true, true, FlushBacking::File, false);
+    keep |= run_pmem_case(&mut cursor, false, true, FlushBacking::FailFile, true);
+    keep |= run_pmem_case(&mut cursor, false, false, FlushBacking::None, false);
     keep |= run_restore_case(&mut cursor);
     keep |= run_bad_activate_case(&mut cursor);
 
@@ -75,13 +83,13 @@ fn run_pmem_case(
     cursor: &mut FuzzCursor<'_>,
     fail_interrupt: bool,
     enable_access_platform: bool,
-    fail_flush: bool,
+    flush_backing: FlushBacking,
     bad_used_ring: bool,
 ) -> bool {
     let constructor_access_platform = cursor.next_bool();
     let mut pmem = match create_dummy_pmem(
         enable_access_platform || constructor_access_platform,
-        fail_flush,
+        flush_backing,
     ) {
         Ok(pmem) => pmem,
         Err(_) => return false,
@@ -138,7 +146,7 @@ fn run_pmem_case(
 }
 
 fn run_restore_case(cursor: &mut FuzzCursor<'_>) -> bool {
-    let mut source = match create_dummy_pmem(cursor.next_bool(), false) {
+    let mut source = match create_dummy_pmem(cursor.next_bool(), FlushBacking::File) {
         Ok(pmem) => pmem,
         Err(_) => return false,
     };
@@ -163,7 +171,7 @@ fn run_restore_case(cursor: &mut FuzzCursor<'_>) -> bool {
     let bar_backed = cursor.next_bool();
     let mut restored = match Pmem::new(
         "restored".to_owned(),
-        file,
+        Some(file),
         mapping.into(),
         bar_backed,
         true,
@@ -186,7 +194,7 @@ fn run_restore_case(cursor: &mut FuzzCursor<'_>) -> bool {
 }
 
 fn run_bad_activate_case(cursor: &mut FuzzCursor<'_>) -> bool {
-    let mut pmem = match create_dummy_pmem(cursor.next_bool(), false) {
+    let mut pmem = match create_dummy_pmem(cursor.next_bool(), FlushBacking::File) {
         Ok(pmem) => pmem,
         Err(_) => return false,
     };
@@ -501,15 +509,20 @@ fn create_backing_file_and_mapping() -> io::Result<(File, GuestRegion)> {
     Ok((file, dummy_user_mapping))
 }
 
-fn create_dummy_pmem(access_platform_enabled: bool, fail_flush: bool) -> io::Result<Pmem> {
+fn create_dummy_pmem(
+    access_platform_enabled: bool,
+    flush_backing: FlushBacking,
+) -> io::Result<Pmem> {
     let (file, dummy_user_mapping) = create_backing_file_and_mapping()?;
-    let disk = if fail_flush {
-        OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open("/dev/null")?
-    } else {
-        file
+    let disk = match flush_backing {
+        FlushBacking::File => Some(file),
+        FlushBacking::FailFile => Some(
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open("/dev/null")?,
+        ),
+        FlushBacking::None => None,
     };
 
     Pmem::new(

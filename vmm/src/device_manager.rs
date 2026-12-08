@@ -3768,7 +3768,7 @@ impl DeviceManager {
         let virtio_pmem_device = Arc::new(Mutex::new(
             virtio_devices::Pmem::new(
                 id.clone(),
-                file,
+                Some(file),
                 mapping,
                 legacy_base.is_none(),
                 self.force_access_platform | pmem_cfg.pci_common.iommu.attached(),
