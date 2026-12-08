@@ -76,6 +76,7 @@ pub struct Request {
     sector: u64,
     data_descriptors: SmallVec<[(GuestAddress, u32); DEFAULT_DESCRIPTOR_VEC_SIZE]>,
     pub writeback: bool,
+    pub may_unmap: bool,
     start: Instant,
 }
 
@@ -114,6 +115,7 @@ impl Request {
                 sector: sector(desc_chain.memory(), hdr_desc_addr)?,
                 data_descriptors: SmallVec::with_capacity(DEFAULT_DESCRIPTOR_VEC_SIZE),
                 writeback: true,
+                may_unmap: false,
                 start: Instant::now(),
             };
 
@@ -438,7 +440,7 @@ impl Request {
 
                 let wz_length = (wz_num_sectors as u64) * SECTOR_SIZE;
 
-                if wz_flags & VIRTIO_BLK_WRITE_ZEROES_FLAG_UNMAP != 0 {
+                if wz_flags & VIRTIO_BLK_WRITE_ZEROES_FLAG_UNMAP != 0 && self.may_unmap {
                     disk_image
                         .punch_hole(wz_offset, wz_length, user_data)
                         .map_err(ExecuteError::AsyncPunchHole)?;
@@ -684,6 +686,8 @@ mod tests {
     struct RecordingAsyncIo {
         notifier: EventFd,
         submitted: Vec<AsyncIoOperation>,
+        punch_hole_calls: usize,
+        write_zeroes_calls: usize,
     }
 
     impl RecordingAsyncIo {
@@ -691,6 +695,8 @@ mod tests {
             Self {
                 notifier: EventFd::new(0).unwrap(),
                 submitted: Vec::new(),
+                punch_hole_calls: 0,
+                write_zeroes_calls: 0,
             }
         }
     }
@@ -707,10 +713,12 @@ mod tests {
             unreachable!()
         }
         fn punch_hole(&mut self, _: u64, _: u64, _: u64) -> AsyncIoResult<()> {
-            unreachable!()
+            self.punch_hole_calls += 1;
+            Ok(())
         }
         fn write_zeroes(&mut self, _: u64, _: u64, _: u64) -> AsyncIoResult<()> {
-            unreachable!()
+            self.write_zeroes_calls += 1;
+            Ok(())
         }
         fn next_completed_request(&mut self) -> Option<AsyncIoCompletion> {
             None
@@ -732,6 +740,7 @@ mod tests {
                     sector: 0,
                     data_descriptors: SmallVec::from_slice(&[(GuestAddress(0), len)]),
                     writeback: true,
+                    may_unmap: false,
                     start: Instant::now(),
                 };
                 let result = request.build_data_operation(Arc::clone(&mem), offset, alignment, 1);
@@ -760,6 +769,7 @@ mod tests {
                     (GuestAddress(513), 3584),
                 ]),
                 writeback: true,
+                may_unmap: false,
                 start: Instant::now(),
             };
             let op = request
@@ -792,6 +802,7 @@ mod tests {
             sector: 0,
             data_descriptors: SmallVec::from_slice(&[(GuestAddress(0), DISCARD_WZ_SEG_SIZE)]),
             writeback: true,
+            may_unmap: false,
             start: Instant::now(),
         };
         let mut disk = RecordingAsyncIo::new();
@@ -801,6 +812,39 @@ mod tests {
         else {
             panic!("expected BadRequest(InvalidOffset)");
         };
+    }
+
+    #[test]
+    fn write_zeroes_unmap_respects_may_unmap() {
+        let mem = Arc::new(GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), 4096)]).unwrap());
+        mem.write_slice(&0u64.to_le_bytes(), GuestAddress(0))
+            .unwrap();
+        mem.write_slice(&8u32.to_le_bytes(), GuestAddress(8))
+            .unwrap();
+        mem.write_slice(
+            &VIRTIO_BLK_WRITE_ZEROES_FLAG_UNMAP.to_le_bytes(),
+            GuestAddress(12),
+        )
+        .unwrap();
+
+        let mut request = Request {
+            request_type: RequestType::WriteZeroes,
+            sector: 0,
+            data_descriptors: SmallVec::from_slice(&[(GuestAddress(0), DISCARD_WZ_SEG_SIZE)]),
+            writeback: true,
+            may_unmap: false,
+            start: Instant::now(),
+        };
+        let mut disk = RecordingAsyncIo::new();
+
+        request
+            .execute_async(Arc::clone(&mem), 1024, &mut disk, &[], 0)
+            .unwrap();
+        assert_eq!((disk.punch_hole_calls, disk.write_zeroes_calls), (0, 1));
+
+        request.may_unmap = true;
+        request.execute_async(mem, 1024, &mut disk, &[], 0).unwrap();
+        assert_eq!((disk.punch_hole_calls, disk.write_zeroes_calls), (1, 1));
     }
 
     /// Drives the real submit path: page-aligned buffers are read straight
@@ -830,6 +874,7 @@ mod tests {
                 (GuestAddress(4 * page_size), 2 * page_size as u32),
             ]),
             writeback: true,
+            may_unmap: false,
             start: Instant::now(),
         };
         let mut disk = RecordingAsyncIo::new();
@@ -867,6 +912,7 @@ mod tests {
                     sector,
                     data_descriptors: SmallVec::from_slice(&[(GuestAddress(0), 0)]),
                     writeback: true,
+                    may_unmap: false,
                     start: Instant::now(),
                 };
                 let result = request.check_data_bounds(1024);
