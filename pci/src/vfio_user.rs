@@ -9,11 +9,12 @@ use std::os::unix::prelude::AsRawFd;
 use std::sync::{Arc, Barrier, Mutex};
 use std::{io, process, result};
 
-use log::{error, info};
+use log::{error, info, warn};
 use thiserror::Error;
 use vfio_bindings::bindings::vfio::*;
 use vfio_ioctls::VfioIrq;
 use vfio_user::{Client, Error as VfioUserError};
+use vm_allocator::page_size::get_page_size;
 use vm_allocator::{GuestMemoryNotification, GuestRegion, GuestRegionError, MemorySlotAllocator};
 use vm_device::Resource;
 use vm_device::dma_mapping::{ExternalDmaMapping, ExternalDmaMappingError};
@@ -130,8 +131,9 @@ impl VfioUserPciDevice {
         })
     }
 
-    /// Map all of the MMIO regions.
+    /// Map supported MMIO regions.
     pub fn map_mmio_regions(&mut self) -> Result<(), VfioUserPciDeviceError> {
+        let page_size = get_page_size();
         for mmio_region in &mut self.common.bars {
             let (region_flags, region_size, file_offset, sparse_areas) = {
                 let client = self.client.lock().unwrap();
@@ -195,6 +197,18 @@ impl VfioUserPciDevice {
                             source: e,
                         }
                     })?;
+
+                    // mmap() needs a page-aligned file offset.
+                    if !offset.is_multiple_of(page_size) {
+                        warn!(
+                            "VFIO-user device {} region {} has an unaligned mmap file offset {offset:#x}. \
+                             Falling back to trapped MMIO.",
+                            self.id, mmio_region.index
+                        );
+                        mmio_region.bar_memory_regions.clear();
+                        break;
+                    }
+
                     let mapping = GuestRegion::from_file(
                         vm_memory::FileOffset::from_arc(Arc::clone(file_offset.arc()), offset),
                         size,
