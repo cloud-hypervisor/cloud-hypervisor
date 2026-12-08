@@ -127,10 +127,9 @@ The I/O devices exposed by Cloud Hypervisor allow guests to send and
 receive arbitrary data. Cloud Hypervisor threats this data as opaque.
 
 Cloud Hypervisor does not allow a guest to write to read-only storage
-devices. Cloud Hypervisor also does not allow MAC address spoofing, if
-a MAC address is provided.
+devices.
 
-With the above exceptions, Cloud Hypervisor does not filter data sent
+With the above exception, Cloud Hypervisor does not filter data sent
 and received by the guest in any way. If such filtering is necessary, it
 must be done outside of Cloud Hypervisor. For instance, network traffic
 can be filtered by a firewall.
