@@ -44,7 +44,7 @@ const QUEUE_SIZES: &[u16] = &[QUEUE_SIZE];
 
 const VIRTIO_PMEM_REQ_TYPE_FLUSH: u32 = 0;
 const VIRTIO_PMEM_RESP_TYPE_OK: u32 = 0;
-const VIRTIO_PMEM_RESP_TYPE_EIO: u32 = 1;
+const VIRTIO_PMEM_RESP_TYPE_ERR: u32 = u32::MAX;
 
 // New descriptors are pending on the virtio queue.
 const QUEUE_AVAIL_EVENT: u16 = EPOLL_HELPER_EVENT_LAST + 1;
@@ -173,12 +173,12 @@ impl PmemEpollHandler {
                             Ok(()) => VIRTIO_PMEM_RESP_TYPE_OK,
                             Err(e) => {
                                 error!("Failed flushing disk image: {e}");
-                                VIRTIO_PMEM_RESP_TYPE_EIO
+                                VIRTIO_PMEM_RESP_TYPE_ERR
                             }
                         },
                         RequestType::Unknown(t) => {
                             warn!("Unknown request type: {t}");
-                            VIRTIO_PMEM_RESP_TYPE_EIO
+                            VIRTIO_PMEM_RESP_TYPE_ERR
                         }
                     };
 
@@ -487,3 +487,46 @@ impl Snapshottable for Pmem {
 
 impl Transportable for Pmem {}
 impl Migratable for Pmem {}
+
+#[cfg(test)]
+mod tests {
+    use virtio_bindings::virtio_ring::{VRING_DESC_F_NEXT, VRING_DESC_F_WRITE};
+    use vm_virtio::queue::testing::VirtQueue;
+    use vmm_sys_util::eventfd::EFD_NONBLOCK;
+
+    use super::*;
+    use crate::vsock::tests::NoopVirtioInterrupt;
+
+    #[test]
+    fn test_failed_flush_and_unknown_request_response() {
+        for request_type in [VIRTIO_PMEM_REQ_TYPE_FLUSH, 1] {
+            let guest_memory = GuestMemory::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
+            let mem = guest_memory.memory();
+            let queue = VirtQueue::new(GuestAddress(0x1000), &*mem, 2);
+            mem.write_slice(&request_type.to_le_bytes(), GuestAddress(0x2000))
+                .unwrap();
+            queue.dtable[0].set(0x2000, 4, VRING_DESC_F_NEXT as u16, 1);
+            queue.dtable[1].set(0x3000, 4, VRING_DESC_F_WRITE as u16, 0);
+            queue.avail.ring[0].set(0);
+            queue.avail.idx.set(1);
+            let evt = || EventFd::new(EFD_NONBLOCK).unwrap();
+            let mut handler = PmemEpollHandler {
+                mem: guest_memory.clone(),
+                queue: queue.create_queue(),
+                disk: File::open("/dev/null").unwrap(),
+                interrupt_cb: Arc::new(NoopVirtioInterrupt {}),
+                queue_evt: evt(),
+                kill_evt: evt(),
+                pause_evt: evt(),
+                access_platform: None,
+            };
+
+            assert!(handler.process_queue().unwrap());
+            assert_eq!(queue.used.idx.get(), 1);
+            let mut response = [0; 4];
+            mem.read_slice(&mut response, GuestAddress(0x3000)).unwrap();
+            // Per spec: must return -1 on failure.
+            assert_eq!(response, [0xff; 4], "request type {request_type}");
+        }
+    }
+}
