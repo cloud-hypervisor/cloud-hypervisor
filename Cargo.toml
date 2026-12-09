@@ -90,7 +90,7 @@ resolver = "3"
 # rust-vmm crates
 acpi_tables = "0.2.1"
 iommufd-bindings = "0.2.0"
-iommufd-ioctls = "0.4.0"
+iommufd-ioctls = "0.5.0"
 kvm-bindings = "0.14.2"
 kvm-ioctls = "0.25.1"
 linux-loader = { version = "0.14.0", default-features = false }
@@ -98,7 +98,7 @@ mshv-bindings = "0.7.1"
 mshv-ioctls = "0.7.1"
 seccompiler = "0.5.0"
 vfio-bindings = { version = "0.7.0", default-features = false }
-vfio-ioctls = { version = "0.10.1", default-features = false }
+vfio-ioctls = { version = "0.11.0", default-features = false }
 vfio_user = { version = "0.1.8", default-features = false }
 vhost = { version = "0.18.1", default-features = false }
 vhost-user-backend = { version = "0.24.1", default-features = false }

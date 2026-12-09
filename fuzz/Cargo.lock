@@ -475,9 +475,9 @@ checksum = "ccb1839dadf7e92244d8ae02a6b60f8d120c5674341dc18d401b715809641667"
 
 [[package]]
 name = "iommufd-ioctls"
-version = "0.4.0"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "848d491b399f8551129347bb949870eb3eee2b390e435dc29570a902e166f353"
+checksum = "fe100490a9ee57e6d2e0240585f60b196da478179a5b8325992877e9900e7083"
 dependencies = [
  "iommufd-bindings",
  "libc",
@@ -1100,9 +1100,9 @@ dependencies = [
 
 [[package]]
 name = "vfio-ioctls"
-version = "0.10.1"
+version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eaeeedbd6dd200213f7a809ed87715c46386590b6035d5f28c7bf72728f446cc"
+checksum = "c805a102e4b097b63411193b86568294bf9a6da38fb6cacb3652fa5b36dae7cd"
 dependencies = [
  "bitflags 2.13.2",
  "byteorder",

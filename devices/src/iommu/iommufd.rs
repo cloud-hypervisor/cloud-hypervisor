@@ -57,6 +57,8 @@ fn nested_ste(words: &[u64; 8]) -> [u64; 2] {
 pub enum Error {
     #[error("Failed to query host IOMMU information")]
     QueryHwInfo(#[source] IommufdError),
+    #[error("Unexpected hardware information type")]
+    UnexpectedHwInfoType,
     #[error("Failed to create vDevice")]
     CreateVdevice(#[source] IommufdError),
     #[error("Failed to attach device to the bypass HWPT")]
@@ -201,12 +203,14 @@ impl IommufdIommu {
 
 impl PhysicalIommu for IommufdIommu {
     fn hw_info(&self) -> Result<HwInfo, IommuError> {
-        match self.hw_info_data {
-            #[cfg(target_arch = "aarch64")]
-            IommufdHwInfoData::Smmuv3(info) => Ok(HwInfo::Smmuv3 {
+        #[cfg(target_arch = "aarch64")]
+        if let IommufdHwInfoData::Smmuv3(info) = self.hw_info_data {
+            Ok(HwInfo::Smmuv3 {
                 idr: info.idr,
                 ats_supported: self.ats_supported,
-            }),
+            })
+        } else {
+            unreachable!("IommufdIommu only queries SMMUv3 hardware information")
         }
     }
 
@@ -277,7 +281,12 @@ impl Smmuv3Iommufd {
         dev_id: u32,
     ) -> Result<Self, Error> {
         let backend = Arc::new(IommufdIommu::new(viommu, dev_id)?);
-        let IommufdHwInfoData::Smmuv3(host_info) = backend.hw_info_data;
+        let host_info = match backend.hw_info_data {
+            IommufdHwInfoData::Smmuv3(info) => info,
+            _ => {
+                return Err(Error::UnexpectedHwInfoType);
+            }
+        };
         let acpi_info = Smmuv3AcpiInfo {
             coherent: host_info.idr[0] & IDR0_COHACC != 0,
             ats_supported: backend.ats_supported,
