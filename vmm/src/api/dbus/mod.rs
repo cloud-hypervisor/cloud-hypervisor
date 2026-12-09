@@ -12,6 +12,7 @@ use std::{panic, thread};
 use futures_lite::{StreamExt, future};
 use log::error;
 use seccompiler::{SeccompAction, apply_filter};
+use util::flatten_error_chain_to_string;
 use vmm_sys_util::eventfd::EventFd;
 use zbus::connection::Builder;
 use zbus::fdo::{self, Result};
@@ -31,7 +32,6 @@ use crate::api::{
 use crate::config::RestoreConfig;
 use crate::external_fds::{ExternalFds, ScmRights, UpdateFdsComponent};
 use crate::seccomp_filters::{Thread, get_seccomp_filter};
-use crate::util::flatten_error_chain_to_string;
 use crate::{DeviceConfig, Error as VmmError, NetConfig, Result as VmmResult, VmConfig};
 
 pub type DBusApiShutdownChannels = (async_channel::Sender<()>, mpsc::Receiver<()>);

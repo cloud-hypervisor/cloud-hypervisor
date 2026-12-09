@@ -32,10 +32,10 @@ use gdbstub_arch::x86::X86_64_SSE as GdbArch;
 use gdbstub_arch::x86::reg::X86_64CoreRegs as CoreRegs;
 use log::{error, info};
 use thiserror::Error;
+use util::flatten_error_chain_to_string;
 use vm_memory::{GuestAddress, GuestMemoryError};
 use vmm_sys_util::eventfd;
 
-use crate::util::flatten_error_chain_to_string;
 use crate::{GuestMemory, cpu, vm};
 
 type ArchUsize = u64;

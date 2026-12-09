@@ -9,14 +9,13 @@ use std::sync::{Arc, Mutex};
 
 use devices::interrupt_controller::InterruptController;
 use hypervisor::IrqRoutingEntry;
+use util::flatten_error_chain_to_string;
 use vm_allocator::SystemAllocator;
 use vm_device::interrupt::{
     InterruptIndex, InterruptManager, InterruptRemapping, InterruptSourceConfig,
     InterruptSourceGroup, LegacyIrqGroupConfig, MsiIrqGroupConfig, MsiIrqSourceConfig,
 };
 use vmm_sys_util::eventfd::EventFd;
-
-use crate::util::flatten_error_chain_to_string;
 
 /// Reuse std::io::Result to simplify interoperability among crates.
 type Result<T> = io::Result<T>;

@@ -70,6 +70,7 @@ use seccompiler::{BpfProgram, SeccompAction, apply_filter};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tracer::trace_scoped;
+use util::flatten_error_chain_to_string;
 use vm_device::BusDevice;
 use vm_memory::GuestAddress;
 #[cfg(feature = "guest_debug")]
@@ -97,7 +98,6 @@ use crate::gdb::{Debuggable, DebuggableError, get_raw_tid};
 #[cfg(all(feature = "sev_snp", feature = "mshv"))]
 use crate::igvm::HV_PAGE_SIZE;
 use crate::seccomp_filters::{Thread, get_seccomp_filter};
-use crate::util::flatten_error_chain_to_string;
 #[cfg(target_arch = "x86_64")]
 use crate::vm::physical_bits;
 use crate::vm_config::{CoreScheduling, CpusConfig};

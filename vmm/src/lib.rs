@@ -39,6 +39,7 @@ use serde::{Deserialize, Serialize};
 use signal_hook::iterator::{Handle, Signals};
 use thiserror::Error;
 use tracer::trace_scoped;
+use util::flatten_error_chain_to_string;
 use vm_allocator::{GuestMemory, GuestRegion};
 use vm_memory::{Bytes, GuestAddress, GuestAddressSpace};
 use vm_migration::protocol::*;
@@ -72,7 +73,6 @@ use crate::migration::worker::{
 };
 use crate::migration::{recv_vm_config, recv_vm_state};
 use crate::seccomp_filters::{Thread, get_seccomp_filter};
-use crate::util::flatten_error_chain_to_string;
 use crate::vm::{Error as VmError, Vm, VmState};
 use crate::vm_config::{
     DeviceConfig, DiskConfig, FsConfig, GenericVhostUserConfig, HotplugMethod, NetConfig,
@@ -3689,36 +3689,6 @@ const CPU_MANAGER_SNAPSHOT_ID: &str = "cpu-manager";
 const MEMORY_MANAGER_SNAPSHOT_ID: &str = "memory-manager";
 const DEVICE_MANAGER_SNAPSHOT_ID: &str = "device-manager";
 
-mod util {
-    use std::error::Error as StdError;
-    use std::iter;
-
-    /// Creates in iterator over the [`Display`]-formatted representations of
-    /// the chain of errors of a [`StdError`].
-    ///
-    /// The first index is the top error, the last index is the root cause.
-    ///
-    /// This mimics the error chain that we print on exit in CH or ch-remote for
-    /// situations where we do not exit the program.
-    pub(crate) fn error_chain_messages(top_error: &dyn StdError) -> Vec<String> {
-        iter::successors(Some(top_error), |sub_error| {
-            // Dereference necessary to mitigate rustc compiler bug.
-            // See <https://github.com/rust-lang/rust/issues/141673>
-            (*sub_error).source()
-        })
-        // Important to use the plain Display impl to not interfere
-        // with anyhow's "smart" printing
-        .map(|e| format!("{e}"))
-        .collect()
-    }
-
-    /// Flattens the chain of errors of a [`StdError`] into a single printable
-    /// line.
-    pub(crate) fn flatten_error_chain_to_string(top_error: &dyn StdError) -> String {
-        // Separator discussed here: https://github.com/cloud-hypervisor/cloud-hypervisor/issues/8510
-        error_chain_messages(top_error).join(": ")
-    }
-}
 #[cfg(test)]
 pub(crate) mod tests {
     use std::assert_matches;

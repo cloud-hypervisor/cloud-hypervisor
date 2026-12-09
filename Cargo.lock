@@ -2612,6 +2612,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tracer",
+ "util",
  "uuid",
  "vfio-ioctls",
  "vfio_user",

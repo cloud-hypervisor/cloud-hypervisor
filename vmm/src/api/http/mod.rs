@@ -20,6 +20,7 @@ use micro_http::{
 use seccompiler::{SeccompAction, apply_filter};
 use serde_json::Error as SerdeError;
 use thiserror::Error;
+use util::{error_chain_messages, flatten_error_chain_to_string};
 use vm_migration::MigratableError;
 use vmm_sys_util::eventfd::EventFd;
 
@@ -42,7 +43,6 @@ use crate::landlock::Landlock;
 use crate::locked_unix_listener::{LockedUnixListener, LockedUnixListenerError};
 use crate::memory_manager::Error as MemoryManagerError;
 use crate::seccomp_filters::{Thread, get_seccomp_filter};
-use crate::util::{error_chain_messages, flatten_error_chain_to_string};
 use crate::vm::Error as VmError;
 use crate::{Error as VmmError, Result};
 
