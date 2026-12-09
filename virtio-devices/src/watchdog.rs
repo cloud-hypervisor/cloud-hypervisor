@@ -23,6 +23,7 @@ use thiserror::Error;
 use virtio_queue::{Queue, QueueT};
 use vm_memory::{Bytes, GuestAddressSpace, guest_memory};
 use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
+use vm_virtio::AccessPlatform;
 use vm_virtio::checked_descriptor::QueueExt;
 use vmm_sys_util::eventfd::EventFd;
 
@@ -75,6 +76,7 @@ struct WatchdogEpollHandler {
     timer: File,
     last_ping_time: Arc<Mutex<Option<Instant>>>,
     reset_evt: EventFd,
+    access_platform: Option<Arc<dyn AccessPlatform>>,
 }
 
 impl WatchdogEpollHandler {
@@ -83,7 +85,9 @@ impl WatchdogEpollHandler {
     fn process_queue(&mut self) -> result::Result<bool, Error> {
         let queue = &mut self.queue;
         let mut used_descs = false;
-        while let Some(mut desc_chain) = queue.pop_checked_chain(self.mem.memory(), None) {
+        while let Some(mut desc_chain) =
+            queue.pop_checked_chain(self.mem.memory(), self.access_platform.as_deref())
+        {
             let desc = desc_chain
                 .next()
                 .ok_or(Error::DescriptorChainTooShort)?
@@ -395,6 +399,7 @@ impl VirtioDevice for Watchdog {
             timer,
             last_ping_time: Arc::clone(&self.last_ping_time),
             reset_evt,
+            access_platform: self.common.access_platform(),
         };
 
         self.common.spawn_worker(
@@ -414,6 +419,14 @@ impl VirtioDevice for Watchdog {
     fn reset(&mut self) {
         self.common.reset();
         event!("virtio-device", "reset", "id", &self.id);
+    }
+
+    fn set_access_platform(&mut self, access_platform: Arc<dyn AccessPlatform>) {
+        self.common.set_access_platform(access_platform);
+    }
+
+    fn access_platform(&self) -> Option<Arc<dyn AccessPlatform>> {
+        self.common.access_platform()
     }
 }
 
