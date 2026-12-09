@@ -66,26 +66,26 @@ assets:
 
   # Kernels
   - filename: vmlinux-x86_64
-    url: https://github.com/cloud-hypervisor/linux/releases/download/ch-release-v7.2.8-20261125/vmlinux-x86_64
-    sha256: 77690853bc1ebe56aa316e602c3b98f8cbb708c280980d90c4e4d00169ae15e4
+    url: https://github.com/cloud-hypervisor/linux/releases/download/ch-release-v7.2.8-20261209/vmlinux-x86_64
+    sha256: d85f99f955785774eb3630523011ea625e12f07f90bffa0cdbf2fe14f3bbd090
     arch: [x86_64]
     test: [integration, rate-limiter, metrics]
 
   - filename: bzImage-x86_64
-    url: https://github.com/cloud-hypervisor/linux/releases/download/ch-release-v7.2.8-20261125/bzImage-x86_64
-    sha256: 9dcaf870cc42ad74aea02ef551c1fc638bea3778d4fd5e6f790d35b7923482d5
+    url: https://github.com/cloud-hypervisor/linux/releases/download/ch-release-v7.2.8-20261209/bzImage-x86_64
+    sha256: 2a8b84bd605c38a189f578106c522390cc2a47c6110c9f110384ffbd261cfd86
     arch: [x86_64]
     test: [integration, cvm]
 
   - filename: Image-arm64
-    url: https://github.com/cloud-hypervisor/linux/releases/download/ch-release-v7.2.8-20261125/Image-arm64
-    sha256: 9f213bdf7f5d7e92db5e0b81639f373084cb364a78cabef38bc01e7f4ecec3fb
+    url: https://github.com/cloud-hypervisor/linux/releases/download/ch-release-v7.2.8-20261209/Image-arm64
+    sha256: a68cbb6544de85da3281cfaf51affa32b87c62cb80b56efb846c02ff98785ea4
     arch: [aarch64]
     test: [integration, metrics]
 
   - filename: Image-riscv
-    url: https://github.com/cloud-hypervisor/linux/releases/download/ch-release-v7.2.8-20261125/Image-riscv
-    sha256: f86520d63d9cb24118019fbb31446e0ab88453ed1b6a4ca5b3689086d1ddf3cf
+    url: https://github.com/cloud-hypervisor/linux/releases/download/ch-release-v7.2.8-20261209/Image-riscv
+    sha256: b6f639329fc933c78199a527334b35af47cbf402f926cd4100391af0db6b2395
     arch: [riscv64]
     test: [integration]
 
