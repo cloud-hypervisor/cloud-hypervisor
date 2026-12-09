@@ -61,7 +61,8 @@ use crate::migration::url_to_path;
 use crate::pagemap::PageMap;
 use crate::sparse::{clone_file_range, next_data_extent, write_region_sparse};
 use crate::uffd::{
-    self, FileUffdMemorySource, SocketUffdMemorySource, Uffd, UffdHole, UffdMemorySource, UffdRange,
+    self, FileUffdMemorySource, SocketUffdMemorySource, Uffd, UffdHole, UffdMemorySource, UffdPage,
+    UffdRange,
 };
 use crate::vm_config::{HotplugMethod, MemoryConfig, MemoryZoneConfig, MemoryZoneSnapshotPolicy};
 use crate::{GuestMemory, GuestRegion, MEMORY_MANAGER_SNAPSHOT_ID, prefault, userfaultfd};
@@ -82,7 +83,7 @@ struct UffdPages {
     // on-demand fault handler. Lets the prefault cursor skip them without
     // doing a wasted file read + UFFDIO_COPY.
     served: Box<[AtomicBitmap]>,
-    loading: Mutex<BTreeSet<(usize /* range index */, u64 /* page index */)>>,
+    loading: Mutex<BTreeSet<UffdPage>>,
 }
 
 impl UffdPages {
@@ -1969,7 +1970,7 @@ impl MemoryManager {
                 let fault_addr = msg.pf_address;
                 let minor_fault = msg.pf_flags & userfaultfd::UFFD_PAGEFAULT_FLAG_MINOR != 0;
 
-                let (range_idx, page_idx) = match fault_uffd.locate(fault_addr) {
+                let key = match fault_uffd.locate(fault_addr) {
                     Some(located) => located,
                     None => {
                         if let Some(hole) = fault_uffd.locate_hole(fault_addr) {
@@ -1981,6 +1982,10 @@ impl MemoryManager {
                         )));
                     }
                 };
+                let UffdPage {
+                    range_idx,
+                    page_idx,
+                } = key;
                 let range = &fault_uffd.ranges()[range_idx];
 
                 if source_failed {
@@ -1998,8 +2003,6 @@ impl MemoryManager {
                     uffd::wake(fault_uffd.fd(), range.page_addr(page_idx), range.page_size)?;
                     continue;
                 }
-
-                let key = (range_idx, page_idx);
 
                 let (served_minor, discarded) = {
                     let mut loading = pages.loading.lock().unwrap();
@@ -2162,7 +2165,7 @@ impl MemoryManager {
         ranges: &[UffdRange],
         source: &mut Box<dyn UffdMemorySource>,
         served_bitmap: &[AtomicBitmap],
-        pages_loading: &Mutex<BTreeSet<(usize, u64)>>,
+        pages_loading: &Mutex<BTreeSet<UffdPage>>,
     ) -> Result<u64, io::Error> {
         loop {
             let mut page_idx = *prefault_cursor;
@@ -2176,7 +2179,10 @@ impl MemoryManager {
             }
 
             let range = &ranges[range_idx];
-            let key = (range_idx, page_idx);
+            let key = UffdPage {
+                range_idx,
+                page_idx,
+            };
             let claimed = {
                 let mut loading = pages_loading.lock().unwrap();
 

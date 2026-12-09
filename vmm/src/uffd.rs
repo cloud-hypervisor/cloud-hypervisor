@@ -331,6 +331,12 @@ pub(crate) struct UffdHole {
     pub length: u64,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct UffdPage {
+    pub range_idx: usize,
+    pub page_idx: u64,
+}
+
 /// A userfaultfd and the ranges registered in it, at the addresses they are
 /// mapped at in the process owning it.
 pub(crate) struct Uffd {
@@ -375,15 +381,16 @@ impl Uffd {
             .find(|hole| addr >= hole.host_addr && addr < hole.host_addr + hole.length)
     }
 
-    /// Returns the `(range_idx, page_idx)` containing `addr`.
-    pub(crate) fn locate(&self, addr: u64) -> Option<(usize, u64)> {
+    /// Returns the page containing `addr`.
+    pub(crate) fn locate(&self, addr: u64) -> Option<UffdPage> {
         self.ranges
             .iter()
             .enumerate()
             .find_map(|(range_idx, range)| {
-                range
-                    .page_index_of(addr)
-                    .map(|page_idx| (range_idx, page_idx))
+                range.page_index_of(addr).map(|page_idx| UffdPage {
+                    range_idx,
+                    page_idx,
+                })
             })
     }
 }
