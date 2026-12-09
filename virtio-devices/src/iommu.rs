@@ -63,6 +63,10 @@ const _EVENT_Q_EVENT: u16 = EPOLL_HELPER_EVENT_LAST + 2;
 const PROBE_PROP_SIZE: u32 =
     (size_of::<VirtioIommuProbeProperty>() + size_of::<VirtioIommuProbeResvMem>()) as u32;
 
+/// Size of the `VIRTIO_IOMMU_T_PROBE` properties buffer (matches QEMU's
+/// `VIOMMU_PROBE_SIZE`; holds up to 21 `RESV_MEM` properties).
+const VIOMMU_PROBE_SIZE: u32 = 512;
+
 // Virtio IOMMU features
 
 const VIRTIO_IOMMU_F_INPUT_RANGE: u32 = 0;
@@ -196,7 +200,7 @@ struct VirtioIommuReqUnmap {
 }
 
 /// Virtio IOMMU request PROBE types
-#[expect(dead_code)]
+#[cfg_attr(not(test), expect(dead_code))]
 const VIRTIO_IOMMU_PROBE_T_NONE: u16 = 0;
 const VIRTIO_IOMMU_PROBE_T_RESV_MEM: u16 = 1;
 #[expect(dead_code)]
@@ -309,6 +313,8 @@ enum Error {
     ExternalMapping(#[source] ExternalDmaMappingError),
     #[error("Failed to perform external unmapping")]
     ExternalUnmapping(#[source] ExternalDmaMappingError),
+    #[error("Failed to query external IOVA ranges")]
+    ExternalIovaRanges(#[source] ExternalDmaMappingError),
     #[error("Failed adding used index")]
     QueueAddUsed(#[source] virtio_queue::Error),
 }
@@ -333,7 +339,9 @@ impl Error {
                 Some(VIRTIO_IOMMU_S_NOENT)
             }
             Self::MappingCountExceeded | Self::DomainCountExceeded(_) => Some(VIRTIO_IOMMU_S_NOMEM),
-            Self::ExternalMapping(_) | Self::ExternalUnmapping(_) => Some(VIRTIO_IOMMU_S_DEVERR),
+            Self::ExternalMapping(_) | Self::ExternalUnmapping(_) | Self::ExternalIovaRanges(_) => {
+                Some(VIRTIO_IOMMU_S_DEVERR)
+            }
             // Some errors do not produce a virtio-iommu error status
             Self::GuestMemory(_)
             | Self::UnexpectedWriteOnlyDescriptor
@@ -403,6 +411,12 @@ impl ExternalMapping {
 
 type ExternalMappings = BTreeMap<EndpointId, ExternalMapping>;
 
+struct ProbeConfig<'a> {
+    msi_iova_space: (u64, u64),
+    host_reserved_regions: &'a [(u64, u64)],
+    probe_size: u32,
+}
+
 struct Request {}
 
 impl Request {
@@ -419,8 +433,7 @@ impl Request {
         guest_memory: &GuestMemory,
         mapping: &Arc<IommuMapping>,
         ext_mapping: &mut ExternalMappings,
-        msi_iova_space: (u64, u64),
-        reserved_regions: &[(u64, u64)],
+        probe: &ProbeConfig<'_>,
         input_range: Option<(u64, u64)>,
     ) -> result::Result<usize, Error>
     where
@@ -460,7 +473,7 @@ impl Request {
             return Err(Error::InvalidRequest);
         };
 
-        let (msi_iova_start, msi_iova_end) = msi_iova_space;
+        let (msi_iova_start, msi_iova_end) = probe.msi_iova_space;
 
         // Create the reply
         let mut reply: Vec<u8> = Vec::new();
@@ -593,6 +606,46 @@ impl Request {
                         .map_err(Error::GuestMemory)?;
                     debug!("Probe request 0x{req:x?}");
 
+                    let max_regions = max_reserved_regions(probe.probe_size);
+                    let probe_size_usize = probe.probe_size as usize;
+                    hdr_len = probe.probe_size;
+
+                    let endpoint = req.endpoint;
+                    let valid_ranges = match ext_mapping.get(&endpoint) {
+                        Some(m) => match m.backend.iova_ranges() {
+                            Ok(ranges) => ranges,
+                            Err(e) => {
+                                reply.resize(probe_size_usize, 0);
+                                return Err(Error::ExternalIovaRanges(e));
+                            }
+                        },
+                        None => None,
+                    };
+                    let dev_reserved_regions =
+                        valid_ranges.as_deref().map_or_else(Vec::new, |valid| {
+                            dev_reserved_regions(
+                                valid,
+                                probe.msi_iova_space,
+                                probe.host_reserved_regions,
+                            )
+                        });
+
+                    if probe.host_reserved_regions.len() + dev_reserved_regions.len() > max_regions
+                    {
+                        warn!(
+                            "Endpoint {endpoint:#x} has {} host and {} device reserved regions, exceeding PROBE capacity ({max_regions})",
+                            probe.host_reserved_regions.len(),
+                            dev_reserved_regions.len(),
+                        );
+                        reply.resize(probe_size_usize, 0);
+                        return Err(Error::InvalidProbeRequest);
+                    }
+                    if !dev_reserved_regions.is_empty() {
+                        debug!(
+                            "virtio-iommu endpoint {endpoint:#x} device reserved IOVA regions: {dev_reserved_regions:#x?}"
+                        );
+                    }
+
                     let probe_prop = VirtioIommuProbeProperty {
                         type_: VIRTIO_IOMMU_PROBE_T_RESV_MEM,
                         length: size_of::<VirtioIommuProbeResvMem>() as u16,
@@ -607,7 +660,11 @@ impl Request {
                     };
                     reply.extend_from_slice(resv_mem.as_bytes());
 
-                    for &(start, end) in reserved_regions {
+                    for &(start, end) in probe
+                        .host_reserved_regions
+                        .iter()
+                        .chain(dev_reserved_regions.iter())
+                    {
                         reply.extend_from_slice(probe_prop.as_bytes());
                         let resv_mem = VirtioIommuProbeResvMem {
                             subtype: VIRTIO_IOMMU_RESV_MEM_T_RESERVED,
@@ -618,7 +675,7 @@ impl Request {
                         reply.extend_from_slice(resv_mem.as_bytes());
                     }
 
-                    hdr_len = reply.len() as u32;
+                    reply.resize(probe_size_usize, 0);
                 }
                 _ => unreachable!(),
             }
@@ -688,7 +745,8 @@ struct IommuEpollHandler {
     mapping: Arc<IommuMapping>,
     ext_mapping: Arc<Mutex<ExternalMappings>>,
     msi_iova_space: (u64, u64),
-    reserved_regions: Vec<(u64, u64)>,
+    host_reserved_regions: Vec<(u64, u64)>,
+    probe_size: u32,
     input_range: Option<(u64, u64)>,
 }
 
@@ -700,13 +758,17 @@ impl IommuEpollHandler {
             // If the request fails to parse, that's the guest's error. Notify
             // it with a 0 length response in the used queue.
             let head_index = desc_chain.head_index();
+            let probe = ProbeConfig {
+                msi_iova_space: self.msi_iova_space,
+                host_reserved_regions: &self.host_reserved_regions,
+                probe_size: self.probe_size,
+            };
             let len = match Request::parse(
                 &mut desc_chain,
                 &self.mem,
                 &self.mapping,
                 &mut self.ext_mapping.lock().unwrap(),
-                self.msi_iova_space,
-                &self.reserved_regions,
+                &probe,
                 self.input_range,
             ) {
                 Ok(len) => len as u32,
@@ -1307,8 +1369,80 @@ pub struct Iommu {
     seccomp_action: SeccompAction,
     exit_evt: EventFd,
     msi_iova_space: (u64, u64),
-    reserved_regions: Vec<(u64, u64)>,
+    host_reserved_regions: Vec<(u64, u64)>,
     input_range: Option<(u64, u64)>,
+}
+
+fn max_reserved_regions(probe_size: u32) -> usize {
+    (probe_size / PROBE_PROP_SIZE).saturating_sub(1) as usize
+}
+
+/// Computes the complement of inclusive IOVA ranges within `[0, u64::MAX]`.
+fn invert_iova_ranges(valid_ranges: &[(u64, u64)]) -> Vec<(u64, u64)> {
+    let mut sorted: Vec<(u64, u64)> = valid_ranges
+        .iter()
+        .copied()
+        .filter(|&(start, end)| start <= end)
+        .collect();
+    // Treat empty valid ranges as unrestricted (no reserved regions).
+    if sorted.is_empty() {
+        return Vec::new();
+    }
+    sorted.sort_unstable_by_key(|&(start, _)| start);
+
+    let mut reserved = Vec::new();
+    let mut cursor: u64 = 0;
+
+    for (start, end) in sorted {
+        if start > cursor {
+            reserved.push((cursor, start - 1));
+        }
+        if end == u64::MAX {
+            return reserved;
+        }
+        cursor = cursor.max(end + 1);
+    }
+
+    reserved.push((cursor, u64::MAX));
+    reserved
+}
+
+/// Excludes range `(ex_start, ex_end)` from `ranges`.
+fn exclude_range(ranges: Vec<(u64, u64)>, (ex_start, ex_end): (u64, u64)) -> Vec<(u64, u64)> {
+    if ex_start > ex_end {
+        return ranges;
+    }
+    let mut out = Vec::with_capacity(ranges.len());
+    for (start, end) in ranges {
+        if end < ex_start || start > ex_end {
+            out.push((start, end));
+        } else {
+            if start < ex_start {
+                out.push((start, ex_start - 1));
+            }
+            if end > ex_end {
+                out.push((ex_end + 1, end));
+            }
+        }
+    }
+    out
+}
+
+/// Converts valid inclusive IOVA ranges into per-device reserved ranges
+/// disjoint from `msi_iova_space` and `host_reserved_regions`.
+fn dev_reserved_regions(
+    valid_ranges: &[(u64, u64)],
+    msi_iova_space: (u64, u64),
+    host_reserved_regions: &[(u64, u64)],
+) -> Vec<(u64, u64)> {
+    let mut dev_reserved = invert_iova_ranges(valid_ranges);
+
+    // Remove regions already covered by msi_iova_space or host_reserved_regions.
+    dev_reserved = exclude_range(dev_reserved, msi_iova_space);
+    for &region in host_reserved_regions {
+        dev_reserved = exclude_range(dev_reserved, region);
+    }
+    dev_reserved
 }
 
 type EndpointsState = Vec<(EndpointId, DomainId)>;
@@ -1362,7 +1496,7 @@ impl Iommu {
         seccomp_action: SeccompAction,
         exit_evt: EventFd,
         msi_iova_space: (u64, u64),
-        reserved_regions: Vec<(u64, u64)>,
+        host_reserved_regions: Vec<(u64, u64)>,
         guest_memory: GuestMemory,
         address_width_bits: u8,
         access_platform_enabled: bool,
@@ -1410,15 +1544,38 @@ impl Iommu {
         }
 
         // A restored guest sized its PROBE buffers from the probe_size it read
-        // before, so report no more reserved regions than that holds.
-        let mut reserved_regions = reserved_regions;
-        if let Some(probe_size) = restored_probe_size {
-            reserved_regions.truncate((probe_size / PROBE_PROP_SIZE).saturating_sub(1) as usize);
+        // before, so preserve that probe_size and report no more host reserved
+        // regions than it holds.
+        let mut host_reserved_regions = host_reserved_regions;
+        let probe_size = match restored_probe_size {
+            // Legacy snapshots written before `probe_size` existed only
+            // reported the mandatory MSI region.
+            Some(0) => PROBE_PROP_SIZE,
+            Some(restored) if restored < PROBE_PROP_SIZE => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("invalid restored IOMMU probe_size: {restored}"),
+                ));
+            }
+            Some(restored) => restored,
+            None => VIOMMU_PROBE_SIZE,
+        };
+        let max_regions = max_reserved_regions(probe_size);
+        if restored_probe_size.is_some() {
+            host_reserved_regions.truncate(max_regions);
+        } else if host_reserved_regions.len() > max_regions {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "too many IOMMU reserved regions ({}) for probe_size ({probe_size})",
+                    host_reserved_regions.len()
+                ),
+            ));
         }
 
         let mut config = VirtioIommuConfig {
             page_size_mask: VIRTIO_IOMMU_PAGE_SIZE_MASK,
-            probe_size: PROBE_PROP_SIZE * (1 + reserved_regions.len() as u32),
+            probe_size,
             ..Default::default()
         };
 
@@ -1460,7 +1617,7 @@ impl Iommu {
                 seccomp_action,
                 exit_evt,
                 msi_iova_space,
-                reserved_regions,
+                host_reserved_regions,
                 input_range,
             },
             mapping,
@@ -1518,6 +1675,7 @@ impl Iommu {
     ) -> result::Result<(), ExternalDmaMappingError> {
         let mut mappings = self.ext_mapping.lock().unwrap();
         let mut backend = ExternalMapping::new(mapping);
+
         if self.mapping.is_endpoint_in_bypass_domain(endpoint_id) {
             backend.map_identity(&self.guest_memory)?;
         }
@@ -1611,7 +1769,8 @@ impl VirtioDevice for Iommu {
             mapping: Arc::clone(&self.mapping),
             ext_mapping: Arc::clone(&self.ext_mapping),
             msi_iova_space: self.msi_iova_space,
-            reserved_regions: self.reserved_regions.clone(),
+            host_reserved_regions: self.host_reserved_regions.clone(),
+            probe_size: self.config.probe_size,
             input_range: self.input_range,
         };
 
@@ -1898,13 +2057,17 @@ mod tests {
 
         let mut queue = vq.create_queue();
         let mut desc_chain = queue.pop_descriptor_chain(guest_memory.memory()).unwrap();
+        let probe = super::ProbeConfig {
+            msi_iova_space: (0, 0),
+            host_reserved_regions: &[],
+            probe_size: super::VIOMMU_PROBE_SIZE,
+        };
         let result = Request::parse(
             &mut desc_chain,
             dma_memory.unwrap_or(&guest_memory),
             mapping,
             ext_mapping,
-            (0, 0),
-            &[],
+            &probe,
             None,
         );
         (result, mem.read_obj(tail_addr).unwrap())
@@ -2655,5 +2818,482 @@ mod tests {
         assert_eq!(len.unwrap(), TAIL_LEN);
         assert_eq!(status, VIRTIO_IOMMU_S_OK);
         assert!(remaining_iovas(&mapping).is_empty());
+    }
+
+    struct MockMappingWithIovaRanges(Vec<(u64, u64)>);
+
+    impl ExternalDmaMapping for MockMappingWithIovaRanges {
+        fn map(&self, _iova: u64, _gpa: u64, _size: u64) -> Result<(), ExternalDmaMappingError> {
+            Ok(())
+        }
+
+        fn unmap(&self, _iova: u64, _size: u64) -> Result<(), ExternalDmaMappingError> {
+            Ok(())
+        }
+
+        fn iova_ranges(&self) -> Result<Option<Vec<(u64, u64)>>, ExternalDmaMappingError> {
+            Ok(Some(self.0.clone()))
+        }
+    }
+
+    fn test_guest_memory() -> GuestMemory {
+        GuestMemory::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap()
+    }
+
+    fn run_probe(iommu: &Iommu, endpoint: EndpointId) -> (Result<usize, Error>, Vec<u8>, u8) {
+        use zerocopy::FromZeros;
+
+        use super::{VIRTIO_IOMMU_T_PROBE, VirtioIommuReqProbe};
+
+        let probe_size = iommu.config.probe_size as usize;
+        let guest_memory = test_guest_memory();
+        let mem = guest_memory.memory();
+        let vq = VirtQueue::new(GuestAddress(0x1000), &*mem, 2);
+        let req_addr = GuestAddress(0x2000);
+        let reply_addr = GuestAddress(0x3000);
+
+        let head = VirtioIommuReqHead {
+            type_: VIRTIO_IOMMU_T_PROBE,
+            ..Default::default()
+        };
+        let body = VirtioIommuReqProbe {
+            endpoint,
+            ..Default::default()
+        };
+        mem.write_slice(head.as_bytes(), req_addr).unwrap();
+        mem.write_slice(
+            body.as_bytes(),
+            GuestAddress(req_addr.0 + size_of::<VirtioIommuReqHead>() as u64),
+        )
+        .unwrap();
+
+        // Fill the write descriptor with non-zero sentinel bytes so tests verify
+        // trailing zero-padding in PROBE replies.
+        let reply_len = probe_size + TAIL_LEN;
+        mem.write_slice(&vec![0xa5u8; reply_len], reply_addr)
+            .unwrap();
+
+        let req_len = (size_of::<VirtioIommuReqHead>() + size_of::<VirtioIommuReqProbe>()) as u32;
+        vq.dtable[0].set(req_addr.0, req_len, VRING_DESC_F_NEXT as u16, 1);
+        vq.dtable[1].set(reply_addr.0, reply_len as u32, VRING_DESC_F_WRITE as u16, 0);
+        vq.avail.ring[0].set(0);
+        vq.avail.idx.set(1);
+
+        let mut queue = vq.create_queue();
+        let mut desc_chain = queue.pop_descriptor_chain(guest_memory.memory()).unwrap();
+        let probe = super::ProbeConfig {
+            msi_iova_space: iommu.msi_iova_space,
+            host_reserved_regions: &iommu.host_reserved_regions,
+            probe_size: iommu.config.probe_size,
+        };
+        let res = Request::parse(
+            &mut desc_chain,
+            &guest_memory,
+            &iommu.mapping,
+            &mut iommu.ext_mapping.lock().unwrap(),
+            &probe,
+            iommu.input_range,
+        );
+
+        let mut props = vec![0u8; probe_size];
+        mem.read_slice(&mut props, reply_addr).unwrap();
+        let mut tail = VirtioIommuReqTail::new_zeroed();
+        mem.read_slice(
+            tail.as_mut_bytes(),
+            GuestAddress(reply_addr.0 + probe_size as u64),
+        )
+        .unwrap();
+        (res, props, tail.status)
+    }
+
+    fn parse_resv_mem_props(props: &[u8]) -> Vec<(u8, u64, u64)> {
+        use super::{
+            VIRTIO_IOMMU_PROBE_T_NONE, VIRTIO_IOMMU_PROBE_T_RESV_MEM, VirtioIommuProbeProperty,
+            VirtioIommuProbeResvMem,
+        };
+
+        let prop_hdr_len = size_of::<VirtioIommuProbeProperty>();
+        let resv_len = size_of::<VirtioIommuProbeResvMem>();
+        let mut out = Vec::new();
+        let mut cur = 0;
+
+        while cur + prop_hdr_len <= props.len() {
+            let hdr = VirtioIommuProbeProperty::read_from_bytes(&props[cur..cur + prop_hdr_len])
+                .expect("valid probe property header");
+            let type_ = hdr.type_;
+            if type_ == VIRTIO_IOMMU_PROBE_T_NONE {
+                // Remaining padding bytes must all be zero.
+                assert!(props[cur..].iter().all(|&b| b == 0));
+                break;
+            }
+            assert_eq!(type_, VIRTIO_IOMMU_PROBE_T_RESV_MEM);
+            let len = hdr.length as usize;
+            assert_eq!(len, resv_len);
+            cur += prop_hdr_len;
+            let body = VirtioIommuProbeResvMem::read_from_bytes(&props[cur..cur + resv_len])
+                .expect("valid resv_mem body");
+            let subtype = body.subtype;
+            let start = body.start;
+            let end = body.end;
+            out.push((subtype, start, end));
+            cur += len;
+        }
+        out
+    }
+
+    #[test]
+    fn invert_and_exclude_iova_ranges() {
+        use super::{exclude_range, invert_iova_ranges};
+
+        // Full 64-bit space or empty/invalid input yields no reserved ranges.
+        assert!(invert_iova_ranges(&[(0, u64::MAX)]).is_empty());
+        assert!(invert_iova_ranges(&[]).is_empty());
+        assert!(invert_iova_ranges(&[(0x2000, 0x1000)]).is_empty());
+
+        // Intel 48-bit with x86 MSI hole.
+        let intel = invert_iova_ranges(&[(0, 0xfedf_ffff), (0xfef0_0000, 0xffff_ffff_ffff)]);
+        assert_eq!(
+            intel,
+            vec![(0xfee0_0000, 0xfeef_ffff), (0x1_0000_0000_0000, u64::MAX)]
+        );
+        assert_eq!(
+            exclude_range(intel, (0xfee0_0000, 0xfeef_ffff)),
+            vec![(0x1_0000_0000_0000, u64::MAX)]
+        );
+
+        // AMD 48-bit with MSI hole + HyperTransport hole (unsorted input).
+        let amd = invert_iova_ranges(&[
+            (0x100_0000_0000, 0xffff_ffff_ffff),
+            (0, 0xfedf_ffff),
+            (0xfef0_0000, 0xfc_ffff_ffff),
+        ]);
+        assert_eq!(
+            exclude_range(amd, (0xfee0_0000, 0xfeef_ffff)),
+            vec![
+                (0xfd_0000_0000, 0xff_ffff_ffff),
+                (0x1_0000_0000_0000, u64::MAX),
+            ]
+        );
+
+        // Non-zero start, overlapping, adjacent, and invalid entries.
+        assert_eq!(
+            invert_iova_ranges(&[
+                (0x1000, 0x2fff),
+                (0x2000, 0x3fff),
+                (0x4000, 0x4fff),
+                (0x9000, 0x8000),
+                (0x6000, u64::MAX),
+            ]),
+            vec![(0, 0xfff), (0x5000, 0x5fff)]
+        );
+
+        // Partial overlap splits and boundary checks at 0 and u64::MAX.
+        assert_eq!(
+            exclude_range(vec![(0xfed0_0000, 0xfef0_ffff)], (0xfee0_0000, 0xfeef_ffff)),
+            vec![(0xfed0_0000, 0xfedf_ffff), (0xfef0_0000, 0xfef0_ffff)]
+        );
+        assert_eq!(
+            exclude_range(vec![(0, 0x1fff)], (0, 0xfff)),
+            vec![(0x1000, 0x1fff)]
+        );
+        assert_eq!(
+            exclude_range(vec![(0x1000, u64::MAX)], (0x2000, u64::MAX)),
+            vec![(0x1000, 0x1fff)]
+        );
+    }
+
+    #[test]
+    fn probe_reports_per_endpoint_reserved_regions_and_zero_pads() {
+        use super::{
+            VIOMMU_PROBE_SIZE, VIRTIO_IOMMU_RESV_MEM_T_MSI, VIRTIO_IOMMU_RESV_MEM_T_RESERVED,
+        };
+
+        let msi = (0xfee0_0000, 0xfeef_ffff);
+        let (mut iommu, _) = Iommu::new(
+            "test-iommu-probe".to_string(),
+            SeccompAction::Allow,
+            EventFd::new(EFD_NONBLOCK).unwrap(),
+            msi,
+            vec![(0x1000_0000, 0x100f_ffff)],
+            test_guest_memory(),
+            64,
+            false,
+            None,
+        )
+        .unwrap();
+        assert_eq!({ iommu.config.probe_size }, VIOMMU_PROBE_SIZE);
+
+        // Endpoint 0x100: Intel 48-bit + overlaps global reserved region.
+        iommu
+            .add_external_mapping(
+                0x100,
+                Arc::new(MockMappingWithIovaRanges(vec![
+                    (0, 0x0fff_ffff),
+                    (0x1010_0000, 0xfedf_ffff),
+                    (0xfef0_0000, 0xffff_ffff_ffff),
+                ])),
+            )
+            .unwrap();
+
+        // Endpoint 0x101: AMD 48-bit with HyperTransport hole.
+        iommu
+            .add_external_mapping(
+                0x101,
+                Arc::new(MockMappingWithIovaRanges(vec![
+                    (0, 0xfedf_ffff),
+                    (0xfef0_0000, 0xfc_ffff_ffff),
+                    (0x100_0000_0000, 0xffff_ffff_ffff),
+                ])),
+            )
+            .unwrap();
+
+        // Endpoint 0x102: unrestricted 64-bit host range.
+        iommu
+            .add_external_mapping(
+                0x102,
+                Arc::new(MockMappingWithIovaRanges(vec![(0, u64::MAX)])),
+            )
+            .unwrap();
+
+        // Endpoint 0x103: external mapping with default `iova_ranges() -> Ok(None)`.
+        iommu
+            .add_external_mapping(0x103, Arc::new(MockMapping))
+            .unwrap();
+
+        let (res, props, status) = run_probe(&iommu, 0x100);
+        assert_eq!(res.unwrap(), VIOMMU_PROBE_SIZE as usize + TAIL_LEN);
+        assert_eq!(status, VIRTIO_IOMMU_S_OK);
+        assert_eq!(
+            parse_resv_mem_props(&props),
+            vec![
+                (VIRTIO_IOMMU_RESV_MEM_T_MSI, msi.0, msi.1),
+                (VIRTIO_IOMMU_RESV_MEM_T_RESERVED, 0x1000_0000, 0x100f_ffff),
+                (
+                    VIRTIO_IOMMU_RESV_MEM_T_RESERVED,
+                    0x1_0000_0000_0000,
+                    u64::MAX
+                ),
+            ]
+        );
+
+        let (res, props, status) = run_probe(&iommu, 0x101);
+        assert_eq!(res.unwrap(), VIOMMU_PROBE_SIZE as usize + TAIL_LEN);
+        assert_eq!(status, VIRTIO_IOMMU_S_OK);
+        assert_eq!(
+            parse_resv_mem_props(&props),
+            vec![
+                (VIRTIO_IOMMU_RESV_MEM_T_MSI, msi.0, msi.1),
+                (VIRTIO_IOMMU_RESV_MEM_T_RESERVED, 0x1000_0000, 0x100f_ffff),
+                (
+                    VIRTIO_IOMMU_RESV_MEM_T_RESERVED,
+                    0xfd_0000_0000,
+                    0xff_ffff_ffff
+                ),
+                (
+                    VIRTIO_IOMMU_RESV_MEM_T_RESERVED,
+                    0x1_0000_0000_0000,
+                    u64::MAX
+                ),
+            ]
+        );
+
+        for ep in [0x102, 0x103, 0x104] {
+            let (res, props, status) = run_probe(&iommu, ep);
+            assert_eq!(res.unwrap(), VIOMMU_PROBE_SIZE as usize + TAIL_LEN);
+            assert_eq!(status, VIRTIO_IOMMU_S_OK);
+            assert_eq!(
+                parse_resv_mem_props(&props),
+                vec![
+                    (VIRTIO_IOMMU_RESV_MEM_T_MSI, msi.0, msi.1),
+                    (VIRTIO_IOMMU_RESV_MEM_T_RESERVED, 0x1000_0000, 0x100f_ffff),
+                ]
+            );
+        }
+
+        // Hot-unplug removes the external mapping and its reserved regions.
+        assert!(iommu.remove_external_mapping(0x100).unwrap().is_some());
+        let (res, props, status) = run_probe(&iommu, 0x100);
+        assert_eq!(res.unwrap(), VIOMMU_PROBE_SIZE as usize + TAIL_LEN);
+        assert_eq!(status, VIRTIO_IOMMU_S_OK);
+        assert_eq!(
+            parse_resv_mem_props(&props),
+            vec![
+                (VIRTIO_IOMMU_RESV_MEM_T_MSI, msi.0, msi.1),
+                (VIRTIO_IOMMU_RESV_MEM_T_RESERVED, 0x1000_0000, 0x100f_ffff),
+            ]
+        );
+    }
+
+    #[test]
+    fn probe_overflow_returns_inval_with_zeroed_buffer() {
+        use super::PROBE_PROP_SIZE;
+
+        let base_state = new_iommu().state();
+        let state = super::IommuState {
+            avail_features: base_state.avail_features,
+            acked_features: base_state.acked_features,
+            endpoints: Vec::new(),
+            domains: Vec::new(),
+            probe_size: PROBE_PROP_SIZE,
+        };
+        let (mut iommu, _) = Iommu::new(
+            "test-iommu-overflow".to_string(),
+            SeccompAction::Allow,
+            EventFd::new(EFD_NONBLOCK).unwrap(),
+            (0xfee0_0000, 0xfeef_ffff),
+            Vec::new(),
+            test_guest_memory(),
+            64,
+            false,
+            Some(state),
+        )
+        .unwrap();
+        assert_eq!({ iommu.config.probe_size }, PROBE_PROP_SIZE);
+
+        // Restored probe_size has room for MSI only; adding a host reserved
+        // region overflows PROBE and must fail closed with S_INVAL.
+        iommu
+            .add_external_mapping(
+                0x100,
+                Arc::new(MockMappingWithIovaRanges(vec![
+                    (0, 0xfedf_ffff),
+                    (0xfef0_0000, 0xffff_ffff_ffff),
+                ])),
+            )
+            .unwrap();
+        let (res, props, status) = run_probe(&iommu, 0x100);
+        assert_eq!(res.unwrap(), PROBE_PROP_SIZE as usize + TAIL_LEN);
+        assert_eq!(status, VIRTIO_IOMMU_S_INVAL);
+        assert!(props.iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn probe_iova_ranges_error_returns_deverr_with_zeroed_buffer() {
+        use super::{VIOMMU_PROBE_SIZE, VIRTIO_IOMMU_S_DEVERR};
+
+        struct FailingIovaRanges;
+
+        impl ExternalDmaMapping for FailingIovaRanges {
+            fn map(
+                &self,
+                _iova: u64,
+                _gpa: u64,
+                _size: u64,
+            ) -> Result<(), ExternalDmaMappingError> {
+                Ok(())
+            }
+
+            fn unmap(&self, _iova: u64, _size: u64) -> Result<(), ExternalDmaMappingError> {
+                Ok(())
+            }
+
+            fn iova_ranges(&self) -> Result<Option<Vec<(u64, u64)>>, ExternalDmaMappingError> {
+                Err(ExternalDmaMappingError::GetIovaRanges {
+                    source: io::Error::other("iova ranges failure").into(),
+                })
+            }
+        }
+
+        let mut iommu = new_iommu();
+        iommu
+            .add_external_mapping(0x100, Arc::new(FailingIovaRanges))
+            .unwrap();
+
+        let (res, props, status) = run_probe(&iommu, 0x100);
+        assert_eq!(res.unwrap(), VIOMMU_PROBE_SIZE as usize + TAIL_LEN);
+        assert_eq!(status, VIRTIO_IOMMU_S_DEVERR);
+        assert!(props.iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn restore_preserves_probe_size_and_validates_legacy_snapshots() {
+        use super::{PROBE_PROP_SIZE, VIOMMU_PROBE_SIZE};
+
+        let base = new_iommu();
+        let base_state = base.state();
+        assert_eq!(base_state.probe_size, VIOMMU_PROBE_SIZE);
+
+        // Restoring a snapshot preserves probe_size=512 even with no host
+        // reserved regions.
+        let (restored, _) = Iommu::new(
+            "test-iommu-restore-512".to_string(),
+            SeccompAction::Allow,
+            EventFd::new(EFD_NONBLOCK).unwrap(),
+            (0xfee0_0000, 0xfeef_ffff),
+            Vec::new(),
+            test_guest_memory(),
+            64,
+            false,
+            Some(base_state),
+        )
+        .unwrap();
+        assert_eq!({ restored.config.probe_size }, VIOMMU_PROBE_SIZE);
+
+        // Legacy snapshot with probe_size=0 (pre-probe_size field) defaults to
+        // one MSI property and truncates extra host reserved regions.
+        let legacy_state = super::IommuState {
+            avail_features: restored.common.avail_features,
+            acked_features: 0,
+            endpoints: Vec::new(),
+            domains: Vec::new(),
+            probe_size: 0,
+        };
+        let (legacy, _) = Iommu::new(
+            "test-iommu-restore-legacy".to_string(),
+            SeccompAction::Allow,
+            EventFd::new(EFD_NONBLOCK).unwrap(),
+            (0xfee0_0000, 0xfeef_ffff),
+            vec![(0x1000_0000, 0x100f_ffff)],
+            test_guest_memory(),
+            64,
+            false,
+            Some(legacy_state),
+        )
+        .unwrap();
+        assert_eq!({ legacy.config.probe_size }, PROBE_PROP_SIZE);
+        assert!(legacy.host_reserved_regions.is_empty());
+
+        // Non-zero probe_size smaller than a single property is rejected.
+        let bad_state = super::IommuState {
+            avail_features: restored.common.avail_features,
+            acked_features: 0,
+            endpoints: Vec::new(),
+            domains: Vec::new(),
+            probe_size: PROBE_PROP_SIZE - 1,
+        };
+        let err = Iommu::new(
+            "test-iommu-restore-bad".to_string(),
+            SeccompAction::Allow,
+            EventFd::new(EFD_NONBLOCK).unwrap(),
+            (0xfee0_0000, 0xfeef_ffff),
+            Vec::new(),
+            test_guest_memory(),
+            64,
+            false,
+            Some(bad_state),
+        )
+        .err()
+        .unwrap();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+
+        // Cold boot rejects static host reserved regions that exceed
+        // VIOMMU_PROBE_SIZE.
+        let many_regions: Vec<(u64, u64)> = (0..25)
+            .map(|i| (0x1000_0000 + i * 0x2000, 0x1000_0fff + i * 0x2000))
+            .collect();
+        let err = Iommu::new(
+            "test-iommu-too-many-regions".to_string(),
+            SeccompAction::Allow,
+            EventFd::new(EFD_NONBLOCK).unwrap(),
+            (0xfee0_0000, 0xfeef_ffff),
+            many_regions,
+            test_guest_memory(),
+            64,
+            false,
+            None,
+        )
+        .err()
+        .unwrap();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
     }
 }

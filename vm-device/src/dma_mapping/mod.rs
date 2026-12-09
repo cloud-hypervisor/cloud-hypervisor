@@ -41,6 +41,12 @@ pub enum ExternalDmaMappingError {
         #[source]
         source: Box<dyn StdError + Send + Sync>,
     },
+    /// Valid host IOVA ranges could not be queried.
+    #[error("Failed to query valid IOVA ranges")]
+    GetIovaRanges {
+        #[source]
+        source: Box<dyn StdError + Send + Sync>,
+    },
 }
 
 /// Trait to trigger DMA mapping updates for devices managed by virtio-iommu
@@ -55,4 +61,10 @@ pub trait ExternalDmaMapping: Send + Sync {
 
     /// Unmap a memory range
     fn unmap(&self, iova: u64, size: u64) -> Result<(), ExternalDmaMappingError>;
+
+    /// Query valid host IOVA ranges as inclusive `(start, end)` pairs, or
+    /// `Ok(None)` when the backend imposes no IOVA range restrictions.
+    fn iova_ranges(&self) -> Result<Option<Vec<(u64, u64)>>, ExternalDmaMappingError> {
+        Ok(None)
+    }
 }

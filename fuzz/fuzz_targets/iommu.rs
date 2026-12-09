@@ -66,8 +66,9 @@ const INPUT_RANGE_MAX: u64 = (1u64 << IOMMU_ADDR_WIDTH_BITS) - 1;
 const PAGE_SIZE: u64 = 4 * 1024;
 
 const PAYLOAD_ADDR_START: u64 = 0x2000;
-const STATUS_BUFFER_LEN: u32 = 64;
 const STATUS_TAIL_LEN: u32 = 4;
+// Sized to hold a full PROBE reply (512-byte properties + 4-byte status tail).
+const STATUS_BUFFER_LEN: u32 = 512 + STATUS_TAIL_LEN;
 const INVALID_DESC_ADDR: u64 = MEM_SIZE as u64 + 0x1000;
 const INVALID_STATUS_ADDR: u64 = MEM_SIZE as u64 + 0x2000;
 const VIRTIO_IOMMU_F_BYPASS_CONFIG_BIT: u64 = 1 << 6;
