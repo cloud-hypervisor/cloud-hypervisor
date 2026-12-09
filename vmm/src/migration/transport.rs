@@ -24,6 +24,7 @@ use seccompiler::{BpfProgram, SeccompAction, apply_filter};
 use serde_json;
 use socket2::{SockRef, TcpKeepalive};
 use thiserror::Error;
+use util::flatten_error_chain_to_string;
 use vm_memory::bitmap::BitmapSlice;
 use vm_memory::{
     Bytes, GuestAddress, GuestAddressSpace, ReadVolatile, VolatileMemoryError, VolatileSlice,
@@ -37,7 +38,6 @@ use zerocopy::IntoBytes;
 
 use crate::seccomp_filters::{Thread, get_seccomp_filter};
 use crate::sync_utils::Gate;
-use crate::util::flatten_error_chain_to_string;
 use crate::{GuestMemory, VmMigrationConfig};
 
 /// Hard upper bound for migration worker connections on both the sender and

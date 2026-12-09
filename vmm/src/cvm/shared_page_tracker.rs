@@ -8,9 +8,8 @@ use std::sync::{Arc, Mutex, Weak};
 
 use hypervisor::MemoryConversionHandler;
 use log::error;
+use util::flatten_error_chain_to_string;
 use vm_device::dma_mapping::{ExternalDmaMapping, ExternalDmaMappingError};
-
-use crate::util::flatten_error_chain_to_string;
 
 /// Minimum private/shared conversion granularity.
 pub(crate) const PAGE_SIZE_4K: u64 = 4096;

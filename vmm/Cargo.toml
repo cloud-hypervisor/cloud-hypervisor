@@ -86,6 +86,7 @@ signal-hook = { workspace = true, features = ["iterator"] }
 socket2 = { version = "0.6.5", features = ["all"] }
 thiserror = { workspace = true }
 tracer = { path = "../tracer" }
+util = { path = "../util" }
 uuid = { workspace = true }
 vfio-ioctls = { workspace = true }
 vfio_user = { workspace = true }
