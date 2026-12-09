@@ -50,6 +50,10 @@ concise. For `thiserror`-style errors, put all non-`#[source]` attributes
 but do not repeat a `#[source]` value there because Cloud Hypervisor prints the
 full chain elsewhere.
 
+Use a `NonZero` integer type, such as `NonZeroU32` or `NonZeroUsize`, for fields
+and parameters that must never be 0. This encodes the invariant in the type and
+rejects 0 during deserialization, if any.
+
 [Rust Style]: https://github.com/rust-lang/rust/tree/HEAD/src/doc/style-guide/src
 
 ## Basic Checks
