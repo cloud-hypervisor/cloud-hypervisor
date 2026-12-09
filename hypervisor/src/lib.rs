@@ -78,6 +78,17 @@ pub enum HypervisorType {
     Mshv,
 }
 
+impl fmt::Display for HypervisorType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            #[cfg(feature = "kvm")]
+            Self::Kvm => f.write_str("KVM"),
+            #[cfg(feature = "mshv")]
+            Self::Mshv => f.write_str("MSHV"),
+        }
+    }
+}
+
 pub fn new() -> result::Result<Arc<dyn Hypervisor>, HypervisorError> {
     #[cfg(feature = "kvm")]
     if kvm::KvmHypervisor::is_available()? {
