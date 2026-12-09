@@ -44,11 +44,17 @@ state changes that matter in production; use `warn!` or `error!` only for
 abnormal conditions. Keep `debug!` for focused diagnostics. Please find more
 information in [`docs/logging.md`](docs/logging.md).
 
-Error messages should be sentence-style: start with a capital letter and stay
-concise. For `thiserror`-style errors, put all non-`#[source]` attributes
-(if they provide clear value) in the outer `Display` text to improve helpfulness,
-but do not repeat a `#[source]` value there because Cloud Hypervisor prints the
-full chain elsewhere.
+Error messages should be sentence-style, concise, and actionable: name the
+affected object (path, device ID, address range) and, where it makes sense,
+the option to change or the accepted values. For `thiserror`-style errors, put
+all non-`#[source]` attributes (if they provide clear value) in the outer
+`Display` text, but do not repeat a `#[source]` value there. Return errors
+instead of logging them as the full chain is logged where the error is handled.
+
+```text
+Bad:  Invalid hotplug method associated with memory zones resizing capability
+Good: Memory zone mem1 sets hotplug_size, which requires --memory hotplug_method=virtio-mem
+```
 
 Use a `NonZero` integer type, such as `NonZeroU32` or `NonZeroUsize`, for fields
 and parameters that must never be 0. This encodes the invariant in the type and
