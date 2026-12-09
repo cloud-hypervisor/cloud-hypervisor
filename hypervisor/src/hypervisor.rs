@@ -29,10 +29,7 @@ pub enum HypervisorError {
     #[error("Failed to check availability of the hypervisor")]
     HypervisorAvailableCheck(#[source] anyhow::Error),
     /// hypervisor creation error
-    #[error(
-        "Failed to create the {name} hypervisor backend",
-        name = format!("{:?}", .backend).to_uppercase()
-    )]
+    #[error("Failed to create the {backend} hypervisor backend")]
     HypervisorCreate {
         backend: HypervisorType,
         #[source]

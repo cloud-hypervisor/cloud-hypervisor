@@ -185,7 +185,7 @@ pub enum Error {
     #[error("The selected CPU profile could not be utilized: failed to obtain feature MSRs")]
     CpuProfileFeatureMsrs(#[source] HypervisorError),
 
-    #[error("Custom CPU profiles are not supported by {0:?}")]
+    #[error("Custom CPU profiles are not supported by {0}")]
     CpuProfileUnsupportedHypervisor(hypervisor::HypervisorType),
 
     // Error writing EBDA address
