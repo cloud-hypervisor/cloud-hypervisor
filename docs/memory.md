@@ -156,6 +156,10 @@ and creates its page tables before the VM starts. This reduces page faults at
 runtime and can surface insufficient backing memory during VM creation. If
 prefaulting fails, VM creation fails with an error.
 
+For virtio-mem, restore prefaults only the blocks plugged at snapshot time,
+which can cover less than the full `hotplug_size` window. A normal boot
+skips prefaulting the virtio-mem hotplug window.
+
 Note that boot of VM will be slower with `prefault` enabled because of allocating
 physical memory and creating page tables in advance, and physical memory of the
 specified size will be consumed quickly.
