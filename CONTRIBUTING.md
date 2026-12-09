@@ -54,6 +54,10 @@ Use a `NonZero` integer type, such as `NonZeroU32` or `NonZeroUsize`, for fields
 and parameters that must never be 0. This encodes the invariant in the type and
 rejects 0 during deserialization, if any.
 
+New configuration options that specify a count should use a `num_` prefix, such
+as `num_queues` or `num_pci_segments`. This applies to CLI parameters, API
+fields, and internal structs.
+
 [Rust Style]: https://github.com/rust-lang/rust/tree/HEAD/src/doc/style-guide/src
 
 ## Basic Checks
