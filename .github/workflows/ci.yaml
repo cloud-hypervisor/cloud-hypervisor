@@ -990,15 +990,15 @@ jobs:
         timeout-minutes: 20
         run: scripts/dev_cli.sh tests --integration-cvm --hypervisor kvm
       - *cancel-run-on-failure
-  virtio-villain:
-    name: virtio-villain
+  virt-villain:
+    name: virt-villain
     needs: [preflight, dco, quality, build]
     if: needs.preflight.outputs.full == 'true'
     timeout-minutes: 60
     runs-on: ubuntu-latest
     env:
-      VILLAIN_REPO: https://github.com/weltling/virtio-villain.git
-      VILLAIN_REF: v1.4.0
+      VILLAIN_REPO: https://github.com/weltling/virt-villain.git
+      VILLAIN_REF: v2.0.1
     steps:
       - name: Code checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1014,36 +1014,36 @@ jobs:
         run: |
           set -eufo pipefail
           sudo apt-get update
-          sudo apt-get install -y musl-tools cpio gzip python3
+          sudo apt-get install -y musl-tools cpio gzip python3 iproute2 util-linux
           sudo apt-get install -y virtiofsd || true
       - name: Build cloud-hypervisor (kvm)
-        run: cargo build --locked --release --bin cloud-hypervisor --no-default-features --features kvm
-      - name: Clone virtio-villain
+        run: cargo build --locked --release --bin cloud-hypervisor --bin ch-remote --no-default-features --features kvm
+      - name: Clone virt-villain
         id: villain-src
         run: |
           set -eufo pipefail
-          git clone "$VILLAIN_REPO" virtio-villain
-          git -C virtio-villain checkout "$VILLAIN_REF"
-          echo "sha=$(git -C virtio-villain rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-      - name: Cache virtio-villain build
+          git clone "$VILLAIN_REPO" virt-villain
+          git -C virt-villain checkout "$VILLAIN_REF"
+          echo "sha=$(git -C virt-villain rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Cache virt-villain build
         id: villain-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: virtio-villain/target
-          key: virtio-villain-${{ runner.os }}-${{ runner.arch }}-${{ steps.villain-src.outputs.sha }}
-      - name: Build virtio-villain initramfs
+          path: virt-villain/target
+          key: virt-villain-${{ runner.os }}-${{ runner.arch }}-${{ steps.villain-src.outputs.sha }}
+      - name: Build virt-villain initramfs
         if: steps.villain-cache.outputs.cache-hit != 'true'
-        run: make -C virtio-villain -j"$(nproc)" initramfs
-      - name: Download the virtio-villain guest kernel
+        run: make -C virt-villain -j"$(nproc)" virtio-initramfs
+      - name: Download the virt-villain guest kernel
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release download --repo cloud-hypervisor/linux --pattern vmlinux-x86_64 --dir "$RUNNER_TEMP"
-      - name: Run virtio-villain suite
-        working-directory: virtio-villain
+      - name: Run virt-villain suite
+        working-directory: virt-villain
         run: |
           set -eufo pipefail
           mkdir -p villain-logs
-          sudo ./run \
+          sudo ./run virtio \
             --vmm "${GITHUB_WORKSPACE}/target/release/cloud-hypervisor" \
             --kernel "${RUNNER_TEMP}/vmlinux-x86_64" \
             --blk-queues 2 --net-queues 2 --cpus 2 --memory 256M \
@@ -1053,11 +1053,11 @@ jobs:
             | tee villain-logs/run.out
       - name: Publish results to run summary
         if: always()
-        working-directory: virtio-villain
+        working-directory: virt-villain
         run: |
           set -eufo pipefail
           {
-            echo '## virtio-villain'
+            echo '## virt-villain'
             echo '```'
             if [ -f villain-logs/run.out ]; then
               sed -n '/tests passed/,$p' villain-logs/run.out
@@ -1066,12 +1066,12 @@ jobs:
             fi
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-      - name: Upload virtio-villain logs
+      - name: Upload virt-villain logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: virtio-villain-logs
-          path: virtio-villain/villain-logs
+          name: virt-villain-logs
+          path: virt-villain/villain-logs
           if-no-files-found: ignore
   # The single required-status check. Branch protection requires this one job.
   all-green:
