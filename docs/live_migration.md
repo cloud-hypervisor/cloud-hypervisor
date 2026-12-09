@@ -320,8 +320,9 @@ following parameters. Unless marked otherwise, they apply to
   has the form `zone_id@host_numa_node`.
 - `external_fds <list of target@[fd,...]>` (`receive-migration`): \
   Replacement file descriptors opened on the destination. Use `net(<id>)`
-  for network FDs, `vfio(<id>)` for VFIO cdev FDs, and `iommu` for the
-  iommufd FD. For migratable VFIO devices, see [Destination File Descriptors](vfio.md#destination-file-descriptors).
+  for network FDs, `vfio(<id>)` for VFIO cdev FDs, `iommu` for the
+  iommufd FD, and `cpus_cgroup` for the vCPU cgroup FD. For migratable
+  VFIO devices, see [Destination File Descriptors](vfio.md#destination-file-descriptors).
 - `clock_restore_mode <advance|preserve>` (`receive-migration`): \
   `advance` (default) advances the guest clock by the elapsed wall time on
   backends that support it. `preserve` restores it without that adjustment.
