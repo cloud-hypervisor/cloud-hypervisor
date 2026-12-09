@@ -108,6 +108,17 @@ impl UffdPages {
             remaining: AtomicU64::new(ranges.iter().map(UffdRange::num_pages).sum()),
         }
     }
+
+    fn complete_loading(&self, key: UffdPage, resolved: bool) {
+        let mut loading = self.loading.lock().unwrap();
+
+        if resolved {
+            self.served[key.range_idx].set_bit(key.page_idx as usize);
+            self.remaining.fetch_sub(1, Ordering::Relaxed);
+        }
+
+        loading.remove(&key);
+    }
 }
 
 /// Userfaultfds sent to a UFFD handler.
@@ -2057,17 +2068,7 @@ impl MemoryManager {
                 }
 
                 let result = source.resolve(fault_uffd.fd(), range, page_idx);
-
-                {
-                    let mut loading = pages.loading.lock().unwrap();
-
-                    if result.is_ok() {
-                        pages.served[range_idx].set_bit(page_idx as usize);
-                        pages.remaining.fetch_sub(1, Ordering::Relaxed);
-                    }
-
-                    loading.remove(&key);
-                }
+                pages.complete_loading(key, result.is_ok());
 
                 match result {
                     Err(_) if uffd_registry.is_stopped() => {
@@ -2163,17 +2164,7 @@ impl MemoryManager {
             }
 
             let result = source.resolve(uffd_fd, range, page_idx);
-
-            {
-                let mut loading = pages.loading.lock().unwrap();
-
-                if result.is_ok() {
-                    pages.served[range_idx].set_bit(page_idx as usize);
-                    pages.remaining.fetch_sub(1, Ordering::Relaxed);
-                }
-
-                loading.remove(&key);
-            }
+            pages.complete_loading(key, result.is_ok());
 
             match result {
                 Ok(()) => return Ok(true),
@@ -4475,8 +4466,13 @@ mod tests {
             },
         ];
         let pages = UffdPages::new(&ranges);
-        pages.served[0].set_bit(0);
-        pages.remaining.fetch_sub(1, Ordering::Relaxed);
+        pages.complete_loading(
+            UffdPage {
+                range_idx: 0,
+                page_idx: 0,
+            },
+            true,
+        );
         pages.loading.lock().unwrap().insert(UffdPage {
             range_idx: 0,
             page_idx: 1,
