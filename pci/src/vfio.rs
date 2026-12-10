@@ -2842,6 +2842,45 @@ impl VfioPciDevice {
         Ok(sparse_areas)
     }
 
+    fn sparse_area_mmap_len(
+        bar: u32,
+        area: &VfioRegionSparseMmapArea,
+        page_size: u64,
+    ) -> Result<u64, VfioPciError> {
+        // KVM_SET_USER_MEMORY_REGION requires memory_size to be a multiple of
+        // the host page size. On aarch64 with 64K pages a device BAR can be
+        // smaller than a page (e.g. 16K NVMe BAR).
+        //
+        // The kernel only sets VFIO_REGION_INFO_FLAG_MMAP on sub-page BARs
+        // after verifying the physical BAR start is page-aligned and reserving
+        // the rest of the page. Expansion is only safe at offset 0 where the
+        // kernel reservation applies.
+        //
+        // fixup_msix_region() ensures MSI-X relocation at >= page_size offset,
+        // so the expanded mmap cannot overlap the trap region.
+        if area.size < page_size {
+            if area.offset != 0 {
+                error!(
+                    "BAR {}: sub-page sparse area at non-zero offset 0x{:x} \
+                     cannot be safely expanded to page size",
+                    bar, area.offset,
+                );
+                return Err(VfioPciError::SubPageSparseArea {
+                    bar,
+                    offset: area.offset,
+                });
+            }
+            info!(
+                "BAR {}: expanding sub-page sparse area mmap from 0x{:x} to \
+                 page size 0x{:x}",
+                bar, area.size, page_size,
+            );
+            Ok(page_size)
+        } else {
+            Ok(area.size)
+        }
+    }
+
     /// Map MMIO regions into the guest, and avoid VM exits when the guest tries
     /// to reach those regions.
     ///
@@ -2910,39 +2949,7 @@ impl VfioPciDevice {
                 }
 
                 for area in sparse_areas.iter() {
-                    // KVM_SET_USER_MEMORY_REGION requires memory_size to be a
-                    // multiple of the host page size. On aarch64 with 64K pages
-                    // a device BAR can be smaller than a page (e.g. 16K NVMe
-                    // BAR).
-                    //
-                    // The kernel only sets VFIO_REGION_INFO_FLAG_MMAP on sub-page
-                    // BARs after verifying the physical BAR start is page-aligned
-                    // and reserving the rest of the page. Expansion is only safe
-                    // at offset 0 where the kernel reservation applies.
-                    //
-                    // fixup_msix_region() ensures MSI-X relocation at >= page_size
-                    // offset, so the expanded mmap cannot overlap the trap region.
-                    let mmap_len = if area.size < page_size {
-                        if area.offset != 0 {
-                            error!(
-                                "BAR {}: sub-page sparse area at non-zero offset 0x{:x} \
-                                 cannot be safely expanded to page size",
-                                region.index, area.offset,
-                            );
-                            return Err(VfioPciError::SubPageSparseArea {
-                                bar: region.index,
-                                offset: area.offset,
-                            });
-                        }
-                        info!(
-                            "BAR {}: expanding sub-page sparse area mmap from 0x{:x} to \
-                             page size 0x{:x}",
-                            region.index, area.size, page_size,
-                        );
-                        page_size
-                    } else {
-                        area.size
-                    };
+                    let mmap_len = Self::sparse_area_mmap_len(region.index, area, page_size)?;
                     let offset = mmap_offset.checked_add(area.offset).ok_or(
                         VfioPciError::SparseAreaOverflow {
                             bar: region.index,
