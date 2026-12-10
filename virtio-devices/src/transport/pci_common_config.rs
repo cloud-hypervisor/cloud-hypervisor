@@ -21,6 +21,7 @@ use crate::{DEVICE_FEATURES_OK, VirtioDevice};
 
 pub const VIRTIO_PCI_COMMON_CONFIG_ID: &str = "virtio_pci_common_config";
 
+pub(super) const VIRTIO_PCI_COMMON_DEVICE_FEATURE_SELECT: u64 = 0x00;
 pub(super) const VIRTIO_PCI_COMMON_MSIX_CONFIG: u64 = 0x10;
 pub(super) const VIRTIO_PCI_COMMON_DEVICE_STATUS: u64 = 0x14;
 pub(super) const VIRTIO_PCI_COMMON_CONFIG_GENERATION: u64 = 0x15;
@@ -390,7 +391,7 @@ impl VirtioPciCommonConfig {
     fn read_common_config_dword(&self, offset: u64) -> u32 {
         debug!("read_common_config_dword: offset 0x{offset:x}");
         match offset {
-            0x00 => self.device_feature_select,
+            VIRTIO_PCI_COMMON_DEVICE_FEATURE_SELECT => self.device_feature_select,
             0x04 => {
                 let locked_device = self.device.lock().unwrap();
                 if self.device_feature_select < 2 {
@@ -411,7 +412,7 @@ impl VirtioPciCommonConfig {
         debug!("write_common_config_dword: offset 0x{offset:x}");
 
         match offset {
-            0x00 => self.device_feature_select = value,
+            VIRTIO_PCI_COMMON_DEVICE_FEATURE_SELECT => self.device_feature_select = value,
             0x08 => self.driver_feature_select = value,
             0x0c => {
                 // Virtio 1.4, 3.1.1: features are fixed once FEATURES_OK is
@@ -572,9 +573,17 @@ mod tests {
         assert_eq!(u32::from_le_bytes(read_back), DUMMY_FEATURES as u32);
 
         // Feature select registers are read/write.
-        regs.write(0x00, &[1, 2, 3, 4], &mut queues);
+        regs.write(
+            VIRTIO_PCI_COMMON_DEVICE_FEATURE_SELECT,
+            &[1, 2, 3, 4],
+            &mut queues,
+        );
         let mut read_back = [0; 4];
-        regs.read(0x00, &mut read_back, &queues);
+        regs.read(
+            VIRTIO_PCI_COMMON_DEVICE_FEATURE_SELECT,
+            &mut read_back,
+            &queues,
+        );
         assert_eq!(u32::from_le_bytes(read_back), 0x0403_0201);
         regs.write(0x08, &[1, 2, 3, 4], &mut queues);
         let mut read_back = [0; 4];
