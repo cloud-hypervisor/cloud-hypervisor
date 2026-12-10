@@ -139,6 +139,10 @@ impl PciDevice for PvPanicDevice {
         self.configuration.read_reg(reg_idx)
     }
 
+    fn bar_address(&self, bar_idx: usize) -> Option<u64> {
+        self.configuration.bar_address(bar_idx)
+    }
+
     fn configure_bars(
         &mut self,
         resources: Option<Vec<Resource>>,

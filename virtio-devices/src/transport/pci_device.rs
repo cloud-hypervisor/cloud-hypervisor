@@ -1028,6 +1028,10 @@ impl PciDevice for VirtioPciDevice {
         }
     }
 
+    fn bar_address(&self, bar_idx: usize) -> Option<u64> {
+        self.configuration.bar_address(bar_idx)
+    }
+
     fn configure_bars(
         &mut self,
         resources: Option<Vec<Resource>>,

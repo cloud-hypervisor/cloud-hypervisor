@@ -108,6 +108,10 @@ impl PciDevice for PciRoot {
         self.config.read_reg(reg_idx)
     }
 
+    fn bar_address(&self, bar_idx: usize) -> Option<u64> {
+        self.config.bar_address(bar_idx)
+    }
+
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
     }

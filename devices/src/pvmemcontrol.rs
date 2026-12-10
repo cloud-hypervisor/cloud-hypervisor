@@ -792,6 +792,10 @@ impl PciDevice for PvmemcontrolDevice {
         self.configuration.read_config_register(reg_idx)
     }
 
+    fn bar_address(&self, bar_idx: usize) -> Option<u64> {
+        self.configuration.bar_address(bar_idx)
+    }
+
     fn read_bar(&mut self, _bar_idx: usize, offset: u64, data: &mut [u8]) {
         self.handle_guest_read(offset, data);
     }
@@ -1001,5 +1005,6 @@ mod tests {
             restored.read_config_register(4),
             dev.read_config_register(4)
         );
+        assert_eq!(restored.bar_address(0), Some(u64::from(bar_addr)));
     }
 }
