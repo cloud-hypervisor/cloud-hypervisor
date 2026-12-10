@@ -67,6 +67,12 @@ pub trait PciDevice: Send {
     /// Gets a register from the configuration space.
     /// * `reg_idx` - The index of the config register to read.
     fn read_config_register(&mut self, reg_idx: usize) -> u32;
+    /// Returns the decoded guest base address for `bar_idx`, or
+    /// [`UNASSIGNED_BAR_ADDRESS`] when its address space decoding is disabled.
+    /// Returns `None` if the BAR slot is unused.
+    fn bar_address(&self, _bar_idx: usize) -> Option<u64> {
+        None
+    }
     /// Reads from BAR `bar_idx` at `offset`.
     fn read_bar(&mut self, _bar_idx: usize, _offset: u64, _data: &mut [u8]) {}
     /// Writes to BAR `bar_idx` at `offset`.
