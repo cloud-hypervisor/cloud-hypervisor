@@ -1495,12 +1495,12 @@ impl VfioCommon {
         Ok(bars)
     }
 
-    fn parse_msix_capabilities(&mut self, cap: u8) -> MsixCap {
-        let msg_ctl = self.vfio_wrapper.read_config_word((cap + 2).into());
+    fn parse_msix_capabilities(&self, offset: u32) -> MsixCap {
+        let msg_ctl = self.vfio_wrapper.read_config_word(offset + 2);
 
-        let table = self.vfio_wrapper.read_config_dword((cap + 4).into());
+        let table = self.vfio_wrapper.read_config_dword(offset + 4);
 
-        let pba = self.vfio_wrapper.read_config_dword((cap + 8).into());
+        let pba = self.vfio_wrapper.read_config_dword(offset + 8);
 
         MsixCap {
             msg_ctl,
@@ -1642,7 +1642,7 @@ impl VfioCommon {
                     {
                         // Parse capability only if the VFIO device
                         // supports MSI-X.
-                        let msix_cap = self.parse_msix_capabilities(cap_iter);
+                        let msix_cap = self.parse_msix_capabilities(u32::from(cap_iter));
                         self.initialize_msix(msix_cap, cap_iter as u32, bdf, None)?;
                     }
                 }
