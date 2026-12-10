@@ -423,52 +423,54 @@ impl PciBus {
         offset: u64,
         data: &[u8],
     ) -> Option<Arc<Barrier>> {
-        let d = self.devices.get_mut(&device_id)?;
-        let mut device = d.device.lock().unwrap();
-
-        let ret = device.write_config_register(register, offset, data);
-        Self::update_bar_mappings(
-            &self.io_bus,
-            &self.mmio_bus,
-            &*self.device_reloc,
-            device.deref_mut(),
-            &mut d.bars,
-        );
-
+        let ret = self
+            .devices
+            .get(&device_id)?
+            .device
+            .lock()
+            .unwrap()
+            .write_config_register(register, offset, data);
+        self.update_bar_mappings();
         ret
     }
 
-    /// Update a device's I/O and MMIO bus ranges and backing mappings to match
-    /// its PCI config space BAR addresses.
-    fn update_bar_mappings(
-        io_bus: &Bus,
-        mmio_bus: &Bus,
-        device_reloc: &dyn DeviceRelocation,
-        device: &mut dyn PciDevice,
-        bars: &mut [PciBar],
-    ) {
-        for bar in bars {
-            let Some(new_base) = device.bar_address(bar.config.idx()) else {
-                continue;
-            };
-            let old_base = bar.mapped_address;
-            if new_base == old_base {
+    /// Update every device's I/O and MMIO bus ranges and backing mappings to
+    /// match its PCI config space BAR addresses.
+    fn update_bar_mappings(&mut self) {
+        for d in self.devices.values_mut() {
+            if d.bars.is_empty() {
                 continue;
             }
-            if let Err(e) = bar.relocate(io_bus, mmio_bus, device_reloc, new_base, device) {
-                if matches!(e, PciRootError::MoveBar { .. })
-                    && new_base != UNASSIGNED_BAR_ADDRESS
-                    && let Err(restore_err) =
-                        bar.update_bus_range(io_bus, mmio_bus, new_base, old_base)
-                {
-                    error!("Failed restoring BAR address range: {restore_err}");
+            let mut dev = d.device.lock().unwrap();
+            for bar in &mut d.bars {
+                let Some(new_base) = dev.bar_address(bar.config.idx()) else {
+                    continue;
+                };
+                let old_base = bar.mapped_address;
+                if new_base == old_base {
+                    continue;
                 }
-                warn!(
-                    "Failed moving device BAR: {e:?}: 0x{:x}->0x{:x}(0x{:x})",
-                    old_base,
+                if let Err(e) = bar.relocate(
+                    &self.io_bus,
+                    &self.mmio_bus,
+                    &*self.device_reloc,
                     new_base,
-                    bar.config.size()
-                );
+                    dev.deref_mut(),
+                ) {
+                    if matches!(e, PciRootError::MoveBar { .. })
+                        && new_base != UNASSIGNED_BAR_ADDRESS
+                        && let Err(restore_err) =
+                            bar.update_bus_range(&self.io_bus, &self.mmio_bus, new_base, old_base)
+                    {
+                        error!("Failed restoring BAR address range: {restore_err}");
+                    }
+                    warn!(
+                        "Failed moving device BAR: {e:?}: 0x{:x}->0x{:x}(0x{:x})",
+                        old_base,
+                        new_base,
+                        bar.config.size()
+                    );
+                }
             }
         }
     }
