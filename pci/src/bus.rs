@@ -5,7 +5,7 @@
 // SPDX-License-Identifier: Apache-2.0 AND BSD-3-Clause
 
 use std::any::Any;
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::ops::DerefMut;
 use std::sync::{Arc, Barrier, Mutex};
 use std::{array, result};
@@ -157,14 +157,14 @@ enum DeviceIdState {
 
 pub struct PciBus {
     /// Devices attached to this bus.
-    devices: HashMap<u8, PciBusDevice>,
+    devices: BTreeMap<u8, PciBusDevice>,
     device_reloc: Arc<dyn DeviceRelocation>,
     device_ids: [DeviceIdState; NUM_DEVICE_IDS as usize],
 }
 
 impl PciBus {
     pub fn new(pci_root: Option<PciRoot>, device_reloc: Arc<dyn DeviceRelocation>) -> Self {
-        let mut devices = HashMap::new();
+        let mut devices = BTreeMap::new();
         let mut device_ids = [DeviceIdState::Free; NUM_DEVICE_IDS as usize];
 
         if let Some(pci_root) = pci_root {
