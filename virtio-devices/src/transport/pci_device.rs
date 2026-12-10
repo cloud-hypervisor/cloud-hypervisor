@@ -1359,6 +1359,7 @@ mod tests {
     use vm_device::interrupt::InterruptSourceConfig;
 
     use super::*;
+    use crate::transport::pci_common_config::VIRTIO_PCI_COMMON_DEVICE_STATUS;
     use crate::{ActivateError, DEVICE_NEEDS_RESET, GuestMemory};
 
     struct TestInterruptSourceGroup {
@@ -1515,12 +1516,12 @@ mod tests {
         let slice = cap.as_mut_bytes();
 
         // Program cap.offset = 0x14, cap.length = 1 (byte access)
-        slice[6..10].copy_from_slice(&0x14u32.to_le_bytes());
+        slice[6..10].copy_from_slice(&(VIRTIO_PCI_COMMON_DEVICE_STATUS as u32).to_le_bytes());
         slice[10..14].copy_from_slice(&1u32.to_le_bytes());
 
         // PCI config reads always produce 4 bytes, but cap.length = 1
         let (bar_offset, access_len) = cap.bar_access_params(0, 4);
-        assert_eq!(bar_offset, 0x14);
+        assert_eq!(bar_offset, VIRTIO_PCI_COMMON_DEVICE_STATUS);
         assert_eq!(access_len, 1);
     }
 
@@ -1544,7 +1545,7 @@ mod tests {
         let slice = cap.as_mut_bytes();
 
         // Program cap.offset = 0x14, cap.length = 4
-        slice[6..10].copy_from_slice(&0x14u32.to_le_bytes());
+        slice[6..10].copy_from_slice(&(VIRTIO_PCI_COMMON_DEVICE_STATUS as u32).to_le_bytes());
         slice[10..14].copy_from_slice(&4u32.to_le_bytes());
 
         // 2-byte access at window_offset = 2 targets 0x16 with length 2
@@ -1726,7 +1727,11 @@ mod tests {
         );
 
         // Writing 0 to device_status requests a device reset.
-        dev.write_bar(0, COMMON_CONFIG_BAR_OFFSET + 0x14, &[0]);
+        dev.write_bar(
+            0,
+            COMMON_CONFIG_BAR_OFFSET + VIRTIO_PCI_COMMON_DEVICE_STATUS,
+            &[0],
+        );
         assert_eq!(dev.interrupt_status.load(Ordering::Acquire), 0);
     }
 
@@ -1786,7 +1791,7 @@ mod tests {
         let mut dev = make_virtio_pci_device_with_queues(1);
         dev.write_bar(
             VIRTIO_CONFIG_BAR_INDEX,
-            COMMON_CONFIG_BAR_OFFSET + 0x14,
+            COMMON_CONFIG_BAR_OFFSET + VIRTIO_PCI_COMMON_DEVICE_STATUS,
             &[DEVICE_ACKNOWLEDGE as u8],
         );
 
@@ -1855,7 +1860,7 @@ mod tests {
         // - 0x14 (1B): device_status
         // - 0x15 (1B): config_generation
         // - 0x16 (2B): queue_select
-        dev.cap_pci_cfg_info.cap.cap.offset = Le32::from(0x14);
+        dev.cap_pci_cfg_info.cap.cap.offset = Le32::from(VIRTIO_PCI_COMMON_DEVICE_STATUS as u32);
         dev.cap_pci_cfg_info.cap.cap.length = Le32::from(4);
 
         let hdr_size = size_of::<VirtioPciCap>();
