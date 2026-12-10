@@ -33,6 +33,7 @@ pub(super) const VIRTIO_PCI_COMMON_QUEUE_SELECT: u64 = 0x16;
 pub(super) const VIRTIO_PCI_COMMON_QUEUE_SIZE: u64 = 0x18;
 pub(super) const VIRTIO_PCI_COMMON_QUEUE_MSIX_VECTOR: u64 = 0x1a;
 pub(super) const VIRTIO_PCI_COMMON_QUEUE_ENABLE: u64 = 0x1c;
+pub(super) const VIRTIO_PCI_COMMON_QUEUE_NOTIFY_OFF: u64 = 0x1e;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct VirtioPciCommonConfigState {
@@ -304,7 +305,7 @@ impl VirtioPciCommonConfig {
             VIRTIO_PCI_COMMON_QUEUE_ENABLE => {
                 u16::from(self.with_queue(queues, |q| q.ready()).unwrap_or(false))
             }
-            0x1e => self.queue_select, // notify_off
+            VIRTIO_PCI_COMMON_QUEUE_NOTIFY_OFF => self.queue_select,
             _ => {
                 debug!("invalid virtio register word read: 0x{offset:x}");
                 0
