@@ -37,6 +37,7 @@ pub(super) const VIRTIO_PCI_COMMON_QUEUE_NOTIFY_OFF: u64 = 0x1e;
 pub(super) const VIRTIO_PCI_COMMON_QUEUE_DESC_LOW: u64 = 0x20;
 pub(super) const VIRTIO_PCI_COMMON_QUEUE_DESC_HIGH: u64 = 0x24;
 pub(super) const VIRTIO_PCI_COMMON_QUEUE_AVAIL_LOW: u64 = 0x28;
+pub(super) const VIRTIO_PCI_COMMON_QUEUE_AVAIL_HIGH: u64 = 0x2c;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct VirtioPciCommonConfigState {
@@ -462,7 +463,9 @@ impl VirtioPciCommonConfig {
             VIRTIO_PCI_COMMON_QUEUE_AVAIL_LOW => {
                 self.with_queue_mut(queues, |q| q.set_avail_ring_address(Some(value), None));
             }
-            0x2c => self.with_queue_mut(queues, |q| q.set_avail_ring_address(None, Some(value))),
+            VIRTIO_PCI_COMMON_QUEUE_AVAIL_HIGH => {
+                self.with_queue_mut(queues, |q| q.set_avail_ring_address(None, Some(value)));
+            }
             0x30 => self.with_queue_mut(queues, |q| q.set_used_ring_address(Some(value), None)),
             0x34 => self.with_queue_mut(queues, |q| q.set_used_ring_address(None, Some(value))),
             _ => {
