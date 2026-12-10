@@ -1158,10 +1158,6 @@ impl PciDevice for VirtioPciDevice {
         Ok(())
     }
 
-    fn restore_bar_addr(&mut self, params: &BarReprogrammingParams) {
-        self.configuration.restore_bar_addr(params);
-    }
-
     fn read_bar(&mut self, bar_idx: usize, offset: u64, data: &mut [u8]) {
         if bar_idx != VIRTIO_CONFIG_BAR_INDEX {
             return;

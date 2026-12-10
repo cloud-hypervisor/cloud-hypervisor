@@ -782,10 +782,6 @@ impl PciDevice for PvmemcontrolDevice {
         self.configuration.read_config_register(reg_idx)
     }
 
-    fn restore_bar_addr(&mut self, params: &BarReprogrammingParams) {
-        self.configuration.restore_bar_addr(params);
-    }
-
     fn read_bar(&mut self, _bar_idx: usize, offset: u64, data: &mut [u8]) {
         self.handle_guest_read(offset, data);
     }

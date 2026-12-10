@@ -366,10 +366,6 @@ impl PciDevice for VfioUserPciDevice {
         self.common.configure_bars(resources.as_deref())
     }
 
-    fn restore_bar_addr(&mut self, params: &BarReprogrammingParams) {
-        self.common.configuration.restore_bar_addr(params);
-    }
-
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
     }

@@ -326,12 +326,10 @@ impl PciBus {
                 .device_reloc
                 .move_bar(bar, device, &bar_bus_devices[bar_idx])
             {
-                // Rollback the changes from detect_bar_reprogramming().
                 warn!(
-                    "Failed moving device BAR: {e}: 0x{:x}->0x{:x}(0x{:x}), keeping old BAR",
+                    "Failed moving device BAR: {e}: 0x{:x}->0x{:x}(0x{:x})",
                     bar.old_base, bar.new_base, bar.len
                 );
-                device.restore_bar_addr(bar);
             }
         }
     }
