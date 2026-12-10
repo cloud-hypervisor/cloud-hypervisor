@@ -26,6 +26,7 @@ pub(super) const VIRTIO_PCI_COMMON_DEVICE_FEATURE: u64 = 0x04;
 pub(super) const VIRTIO_PCI_COMMON_DRIVER_FEATURE_SELECT: u64 = 0x08;
 pub(super) const VIRTIO_PCI_COMMON_DRIVER_FEATURE: u64 = 0x0c;
 pub(super) const VIRTIO_PCI_COMMON_MSIX_CONFIG: u64 = 0x10;
+pub(super) const VIRTIO_PCI_COMMON_NUM_QUEUES: u64 = 0x12;
 pub(super) const VIRTIO_PCI_COMMON_DEVICE_STATUS: u64 = 0x14;
 pub(super) const VIRTIO_PCI_COMMON_CONFIG_GENERATION: u64 = 0x15;
 pub(super) const VIRTIO_PCI_COMMON_QUEUE_MSIX_VECTOR: u64 = 0x1a;
@@ -287,7 +288,7 @@ impl VirtioPciCommonConfig {
         debug!("read_common_config_word: offset 0x{offset:x}");
         match offset {
             VIRTIO_PCI_COMMON_MSIX_CONFIG => self.msix_config.load(Ordering::Acquire),
-            0x12 => queues.len() as u16, // num_queues
+            VIRTIO_PCI_COMMON_NUM_QUEUES => queues.len() as u16,
             0x16 => self.queue_select,
             0x18 => self.with_queue(queues, |q| q.size()).unwrap_or(0),
             VIRTIO_PCI_COMMON_QUEUE_MSIX_VECTOR => self
