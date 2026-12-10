@@ -21,7 +21,7 @@ use crate::configuration::{
     PciBarConfiguration, PciBarRegionType, PciBridgeSubclass, PciClassCode, PciConfiguration,
     PciHeaderType,
 };
-use crate::device::{BarReprogrammingParams, DeviceRelocation, PciDevice, UNASSIGNED_BAR_ADDRESS};
+use crate::device::{DeviceRelocation, PciDevice, UNASSIGNED_BAR_ADDRESS};
 
 /// Denotes the PCI device ID of a bus' root bridge device.
 pub const PCI_ROOT_DEVICE_ID: u8 = 0;
@@ -97,11 +97,9 @@ impl PciDevice for PciRoot {
         reg_idx: usize,
         offset: u64,
         data: &[u8],
-    ) -> (Vec<BarReprogrammingParams>, Option<Arc<Barrier>>) {
-        (
-            self.config.write_config_register(reg_idx, offset, data),
-            None,
-        )
+    ) -> Option<Arc<Barrier>> {
+        self.config.write_config_register(reg_idx, offset, data);
+        None
     }
 
     fn read_config_register(&mut self, reg_idx: usize) -> u32 {
@@ -192,16 +190,9 @@ impl PciBar {
     ) -> Result<()> {
         let idx = self.config.idx();
         let old_base = self.mapped_address;
-        let params = BarReprogrammingParams {
-            bar_idx: Some(idx),
-            old_base,
-            new_base,
-            len: self.config.size(),
-            region_type: self.config.region_type(),
-        };
         if new_base == UNASSIGNED_BAR_ADDRESS {
             device_reloc
-                .move_bar(&params, dev)
+                .move_bar(idx, old_base, new_base, dev)
                 .map_err(|source| PciRootError::MoveBar { bar: idx, source })?;
             self.update_bus_range(io_bus, mmio_bus, old_base, new_base)
                 .map_err(|source| PciRootError::UpdateBarRange { bar: idx, source })?;
@@ -209,7 +200,7 @@ impl PciBar {
             self.update_bus_range(io_bus, mmio_bus, old_base, new_base)
                 .map_err(|source| PciRootError::UpdateBarRange { bar: idx, source })?;
             device_reloc
-                .move_bar(&params, dev)
+                .move_bar(idx, old_base, new_base, dev)
                 .map_err(|source| PciRootError::MoveBar { bar: idx, source })?;
         }
         self.mapped_address = new_base;
@@ -435,7 +426,7 @@ impl PciBus {
         let d = self.devices.get_mut(&device_id)?;
         let mut device = d.device.lock().unwrap();
 
-        let (_, ret) = device.write_config_register(register, offset, data);
+        let ret = device.write_config_register(register, offset, data);
         Self::update_bar_mappings(
             &self.io_bus,
             &self.mmio_bus,
@@ -755,7 +746,9 @@ mod tests {
     impl DeviceRelocation for MockDeviceRelocation {
         fn move_bar(
             &self,
-            _params: &BarReprogrammingParams,
+            _bar_idx: usize,
+            _old_base: u64,
+            _new_base: u64,
             _pci_dev: &mut dyn PciDevice,
         ) -> Result<(), io::Error> {
             Ok(())
@@ -951,7 +944,9 @@ mod tests {
         impl DeviceRelocation for RefusingReloc {
             fn move_bar(
                 &self,
-                _params: &BarReprogrammingParams,
+                _bar_idx: usize,
+                _old_base: u64,
+                _new_base: u64,
                 _pci_dev: &mut dyn PciDevice,
             ) -> Result<(), io::Error> {
                 Err(io::Error::other("move refused"))

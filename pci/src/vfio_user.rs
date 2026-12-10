@@ -28,8 +28,8 @@ use crate::vfio::{
     find_alignment,
 };
 use crate::{
-    BarReprogrammingParams, PciBarConfiguration, PciBarRegion, PciBdf, PciDevice, PciDeviceError,
-    PciSubclass, UNASSIGNED_BAR_ADDRESS, VfioPciError,
+    PciBarConfiguration, PciBarRegion, PciBdf, PciDevice, PciDeviceError, PciSubclass,
+    UNASSIGNED_BAR_ADDRESS, VfioPciError,
 };
 
 pub struct VfioUserPciDevice {
@@ -375,7 +375,7 @@ impl PciDevice for VfioUserPciDevice {
         reg_idx: usize,
         offset: u64,
         data: &[u8],
-    ) -> (Vec<BarReprogrammingParams>, Option<Arc<Barrier>>) {
+    ) -> Option<Arc<Barrier>> {
         self.common.write_config_register(reg_idx, offset, data)
     }
 

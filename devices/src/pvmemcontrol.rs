@@ -12,9 +12,9 @@ use std::{fmt, io, mem, ptr, result};
 
 use log::{debug, warn};
 use pci::{
-    BarReprogrammingParams, PCI_CONFIGURATION_ID, PciBarConfiguration, PciBarPrefetchable,
-    PciBarRegionType, PciBdf, PciClassCode, PciConfiguration, PciDevice, PciDeviceError,
-    PciHeaderType, PciSubclass, UNASSIGNED_BAR_ADDRESS,
+    PCI_CONFIGURATION_ID, PciBarConfiguration, PciBarPrefetchable, PciBarRegionType, PciBdf,
+    PciClassCode, PciConfiguration, PciDevice, PciDeviceError, PciHeaderType, PciSubclass,
+    UNASSIGNED_BAR_ADDRESS,
 };
 use thiserror::Error;
 use vm_allocator::GuestMemory;
@@ -780,16 +780,14 @@ impl PciDevice for PvmemcontrolDevice {
         reg_idx: usize,
         offset: u64,
         data: &[u8],
-    ) -> (Vec<BarReprogrammingParams>, Option<Arc<Barrier>>) {
-        (
-            self.configuration
-                .write_config_register(reg_idx, offset, data),
-            None,
-        )
+    ) -> Option<Arc<Barrier>> {
+        self.configuration
+            .write_config_register(reg_idx, offset, data);
+        None
     }
 
     fn read_config_register(&mut self, reg_idx: usize) -> u32 {
-        self.configuration.read_config_register(reg_idx)
+        self.configuration.read_reg(reg_idx)
     }
 
     fn bar_address(&self, bar_idx: usize) -> Option<u64> {

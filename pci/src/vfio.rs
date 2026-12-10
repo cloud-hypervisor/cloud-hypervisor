@@ -58,10 +58,10 @@ use crate::configuration::{
 use crate::msi::{Error as MsiError, MSI_CONFIG_ID, MsiConfigState};
 use crate::msix::{Error as MsixError, MsixConfigState};
 use crate::{
-    BarReprogrammingParams, MSIX_CONFIG_ID, MSIX_TABLE_ENTRY_SIZE, MsiCap, MsiConfig, MsixCap,
-    MsixConfig, PCI_CONFIGURATION_ID, PciBarConfiguration, PciBarPrefetchable, PciBarRegion,
-    PciBarRegionType, PciBdf, PciCapabilityId, PciClassCode, PciConfiguration, PciDevice,
-    PciDeviceError, PciExpressCapability, PciExpressCapabilityId, PciHeaderType, PciSubclass,
+    MSIX_CONFIG_ID, MSIX_TABLE_ENTRY_SIZE, MsiCap, MsiConfig, MsixCap, MsixConfig,
+    PCI_CONFIGURATION_ID, PciBarConfiguration, PciBarPrefetchable, PciBarRegion, PciBarRegionType,
+    PciBdf, PciCapabilityId, PciClassCode, PciConfiguration, PciDevice, PciDeviceError,
+    PciExpressCapability, PciExpressCapabilityId, PciHeaderType, PciSubclass,
     UNASSIGNED_BAR_ADDRESS, msi_num_capable_vectors,
 };
 
@@ -379,8 +379,8 @@ pub(crate) struct VfioP2pMapping {
 }
 
 impl VfioBarMemoryRegion {
-    fn guest_address(&self) -> Option<GuestAddress> {
-        self.region.lock().unwrap().guest_address()
+    fn bar_address(&self) -> Option<GuestAddress> {
+        self.region.lock().unwrap().bar_address()
     }
 
     fn map_for_p2p(&mut self, vfio: &dyn Vfio) -> Result<(), VfioPciError> {
@@ -1013,28 +1013,24 @@ impl VfioCommon {
             == COMMAND_REG_MEMORY_SPACE_MASK
     }
 
-    fn update_p2p_mappings(
-        &mut self,
-        last_memory_space_enabled: bool,
-        pending_bars: &[BarReprogrammingParams],
-    ) {
+    fn update_p2p_mappings(&mut self, last_memory_space_enabled: bool) {
         let memory_space_enabled = self.is_memory_space_enabled();
         if memory_space_enabled == last_memory_space_enabled {
             return;
         }
 
         for mmio_region in self.bars.iter_mut() {
-            let bar_idx = mmio_region.index as usize;
-            if pending_bars.iter().any(|bar| bar.bar_idx == Some(bar_idx))
-                || self.configuration.has_pending_bar_reprogram(bar_idx)
-            {
-                continue;
-            }
+            let expected_address = self.configuration.bar_address(mmio_region.index as usize);
             for bar_memory_region in mmio_region.bar_memory_regions.iter_mut() {
-                if bar_memory_region.guest_address().is_none() {
+                let Some(bar_address) = bar_memory_region.bar_address() else {
                     continue;
-                }
+                };
                 if memory_space_enabled {
+                    // Skip BARs whose mapping has not moved to the decoded
+                    // address yet as move_bar() will map P2P once relocated.
+                    if expected_address != Some(bar_address.raw_value()) {
+                        continue;
+                    }
                     if let Err(e) = bar_memory_region.map_for_p2p(&*self.vfio_wrapper) {
                         error!(
                             "Could not map region {} for peer to peer DMA: {:#}",
@@ -1061,7 +1057,7 @@ impl VfioCommon {
                 continue;
             }
             for bar_memory_region in &mut region.bar_memory_regions {
-                if bar_memory_region.region.lock().unwrap().bar_address() == new_address {
+                if bar_memory_region.bar_address() == new_address {
                     continue;
                 }
                 let map_p2p = memory_space_enabled && bar_memory_region.p2p_mapping.is_some();
@@ -2048,8 +2044,7 @@ impl VfioCommon {
                 // write_non_bar_config_register() so config patches, MSI/MSI-X
                 // updates, and shadow synchronization apply consistently, while
                 // ignoring writes to BAR registers to prevent guest BAR
-                // reprogramming via the mirror and avoiding draining
-                // pending_bar_reprogram where write_bar() cannot return it.
+                // reprogramming via the mirror.
                 let reg_idx = (config_offset / PCI_CONFIG_REGISTER_SIZE as u64) as usize;
                 let reg_off = config_offset % PCI_CONFIG_REGISTER_SIZE as u64;
                 if matches!(data.len(), 1 | 2 | 4)
@@ -2060,7 +2055,7 @@ impl VfioCommon {
                     let update_p2p = reg_idx == COMMAND_REG && self.has_p2p_mappings();
                     let was_enabled = update_p2p && self.is_memory_space_enabled();
                     if self.write_non_bar_config_register(reg_idx, reg_off, data) && update_p2p {
-                        self.update_p2p_mappings(was_enabled, &[]);
+                        self.update_p2p_mappings(was_enabled);
                     }
                 }
             } else {
@@ -2135,9 +2130,9 @@ impl VfioCommon {
         // device init values and a snapshot encodes PCI_COMMAND as zero.
         //
         // Use the raw write_* helpers rather than the PciConfiguration method
-        // self.configuration.write_config_register(), which would otherwise drain
-        // pending_bar_reprogram, owned by the BAR block below, and rerun MSI-X
-        // set_msg_ctl, already done by update_msix_capabilities above.
+        // self.configuration.write_config_register(), which would otherwise
+        // rerun MSI-X set_msg_ctl, already done by update_msix_capabilities
+        // above.
         let byte_offset = reg_idx * PCI_CONFIG_REGISTER_SIZE + offset as usize;
         match data.len() {
             1 => self.configuration.write_byte(byte_offset, data[0]),
@@ -2159,7 +2154,7 @@ impl VfioCommon {
         reg_idx: usize,
         offset: u64,
         data: &[u8],
-    ) -> (Vec<BarReprogrammingParams>, Option<Arc<Barrier>>) {
+    ) -> Option<Arc<Barrier>> {
         // When the guest wants to write to a BAR, we trap it into
         // our local configuration space. We're not reprogramming
         // VFIO device.
@@ -2169,32 +2164,17 @@ impl VfioCommon {
             // We keep our local cache updated with the BARs.
             // We'll read it back from there when the guest is asking
             // for BARs (see read_config_register()).
-            return (
-                self.configuration
-                    .write_config_register(reg_idx, offset, data),
-                None,
-            );
+            self.configuration
+                .write_config_register(reg_idx, offset, data);
+            return None;
         }
 
-        let old_command = self.configuration.read_reg(COMMAND_REG);
         let update_p2p = reg_idx == COMMAND_REG && self.has_p2p_mappings();
         let was_enabled = update_p2p && self.is_memory_space_enabled();
-        if !self.write_non_bar_config_register(reg_idx, offset, data) {
-            return (Vec::new(), None);
+        if self.write_non_bar_config_register(reg_idx, offset, data) && update_p2p {
+            self.update_p2p_mappings(was_enabled);
         }
-
-        let mut pending = if reg_idx == COMMAND_REG {
-            let new_command = self.configuration.read_reg(COMMAND_REG);
-            self.configuration
-                .unmap_disabled_bars(old_command, new_command)
-        } else {
-            Vec::new()
-        };
-        pending.extend(self.configuration.drain_pending_bar_reprogram());
-        if update_p2p {
-            self.update_p2p_mappings(was_enabled, &pending);
-        }
-        (pending, None)
+        None
     }
 
     pub(crate) fn read_config_register(&mut self, reg_idx: usize) -> u32 {
@@ -3029,7 +3009,7 @@ impl PciDevice for VfioPciDevice {
         reg_idx: usize,
         offset: u64,
         data: &[u8],
-    ) -> (Vec<BarReprogrammingParams>, Option<Arc<Barrier>>) {
+    ) -> Option<Arc<Barrier>> {
         self.common.write_config_register(reg_idx, offset, data)
     }
 
@@ -4579,7 +4559,7 @@ mod tests {
     }
 
     #[test]
-    fn nvidia_bar0_config_mirror_command_reg_preserves_pending_bar_reprogram() {
+    fn nvidia_bar0_config_mirror_command_reg_updates_decoded_bar_address() {
         let mock = MockNvidiaDevice::new();
         let mut common = test_vfio_common(Arc::clone(&mock), None);
         common.vendor_id = VENDOR_NVIDIA;
@@ -4601,14 +4581,16 @@ mod tests {
             bar_memory_regions: Vec::new(),
         });
 
-        // Queue a pending BAR reprogramming while MSE is disabled.
+        // Update BAR0 while MSE is disabled.
         let new_bar0_gpa: u32 = 0xd000_0000;
-        let (reprogram, _) =
-            common.write_config_register(PCI_CONFIG_BAR0_INDEX, 0, &new_bar0_gpa.to_le_bytes());
-        assert!(reprogram.is_empty());
+        common.write_config_register(PCI_CONFIG_BAR0_INDEX, 0, &new_bar0_gpa.to_le_bytes());
+        assert_eq!(
+            common.configuration.bar_address(bar0),
+            Some(UNASSIGNED_BAR_ADDRESS)
+        );
 
         // Enabling MSE via the BAR0 config space mirror updates COMMAND_REG in
-        // hardware and shadow without silently draining pending_bar_reprogram.
+        // hardware and shadow, exposing the new decoded BAR address.
         let cmd = COMMAND_REG_MEMORY_SPACE_MASK as u16;
         common.write_bar(bar0, 0x88004, &cmd.to_le_bytes());
         assert_eq!(mock.config_dword(0x04) & 0xffff, u32::from(cmd));
@@ -4616,16 +4598,10 @@ mod tests {
             common.configuration.read_reg(COMMAND_REG) & 0xffff,
             u32::from(cmd)
         );
-
-        // A subsequent PCI config write still observes and drains the pending
-        // BAR reprogramming parameters.
-        let (reprogram, _) = common.write_config_register(COMMAND_REG, 0, &cmd.to_le_bytes());
-        assert_eq!(reprogram.len(), 1);
-        assert_eq!(reprogram[0].old_base, bar0_gpa);
-        assert_eq!(reprogram[0].new_base, u64::from(new_bar0_gpa));
-
-        let (reprogram, _) = common.write_config_register(COMMAND_REG, 0, &cmd.to_le_bytes());
-        assert!(reprogram.is_empty());
+        assert_eq!(
+            common.configuration.bar_address(bar0),
+            Some(u64::from(new_bar0_gpa))
+        );
     }
 
     #[cfg(feature = "kvm")]
@@ -4720,28 +4696,25 @@ mod tests {
         let enable = COMMAND_REG_MEMORY_SPACE_MASK as u16;
         let disable = 0u16;
 
-        // Enabling memory decoding maps the assigned BAR. Disabling emits an
-        // unmap that removes the mapping and P2P entry via move_bar().
-        let (pending, _) = common.write_config_register(COMMAND_REG, 0, &enable.to_le_bytes());
-        assert!(pending.is_empty());
-        let (pending, _) = common.write_config_register(COMMAND_REG, 0, &disable.to_le_bytes());
-        assert_eq!(pending.len(), 1);
-        assert_eq!(pending[0].old_base, old_base);
-        assert_eq!(pending[0].new_base, UNASSIGNED_BAR_ADDRESS);
-        common.move_bar(0, pending[0].new_base).unwrap();
-
-        // Reprogramming the BAR while decoding is off queues the move; re-enabling
-        // decoding must not map at `old_base` before `move_bar()` maps `new_base`.
-        let (pending, _) = common.write_config_register(
-            PCI_CONFIG_BAR0_INDEX,
-            0,
-            &(new_base as u32).to_le_bytes(),
+        // Enabling memory decoding maps the assigned BAR. Disabling unmaps P2P
+        // immediately and move_bar() removes the BAR mapping.
+        common.write_config_register(COMMAND_REG, 0, &enable.to_le_bytes());
+        common.write_config_register(COMMAND_REG, 0, &disable.to_le_bytes());
+        assert_eq!(
+            common.configuration.bar_address(0),
+            Some(UNASSIGNED_BAR_ADDRESS)
         );
-        assert!(pending.is_empty());
-        let (pending, _) = common.write_config_register(COMMAND_REG, 0, &enable.to_le_bytes());
-        assert_eq!(pending.len(), 1);
-        assert_eq!(pending[0].old_base, UNASSIGNED_BAR_ADDRESS);
-        assert_eq!(pending[0].new_base, new_base);
+        common.move_bar(0, UNASSIGNED_BAR_ADDRESS).unwrap();
+
+        // Reprogramming the BAR while decoding is off and then re-enabling
+        // decoding must not map at `old_base` before `move_bar()` maps `new_base`.
+        common.write_config_register(PCI_CONFIG_BAR0_INDEX, 0, &(new_base as u32).to_le_bytes());
+        assert_eq!(
+            common.configuration.bar_address(0),
+            Some(UNASSIGNED_BAR_ADDRESS)
+        );
+        common.write_config_register(COMMAND_REG, 0, &enable.to_le_bytes());
+        assert_eq!(common.configuration.bar_address(0), Some(new_base));
         assert_eq!(
             *ops.events.lock().unwrap(),
             vec![
@@ -4750,7 +4723,7 @@ mod tests {
             ]
         );
 
-        common.move_bar(0, pending[0].new_base).unwrap();
+        common.move_bar(0, new_base).unwrap();
         assert_eq!(
             *ops.events.lock().unwrap(),
             vec![

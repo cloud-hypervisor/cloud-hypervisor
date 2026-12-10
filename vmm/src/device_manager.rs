@@ -100,9 +100,9 @@ use libc::{
 use log::{debug, error, info, warn};
 use net_util::MacAddr;
 use pci::{
-    BarReprogrammingParams, DeviceRelocation, PasidCap, PciBarConfiguration, PciBarRegion, PciBdf,
-    PciDevice, PciExpressCapability, UNASSIGNED_BAR_ADDRESS, VfioBar, VfioDmaMapping,
-    VfioPciDevice, VfioUserDmaMapping, VfioUserPciDevice, VfioUserPciDeviceError,
+    DeviceRelocation, PasidCap, PciBarConfiguration, PciBarRegion, PciBdf, PciDevice,
+    PciExpressCapability, UNASSIGNED_BAR_ADDRESS, VfioBar, VfioDmaMapping, VfioPciDevice,
+    VfioUserDmaMapping, VfioUserPciDevice, VfioUserPciDeviceError,
 };
 use rate_limiter::group;
 use rate_limiter::group::RateLimiterGroup;
@@ -734,16 +734,11 @@ impl PciBarManager {
 impl DeviceRelocation for PciBarManager {
     fn move_bar(
         &self,
-        params: &BarReprogrammingParams,
+        bar_idx: usize,
+        old_base: u64,
+        new_base: u64,
         pci_dev: &mut dyn PciDevice,
     ) -> result::Result<(), io::Error> {
-        let bar_idx = params
-            .bar_idx
-            .expect("bar_idx is set on detection and on restore");
-        let BarReprogrammingParams {
-            old_base, new_base, ..
-        } = *params;
-
         pci_dev.move_bar(bar_idx, new_base)?;
 
         if old_base != UNASSIGNED_BAR_ADDRESS {
