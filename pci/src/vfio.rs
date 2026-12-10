@@ -142,10 +142,6 @@ pub enum VfioPciError {
     },
     #[error("Sparse area at offset {offset:#x} of BAR {bar} overflows")]
     SparseAreaOverflow { bar: u32, offset: u64 },
-    #[error(
-        "Sub-page sparse area at non-zero offset {offset:#x} of BAR {bar} cannot be safely expanded to the page size"
-    )]
-    SubPageSparseArea { bar: u32, offset: u64 },
     #[error("No interrupt notifier for {kind} vector {vector}")]
     MissingNotifier {
         kind: &'static str,
@@ -2835,43 +2831,28 @@ impl VfioPciDevice {
         Ok(sparse_areas)
     }
 
+    /// Determine the mmap length for a sparse area of a VFIO BAR, or `None` if
+    /// the area cannot be directly mapped into guest memory and should fall
+    /// back to trapped MMIO.
     fn sparse_area_mmap_len(
-        bar: u32,
+        bar_length: u64,
+        region_size: u64,
         area: &VfioRegionSparseMmapArea,
         page_size: u64,
-    ) -> Result<u64, VfioPciError> {
-        // KVM_SET_USER_MEMORY_REGION requires memory_size to be a multiple of
-        // the host page size. On aarch64 with 64K pages a device BAR can be
-        // smaller than a page (e.g. 16K NVMe BAR).
-        //
-        // The kernel only sets VFIO_REGION_INFO_FLAG_MMAP on sub-page BARs
-        // after verifying the physical BAR start is page-aligned and reserving
-        // the rest of the page. Expansion is only safe at offset 0 where the
-        // kernel reservation applies.
-        //
-        // fixup_msix_region() ensures MSI-X relocation at >= page_size offset,
-        // so the expanded mmap cannot overlap the trap region.
-        if area.size < page_size {
-            if area.offset != 0 {
-                error!(
-                    "BAR {}: sub-page sparse area at non-zero offset 0x{:x} \
-                     cannot be safely expanded to page size",
-                    bar, area.offset,
-                );
-                return Err(VfioPciError::SubPageSparseArea {
-                    bar,
-                    offset: area.offset,
-                });
-            }
-            info!(
-                "BAR {}: expanding sub-page sparse area mmap from 0x{:x} to \
-                 page size 0x{:x}",
-                bar, area.size, page_size,
-            );
-            Ok(page_size)
-        } else {
-            Ok(area.size)
+    ) -> Option<u64> {
+        if bar_length < page_size || area.size == 0 {
+            return None;
         }
+        if area.offset.is_multiple_of(page_size) && area.size.is_multiple_of(page_size) {
+            return Some(area.size);
+        }
+        // Expanding a sub-page physical BAR to page_size is safe at offset 0
+        // when the virtual BAR is at least page_size, as VFIO only allows
+        // mmap when the device owns the rest of the host page.
+        if region_size < page_size && area.offset == 0 && area.size == region_size {
+            return Some(page_size);
+        }
+        None
     }
 
     /// Map MMIO regions into the guest, and avoid VM exits when the guest tries
@@ -2920,6 +2901,24 @@ impl VfioPciDevice {
                     Vec::new()
                 };
 
+                let page_size = get_page_size();
+                if region.length < page_size {
+                    info!(
+                        "Skipping VFIO BAR mmap for device {} BAR {} \
+                         (size = {:#x} < host page size {page_size:#x}), \
+                         falling back to trapped MMIO",
+                        self.bdf, region.index, region.length
+                    );
+                    if self.p2p_dma {
+                        warn!(
+                            "Skipping P2P DMA mapping of BAR {} of device {}: its size \
+                             {:#x} is smaller than the host page size {page_size:#x}",
+                            region.index, self.bdf, region.length
+                        );
+                    }
+                    continue;
+                }
+
                 let mmap_size = self.device.get_region_size(region.index);
                 let mmap_offset = self.device.get_region_offset(region.index);
 
@@ -2931,18 +2930,27 @@ impl VfioPciDevice {
                 )?;
 
                 let region = &mut self.common.bars[region_idx];
-                let page_size = get_page_size();
-                let map_p2p = self.p2p_dma && region.length >= page_size;
+                let map_p2p = self.p2p_dma && mmap_size >= page_size;
                 if self.p2p_dma && !map_p2p {
                     warn!(
-                        "Skipping P2P DMA mapping of BAR {} of device {}: its size \
-                         0x{:x} is smaller than the host page size 0x{page_size:x}",
-                        region.index, self.bdf, region.length
+                        "Skipping P2P DMA mapping of BAR {} of device {}: its physical size \
+                         {mmap_size:#x} is smaller than the host page size {page_size:#x}",
+                        region.index, self.bdf
                     );
                 }
 
                 for area in sparse_areas.iter() {
-                    let mmap_len = Self::sparse_area_mmap_len(region.index, area, page_size)?;
+                    let Some(mmap_len) =
+                        Self::sparse_area_mmap_len(region.length, mmap_size, area, page_size)
+                    else {
+                        warn!(
+                            "Skipping VFIO BAR mmap for device {} BAR {} sparse area \
+                             (offset = {:#x}, size = {:#x}) for page size {page_size:#x}, \
+                             falling back to trapped MMIO",
+                            self.bdf, region.index, area.offset, area.size
+                        );
+                        continue;
+                    };
                     let offset = mmap_offset.checked_add(area.offset).ok_or(
                         VfioPciError::SparseAreaOverflow {
                             bar: region.index,
@@ -4931,6 +4939,84 @@ mod tests {
                 ("unmap", old_base, page_size as usize),
                 ("map", new_base, page_size as usize),
             ]
+        );
+    }
+
+    #[test]
+    fn sparse_area_mmap_len_handles_sub_page_and_alignment() {
+        let page_64k = 0x1_0000;
+        let area = |offset, size| VfioRegionSparseMmapArea { offset, size };
+
+        // Sub-page virtual BAR falls back to trapped MMIO so guest placement
+        // cannot hit unaligned KVM EINVAL or shadow a neighbour in the page.
+        assert_eq!(
+            VfioPciDevice::sparse_area_mmap_len(0x4000, 0x4000, &area(0, 0x4000), page_64k),
+            None
+        );
+        assert_eq!(
+            VfioPciDevice::sparse_area_mmap_len(0x100, 0x100, &area(0, 0x100), 0x1000),
+            None
+        );
+
+        // Sub-page physical BAR whose virtual BAR was enlarged (e.g. by
+        // fixup_msix_region()) safely expands offset 0 to page_size.
+        assert_eq!(
+            VfioPciDevice::sparse_area_mmap_len(2 * page_64k, 0x4000, &area(0, 0x4000), page_64k),
+            Some(page_64k)
+        );
+
+        // Normal page-aligned, page-multiple areas map directly.
+        assert_eq!(
+            VfioPciDevice::sparse_area_mmap_len(
+                2 * page_64k,
+                2 * page_64k,
+                &area(page_64k, page_64k),
+                page_64k,
+            ),
+            Some(page_64k)
+        );
+
+        // Sub-page area on a >= page_size physical BAR or non-zero offset,
+        // unaligned offset/size, and zero-sized areas all fall back to trap.
+        assert_eq!(
+            VfioPciDevice::sparse_area_mmap_len(
+                2 * page_64k,
+                2 * page_64k,
+                &area(0, 0x4000),
+                page_64k,
+            ),
+            None
+        );
+        assert_eq!(
+            VfioPciDevice::sparse_area_mmap_len(
+                2 * page_64k,
+                2 * page_64k,
+                &area(page_64k, 0x4000),
+                page_64k,
+            ),
+            None
+        );
+        assert_eq!(
+            VfioPciDevice::sparse_area_mmap_len(
+                2 * page_64k,
+                2 * page_64k,
+                &area(0x1000, page_64k),
+                page_64k,
+            ),
+            None
+        );
+        assert_eq!(
+            VfioPciDevice::sparse_area_mmap_len(
+                2 * page_64k,
+                2 * page_64k,
+                &area(0, page_64k + 0x4000),
+                page_64k,
+            ),
+            None
+        );
+        assert_eq!(
+            VfioPciDevice::sparse_area_mmap_len(2 * page_64k, 2 * page_64k, &area(0, 0), page_64k,),
+            None
         );
     }
 }
