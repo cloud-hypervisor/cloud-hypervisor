@@ -30,6 +30,7 @@ pub(super) const VIRTIO_PCI_COMMON_NUM_QUEUES: u64 = 0x12;
 pub(super) const VIRTIO_PCI_COMMON_DEVICE_STATUS: u64 = 0x14;
 pub(super) const VIRTIO_PCI_COMMON_CONFIG_GENERATION: u64 = 0x15;
 pub(super) const VIRTIO_PCI_COMMON_QUEUE_SELECT: u64 = 0x16;
+pub(super) const VIRTIO_PCI_COMMON_QUEUE_SIZE: u64 = 0x18;
 pub(super) const VIRTIO_PCI_COMMON_QUEUE_MSIX_VECTOR: u64 = 0x1a;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -291,7 +292,7 @@ impl VirtioPciCommonConfig {
             VIRTIO_PCI_COMMON_MSIX_CONFIG => self.msix_config.load(Ordering::Acquire),
             VIRTIO_PCI_COMMON_NUM_QUEUES => queues.len() as u16,
             VIRTIO_PCI_COMMON_QUEUE_SELECT => self.queue_select,
-            0x18 => self.with_queue(queues, |q| q.size()).unwrap_or(0),
+            VIRTIO_PCI_COMMON_QUEUE_SIZE => self.with_queue(queues, |q| q.size()).unwrap_or(0),
             VIRTIO_PCI_COMMON_QUEUE_MSIX_VECTOR => self
                 .msix_queues
                 .lock()
@@ -313,7 +314,7 @@ impl VirtioPciCommonConfig {
         match offset {
             VIRTIO_PCI_COMMON_MSIX_CONFIG => self.msix_config.store(value, Ordering::Release),
             VIRTIO_PCI_COMMON_QUEUE_SELECT => self.queue_select = value,
-            0x18 => self.with_queue_mut(queues, |q| q.set_size(value)),
+            VIRTIO_PCI_COMMON_QUEUE_SIZE => self.with_queue_mut(queues, |q| q.set_size(value)),
             VIRTIO_PCI_COMMON_QUEUE_MSIX_VECTOR => {
                 if let Some(entry) = self
                     .msix_queues
@@ -774,14 +775,22 @@ mod tests {
         let mut queues = vec![Queue::new(QUEUE_SIZE).unwrap()];
         let addresses = [0x1000u64, 0x2000, 0x3000];
 
-        regs.write(0x18, &8u16.to_le_bytes(), &mut queues);
+        regs.write(
+            VIRTIO_PCI_COMMON_QUEUE_SIZE,
+            &8u16.to_le_bytes(),
+            &mut queues,
+        );
         for (offset, address) in [0x20, 0x28, 0x30].into_iter().zip(addresses) {
             regs.write(offset, &address.to_le_bytes(), &mut queues);
         }
         regs.write(0x1c, &1u16.to_le_bytes(), &mut queues);
         assert!(queues[0].ready());
 
-        regs.write(0x18, &16u16.to_le_bytes(), &mut queues);
+        regs.write(
+            VIRTIO_PCI_COMMON_QUEUE_SIZE,
+            &16u16.to_le_bytes(),
+            &mut queues,
+        );
         for offset in [0x20, 0x28, 0x30] {
             regs.write(offset, &u64::MAX.to_le_bytes(), &mut queues);
         }
