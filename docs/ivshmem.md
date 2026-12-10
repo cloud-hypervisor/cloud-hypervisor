@@ -21,7 +21,8 @@ enabled by default or in the release binaries.
 
 `--ivshmem`, an optional argument, can be passed to enable ivshmem device.
 This argument takes a file as a `path` value and a file size as a `size` value.
-The `size` value must be 2^n. See `cloud-hypervisor --help` for the syntax.
+The `size` value must be a power of 2 and a multiple of the host page size. See
+`cloud-hypervisor --help` for the syntax.
 
 ## Example
 
