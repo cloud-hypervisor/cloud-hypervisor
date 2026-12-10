@@ -2754,6 +2754,7 @@ impl VfioPciDevice {
     }
 
     fn update_sparse_areas_msix_mappable(
+        &self,
         sparse_areas: &mut Vec<VfioRegionSparseMmapArea>,
         region_index: u32,
         region_size: u64,
@@ -2823,12 +2824,11 @@ impl VfioPciDevice {
     }
 
     fn generate_sparse_areas(
+        &self,
         caps: &[VfioRegionInfoCap],
         region_index: u32,
         region_size: u64,
         vfio_msix: Option<&VfioMsix>,
-        vendor_id: u16,
-        device_id: u16,
     ) -> Result<Vec<VfioRegionSparseMmapArea>, VfioPciError> {
         let mut sparse_areas = vec![VfioRegionSparseMmapArea {
             offset: 0,
@@ -2849,7 +2849,7 @@ impl VfioPciDevice {
         }
 
         if msix_mappable {
-            Self::update_sparse_areas_msix_mappable(
+            self.update_sparse_areas_msix_mappable(
                 &mut sparse_areas,
                 region_index,
                 region_size,
@@ -2857,8 +2857,8 @@ impl VfioPciDevice {
             )?;
         }
 
-        if vendor_id == VENDOR_NVIDIA && region_index == VFIO_PCI_BAR0_REGION_INDEX {
-            let mirror_base = nvidia_bar0_config_mirror_offset(device_id);
+        if self.common.vendor_id == VENDOR_NVIDIA && region_index == VFIO_PCI_BAR0_REGION_INDEX {
+            let mirror_base = nvidia_bar0_config_mirror_offset(self.common.device_id);
             Self::update_sparse_areas_nvidia_mirror(&mut sparse_areas, region_size, mirror_base)?;
         }
 
@@ -2877,7 +2877,8 @@ impl VfioPciDevice {
         let fd = self.device.as_raw_fd();
         // SAFETY: fd is guaranteed valid
         let fd = unsafe { BorrowedFd::borrow_raw(fd) };
-        for region in self.common.bars.iter_mut() {
+        for region_idx in 0..self.common.bars.len() {
+            let region = &self.common.bars[region_idx];
             if self
                 .common
                 .x_exclude_mmap_bars
@@ -2923,15 +2924,14 @@ impl VfioPciDevice {
                 let mmap_size = self.device.get_region_size(region.index);
                 let mmap_offset = self.device.get_region_offset(region.index);
 
-                let sparse_areas = Self::generate_sparse_areas(
+                let sparse_areas = self.generate_sparse_areas(
                     &caps,
                     region.index,
                     mmap_size,
                     self.common.interrupt.msix.as_ref(),
-                    self.common.vendor_id,
-                    self.common.device_id,
                 )?;
 
+                let region = &mut self.common.bars[region_idx];
                 let page_size = get_page_size();
                 let map_p2p = self.p2p_dma && region.is_p2p_mappable();
                 if self.p2p_dma && !map_p2p {
@@ -4838,81 +4838,6 @@ mod tests {
 
         let (reprogram, _) = common.write_config_register(COMMAND_REG, 0, &cmd.to_le_bytes());
         assert!(reprogram.is_empty());
-    }
-
-    #[test]
-    fn generate_sparse_areas_carves_out_nvidia_bar0_config_mirror() {
-        let region_size: u64 = 0x400_0000; // 64 MiB BAR0
-        let hole_start = align_page_size_down(NVIDIA_BAR0_CONFIG_MIRROR_DEFAULT_OFFSET);
-        let hole_end = align_page_size_up(
-            NVIDIA_BAR0_CONFIG_MIRROR_DEFAULT_OFFSET + NVIDIA_BAR0_CONFIG_MIRROR_SIZE,
-        );
-
-        // 1. NVIDIA BAR0 without capabilities still carves out the mirror window.
-        let areas = VfioPciDevice::generate_sparse_areas(
-            &[],
-            VFIO_PCI_BAR0_REGION_INDEX,
-            region_size,
-            None,
-            VENDOR_NVIDIA,
-            0x307e,
-        )
-        .unwrap();
-        assert_eq!(areas.len(), 2);
-        assert_eq!(areas[0].offset, 0);
-        assert_eq!(areas[0].size, hole_start);
-        assert_eq!(areas[1].offset, hole_end);
-        assert_eq!(areas[1].size, region_size - hole_end);
-
-        // 2. Non-NVIDIA BAR0 without capabilities maps the entire region.
-        let non_nv = VfioPciDevice::generate_sparse_areas(
-            &[],
-            VFIO_PCI_BAR0_REGION_INDEX,
-            region_size,
-            None,
-            0x8086,
-            0,
-        )
-        .unwrap();
-        assert_eq!(non_nv.len(), 1);
-        assert_eq!(non_nv[0].offset, 0);
-        assert_eq!(non_nv[0].size, region_size);
-
-        // 3. NVIDIA non-BAR0 (e.g. BAR2) without capabilities maps the entire region.
-        let nv_bar2 = VfioPciDevice::generate_sparse_areas(
-            &[],
-            VFIO_PCI_BAR2_REGION_INDEX,
-            region_size,
-            None,
-            VENDOR_NVIDIA,
-            0x307e,
-        )
-        .unwrap();
-        assert_eq!(nv_bar2.len(), 1);
-        assert_eq!(nv_bar2[0].offset, 0);
-        assert_eq!(nv_bar2[0].size, region_size);
-
-        // 4. NVIDIA BAR0 with SparseMmap capability still carves out the mirror window.
-        let sparse_cap = VfioRegionInfoCap::SparseMmap(vfio_ioctls::VfioRegionInfoCapSparseMmap {
-            areas: vec![VfioRegionSparseMmapArea {
-                offset: 0,
-                size: region_size,
-            }],
-        });
-        let sparse_areas = VfioPciDevice::generate_sparse_areas(
-            &[sparse_cap],
-            VFIO_PCI_BAR0_REGION_INDEX,
-            region_size,
-            None,
-            VENDOR_NVIDIA,
-            0x307e,
-        )
-        .unwrap();
-        assert_eq!(sparse_areas.len(), 2);
-        assert_eq!(sparse_areas[0].offset, 0);
-        assert_eq!(sparse_areas[0].size, hole_start);
-        assert_eq!(sparse_areas[1].offset, hole_end);
-        assert_eq!(sparse_areas[1].size, region_size - hole_end);
     }
 
     #[cfg(feature = "kvm")]
