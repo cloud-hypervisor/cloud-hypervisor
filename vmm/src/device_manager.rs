@@ -805,12 +805,7 @@ impl PciBarManager {
     }
 
     // Update the device_tree resources associated with the device
-    fn update_device_tree(
-        &self,
-        pci_dev: &dyn PciDevice,
-        bar_idx: usize,
-        new_base: u64,
-    ) -> result::Result<(), io::Error> {
+    fn update_device_tree(&self, pci_dev: &dyn PciDevice, bar_idx: usize, new_base: u64) {
         if let Some(id) = pci_dev.id() {
             if let Some(node) = self.device_tree.lock().unwrap().get_mut(&id) {
                 let mut resource_updated = false;
@@ -825,18 +820,12 @@ impl PciBarManager {
                 }
 
                 if !resource_updated {
-                    return Err(io::Error::other(format!(
-                        "Couldn't find a resource for BAR {bar_idx} of device {id}"
-                    )));
+                    error!("Couldn't find a resource for BAR {bar_idx} of device {id}");
                 }
             } else {
-                return Err(io::Error::other(format!(
-                    "Couldn't find device {id} from device tree"
-                )));
+                error!("Couldn't find device {id} from device tree");
             }
         }
-
-        Ok(())
     }
 
     fn update_bus_range(
@@ -944,7 +933,8 @@ impl DeviceRelocation for PciBarManager {
                 }
             })?;
 
-        self.update_device_tree(pci_dev, bar_idx, new_base)
+        self.update_device_tree(pci_dev, bar_idx, new_base);
+        Ok(())
     }
 }
 
