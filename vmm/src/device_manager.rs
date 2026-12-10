@@ -5470,8 +5470,35 @@ impl DeviceManager {
         // VFIO device or a virtio-pci one.
         // In case the 'id' refers to a virtio device, we must find the PCI
         // node by looking at the parent.
-        let device_tree = self.device_tree.lock().unwrap();
-        let Some(node) = device_tree.get(id) else {
+        // Clone the handle under the tree lock, then drop the lock before
+        // taking the PCI device lock. BAR reprogramming holds that device
+        // lock and then updates the tree.
+        let pci_device = {
+            let device_tree = self.device_tree.lock().unwrap();
+            if let Some(node) = device_tree.get(id) {
+                let pci_device_node = if node.pci_bdf.is_some() && node.pci_device_handle.is_some()
+                {
+                    node
+                } else {
+                    let parent = node
+                        .parent
+                        .as_ref()
+                        .ok_or(DeviceManagerError::MissingNode)?;
+                    device_tree
+                        .get(parent)
+                        .ok_or(DeviceManagerError::MissingNode)?
+                };
+
+                let pci_device_bdf: PciBdf = pci_device_node
+                    .pci_bdf
+                    .ok_or(DeviceManagerError::MissingDeviceNodePciBdf)?;
+                Some((pci_device_bdf, pci_device_node.pci_device_handle.clone()))
+            } else {
+                None
+            }
+        };
+
+        let Some((pci_device_bdf, pci_device_handle)) = pci_device else {
             if !self.config.lock().unwrap().remove_device(id) {
                 return Err(DeviceManagerError::UnknownDeviceId(id.to_string()));
             }
@@ -5481,33 +5508,14 @@ impl DeviceManager {
                 .retain(|dev| dev.lock().unwrap().id() != id);
             return Ok(());
         };
-
-        let pci_device_node = if node.pci_bdf.is_some() && node.pci_device_handle.is_some() {
-            node
-        } else {
-            let parent = node
-                .parent
-                .as_ref()
-                .ok_or(DeviceManagerError::MissingNode)?;
-            device_tree
-                .get(parent)
-                .ok_or(DeviceManagerError::MissingNode)?
-        };
-
-        let pci_device_bdf: PciBdf = pci_device_node
-            .pci_bdf
-            .ok_or(DeviceManagerError::MissingDeviceNodePciBdf)?;
         let pci_segment_id = pci_device_bdf.segment();
 
         if !self.is_iommu_device_removable(pci_device_bdf) {
             return Err(DeviceManagerError::InvalidIommuRemove(pci_device_bdf));
         }
 
-        let pci_device_handle = pci_device_node
-            .pci_device_handle
-            .as_ref()
-            .ok_or(DeviceManagerError::MissingPciDevice)?;
-        if let PciDeviceHandle::Virtio(virtio_pci_device) = pci_device_handle {
+        let pci_device_handle = pci_device_handle.ok_or(DeviceManagerError::MissingPciDevice)?;
+        if let PciDeviceHandle::Virtio(virtio_pci_device) = &pci_device_handle {
             let virtio_pci_device = virtio_pci_device.lock().unwrap();
             if !virtio_pci_device.is_removable() {
                 let device_type = virtio_pci_device
@@ -5968,6 +5976,23 @@ impl DeviceManager {
         Arc::clone(&self.device_tree)
     }
 
+    /// Devices that participate in pause, snapshot, and migration.
+    ///
+    /// Collects owned handles under the tree lock and drops that lock before
+    /// returning. `Arc::clone` only keeps the handle alive.
+    fn migratable_devices(&self) -> Vec<(String, Arc<Mutex<dyn Migratable>>)> {
+        self.device_tree
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|(id, node)| {
+                node.migratable
+                    .as_ref()
+                    .map(|device| (id.clone(), Arc::clone(device)))
+            })
+            .collect()
+    }
+
     #[cfg(target_arch = "x86_64")]
     pub fn notify_power_button(&self) -> DeviceManagerResult<()> {
         self.ged_notification_device
@@ -6352,15 +6377,13 @@ fn create_s5_sleep_state(sink: &mut dyn acpi_tables::AmlSink) {
 
 impl Pausable for DeviceManager {
     fn pause(&mut self) -> result::Result<(), MigratableError> {
-        for (_, device_node) in self.device_tree.lock().unwrap().iter() {
-            if let Some(migratable) = &device_node.migratable {
-                match migratable.lock().unwrap().pause() {
-                    Ok(()) => {}
-                    Err(MigratableError::DeviceDisconnected(id)) => {
-                        warn!("Skipping pause for disconnected device {id}");
-                    }
-                    Err(e) => return Err(e),
+        for (_, device) in self.migratable_devices() {
+            match device.lock().unwrap().pause() {
+                Ok(()) => {}
+                Err(MigratableError::DeviceDisconnected(id)) => {
+                    warn!("Skipping pause for disconnected device {id}");
                 }
+                Err(e) => return Err(e),
             }
         }
         // On AArch64, the pause of device manager needs to trigger
@@ -6379,15 +6402,13 @@ impl Pausable for DeviceManager {
     }
 
     fn resume(&mut self) -> result::Result<(), MigratableError> {
-        for (_, device_node) in self.device_tree.lock().unwrap().iter() {
-            if let Some(migratable) = &device_node.migratable {
-                match migratable.lock().unwrap().resume() {
-                    Ok(()) => {}
-                    Err(MigratableError::DeviceDisconnected(id)) => {
-                        warn!("Skipping resume for disconnected device {id}");
-                    }
-                    Err(e) => return Err(e),
+        for (_, device) in self.migratable_devices() {
+            match device.lock().unwrap().resume() {
+                Ok(()) => {}
+                Err(MigratableError::DeviceDisconnected(id)) => {
+                    warn!("Skipping resume for disconnected device {id}");
                 }
+                Err(e) => return Err(e),
             }
         }
         let mut notification = AcpiNotificationFlags::MEMORY_DEVICES_CHANGED
@@ -6418,11 +6439,9 @@ impl Snapshottable for DeviceManager {
         }
 
         // We aggregate all devices snapshots.
-        for (_, device_node) in self.device_tree.lock().unwrap().iter() {
-            if let Some(migratable) = &device_node.migratable {
-                let mut migratable = migratable.lock().unwrap();
-                snapshot.add_snapshot(migratable.id(), migratable.snapshot()?);
-            }
+        for (_, device) in self.migratable_devices() {
+            let mut migratable = device.lock().unwrap();
+            snapshot.add_snapshot(migratable.id(), migratable.snapshot()?);
         }
 
         Ok(snapshot)
@@ -6433,48 +6452,38 @@ impl Transportable for DeviceManager {}
 
 impl Migratable for DeviceManager {
     fn start_dirty_log(&mut self) -> result::Result<(), MigratableError> {
-        for (_, device_node) in self.device_tree.lock().unwrap().iter() {
-            if let Some(migratable) = &device_node.migratable {
-                migratable.lock().unwrap().start_dirty_log()?;
-            }
+        for (_, device) in self.migratable_devices() {
+            device.lock().unwrap().start_dirty_log()?;
         }
         Ok(())
     }
 
     fn stop_dirty_log(&mut self) -> result::Result<(), MigratableError> {
-        for (_, device_node) in self.device_tree.lock().unwrap().iter() {
-            if let Some(migratable) = &device_node.migratable {
-                migratable.lock().unwrap().stop_dirty_log()?;
-            }
+        for (_, device) in self.migratable_devices() {
+            device.lock().unwrap().stop_dirty_log()?;
         }
         Ok(())
     }
 
     fn dirty_log(&mut self) -> result::Result<MemoryRangeTable, MigratableError> {
         let mut table = MemoryRangeTable::default();
-        for (_, device_node) in self.device_tree.lock().unwrap().iter() {
-            if let Some(migratable) = &device_node.migratable {
-                table.extend(migratable.lock().unwrap().dirty_log()?);
-            }
+        for (_, device) in self.migratable_devices() {
+            table.extend(device.lock().unwrap().dirty_log()?);
         }
         Ok(table)
     }
 
     fn notify_started_migration(&mut self) -> result::Result<(), MigratableError> {
-        for (_, device_node) in self.device_tree.lock().unwrap().iter() {
-            if let Some(migratable) = &device_node.migratable {
-                migratable.lock().unwrap().notify_started_migration()?;
-            }
+        for (_, device) in self.migratable_devices() {
+            device.lock().unwrap().notify_started_migration()?;
         }
         Ok(())
     }
 
     fn notify_failed_migration(&mut self) -> result::Result<(), MigratableError> {
         let mut result = Ok(());
-        for (id, device_node) in self.device_tree.lock().unwrap().iter() {
-            if let Some(migratable) = &device_node.migratable
-                && let Err(e) = migratable.lock().unwrap().notify_failed_migration()
-            {
+        for (id, device) in self.migratable_devices() {
+            if let Err(e) = device.lock().unwrap().notify_failed_migration() {
                 warn!(
                     "Failed to abort migration for device {id}: {}",
                     flatten_error_chain_to_string(&e)
@@ -6486,10 +6495,8 @@ impl Migratable for DeviceManager {
     }
 
     fn notify_completed_migration(&mut self) -> result::Result<(), MigratableError> {
-        for (_, device_node) in self.device_tree.lock().unwrap().iter() {
-            if let Some(migratable) = &device_node.migratable {
-                migratable.lock().unwrap().notify_completed_migration()?;
-            }
+        for (_, device) in self.migratable_devices() {
+            device.lock().unwrap().notify_completed_migration()?;
         }
         Ok(())
     }
@@ -6956,6 +6963,193 @@ mod tests {
         assert_matches!(
             create_mmio_ranges(0x100000, 0x3fffff, 1024, &[1; 1024], 4 << 10),
             Err(DeviceManagerError::PciSegmentMmioAperture(0))
+        );
+    }
+    #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
+    #[test]
+    fn remove_device_does_not_hold_device_tree_lock() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        use virtio_devices::{ActivateResult, ActivationContext, VirtioDevice};
+
+        struct LockCheckingVirtioDevice {
+            device_tree: Weak<Mutex<DeviceTree>>,
+            checked: Arc<AtomicBool>,
+        }
+
+        impl VirtioDevice for LockCheckingVirtioDevice {
+            fn device_type(&self) -> u32 {
+                VirtioDeviceType::Block as u32
+            }
+
+            fn queue_max_sizes(&self) -> &[u16] {
+                &[128]
+            }
+
+            fn activate(&mut self, _context: ActivationContext) -> ActivateResult {
+                Ok(())
+            }
+
+            fn is_removable(&self) -> bool {
+                let device_tree = self
+                    .device_tree
+                    .upgrade()
+                    .expect("device_tree was dropped unexpectedly");
+                drop(
+                    device_tree
+                        .try_lock()
+                        .expect("device_tree lock held during remove_device"),
+                );
+                self.checked.store(true, Ordering::SeqCst);
+                true
+            }
+        }
+
+        let (_firmware, vm) = new_test_vm(serde_json::json!({
+            "memory": {"size": 0x8000000}
+        }));
+        let device_tree = vm.device_tree();
+        let checked = Arc::new(AtomicBool::new(false));
+        let id = "lock_checking_virtio".to_string();
+        device_tree
+            .lock()
+            .unwrap()
+            .insert(id.clone(), device_node!(id));
+
+        let probe = Arc::new(Mutex::new(LockCheckingVirtioDevice {
+            device_tree: Arc::downgrade(&device_tree),
+            checked: Arc::clone(&checked),
+        }));
+
+        let dm = vm.device_manager();
+        let mut dm = dm.lock().unwrap();
+        dm.add_virtio_pci_device(probe, &None, &id, 0, true, None, None, None)
+            .unwrap();
+        checked.store(false, Ordering::SeqCst);
+
+        dm.remove_device(&id).unwrap();
+        assert!(checked.load(Ordering::SeqCst));
+    }
+
+    #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
+    #[test]
+    fn migratable_methods_do_not_hold_device_tree_lock() {
+        struct LockCheckingDevice {
+            device_tree: Weak<Mutex<DeviceTree>>,
+            calls: Vec<&'static str>,
+        }
+
+        impl LockCheckingDevice {
+            fn assert_device_tree_unlocked(&mut self, op: &'static str) {
+                let device_tree = self
+                    .device_tree
+                    .upgrade()
+                    .expect("device_tree was dropped unexpectedly");
+                drop(
+                    device_tree
+                        .try_lock()
+                        .unwrap_or_else(|_| panic!("device_tree lock held during {op}")),
+                );
+                self.calls.push(op);
+            }
+        }
+
+        impl Pausable for LockCheckingDevice {
+            fn pause(&mut self) -> result::Result<(), MigratableError> {
+                self.assert_device_tree_unlocked("pause");
+                Ok(())
+            }
+
+            fn resume(&mut self) -> result::Result<(), MigratableError> {
+                self.assert_device_tree_unlocked("resume");
+                Ok(())
+            }
+        }
+
+        impl Snapshottable for LockCheckingDevice {
+            fn id(&self) -> String {
+                "lock_checking_device".to_string()
+            }
+
+            fn snapshot(&mut self) -> result::Result<Snapshot, MigratableError> {
+                self.assert_device_tree_unlocked("snapshot");
+                Ok(Snapshot::default())
+            }
+        }
+
+        impl Transportable for LockCheckingDevice {}
+
+        impl Migratable for LockCheckingDevice {
+            fn start_dirty_log(&mut self) -> result::Result<(), MigratableError> {
+                self.assert_device_tree_unlocked("start_dirty_log");
+                Ok(())
+            }
+
+            fn stop_dirty_log(&mut self) -> result::Result<(), MigratableError> {
+                self.assert_device_tree_unlocked("stop_dirty_log");
+                Ok(())
+            }
+
+            fn dirty_log(&mut self) -> result::Result<MemoryRangeTable, MigratableError> {
+                self.assert_device_tree_unlocked("dirty_log");
+                Ok(MemoryRangeTable::default())
+            }
+
+            fn notify_started_migration(&mut self) -> result::Result<(), MigratableError> {
+                self.assert_device_tree_unlocked("notify_started_migration");
+                Ok(())
+            }
+
+            fn notify_failed_migration(&mut self) -> result::Result<(), MigratableError> {
+                self.assert_device_tree_unlocked("notify_failed_migration");
+                Ok(())
+            }
+
+            fn notify_completed_migration(&mut self) -> result::Result<(), MigratableError> {
+                self.assert_device_tree_unlocked("notify_completed_migration");
+                Ok(())
+            }
+        }
+
+        let (_firmware, vm) = new_test_vm(serde_json::json!({
+            "memory": {"size": 0x8000000}
+        }));
+        let device_tree = vm.device_tree();
+        let probe = Arc::new(Mutex::new(LockCheckingDevice {
+            device_tree: Arc::downgrade(&device_tree),
+            calls: Vec::new(),
+        }));
+        let id = "lock_checking_device".to_string();
+        device_tree
+            .lock()
+            .unwrap()
+            .insert(id.clone(), device_node!(id, probe));
+
+        let dm = vm.device_manager();
+        let mut dm = dm.lock().unwrap();
+        dm.pause().unwrap();
+        dm.resume().unwrap();
+        dm.snapshot().unwrap();
+        dm.start_dirty_log().unwrap();
+        dm.stop_dirty_log().unwrap();
+        dm.dirty_log().unwrap();
+        dm.notify_started_migration().unwrap();
+        dm.notify_failed_migration().unwrap();
+        dm.notify_completed_migration().unwrap();
+
+        assert_eq!(
+            probe.lock().unwrap().calls,
+            vec![
+                "pause",
+                "resume",
+                "snapshot",
+                "start_dirty_log",
+                "stop_dirty_log",
+                "dirty_log",
+                "notify_started_migration",
+                "notify_failed_migration",
+                "notify_completed_migration",
+            ]
         );
     }
 }
