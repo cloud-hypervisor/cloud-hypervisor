@@ -1020,6 +1020,38 @@ impl PciConfiguration {
         Ok(())
     }
 
+    /// Returns the decoded guest base address for `bar_idx`, or
+    /// [`UNASSIGNED_BAR_ADDRESS`] when its address space decoding is disabled
+    /// in the command register. Returns `None` for unused slots and the upper
+    /// half of a 64-bit BAR.
+    pub fn bar_address(&self, bar_idx: usize) -> Option<u64> {
+        let command = self.read_reg(COMMAND_REG);
+        if bar_idx == ROM_BAR_IDX {
+            if !self.rom_bar_used {
+                return None;
+            }
+            if command & COMMAND_REG_MEMORY_SPACE_MASK == 0 {
+                return Some(UNASSIGNED_BAR_ADDRESS);
+            }
+            return Some(u64::from(
+                self.rom_bar_addr & self.writable_bits[ROM_BAR_REG],
+            ));
+        }
+
+        let region_type = self.bars.get(bar_idx)?.r#type?;
+        if command & region_type.command_decode_mask() == 0 {
+            return Some(UNASSIGNED_BAR_ADDRESS);
+        }
+
+        let reg_idx = BAR0_REG + bar_idx;
+        let mut address = u64::from(self.bars[bar_idx].addr & self.writable_bits[reg_idx]);
+        if region_type == PciBarRegionType::Memory64BitRegion {
+            address |=
+                u64::from(self.bars[bar_idx + 1].addr & self.writable_bits[reg_idx + 1]) << 32;
+        }
+        Some(address)
+    }
+
     /// Returns the address of the given BAR region.
     pub fn get_bar_addr(&self, bar_num: usize) -> u64 {
         let bar_idx = BAR0_REG + bar_num;
@@ -2246,5 +2278,128 @@ mod tests {
         assert_eq!(io_remaps[0].bar_idx, Some(0));
         assert_eq!(io_remaps[0].old_base, UNASSIGNED_BAR_ADDRESS);
         assert_eq!(io_remaps[0].new_base, 0xc000);
+    }
+
+    #[test]
+    fn bar_address_waits_for_upper_half_of_64bit_bar() {
+        let mut cfg = reloc_config(None);
+        let bar = PciBarConfiguration::new(
+            0,
+            RELOC_BAR_SIZE,
+            PciBarRegionType::Memory64BitRegion,
+            PciBarPrefetchable::Prefetchable,
+        )
+        .set_address(0x4_0000_0000);
+        cfg.add_pci_bar(&bar).unwrap();
+        cfg.write_reg(COMMAND_REG, COMMAND_REG_MEMORY_SPACE_MASK);
+
+        // The low bar write does not change bar_address() until the upper half is written.
+        cfg.write_config_register(BAR0_REG, 0, &0x1000_0000u32.to_le_bytes());
+        assert_eq!(cfg.bar_address(0), Some(0x4_0000_0000));
+        assert_eq!(cfg.bar_address(1), None);
+
+        cfg.write_config_register(BAR0_REG + 1, 0, &8u32.to_le_bytes());
+        assert_eq!(cfg.bar_address(0), Some(0x8_1000_0000));
+    }
+
+    #[test]
+    fn bar_address_tracks_rom_bar() {
+        let mut cfg = reloc_config(None);
+        assert_eq!(cfg.bar_address(ROM_BAR_IDX), None);
+
+        let bar = PciBarConfiguration::new(
+            ROM_BAR_IDX,
+            RELOC_BAR_SIZE,
+            PciBarRegionType::Memory32BitRegion,
+            PciBarPrefetchable::NotPrefetchable,
+        )
+        .set_address(0xf000_0000);
+        cfg.add_pci_rom_bar(&bar, 1).unwrap();
+        assert_eq!(cfg.bar_address(ROM_BAR_IDX), Some(UNASSIGNED_BAR_ADDRESS));
+
+        cfg.write_reg(COMMAND_REG, COMMAND_REG_MEMORY_SPACE_MASK);
+        assert_eq!(cfg.bar_address(ROM_BAR_IDX), Some(0xf000_0000));
+
+        cfg.write_config_register(ROM_BAR_REG, 0, &0xf100_0000u32.to_le_bytes());
+        assert_eq!(cfg.bar_address(ROM_BAR_IDX), Some(0xf100_0000));
+    }
+
+    #[test]
+    fn bar_address_respects_command_register_decoding() {
+        let mut cfg = reloc_config(None);
+        let io_bar = PciBarConfiguration::new(
+            0,
+            0x100,
+            PciBarRegionType::IoRegion,
+            PciBarPrefetchable::NotPrefetchable,
+        )
+        .set_address(0xc000);
+        cfg.add_pci_bar(&io_bar).unwrap();
+        let mem32_bar = PciBarConfiguration::new(
+            1,
+            RELOC_BAR_SIZE,
+            PciBarRegionType::Memory32BitRegion,
+            PciBarPrefetchable::NotPrefetchable,
+        )
+        .set_address(0xd000_0000);
+        cfg.add_pci_bar(&mem32_bar).unwrap();
+        let mem64_bar = PciBarConfiguration::new(
+            2,
+            RELOC_BAR_SIZE,
+            PciBarRegionType::Memory64BitRegion,
+            PciBarPrefetchable::Prefetchable,
+        )
+        .set_address(0x4_e000_0000);
+        cfg.add_pci_bar(&mem64_bar).unwrap();
+        let rom_bar = PciBarConfiguration::new(
+            ROM_BAR_IDX,
+            RELOC_BAR_SIZE,
+            PciBarRegionType::Memory32BitRegion,
+            PciBarPrefetchable::NotPrefetchable,
+        )
+        .set_address(0xf000_0000);
+        cfg.add_pci_rom_bar(&rom_bar, 1).unwrap();
+
+        let both = COMMAND_REG_IO_SPACE_MASK | COMMAND_REG_MEMORY_SPACE_MASK;
+        cfg.write_reg(COMMAND_REG, both);
+        assert_eq!(cfg.bar_address(0), Some(0xc000));
+        assert_eq!(cfg.bar_address(1), Some(0xd000_0000));
+        assert_eq!(cfg.bar_address(2), Some(0x4_e000_0000));
+        assert_eq!(cfg.bar_address(3), None);
+        assert_eq!(cfg.bar_address(ROM_BAR_IDX), Some(0xf000_0000));
+
+        // Clearing memory decoding reports UNASSIGNED for memory and ROM BARs only.
+        cfg.write_config_register(
+            COMMAND_REG,
+            0,
+            &(COMMAND_REG_IO_SPACE_MASK as u16).to_le_bytes(),
+        );
+        assert_eq!(cfg.bar_address(0), Some(0xc000));
+        assert_eq!(cfg.bar_address(1), Some(UNASSIGNED_BAR_ADDRESS));
+        assert_eq!(cfg.bar_address(2), Some(UNASSIGNED_BAR_ADDRESS));
+        assert_eq!(cfg.bar_address(ROM_BAR_IDX), Some(UNASSIGNED_BAR_ADDRESS));
+
+        // Updating BAR 1 while disabled keeps bar_address() unassigned until re-enabled.
+        cfg.write_config_register(BAR0_REG + 1, 0, &0xd100_0000u32.to_le_bytes());
+        assert_eq!(cfg.bar_address(1), Some(UNASSIGNED_BAR_ADDRESS));
+
+        // Clearing I/O decoding reports UNASSIGNED for the I/O BAR too.
+        cfg.write_config_register(COMMAND_REG, 0, &0u16.to_le_bytes());
+        assert_eq!(cfg.bar_address(0), Some(UNASSIGNED_BAR_ADDRESS));
+
+        // Re-enabling memory decoding exposes BAR 1's updated address and BAR 2/ROM.
+        cfg.write_config_register(
+            COMMAND_REG,
+            0,
+            &(COMMAND_REG_MEMORY_SPACE_MASK as u16).to_le_bytes(),
+        );
+        assert_eq!(cfg.bar_address(0), Some(UNASSIGNED_BAR_ADDRESS));
+        assert_eq!(cfg.bar_address(1), Some(0xd100_0000));
+        assert_eq!(cfg.bar_address(2), Some(0x4_e000_0000));
+        assert_eq!(cfg.bar_address(ROM_BAR_IDX), Some(0xf000_0000));
+
+        // Re-enabling I/O decoding restores the I/O BAR.
+        cfg.write_config_register(COMMAND_REG, 0, &(both as u16).to_le_bytes());
+        assert_eq!(cfg.bar_address(0), Some(0xc000));
     }
 }

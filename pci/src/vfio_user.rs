@@ -383,6 +383,10 @@ impl PciDevice for VfioUserPciDevice {
         self.common.read_config_register(reg_idx)
     }
 
+    fn bar_address(&self, bar_idx: usize) -> Option<u64> {
+        self.common.configuration.bar_address(bar_idx)
+    }
+
     fn read_bar(&mut self, bar_idx: usize, offset: u64, data: &mut [u8]) {
         self.common.read_bar(bar_idx, offset, data);
     }

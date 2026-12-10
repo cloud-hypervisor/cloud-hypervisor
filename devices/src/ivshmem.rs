@@ -242,6 +242,10 @@ impl PciDevice for IvshmemDevice {
         self.configuration.read_reg(reg_idx)
     }
 
+    fn bar_address(&self, bar_idx: usize) -> Option<u64> {
+        self.configuration.bar_address(bar_idx)
+    }
+
     fn read_bar(&mut self, bar_idx: usize, offset: u64, _data: &mut [u8]) {
         debug!("read bar {bar_idx} offset {offset}");
 
