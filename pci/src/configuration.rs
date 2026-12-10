@@ -41,6 +41,7 @@ const ROM_BAR_IDX: usize = 6;
 const BAR_IO_ADDR_MASK: u32 = 0xffff_fffc;
 const BAR_MEM_ADDR_MASK: u32 = 0xffff_fff0;
 const ROM_BAR_ADDR_MASK: u32 = 0xffff_f800;
+const ROM_BAR_ENABLE_MASK: u32 = 0x0000_0001;
 const MSI_CAPABILITY_REGISTER_MASK: u32 = 0x0071_0000;
 const MSIX_CAPABILITY_REGISTER_MASK: u32 = 0xc000_0000;
 const NUM_BAR_REGS: usize = 6;
@@ -667,7 +668,7 @@ impl PciConfiguration {
                 }
             }
             if state.rom_bar_used {
-                writable_bits[ROM_BAR_REG] &= state.rom_bar_size;
+                writable_bits[ROM_BAR_REG] &= state.rom_bar_size | ROM_BAR_ENABLE_MASK;
             }
             (
                 registers,
@@ -940,8 +941,9 @@ impl PciConfiguration {
             });
         }
 
-        self.registers[reg_idx] = (config.addr as u32) | active;
-        self.writable_bits[reg_idx] = ROM_BAR_ADDR_MASK & !(config.size - 1) as u32;
+        let mask = ROM_BAR_ADDR_MASK & !(config.size - 1) as u32;
+        self.registers[reg_idx] = ((config.addr as u32) & mask) | (active & ROM_BAR_ENABLE_MASK);
+        self.writable_bits[reg_idx] = mask | ROM_BAR_ENABLE_MASK;
         self.rom_bar_size =
             encode_32_bits_bar_size(config.size as u32).ok_or(Error::Encode32BarSize)?;
         self.rom_bar_used = true;
@@ -951,19 +953,23 @@ impl PciConfiguration {
 
     /// Returns the decoded guest base address for `bar_idx`, or
     /// [`UNASSIGNED_BAR_ADDRESS`] when its address space decoding is disabled
-    /// in the command register or its address sits at the top of its address
-    /// space (as during a size probe). Returns `None` for unused slots and the
-    /// upper half of a 64-bit BAR.
+    /// in the command register (or the expansion ROM enable bit is clear) or
+    /// its address sits at the top of its address space (as during a size
+    /// probe). Returns `None` for unused slots and the upper half of a 64-bit
+    /// BAR.
     pub fn bar_address(&self, bar_idx: usize) -> Option<u64> {
         let command = self.read_reg(COMMAND_REG);
         if bar_idx == ROM_BAR_IDX {
             if !self.rom_bar_used {
                 return None;
             }
-            if command & COMMAND_REG_MEMORY_SPACE_MASK == 0 {
+            let rom_enable_writable = self.writable_bits[ROM_BAR_REG] & ROM_BAR_ENABLE_MASK != 0;
+            if command & COMMAND_REG_MEMORY_SPACE_MASK == 0
+                || (rom_enable_writable && self.registers[ROM_BAR_REG] & ROM_BAR_ENABLE_MASK == 0)
+            {
                 return Some(UNASSIGNED_BAR_ADDRESS);
             }
-            let mask = self.writable_bits[ROM_BAR_REG];
+            let mask = self.writable_bits[ROM_BAR_REG] & ROM_BAR_ADDR_MASK;
             let address = self.registers[ROM_BAR_REG] & mask;
             if address == mask {
                 return Some(UNASSIGNED_BAR_ADDRESS);
@@ -1544,8 +1550,30 @@ mod tests {
         cfg.write_reg(COMMAND_REG, COMMAND_REG_MEMORY_SPACE_MASK);
         assert_eq!(cfg.bar_address(ROM_BAR_IDX), Some(0xf000_0000));
 
-        cfg.write_config_register(ROM_BAR_REG, 0, &0xf100_0000u32.to_le_bytes());
+        // Relocating with the ROM enable bit set updates the decoded address.
+        cfg.write_config_register(ROM_BAR_REG, 0, &0xf100_0001u32.to_le_bytes());
+        assert_eq!(cfg.read_reg(ROM_BAR_REG), 0xf100_0001);
         assert_eq!(cfg.bar_address(ROM_BAR_IDX), Some(0xf100_0000));
+
+        // Clearing bit 0 disables ROM decoding even while memory space is enabled.
+        cfg.write_config_register(ROM_BAR_REG, 0, &0xf100_0000u32.to_le_bytes());
+        assert_eq!(cfg.read_reg(ROM_BAR_REG), 0xf100_0000);
+        assert_eq!(cfg.bar_address(ROM_BAR_IDX), Some(UNASSIGNED_BAR_ADDRESS));
+
+        // Probing size with bit 0 set still reports unassigned.
+        cfg.write_config_register(ROM_BAR_REG, 0, &0xffff_f801u32.to_le_bytes());
+        assert_eq!(cfg.bar_address(ROM_BAR_IDX), Some(UNASSIGNED_BAR_ADDRESS));
+
+        // Re-enabling bit 0 restores the decoded address.
+        cfg.write_config_register(ROM_BAR_REG, 0, &0xf100_0001u32.to_le_bytes());
+        assert_eq!(cfg.bar_address(ROM_BAR_IDX), Some(0xf100_0000));
+
+        // Legacy snapshots saved with bit 0 read-only keep decoding intact.
+        cfg.write_config_register(ROM_BAR_REG, 0, &0xf100_0000u32.to_le_bytes());
+        cfg.writable_bits[ROM_BAR_REG] &= !ROM_BAR_ENABLE_MASK;
+        let restored = reloc_config(Some(cfg.state()));
+        assert_eq!(restored.writable_bits[ROM_BAR_REG] & ROM_BAR_ENABLE_MASK, 0);
+        assert_eq!(restored.bar_address(ROM_BAR_IDX), Some(0xf100_0000));
     }
 
     #[test]
