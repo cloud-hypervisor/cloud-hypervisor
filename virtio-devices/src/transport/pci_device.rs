@@ -1359,7 +1359,9 @@ mod tests {
     use vm_device::interrupt::InterruptSourceConfig;
 
     use super::*;
-    use crate::transport::pci_common_config::VIRTIO_PCI_COMMON_DEVICE_STATUS;
+    use crate::transport::pci_common_config::{
+        VIRTIO_PCI_COMMON_DEVICE_STATUS, VIRTIO_PCI_COMMON_QUEUE_SELECT,
+    };
     use crate::{ActivateError, DEVICE_NEEDS_RESET, GuestMemory};
 
     struct TestInterruptSourceGroup {
@@ -1550,7 +1552,7 @@ mod tests {
 
         // 2-byte access at window_offset = 2 targets 0x16 with length 2
         let (bar_offset, access_len) = cap.bar_access_params(2, 2);
-        assert_eq!(bar_offset, 0x16);
+        assert_eq!(bar_offset, VIRTIO_PCI_COMMON_QUEUE_SELECT);
         assert_eq!(access_len, 2);
 
         // Access starting at or past cap.length clamps length to 0
@@ -1882,7 +1884,7 @@ mod tests {
         dev.common_config.driver_status.store(1, Ordering::Relaxed);
 
         // Target queue_select (2-byte RW register at common config 0x16).
-        dev.cap_pci_cfg_info.cap.cap.offset = Le32::from(0x16);
+        dev.cap_pci_cfg_info.cap.cap.offset = Le32::from(VIRTIO_PCI_COMMON_QUEUE_SELECT as u32);
         dev.cap_pci_cfg_info.cap.cap.length = Le32::from(2);
 
         // 4-byte write at offset 12 crosses the 14-byte VirtioPciCap header:

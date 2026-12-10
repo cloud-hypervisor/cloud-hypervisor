@@ -29,6 +29,7 @@ pub(super) const VIRTIO_PCI_COMMON_MSIX_CONFIG: u64 = 0x10;
 pub(super) const VIRTIO_PCI_COMMON_NUM_QUEUES: u64 = 0x12;
 pub(super) const VIRTIO_PCI_COMMON_DEVICE_STATUS: u64 = 0x14;
 pub(super) const VIRTIO_PCI_COMMON_CONFIG_GENERATION: u64 = 0x15;
+pub(super) const VIRTIO_PCI_COMMON_QUEUE_SELECT: u64 = 0x16;
 pub(super) const VIRTIO_PCI_COMMON_QUEUE_MSIX_VECTOR: u64 = 0x1a;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -289,7 +290,7 @@ impl VirtioPciCommonConfig {
         match offset {
             VIRTIO_PCI_COMMON_MSIX_CONFIG => self.msix_config.load(Ordering::Acquire),
             VIRTIO_PCI_COMMON_NUM_QUEUES => queues.len() as u16,
-            0x16 => self.queue_select,
+            VIRTIO_PCI_COMMON_QUEUE_SELECT => self.queue_select,
             0x18 => self.with_queue(queues, |q| q.size()).unwrap_or(0),
             VIRTIO_PCI_COMMON_QUEUE_MSIX_VECTOR => self
                 .msix_queues
@@ -311,7 +312,7 @@ impl VirtioPciCommonConfig {
         debug!("write_common_config_word: offset 0x{offset:x}");
         match offset {
             VIRTIO_PCI_COMMON_MSIX_CONFIG => self.msix_config.store(value, Ordering::Release),
-            0x16 => self.queue_select = value,
+            VIRTIO_PCI_COMMON_QUEUE_SELECT => self.queue_select = value,
             0x18 => self.with_queue_mut(queues, |q| q.set_size(value)),
             VIRTIO_PCI_COMMON_QUEUE_MSIX_VECTOR => {
                 if let Some(entry) = self
@@ -603,9 +604,9 @@ mod tests {
         assert_eq!(u32::from_le_bytes(read_back), 0x0403_0201);
 
         // 'queue_select' can be read and written.
-        regs.write(0x16, &[0xaa, 0x55], &mut queues);
+        regs.write(VIRTIO_PCI_COMMON_QUEUE_SELECT, &[0xaa, 0x55], &mut queues);
         let mut read_back = vec![0x00, 0x00];
-        regs.read(0x16, &mut read_back, &queues);
+        regs.read(VIRTIO_PCI_COMMON_QUEUE_SELECT, &mut read_back, &queues);
         assert_eq!(read_back[0], 0xaa);
         assert_eq!(read_back[1], 0x55);
     }
@@ -629,7 +630,7 @@ mod tests {
         let mut queues = vec![Queue::new(256).unwrap()];
 
         // Set queue_select to an out-of-bounds value.
-        regs.write(0x16, &[0xFF, 0xFF], &mut queues);
+        regs.write(VIRTIO_PCI_COMMON_QUEUE_SELECT, &[0xFF, 0xFF], &mut queues);
 
         // Read queue_msix_vector — must not panic, should return VIRTQ_MSI_NO_VECTOR.
         let mut read_back = [0x00, 0x00];
