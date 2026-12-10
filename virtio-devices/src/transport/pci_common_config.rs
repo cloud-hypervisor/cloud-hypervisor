@@ -39,6 +39,7 @@ pub(super) const VIRTIO_PCI_COMMON_QUEUE_DESC_HIGH: u64 = 0x24;
 pub(super) const VIRTIO_PCI_COMMON_QUEUE_AVAIL_LOW: u64 = 0x28;
 pub(super) const VIRTIO_PCI_COMMON_QUEUE_AVAIL_HIGH: u64 = 0x2c;
 pub(super) const VIRTIO_PCI_COMMON_QUEUE_USED_LOW: u64 = 0x30;
+pub(super) const VIRTIO_PCI_COMMON_QUEUE_USED_HIGH: u64 = 0x34;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct VirtioPciCommonConfigState {
@@ -470,7 +471,9 @@ impl VirtioPciCommonConfig {
             VIRTIO_PCI_COMMON_QUEUE_USED_LOW => {
                 self.with_queue_mut(queues, |q| q.set_used_ring_address(Some(value), None));
             }
-            0x34 => self.with_queue_mut(queues, |q| q.set_used_ring_address(None, Some(value))),
+            VIRTIO_PCI_COMMON_QUEUE_USED_HIGH => {
+                self.with_queue_mut(queues, |q| q.set_used_ring_address(None, Some(value)));
+            }
             _ => {
                 debug!("invalid virtio register dword write: 0x{offset:x}");
             }
