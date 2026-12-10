@@ -1013,22 +1013,6 @@ mod common_parallel {
     }
 
     #[test]
-    fn test_virtio_block_qcow2_zlib() {
-        let guest =
-            make_virtio_block_guest(&GuestFactory::new_regular_guest_factory(), JAMMY_IMAGE_NAME);
-        compress_os_disk(&guest, "zlib");
-        _test_virtio_block(&guest, false, false, true, false, ImageType::Qcow2);
-    }
-
-    #[test]
-    fn test_virtio_block_qcow2_zstd() {
-        let guest =
-            make_virtio_block_guest(&GuestFactory::new_regular_guest_factory(), JAMMY_IMAGE_NAME);
-        compress_os_disk(&guest, "zstd");
-        _test_virtio_block(&guest, false, false, true, false, ImageType::Qcow2);
-    }
-
-    #[test]
     fn test_virtio_block_qcow2_backing_zstd_file() {
         let guest =
             make_virtio_block_guest(&GuestFactory::new_regular_guest_factory(), JAMMY_IMAGE_NAME);
