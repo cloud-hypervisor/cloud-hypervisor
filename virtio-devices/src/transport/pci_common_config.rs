@@ -38,6 +38,7 @@ pub(super) const VIRTIO_PCI_COMMON_QUEUE_DESC_LOW: u64 = 0x20;
 pub(super) const VIRTIO_PCI_COMMON_QUEUE_DESC_HIGH: u64 = 0x24;
 pub(super) const VIRTIO_PCI_COMMON_QUEUE_AVAIL_LOW: u64 = 0x28;
 pub(super) const VIRTIO_PCI_COMMON_QUEUE_AVAIL_HIGH: u64 = 0x2c;
+pub(super) const VIRTIO_PCI_COMMON_QUEUE_USED_LOW: u64 = 0x30;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct VirtioPciCommonConfigState {
@@ -466,7 +467,9 @@ impl VirtioPciCommonConfig {
             VIRTIO_PCI_COMMON_QUEUE_AVAIL_HIGH => {
                 self.with_queue_mut(queues, |q| q.set_avail_ring_address(None, Some(value)));
             }
-            0x30 => self.with_queue_mut(queues, |q| q.set_used_ring_address(Some(value), None)),
+            VIRTIO_PCI_COMMON_QUEUE_USED_LOW => {
+                self.with_queue_mut(queues, |q| q.set_used_ring_address(Some(value), None));
+            }
             0x34 => self.with_queue_mut(queues, |q| q.set_used_ring_address(None, Some(value))),
             _ => {
                 debug!("invalid virtio register dword write: 0x{offset:x}");
@@ -492,7 +495,9 @@ impl VirtioPciCommonConfig {
             VIRTIO_PCI_COMMON_QUEUE_AVAIL_LOW => {
                 self.with_queue_mut(queues, |q| q.set_avail_ring_address(low, high));
             }
-            0x30 => self.with_queue_mut(queues, |q| q.set_used_ring_address(low, high)),
+            VIRTIO_PCI_COMMON_QUEUE_USED_LOW => {
+                self.with_queue_mut(queues, |q| q.set_used_ring_address(low, high));
+            }
             _ => {
                 debug!("invalid virtio register qword write: 0x{offset:x}");
             }
@@ -815,7 +820,7 @@ mod tests {
         for (offset, address) in [
             VIRTIO_PCI_COMMON_QUEUE_DESC_LOW,
             VIRTIO_PCI_COMMON_QUEUE_AVAIL_LOW,
-            0x30,
+            VIRTIO_PCI_COMMON_QUEUE_USED_LOW,
         ]
         .into_iter()
         .zip(addresses)
@@ -837,7 +842,7 @@ mod tests {
         for offset in [
             VIRTIO_PCI_COMMON_QUEUE_DESC_LOW,
             VIRTIO_PCI_COMMON_QUEUE_AVAIL_LOW,
-            0x30,
+            VIRTIO_PCI_COMMON_QUEUE_USED_LOW,
         ] {
             regs.write(offset, &u64::MAX.to_le_bytes(), &mut queues);
         }
