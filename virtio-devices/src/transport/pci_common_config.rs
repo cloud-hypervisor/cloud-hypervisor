@@ -32,6 +32,7 @@ pub(super) const VIRTIO_PCI_COMMON_CONFIG_GENERATION: u64 = 0x15;
 pub(super) const VIRTIO_PCI_COMMON_QUEUE_SELECT: u64 = 0x16;
 pub(super) const VIRTIO_PCI_COMMON_QUEUE_SIZE: u64 = 0x18;
 pub(super) const VIRTIO_PCI_COMMON_QUEUE_MSIX_VECTOR: u64 = 0x1a;
+pub(super) const VIRTIO_PCI_COMMON_QUEUE_ENABLE: u64 = 0x1c;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct VirtioPciCommonConfigState {
@@ -300,7 +301,9 @@ impl VirtioPciCommonConfig {
                 .get(usize::from(self.queue_select))
                 .copied()
                 .unwrap_or(VIRTQ_MSI_NO_VECTOR),
-            0x1c => u16::from(self.with_queue(queues, |q| q.ready()).unwrap_or(false)),
+            VIRTIO_PCI_COMMON_QUEUE_ENABLE => {
+                u16::from(self.with_queue(queues, |q| q.ready()).unwrap_or(false))
+            }
             0x1e => self.queue_select, // notify_off
             _ => {
                 debug!("invalid virtio register word read: 0x{offset:x}");
@@ -325,7 +328,7 @@ impl VirtioPciCommonConfig {
                     *entry = value;
                 }
             }
-            0x1c => self.with_queue_mut(queues, |q| {
+            VIRTIO_PCI_COMMON_QUEUE_ENABLE => self.with_queue_mut(queues, |q| {
                 let ready = value == 1;
                 // Virtio 1.4, 3.1.1: negotiate features before setting up queues.
                 if ready
@@ -754,16 +757,28 @@ mod tests {
         let mut regs = make_regs(0);
         let mut queues = vec![Queue::new(QUEUE_SIZE).unwrap()];
 
-        regs.write(0x1c, &1u16.to_le_bytes(), &mut queues);
+        regs.write(
+            VIRTIO_PCI_COMMON_QUEUE_ENABLE,
+            &1u16.to_le_bytes(),
+            &mut queues,
+        );
         assert!(!queues[0].ready());
 
         regs.driver_status
             .store(DEVICE_FEATURES_OK as u8, Ordering::Release);
         for value in [0u16, 2, u16::MAX] {
-            regs.write(0x1c, &value.to_le_bytes(), &mut queues);
+            regs.write(
+                VIRTIO_PCI_COMMON_QUEUE_ENABLE,
+                &value.to_le_bytes(),
+                &mut queues,
+            );
             assert!(!queues[0].ready());
         }
-        regs.write(0x1c, &1u16.to_le_bytes(), &mut queues);
+        regs.write(
+            VIRTIO_PCI_COMMON_QUEUE_ENABLE,
+            &1u16.to_le_bytes(),
+            &mut queues,
+        );
         assert!(queues[0].ready());
     }
 
@@ -783,7 +798,11 @@ mod tests {
         for (offset, address) in [0x20, 0x28, 0x30].into_iter().zip(addresses) {
             regs.write(offset, &address.to_le_bytes(), &mut queues);
         }
-        regs.write(0x1c, &1u16.to_le_bytes(), &mut queues);
+        regs.write(
+            VIRTIO_PCI_COMMON_QUEUE_ENABLE,
+            &1u16.to_le_bytes(),
+            &mut queues,
+        );
         assert!(queues[0].ready());
 
         regs.write(
@@ -794,7 +813,11 @@ mod tests {
         for offset in [0x20, 0x28, 0x30] {
             regs.write(offset, &u64::MAX.to_le_bytes(), &mut queues);
         }
-        regs.write(0x1c, &0u16.to_le_bytes(), &mut queues);
+        regs.write(
+            VIRTIO_PCI_COMMON_QUEUE_ENABLE,
+            &0u16.to_le_bytes(),
+            &mut queues,
+        );
 
         assert!(queues[0].ready());
         assert_eq!(queues[0].size(), 8);
@@ -899,7 +922,11 @@ mod tests {
         );
         assert_eq!(device.lock().unwrap().0, 1);
 
-        regs.write(0x1c, &1u16.to_le_bytes(), &mut queues);
+        regs.write(
+            VIRTIO_PCI_COMMON_QUEUE_ENABLE,
+            &1u16.to_le_bytes(),
+            &mut queues,
+        );
         regs.write(VIRTIO_PCI_COMMON_DEVICE_STATUS, &[status], &mut queues);
         regs.write(
             VIRTIO_PCI_COMMON_DRIVER_FEATURE,
