@@ -1401,71 +1401,6 @@ impl PciConfiguration {
             None => value == BAR_SIZE_PROBE_ALL_ONES,
         }
     }
-
-    /// Restore BAR address after a failed move. This undoes the premature
-    /// address update in detect_bar_reprogramming() so that config space
-    /// stays consistent with the actual MMIO mapping.
-    pub fn restore_bar_addr(&mut self, params: &BarReprogrammingParams) {
-        let i = params
-            .bar_idx
-            .expect("bar_idx is set on detection and on restore");
-
-        // If unmapping on decoding disable failed, the BAR register still
-        // holds old_base and the mapping remains active, so drop the queued
-        // remap rather than modifying the BAR register.
-        if params.new_base == UNASSIGNED_BAR_ADDRESS
-            && params.old_base != UNASSIGNED_BAR_ADDRESS
-            && self
-                .bar_region(i)
-                .is_some_and(|(addr, _, _)| addr == params.old_base)
-        {
-            self.pending_bar_reprogram.retain(|p| {
-                !(p.bar_idx == Some(i)
-                    && p.old_base == UNASSIGNED_BAR_ADDRESS
-                    && p.new_base == params.old_base)
-            });
-            return;
-        }
-
-        if !self
-            .bar_region(i)
-            .is_some_and(|(addr, _, ty)| addr == params.new_base && ty == params.region_type)
-        {
-            return;
-        }
-
-        if i == ROM_BAR_IDX {
-            let mask = self.writable_bits[ROM_BAR_REG];
-            let old = params.old_base as u32;
-            self.registers[ROM_BAR_REG] = (self.registers[ROM_BAR_REG] & !mask) | (old & mask);
-            self.rom_bar_addr = self.registers[ROM_BAR_REG];
-            return;
-        }
-
-        match params.region_type {
-            PciBarRegionType::Memory64BitRegion => {
-                // 64-bit BAR spans two slots: bars[i] (low) and bars[i+1] (high).
-                let low_mask = self.writable_bits[BAR0_REG + i];
-                let high_mask = self.writable_bits[BAR0_REG + i + 1];
-                let old_low = params.old_base as u32;
-                let old_high = (params.old_base >> 32) as u32;
-                self.bars[i].addr = old_low;
-                self.bars[i + 1].addr = old_high;
-                self.registers[BAR0_REG + i] =
-                    (self.registers[BAR0_REG + i] & !low_mask) | (old_low & low_mask);
-                self.registers[BAR0_REG + i + 1] =
-                    (self.registers[BAR0_REG + i + 1] & !high_mask) | (old_high & high_mask);
-            }
-            _ => {
-                // 32-bit Memory or IO BAR
-                let mask = self.writable_bits[BAR0_REG + i];
-                let old = params.old_base as u32;
-                self.bars[i].addr = old;
-                self.registers[BAR0_REG + i] =
-                    (self.registers[BAR0_REG + i] & !mask) | (old & mask);
-            }
-        }
-    }
 }
 
 impl Pausable for PciConfiguration {}
@@ -1911,24 +1846,6 @@ mod tests {
     }
 
     #[test]
-    fn failed_bar_move_restores_the_indexed_bar() {
-        let mut cfg = reloc_config(None);
-        add_reloc_bar(&mut cfg, 0, 0xc000_0000);
-        add_reloc_bar(&mut cfg, 1, 0xd000_0000);
-
-        let reprogram = cfg.write_config_register(BAR0_REG + 1, 0, &0xc000_0000u32.to_le_bytes());
-        assert_eq!(reprogram.len(), 1);
-        assert_eq!(reprogram[0].bar_idx, Some(1));
-
-        cfg.restore_bar_addr(&reprogram[0]);
-
-        assert_eq!(cfg.get_bar_addr(0), 0xc000_0000);
-        assert_eq!(cfg.read_reg(BAR0_REG), 0xc000_0000);
-        assert_eq!(cfg.get_bar_addr(1), 0xd000_0000);
-        assert_eq!(cfg.read_reg(BAR0_REG + 1), 0xd000_0000);
-    }
-
-    #[test]
     fn bar_reprogramming_of_64bit_bar_reports_the_low_slot() {
         let mut cfg = reloc_config(None);
         let bar = PciBarConfiguration::new(
@@ -1954,9 +1871,6 @@ mod tests {
         assert_eq!(reprogram[0].bar_idx, Some(0));
         assert_eq!(reprogram[0].old_base, 0x4_0000_0000);
         assert_eq!(reprogram[0].new_base, 0x8_0000_0000);
-        cfg.restore_bar_addr(&reprogram[0]);
-        assert_eq!(cfg.get_bar_addr(0), 0x4_0000_0000);
-        assert_eq!(cfg.read_reg(BAR0_REG + 1), 4);
     }
 
     #[test]
@@ -1978,9 +1892,6 @@ mod tests {
         assert_eq!(reprogram[0].bar_idx, Some(ROM_BAR_IDX));
         assert_eq!(reprogram[0].old_base, 0xf000_0000);
         assert_eq!(reprogram[0].new_base, 0xf100_0000);
-        cfg.restore_bar_addr(&reprogram[0]);
-        assert_eq!(cfg.rom_bar_addr, 0xf000_0001);
-        assert_eq!(cfg.read_reg(ROM_BAR_REG), 0xf000_0001);
     }
 
     fn restore_legacy(cfg: &PciConfiguration) -> Vec<BarReprogrammingParams> {
@@ -2116,8 +2027,6 @@ mod tests {
             assert_eq!(param.bar_idx, Some(idx));
             assert_eq!(param.old_base, 0xc000_0000 + idx as u64 * 0x1000_0000);
             assert_eq!(param.new_base, cfg.get_bar_addr(idx));
-            cfg.restore_bar_addr(param);
-            assert_eq!(cfg.get_bar_addr(idx), param.old_base);
         }
     }
 
@@ -2339,20 +2248,5 @@ mod tests {
         assert_eq!(io_remaps[0].bar_idx, Some(0));
         assert_eq!(io_remaps[0].old_base, UNASSIGNED_BAR_ADDRESS);
         assert_eq!(io_remaps[0].new_base, 0xc000);
-    }
-
-    #[test]
-    fn failed_disable_unmap_drops_queued_remap_and_preserves_bar_addr() {
-        let mut cfg = reloc_config(None);
-        add_reloc_bar(&mut cfg, 0, 0xc000_0000);
-        cfg.write_reg(COMMAND_REG, COMMAND_REG_MEMORY_SPACE_MASK);
-
-        let unmaps = cfg.write_config_register(COMMAND_REG, 0, &0u16.to_le_bytes());
-        assert_eq!(unmaps.len(), 1);
-        assert_eq!(cfg.pending_bar_reprogram.len(), 1);
-
-        cfg.restore_bar_addr(&unmaps[0]);
-        assert_eq!(cfg.get_bar_addr(0), 0xc000_0000);
-        assert!(cfg.pending_bar_reprogram.is_empty());
     }
 }
