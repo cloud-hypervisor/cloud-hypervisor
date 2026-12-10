@@ -9,15 +9,13 @@ use std::sync::{Arc, Barrier};
 use std::{io, result};
 
 use hypervisor::IoEventAddress;
-use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use vm_allocator::{GuestRegion, GuestRegionError};
 use vm_device::Resource;
 use vm_memory::{Address, GuestAddress, GuestMemoryRegion, GuestUsize};
 use vmm_sys_util::eventfd::EventFd;
 
-use crate::configuration::{self, PciBarRegionType};
-use crate::{PciBarConfiguration, PciBdf};
+use crate::{PciBarConfiguration, PciBdf, configuration};
 
 #[derive(Error, Debug)]
 pub enum Error {
@@ -36,16 +34,6 @@ pub enum Error {
 }
 pub(crate) type Result<T> = result::Result<T, Error>;
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-pub struct BarReprogrammingParams {
-    #[serde(default)]
-    pub bar_idx: Option<usize>,
-    pub old_base: u64,
-    pub new_base: u64,
-    pub len: u64,
-    pub region_type: PciBarRegionType,
-}
-
 pub trait PciDevice: Send {
     /// Use the saved BAR addresses on restore. Leave new BARs unassigned.
     fn configure_bars(
@@ -63,7 +51,7 @@ pub trait PciDevice: Send {
         reg_idx: usize,
         offset: u64,
         data: &[u8],
-    ) -> (Vec<BarReprogrammingParams>, Option<Arc<Barrier>>);
+    ) -> Option<Arc<Barrier>>;
     /// Gets a register from the configuration space.
     /// * `reg_idx` - The index of the config register to read.
     fn read_config_register(&mut self, reg_idx: usize) -> u32;
@@ -108,11 +96,13 @@ pub trait PciDevice: Send {
 pub const UNASSIGNED_BAR_ADDRESS: u64 = 0;
 
 pub trait DeviceRelocation: Send + Sync {
-    /// [`UNASSIGNED_BAR_ADDRESS`] for `old_base` or `new_base` in `params`
-    /// denotes an unassigned BAR.
+    /// [`UNASSIGNED_BAR_ADDRESS`] for `old_base` or `new_base` denotes an
+    /// unassigned BAR.
     fn move_bar(
         &self,
-        params: &BarReprogrammingParams,
+        bar_idx: usize,
+        old_base: u64,
+        new_base: u64,
         pci_dev: &mut dyn PciDevice,
     ) -> result::Result<(), io::Error>;
 }
