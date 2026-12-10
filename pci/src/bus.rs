@@ -8,9 +8,9 @@ use std::any::Any;
 use std::collections::BTreeMap;
 use std::ops::DerefMut;
 use std::sync::{Arc, Barrier, Mutex};
-use std::{io, result};
+use std::{io, process, result};
 
-use log::{error, warn};
+use log::error;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use vm_device::{Bus, BusDevice, BusDeviceSync, BusError};
@@ -149,8 +149,8 @@ struct PciBar {
     bus_device: Arc<PciBarBusDevice>,
     config: PciBarConfiguration,
     /// Guest address where this BAR is currently mapped on the I/O or MMIO
-    /// bus. Differs from PCI config space while decoding is disabled or
-    /// during a BAR size probe.
+    /// bus. Differs from PCI config space while decoding is disabled, during
+    /// a BAR size probe, or while a move is pending due to an overlap.
     mapped_address: u64,
 }
 
@@ -333,6 +333,10 @@ impl PciBus {
         }
 
         self.devices.remove(&device_id);
+        if let Err(e) = self.update_bar_mappings() {
+            error!("FATAL: Failed updating PCI BAR mappings: {e:?}");
+            process::exit(1);
+        }
         Ok(())
     }
 
@@ -430,47 +434,67 @@ impl PciBus {
             .lock()
             .unwrap()
             .write_config_register(register, offset, data);
-        self.update_bar_mappings();
+        if let Err(e) = self.update_bar_mappings() {
+            error!("FATAL: Failed updating PCI BAR mappings: {e:?}");
+            process::exit(1);
+        }
         ret
     }
 
     /// Update every device's I/O and MMIO bus ranges and backing mappings to
     /// match its PCI config space BAR addresses.
-    fn update_bar_mappings(&mut self) {
-        for d in self.devices.values_mut() {
-            if d.bars.is_empty() {
-                continue;
-            }
-            let mut dev = d.device.lock().unwrap();
-            for bar in &mut d.bars {
-                let Some(new_base) = dev.bar_address(bar.config.idx()) else {
-                    continue;
-                };
-                let old_base = bar.mapped_address;
-                if new_base == old_base {
+    ///
+    /// Loops across the bus until no further BAR changes occur so moves that
+    /// were blocked by an overlap complete as soon as the conflicting BAR is
+    /// moved, disabled, or removed. Overlap errors are expected during guest
+    /// resource reassignment: the BAR's previous range is unmapped so swaps
+    /// and multi-BAR cycles cannot deadlock. Other bus or device relocation
+    /// errors are returned to the caller.
+    fn update_bar_mappings(&mut self) -> Result<()> {
+        loop {
+            let mut progress = false;
+            for d in self.devices.values_mut() {
+                if d.bars.is_empty() {
                     continue;
                 }
-                if let Err(e) = bar.relocate(
-                    &self.io_bus,
-                    &self.mmio_bus,
-                    &*self.device_reloc,
-                    new_base,
-                    dev.deref_mut(),
-                ) {
-                    if matches!(e, PciRootError::MoveBar { .. })
-                        && new_base != UNASSIGNED_BAR_ADDRESS
-                        && let Err(restore_err) =
-                            bar.update_bus_range(&self.io_bus, &self.mmio_bus, new_base, old_base)
-                    {
-                        error!("Failed restoring BAR address range: {restore_err}");
+                let mut dev = d.device.lock().unwrap();
+                for bar in &mut d.bars {
+                    let Some(new_base) = dev.bar_address(bar.config.idx()) else {
+                        continue;
+                    };
+                    let old_base = bar.mapped_address;
+                    if new_base == old_base {
+                        continue;
                     }
-                    warn!(
-                        "Failed moving device BAR: {e:?}: 0x{:x}->0x{:x}(0x{:x})",
-                        old_base,
+                    match bar.relocate(
+                        &self.io_bus,
+                        &self.mmio_bus,
+                        &*self.device_reloc,
                         new_base,
-                        bar.config.size()
-                    );
+                        dev.deref_mut(),
+                    ) {
+                        Ok(()) => progress = true,
+                        Err(PciRootError::UpdateBarRange {
+                            source: BusError::Overlap { .. },
+                            ..
+                        }) => {
+                            if old_base != UNASSIGNED_BAR_ADDRESS {
+                                bar.relocate(
+                                    &self.io_bus,
+                                    &self.mmio_bus,
+                                    &*self.device_reloc,
+                                    UNASSIGNED_BAR_ADDRESS,
+                                    dev.deref_mut(),
+                                )?;
+                                progress = true;
+                            }
+                        }
+                        Err(e) => return Err(e),
+                    }
                 }
+            }
+            if !progress {
+                return Ok(());
             }
         }
     }
@@ -940,52 +964,377 @@ mod tests {
         assert_eq!(cache_line[0], 0x40);
     }
 
-    #[test]
-    fn move_bar_keeps_range_when_relocation_refuses() {
-        struct RefusingReloc;
-        impl DeviceRelocation for RefusingReloc {
-            fn move_bar(
-                &self,
-                _bar_idx: usize,
-                _old_base: u64,
-                _new_base: u64,
-                _pci_dev: &mut dyn PciDevice,
-            ) -> Result<(), io::Error> {
-                Err(io::Error::other("move refused"))
+    #[derive(Default)]
+    struct RecordingReloc {
+        moves: Mutex<Vec<(u8, usize, u64, u64)>>,
+    }
+
+    impl DeviceRelocation for RecordingReloc {
+        fn move_bar(
+            &self,
+            bar_idx: usize,
+            old_base: u64,
+            new_base: u64,
+            pci_dev: &mut dyn PciDevice,
+        ) -> Result<(), io::Error> {
+            self.moves
+                .lock()
+                .unwrap()
+                .push((pci_dev.bdf().device(), bar_idx, old_base, new_base));
+            Ok(())
+        }
+    }
+
+    struct TestBarDevice {
+        bdf: PciBdf,
+        config: PciConfiguration,
+        tag: u8,
+    }
+
+    impl TestBarDevice {
+        fn new(device_id: u8, tag: u8, bars: &[PciBarConfiguration], mem_enabled: bool) -> Self {
+            let mut config = PciConfiguration::new(
+                0x1234,
+                0x5678,
+                0x1,
+                PciClassCode::BridgeDevice,
+                &PciBridgeSubclass::HostBridge,
+                None,
+                PciHeaderType::Device,
+                0,
+                0,
+                None,
+                None,
+            );
+            for bar in bars {
+                config.add_pci_bar(bar).unwrap();
+            }
+            if mem_enabled {
+                config.write_reg(1, 0x0002);
+            }
+            Self {
+                bdf: PciBdf::new(0, 0, device_id, 0),
+                config,
+                tag,
             }
         }
+    }
 
+    impl PciDevice for TestBarDevice {
+        fn write_config_register(
+            &mut self,
+            reg_idx: usize,
+            offset: u64,
+            data: &[u8],
+        ) -> Option<Arc<Barrier>> {
+            self.config.write_config_register(reg_idx, offset, data);
+            None
+        }
+
+        fn read_config_register(&mut self, reg_idx: usize) -> u32 {
+            self.config.read_reg(reg_idx)
+        }
+
+        fn bar_address(&self, bar_idx: usize) -> Option<u64> {
+            self.config.bar_address(bar_idx)
+        }
+
+        fn read_bar(&mut self, bar_idx: usize, _offset: u64, data: &mut [u8]) {
+            data.fill(self.tag + bar_idx as u8);
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn Any {
+            self
+        }
+
+        fn id(&self) -> Option<String> {
+            None
+        }
+
+        fn bdf(&self) -> PciBdf {
+            self.bdf
+        }
+    }
+
+    fn mmio_bar(idx: usize, address: u64) -> PciBarConfiguration {
+        PciBarConfiguration::default()
+            .set_index(idx)
+            .set_address(address)
+            .set_size(0x1000)
+            .set_region_type(PciBarRegionType::Memory32BitRegion)
+    }
+
+    fn read_tag(mmio_bus: &Bus, address: u64) -> Option<u8> {
+        let mut buf = [0u8; 1];
+        mmio_bus.read(address, &mut buf).ok().map(|()| buf[0])
+    }
+
+    #[test]
+    fn overlapping_bar_swap_across_devices() {
         let mmio_bus = Arc::new(Bus::new());
+        let reloc = Arc::new(RecordingReloc::default());
         let mut bus = PciBus::new(
             None,
-            Arc::new(RefusingReloc),
+            Arc::clone(&reloc) as Arc<dyn DeviceRelocation>,
             Arc::new(Bus::new()),
             Arc::clone(&mmio_bus),
         );
-        let mut dev = PciRoot::new(None);
-        let bar_cfg = PciBarConfiguration::default()
-            .set_index(0)
-            .set_size(0x1000)
-            .set_region_type(PciBarRegionType::Memory32BitRegion);
-        dev.config.add_pci_bar(&bar_cfg).unwrap();
-        let device: Arc<Mutex<dyn PciDevice>> = Arc::new(Mutex::new(dev));
-        bus.add_device(1, Arc::clone(&device), &[bar_cfg]).unwrap();
-        let bar_bus_device =
-            Arc::clone(&bus.devices[&1].bars[0].bus_device) as Arc<dyn BusDeviceSync>;
-        let mapped = |address| mmio_bus.read(address, &mut [0]).is_ok();
-        bus.write_config_register(1, 1, 0, &0x0002u16.to_le_bytes());
-        bus.write_config_register(1, 4, 0, &0x1000_0000u32.to_le_bytes());
-        assert!(!mapped(0x1000_0000));
 
-        mmio_bus
-            .insert(bar_bus_device, 0x1000_0000, 0x1000)
-            .unwrap();
-        bus.devices.get_mut(&1).unwrap().bars[0].mapped_address = 0x1000_0000;
-        bus.write_config_register(1, 4, 0, &0x1000_2000u32.to_le_bytes());
-        assert!(mapped(0x1000_0000));
-        assert!(!mapped(0x1000_2000));
+        let bar1 = mmio_bar(0, 0x1000_0000);
+        let bar2 = mmio_bar(0, 0x2000_0000);
+        let dev1 = Arc::new(Mutex::new(TestBarDevice::new(1, 0x10, &[bar1], true)));
+        let dev2 = Arc::new(Mutex::new(TestBarDevice::new(2, 0x20, &[bar2], true)));
+        bus.add_device(1, dev1, &[bar1]).unwrap();
+        bus.add_device(2, dev2, &[bar2]).unwrap();
+        reloc.moves.lock().unwrap().clear();
+
+        // Moving dev1 onto dev2's range unmaps dev1 and leaves the move pending.
+        bus.write_config_register(1, 4, 0, &0x2000_0000u32.to_le_bytes());
+        assert_eq!(read_tag(&mmio_bus, 0x1000_0000), None);
+        assert_eq!(read_tag(&mmio_bus, 0x2000_0000), Some(0x20));
+        assert_eq!(
+            bus.devices[&1].bars[0].mapped_address,
+            UNASSIGNED_BAR_ADDRESS
+        );
+
+        // Moving dev2 onto dev1's old range unblocks dev1 in the same pass.
+        bus.write_config_register(2, 4, 0, &0x1000_0000u32.to_le_bytes());
+        assert_eq!(read_tag(&mmio_bus, 0x1000_0000), Some(0x20));
+        assert_eq!(read_tag(&mmio_bus, 0x2000_0000), Some(0x10));
+        assert_eq!(bus.devices[&1].bars[0].mapped_address, 0x2000_0000);
+        assert_eq!(
+            *reloc.moves.lock().unwrap(),
+            vec![
+                (1, 0, 0x1000_0000, UNASSIGNED_BAR_ADDRESS),
+                (2, 0, 0x2000_0000, 0x1000_0000),
+                (1, 0, UNASSIGNED_BAR_ADDRESS, 0x2000_0000),
+            ]
+        );
+    }
+
+    #[test]
+    fn overlapping_bar_three_way_cycle() {
+        let mmio_bus = Arc::new(Bus::new());
+        let mut bus = PciBus::new(
+            None,
+            Arc::new(MockDeviceRelocation),
+            Arc::new(Bus::new()),
+            Arc::clone(&mmio_bus),
+        );
+
+        let bar1 = mmio_bar(0, 0x1000_0000);
+        let bar2 = mmio_bar(0, 0x2000_0000);
+        let bar3 = mmio_bar(0, 0x3000_0000);
+        bus.add_device(
+            1,
+            Arc::new(Mutex::new(TestBarDevice::new(1, 0x10, &[bar1], true))),
+            &[bar1],
+        )
+        .unwrap();
+        bus.add_device(
+            2,
+            Arc::new(Mutex::new(TestBarDevice::new(2, 0x20, &[bar2], true))),
+            &[bar2],
+        )
+        .unwrap();
+        bus.add_device(
+            3,
+            Arc::new(Mutex::new(TestBarDevice::new(3, 0x30, &[bar3], true))),
+            &[bar3],
+        )
+        .unwrap();
+
+        // A -> B -> C -> A
+        bus.write_config_register(1, 4, 0, &0x2000_0000u32.to_le_bytes());
+        assert_eq!(read_tag(&mmio_bus, 0x1000_0000), None);
+        assert_eq!(
+            bus.devices[&1].bars[0].mapped_address,
+            UNASSIGNED_BAR_ADDRESS
+        );
+
+        // Moving B frees 0x2000_0000, so A immediately completes while B stays pending.
+        bus.write_config_register(2, 4, 0, &0x3000_0000u32.to_le_bytes());
+        assert_eq!(read_tag(&mmio_bus, 0x2000_0000), Some(0x10));
+        assert_eq!(read_tag(&mmio_bus, 0x3000_0000), Some(0x30));
+        assert_eq!(bus.devices[&1].bars[0].mapped_address, 0x2000_0000);
+        assert_eq!(
+            bus.devices[&2].bars[0].mapped_address,
+            UNASSIGNED_BAR_ADDRESS
+        );
+
+        // Moving C to 0x1000_0000 frees 0x3000_0000, so B completes.
+        bus.write_config_register(3, 4, 0, &0x1000_0000u32.to_le_bytes());
+        assert_eq!(read_tag(&mmio_bus, 0x1000_0000), Some(0x30));
+        assert_eq!(read_tag(&mmio_bus, 0x2000_0000), Some(0x10));
+        assert_eq!(read_tag(&mmio_bus, 0x3000_0000), Some(0x20));
+        assert_eq!(bus.devices[&2].bars[0].mapped_address, 0x3000_0000);
+    }
+
+    #[test]
+    fn overlapping_bar_swap_within_same_device() {
+        let mmio_bus = Arc::new(Bus::new());
+        let mut bus = PciBus::new(
+            None,
+            Arc::new(MockDeviceRelocation),
+            Arc::new(Bus::new()),
+            Arc::clone(&mmio_bus),
+        );
+
+        let bars = [mmio_bar(0, 0x1000_0000), mmio_bar(1, 0x2000_0000)];
+        bus.add_device(
+            1,
+            Arc::new(Mutex::new(TestBarDevice::new(1, 0x10, &bars, true))),
+            &bars,
+        )
+        .unwrap();
+
+        bus.write_config_register(1, 4, 0, &0x2000_0000u32.to_le_bytes());
+        assert_eq!(read_tag(&mmio_bus, 0x1000_0000), None);
+        assert_eq!(read_tag(&mmio_bus, 0x2000_0000), Some(0x11));
+
+        bus.write_config_register(1, 5, 0, &0x1000_0000u32.to_le_bytes());
+        assert_eq!(read_tag(&mmio_bus, 0x1000_0000), Some(0x11));
+        assert_eq!(read_tag(&mmio_bus, 0x2000_0000), Some(0x10));
+        assert_eq!(bus.devices[&1].bars[0].mapped_address, 0x2000_0000);
+        assert_eq!(bus.devices[&1].bars[1].mapped_address, 0x1000_0000);
+    }
+
+    #[test]
+    fn overlapping_bar_resolved_by_disabling_or_removing_blocker() {
+        let mmio_bus = Arc::new(Bus::new());
+        let mut bus = PciBus::new(
+            None,
+            Arc::new(MockDeviceRelocation),
+            Arc::new(Bus::new()),
+            Arc::clone(&mmio_bus),
+        );
+
+        let bar1 = mmio_bar(0, 0x1000_0000);
+        let bar2 = mmio_bar(0, 0x2000_0000);
+        let dev1: Arc<Mutex<dyn PciDevice>> =
+            Arc::new(Mutex::new(TestBarDevice::new(1, 0x10, &[bar1], true)));
+        let dev2: Arc<Mutex<dyn PciDevice>> =
+            Arc::new(Mutex::new(TestBarDevice::new(2, 0x20, &[bar2], true)));
+        bus.add_device(1, Arc::clone(&dev1), &[bar1]).unwrap();
+        bus.add_device(2, Arc::clone(&dev2), &[bar2]).unwrap();
+
+        // Leave dev1 pending on dev2's range, then disable memory decoding on dev2.
+        bus.write_config_register(1, 4, 0, &0x2000_0000u32.to_le_bytes());
+        assert_eq!(
+            bus.devices[&1].bars[0].mapped_address,
+            UNASSIGNED_BAR_ADDRESS
+        );
+        bus.write_config_register(2, 1, 0, &0u16.to_le_bytes());
+        assert_eq!(read_tag(&mmio_bus, 0x2000_0000), Some(0x10));
+        assert_eq!(bus.devices[&1].bars[0].mapped_address, 0x2000_0000);
+
+        // Re-enabling dev2 leaves it pending on dev1's range, and removing dev1 unblocks it.
+        bus.write_config_register(2, 1, 0, &0x0002u16.to_le_bytes());
+        assert_eq!(read_tag(&mmio_bus, 0x2000_0000), Some(0x10));
+        assert_eq!(
+            bus.devices[&2].bars[0].mapped_address,
+            UNASSIGNED_BAR_ADDRESS
+        );
+        bus.remove_by_device(&dev1).unwrap();
+        assert_eq!(read_tag(&mmio_bus, 0x2000_0000), Some(0x20));
+        assert_eq!(bus.devices[&2].bars[0].mapped_address, 0x2000_0000);
+    }
+
+    #[test]
+    fn pending_bar_completes_when_reassigned_or_stays_unmapped_when_disabled() {
+        let mmio_bus = Arc::new(Bus::new());
+        let mut bus = PciBus::new(
+            None,
+            Arc::new(MockDeviceRelocation),
+            Arc::new(Bus::new()),
+            Arc::clone(&mmio_bus),
+        );
+
+        let bar1 = mmio_bar(0, 0x1000_0000);
+        let bar2 = mmio_bar(0, 0x2000_0000);
+        bus.add_device(
+            1,
+            Arc::new(Mutex::new(TestBarDevice::new(1, 0x10, &[bar1], true))),
+            &[bar1],
+        )
+        .unwrap();
+        bus.add_device(
+            2,
+            Arc::new(Mutex::new(TestBarDevice::new(2, 0x20, &[bar2], true))),
+            &[bar2],
+        )
+        .unwrap();
+
+        // Permanent overlap terminates without looping, then moving to a free address succeeds.
+        bus.write_config_register(1, 4, 0, &0x2000_0000u32.to_le_bytes());
+        assert_eq!(
+            bus.devices[&1].bars[0].mapped_address,
+            UNASSIGNED_BAR_ADDRESS
+        );
+        bus.write_config_register(1, 4, 0, &0x3000_0000u32.to_le_bytes());
+        assert_eq!(read_tag(&mmio_bus, 0x3000_0000), Some(0x10));
+        assert_eq!(bus.devices[&1].bars[0].mapped_address, 0x3000_0000);
+
+        // Leaving dev1 pending again and then disabling decoding keeps it
+        // unmapped even if dev2 moves.
+        bus.write_config_register(1, 4, 0, &0x2000_0000u32.to_le_bytes());
+        assert_eq!(
+            bus.devices[&1].bars[0].mapped_address,
+            UNASSIGNED_BAR_ADDRESS
+        );
         bus.write_config_register(1, 1, 0, &0u16.to_le_bytes());
-        assert!(mapped(0x1000_0000));
+        bus.write_config_register(2, 4, 0, &0x4000_0000u32.to_le_bytes());
+        assert_eq!(read_tag(&mmio_bus, 0x2000_0000), None);
+        assert_eq!(read_tag(&mmio_bus, 0x4000_0000), Some(0x20));
+    }
+
+    #[test]
+    fn restored_pending_bar_is_retried_when_blocker_moves() {
+        let mmio_bus = Arc::new(Bus::new());
+        let mut bus = PciBus::new(
+            None,
+            Arc::new(MockDeviceRelocation),
+            Arc::new(Bus::new()),
+            Arc::clone(&mmio_bus),
+        );
+
+        // Simulate restore: dev1's config holds 0x2000_0000 with MEM_EN=1, but
+        // its restored BAR resource is UNASSIGNED because it was pending while
+        // dev2 occupied 0x2000_0000.
+        let dev1_cfg_bar = mmio_bar(0, 0x2000_0000);
+        let dev1_restored_bar = mmio_bar(0, UNASSIGNED_BAR_ADDRESS);
+        let dev2_bar = mmio_bar(0, 0x2000_0000);
+
+        bus.add_device(
+            1,
+            Arc::new(Mutex::new(TestBarDevice::new(
+                1,
+                0x10,
+                &[dev1_cfg_bar],
+                true,
+            ))),
+            &[dev1_restored_bar],
+        )
+        .unwrap();
+        assert_eq!(
+            bus.devices[&1].bars[0].mapped_address,
+            UNASSIGNED_BAR_ADDRESS
+        );
+
+        // Adding dev2 at 0x2000_0000 succeeds because dev1 was not eagerly mapped.
+        bus.add_device(
+            2,
+            Arc::new(Mutex::new(TestBarDevice::new(2, 0x20, &[dev2_bar], true))),
+            &[dev2_bar],
+        )
+        .unwrap();
+        assert_eq!(read_tag(&mmio_bus, 0x2000_0000), Some(0x20));
+
+        // Moving dev2 away retries dev1 and maps it at 0x2000_0000.
+        bus.write_config_register(2, 4, 0, &0x3000_0000u32.to_le_bytes());
+        assert_eq!(read_tag(&mmio_bus, 0x3000_0000), Some(0x20));
+        assert_eq!(read_tag(&mmio_bus, 0x2000_0000), Some(0x10));
+        assert_eq!(bus.devices[&1].bars[0].mapped_address, 0x2000_0000);
     }
 
     #[test]
