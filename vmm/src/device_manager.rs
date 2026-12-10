@@ -6624,16 +6624,13 @@ mod tests {
     use std::assert_matches;
 
     #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
-    fn check_pci_slot_aml(mut config: serde_json::Value, fixed_slots: &[&[u8]]) {
+    fn new_test_vm(mut config: serde_json::Value) -> (tempfile::NamedTempFile, crate::vm::Vm) {
         use vmm_sys_util::eventfd::EFD_NONBLOCK;
-
-        use crate::pci_segment::PciDevSlot;
-        use crate::vm::Vm;
 
         let firmware = tempfile::NamedTempFile::new().unwrap();
         firmware.as_file().set_len(0x200000).unwrap();
         config["payload"] = serde_json::json!({"firmware": firmware.path()});
-        let vm = Vm::new(
+        let vm = crate::vm::Vm::new(
             Arc::new(Mutex::new(serde_json::from_value(config).unwrap())),
             EventFd::new(EFD_NONBLOCK).unwrap(),
             EventFd::new(EFD_NONBLOCK).unwrap(),
@@ -6656,6 +6653,14 @@ mod tests {
             None,
         )
         .unwrap();
+        (firmware, vm)
+    }
+
+    #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
+    fn check_pci_slot_aml(config: serde_json::Value, fixed_slots: &[&[u8]]) {
+        use crate::pci_segment::PciDevSlot;
+
+        let (_firmware, vm) = new_test_vm(config);
         let manager = vm.device_manager().lock().unwrap();
         assert_eq!(manager.pci_segments.len(), fixed_slots.len());
         for (segment, fixed_slots) in manager.pci_segments.iter().zip(fixed_slots) {
