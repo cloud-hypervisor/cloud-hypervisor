@@ -22,6 +22,7 @@ use crate::{DEVICE_FEATURES_OK, VirtioDevice};
 pub const VIRTIO_PCI_COMMON_CONFIG_ID: &str = "virtio_pci_common_config";
 
 pub(super) const VIRTIO_PCI_COMMON_MSIX_CONFIG: u64 = 0x10;
+pub(super) const VIRTIO_PCI_COMMON_DEVICE_STATUS: u64 = 0x14;
 pub(super) const VIRTIO_PCI_COMMON_QUEUE_MSIX_VECTOR: u64 = 0x1a;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -258,7 +259,7 @@ impl VirtioPciCommonConfig {
         debug!("read_common_config_byte: offset 0x{offset:x}");
         // The driver is only allowed to do aligned, properly sized access.
         match offset {
-            0x14 => self.driver_status.load(Ordering::Acquire),
+            VIRTIO_PCI_COMMON_DEVICE_STATUS => self.driver_status.load(Ordering::Acquire),
             0x15 => self.config_generation.load(Ordering::Acquire),
             _ => {
                 debug!("invalid virtio config byte read: 0x{offset:x}");
@@ -270,7 +271,7 @@ impl VirtioPciCommonConfig {
     fn write_common_config_byte(&mut self, offset: u64, value: u8) {
         debug!("write_common_config_byte: offset 0x{offset:x}");
         match offset {
-            0x14 => self.driver_status.store(value, Ordering::Release),
+            VIRTIO_PCI_COMMON_DEVICE_STATUS => self.driver_status.store(value, Ordering::Release),
             _ => {
                 debug!("invalid virtio config byte write: 0x{offset:x}");
             }
@@ -552,9 +553,9 @@ mod tests {
         let mut queues = Vec::new();
 
         // Can set all bits of driver_status.
-        regs.write(0x14, &[0x55], &mut queues);
+        regs.write(VIRTIO_PCI_COMMON_DEVICE_STATUS, &[0x55], &mut queues);
         let mut read_back = vec![0x00];
-        regs.read(0x14, &mut read_back, &queues);
+        regs.read(VIRTIO_PCI_COMMON_DEVICE_STATUS, &mut read_back, &queues);
         assert_eq!(read_back[0], 0x55);
 
         // The config generation register is read only.
@@ -824,14 +825,18 @@ mod tests {
         let mut queues = vec![Queue::new(QUEUE_SIZE).unwrap()];
         let status = (DEVICE_ACKNOWLEDGE | DEVICE_DRIVER) as u8;
 
-        regs.write(0x14, &[status], &mut queues);
+        regs.write(VIRTIO_PCI_COMMON_DEVICE_STATUS, &[status], &mut queues);
         regs.write(0x0c, &1u32.to_le_bytes(), &mut queues);
-        regs.write(0x14, &[status | DEVICE_FEATURES_OK as u8], &mut queues);
+        regs.write(
+            VIRTIO_PCI_COMMON_DEVICE_STATUS,
+            &[status | DEVICE_FEATURES_OK as u8],
+            &mut queues,
+        );
         regs.write(0x0c, &2u32.to_le_bytes(), &mut queues);
         assert_eq!(device.lock().unwrap().0, 1);
 
         regs.write(0x1c, &1u16.to_le_bytes(), &mut queues);
-        regs.write(0x14, &[status], &mut queues);
+        regs.write(VIRTIO_PCI_COMMON_DEVICE_STATUS, &[status], &mut queues);
         regs.write(0x0c, &2u32.to_le_bytes(), &mut queues);
         assert_eq!(device.lock().unwrap().0, 1);
     }
