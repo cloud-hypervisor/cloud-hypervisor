@@ -435,47 +435,47 @@ impl PciBus {
         let d = self.devices.get_mut(&device_id)?;
         let mut device = d.device.lock().unwrap();
 
-        let (bar_reprogram, ret) = device.write_config_register(register, offset, data);
-        Self::apply_bar_reprogramming(
+        let (_, ret) = device.write_config_register(register, offset, data);
+        Self::update_bar_mappings(
             &self.io_bus,
             &self.mmio_bus,
             &*self.device_reloc,
             device.deref_mut(),
             &mut d.bars,
-            &bar_reprogram,
         );
 
         ret
     }
 
-    fn apply_bar_reprogramming(
+    /// Update a device's I/O and MMIO bus ranges and backing mappings to match
+    /// its PCI config space BAR addresses.
+    fn update_bar_mappings(
         io_bus: &Bus,
         mmio_bus: &Bus,
         device_reloc: &dyn DeviceRelocation,
         device: &mut dyn PciDevice,
-        device_bars: &mut [PciBar],
-        bars: &[BarReprogrammingParams],
+        bars: &mut [PciBar],
     ) {
-        for params in bars {
-            let bar_idx = params
-                .bar_idx
-                .expect("bar_idx is set on detection and on restore");
-            let Some(bar) = device_bars.iter_mut().find(|b| b.config.idx() == bar_idx) else {
+        for bar in bars {
+            let Some(new_base) = device.bar_address(bar.config.idx()) else {
                 continue;
             };
             let old_base = bar.mapped_address;
-            if let Err(e) = bar.relocate(io_bus, mmio_bus, device_reloc, params.new_base, device) {
+            if new_base == old_base {
+                continue;
+            }
+            if let Err(e) = bar.relocate(io_bus, mmio_bus, device_reloc, new_base, device) {
                 if matches!(e, PciRootError::MoveBar { .. })
-                    && params.new_base != UNASSIGNED_BAR_ADDRESS
+                    && new_base != UNASSIGNED_BAR_ADDRESS
                     && let Err(restore_err) =
-                        bar.update_bus_range(io_bus, mmio_bus, params.new_base, old_base)
+                        bar.update_bus_range(io_bus, mmio_bus, new_base, old_base)
                 {
                     error!("Failed restoring BAR address range: {restore_err}");
                 }
                 warn!(
                     "Failed moving device BAR: {e:?}: 0x{:x}->0x{:x}(0x{:x})",
                     old_base,
-                    params.new_base,
+                    new_base,
                     bar.config.size()
                 );
             }
@@ -965,46 +965,29 @@ mod tests {
             Arc::new(Bus::new()),
             Arc::clone(&mmio_bus),
         );
-        let device: Arc<Mutex<dyn PciDevice>> = Arc::new(Mutex::new(PciRoot::new(None)));
+        let mut dev = PciRoot::new(None);
         let bar_cfg = PciBarConfiguration::default()
             .set_index(0)
             .set_size(0x1000)
             .set_region_type(PciBarRegionType::Memory32BitRegion);
+        dev.config.add_pci_bar(&bar_cfg).unwrap();
+        let device: Arc<Mutex<dyn PciDevice>> = Arc::new(Mutex::new(dev));
         bus.add_device(1, Arc::clone(&device), &[bar_cfg]).unwrap();
         let bar_bus_device =
             Arc::clone(&bus.devices[&1].bars[0].bus_device) as Arc<dyn BusDeviceSync>;
         let mapped = |address| mmio_bus.read(address, &mut [0]).is_ok();
-        let apply = |bus: &mut PciBus, old_base, new_base| {
-            let params = [BarReprogrammingParams {
-                bar_idx: Some(0),
-                old_base,
-                new_base,
-                len: 0x1000,
-                region_type: PciBarRegionType::Memory32BitRegion,
-            }];
-            let d = bus.devices.get_mut(&1).unwrap();
-            let mut dev = d.device.lock().unwrap();
-            PciBus::apply_bar_reprogramming(
-                &bus.io_bus,
-                &bus.mmio_bus,
-                &*bus.device_reloc,
-                dev.deref_mut(),
-                &mut d.bars,
-                &params,
-            );
-        };
-
-        apply(&mut bus, UNASSIGNED_BAR_ADDRESS, 0x1000_0000);
+        bus.write_config_register(1, 1, 0, &0x0002u16.to_le_bytes());
+        bus.write_config_register(1, 4, 0, &0x1000_0000u32.to_le_bytes());
         assert!(!mapped(0x1000_0000));
 
         mmio_bus
             .insert(bar_bus_device, 0x1000_0000, 0x1000)
             .unwrap();
         bus.devices.get_mut(&1).unwrap().bars[0].mapped_address = 0x1000_0000;
-        apply(&mut bus, 0x1000_0000, 0x1000_2000);
+        bus.write_config_register(1, 4, 0, &0x1000_2000u32.to_le_bytes());
         assert!(mapped(0x1000_0000));
         assert!(!mapped(0x1000_2000));
-        apply(&mut bus, 0x1000_0000, UNASSIGNED_BAR_ADDRESS);
+        bus.write_config_register(1, 1, 0, &0u16.to_le_bytes());
         assert!(mapped(0x1000_0000));
     }
 
