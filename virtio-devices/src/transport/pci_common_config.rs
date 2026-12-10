@@ -23,6 +23,7 @@ pub const VIRTIO_PCI_COMMON_CONFIG_ID: &str = "virtio_pci_common_config";
 
 pub(super) const VIRTIO_PCI_COMMON_MSIX_CONFIG: u64 = 0x10;
 pub(super) const VIRTIO_PCI_COMMON_DEVICE_STATUS: u64 = 0x14;
+pub(super) const VIRTIO_PCI_COMMON_CONFIG_GENERATION: u64 = 0x15;
 pub(super) const VIRTIO_PCI_COMMON_QUEUE_MSIX_VECTOR: u64 = 0x1a;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -260,7 +261,7 @@ impl VirtioPciCommonConfig {
         // The driver is only allowed to do aligned, properly sized access.
         match offset {
             VIRTIO_PCI_COMMON_DEVICE_STATUS => self.driver_status.load(Ordering::Acquire),
-            0x15 => self.config_generation.load(Ordering::Acquire),
+            VIRTIO_PCI_COMMON_CONFIG_GENERATION => self.config_generation.load(Ordering::Acquire),
             _ => {
                 debug!("invalid virtio config byte read: 0x{offset:x}");
                 0
@@ -559,9 +560,9 @@ mod tests {
         assert_eq!(read_back[0], 0x55);
 
         // The config generation register is read only.
-        regs.write(0x15, &[0xaa], &mut queues);
+        regs.write(VIRTIO_PCI_COMMON_CONFIG_GENERATION, &[0xaa], &mut queues);
         let mut read_back = vec![0x00];
-        regs.read(0x15, &mut read_back, &queues);
+        regs.read(VIRTIO_PCI_COMMON_CONFIG_GENERATION, &mut read_back, &queues);
         assert_eq!(read_back[0], 0x55);
 
         // Device features is read-only and passed through from the device.
