@@ -187,10 +187,6 @@ impl PciDevice for PvPanicDevice {
         Ok(bars)
     }
 
-    fn restore_bar_addr(&mut self, params: &BarReprogrammingParams) {
-        self.configuration.restore_bar_addr(params);
-    }
-
     fn read_bar(&mut self, _bar_idx: usize, _offset: u64, data: &mut [u8]) {
         if data.len() != 1 {
             debug!("Invalid sized read of pvpanic register: {}", data.len());
