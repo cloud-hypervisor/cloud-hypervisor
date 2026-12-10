@@ -24,6 +24,7 @@ pub const VIRTIO_PCI_COMMON_CONFIG_ID: &str = "virtio_pci_common_config";
 pub(super) const VIRTIO_PCI_COMMON_DEVICE_FEATURE_SELECT: u64 = 0x00;
 pub(super) const VIRTIO_PCI_COMMON_DEVICE_FEATURE: u64 = 0x04;
 pub(super) const VIRTIO_PCI_COMMON_DRIVER_FEATURE_SELECT: u64 = 0x08;
+pub(super) const VIRTIO_PCI_COMMON_DRIVER_FEATURE: u64 = 0x0c;
 pub(super) const VIRTIO_PCI_COMMON_MSIX_CONFIG: u64 = 0x10;
 pub(super) const VIRTIO_PCI_COMMON_DEVICE_STATUS: u64 = 0x14;
 pub(super) const VIRTIO_PCI_COMMON_CONFIG_GENERATION: u64 = 0x15;
@@ -416,7 +417,7 @@ impl VirtioPciCommonConfig {
         match offset {
             VIRTIO_PCI_COMMON_DEVICE_FEATURE_SELECT => self.device_feature_select = value,
             VIRTIO_PCI_COMMON_DRIVER_FEATURE_SELECT => self.driver_feature_select = value,
-            0x0c => {
+            VIRTIO_PCI_COMMON_DRIVER_FEATURE => {
                 // Virtio 1.4, 3.1.1: features are fixed once FEATURES_OK is
                 // set. Enabled queues were set up for the features accepted
                 // at that point and stay enabled until reset, even if the
@@ -823,25 +824,41 @@ mod tests {
         // A driver may write its features again with fewer bits before
         // FEATURES_OK, as FreeBSD's vtnet does with hw.vtnet.lro_disable=0.
         // Only the last write counts.
-        regs.write(0x0c, &0b11u32.to_le_bytes(), &mut queues);
+        regs.write(
+            VIRTIO_PCI_COMMON_DRIVER_FEATURE,
+            &0b11u32.to_le_bytes(),
+            &mut queues,
+        );
         regs.write(
             VIRTIO_PCI_COMMON_DRIVER_FEATURE_SELECT,
             &1u32.to_le_bytes(),
             &mut queues,
         );
-        regs.write(0x0c, &1u32.to_le_bytes(), &mut queues);
+        regs.write(
+            VIRTIO_PCI_COMMON_DRIVER_FEATURE,
+            &1u32.to_le_bytes(),
+            &mut queues,
+        );
         regs.write(
             VIRTIO_PCI_COMMON_DRIVER_FEATURE_SELECT,
             &0u32.to_le_bytes(),
             &mut queues,
         );
-        regs.write(0x0c, &0b10u32.to_le_bytes(), &mut queues);
+        regs.write(
+            VIRTIO_PCI_COMMON_DRIVER_FEATURE,
+            &0b10u32.to_le_bytes(),
+            &mut queues,
+        );
         assert_eq!(device.lock().unwrap().0, (1 << 32) | 0b10);
 
         // After a reset, the next negotiation starts from no features, as
         // OpenBSD's vio needs when it negotiates again without TSO.
         regs.reset();
-        regs.write(0x0c, &0b100u32.to_le_bytes(), &mut queues);
+        regs.write(
+            VIRTIO_PCI_COMMON_DRIVER_FEATURE,
+            &0b100u32.to_le_bytes(),
+            &mut queues,
+        );
         assert_eq!(device.lock().unwrap().0, 0b100);
     }
 
@@ -854,18 +871,30 @@ mod tests {
         let status = (DEVICE_ACKNOWLEDGE | DEVICE_DRIVER) as u8;
 
         regs.write(VIRTIO_PCI_COMMON_DEVICE_STATUS, &[status], &mut queues);
-        regs.write(0x0c, &1u32.to_le_bytes(), &mut queues);
+        regs.write(
+            VIRTIO_PCI_COMMON_DRIVER_FEATURE,
+            &1u32.to_le_bytes(),
+            &mut queues,
+        );
         regs.write(
             VIRTIO_PCI_COMMON_DEVICE_STATUS,
             &[status | DEVICE_FEATURES_OK as u8],
             &mut queues,
         );
-        regs.write(0x0c, &2u32.to_le_bytes(), &mut queues);
+        regs.write(
+            VIRTIO_PCI_COMMON_DRIVER_FEATURE,
+            &2u32.to_le_bytes(),
+            &mut queues,
+        );
         assert_eq!(device.lock().unwrap().0, 1);
 
         regs.write(0x1c, &1u16.to_le_bytes(), &mut queues);
         regs.write(VIRTIO_PCI_COMMON_DEVICE_STATUS, &[status], &mut queues);
-        regs.write(0x0c, &2u32.to_le_bytes(), &mut queues);
+        regs.write(
+            VIRTIO_PCI_COMMON_DRIVER_FEATURE,
+            &2u32.to_le_bytes(),
+            &mut queues,
+        );
         assert_eq!(device.lock().unwrap().0, 1);
     }
 }
