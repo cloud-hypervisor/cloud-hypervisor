@@ -8,9 +8,7 @@ use std::any::Any;
 use std::sync::{Arc, Barrier};
 use std::{io, result};
 
-use anyhow::anyhow;
 use hypervisor::IoEventAddress;
-use log::error;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use vm_allocator::{GuestRegion, GuestRegionError};
@@ -167,8 +165,7 @@ impl PciBarRegion {
         self.region.slot()
     }
 
-    /// Map the region at `bar_address + bar_offset`, restoring any previous
-    /// mapping if moving or registering fails.
+    /// Map the region at `bar_address + bar_offset`.
     pub fn assign(&mut self, bar_address: GuestAddress) -> result::Result<(), GuestRegionError> {
         if self.bar_address() == Some(bar_address) {
             return Err(GuestRegionError::AlreadyRegistered);
@@ -180,36 +177,11 @@ impl PciBarRegion {
                 bar_address.raw_value(),
             ))?;
 
-        let old_guest_address = self.region.start_addr();
-        let was_registered = self.region.is_registered();
-        let moved = self
-            .region
-            .move_guest_address(new_guest_address)
-            .and_then(|()| {
-                if self.region.is_registered() {
-                    Ok(())
-                } else {
-                    self.region.register()
-                }
-            });
-        moved.inspect_err(|_| {
-            let restored = self
-                .region
-                .move_guest_address(old_guest_address)
-                .and_then(|()| {
-                    if was_registered && !self.region.is_registered() {
-                        self.region.register()
-                    } else {
-                        Ok(())
-                    }
-                });
-            if let Err(restore_err) = restored {
-                error!(
-                    "Failed to restore BAR memory mapping: {:#}",
-                    anyhow!(restore_err)
-                );
-            }
-        })
+        self.region.move_guest_address(new_guest_address)?;
+        if !self.region.is_registered() {
+            self.region.register()?;
+        }
+        Ok(())
     }
 
     /// Remove the region from guest address space while keeping its host
@@ -331,38 +303,5 @@ mod tests {
         assert_eq!(region.bar_address(), Some(GuestAddress(8 * page_size)));
         assert_eq!(region.guest_address(), Some(GuestAddress(10 * page_size)));
         assert_eq!(region.as_ptr(), host_ptr);
-    }
-
-    #[test]
-    fn bar_region_restores_previous_mapping_after_failed_relocation() {
-        let page_size = get_page_size();
-        let vm = hypervisor::new()
-            .unwrap()
-            .create_vm(hypervisor::HypervisorVmConfig::default())
-            .unwrap();
-        let slot_allocator = Arc::new(MemorySlotAllocator::new(
-            Arc::new(AtomicU32::new(0)),
-            Arc::new(Mutex::new(Vec::new())),
-        ));
-        let mut first = make_bar_region(&vm, &slot_allocator, 0);
-        let mut second = make_bar_region(&vm, &slot_allocator, 0);
-        let mut unassigned = make_bar_region(&vm, &slot_allocator, 0);
-        first.assign(GuestAddress(page_size)).unwrap();
-        second.assign(GuestAddress(2 * page_size)).unwrap();
-        let second_slot = second.slot();
-        let second_ptr = second.as_ptr();
-        let unassigned_slot = unassigned.slot();
-
-        first.assign(GuestAddress(4 * page_size)).unwrap();
-
-        // Colliding with `first` leaves `unassigned` unmapped and `second` at its old address.
-        unassigned.assign(GuestAddress(4 * page_size)).unwrap_err();
-        assert_eq!(unassigned.bar_address(), None);
-        assert_eq!(unassigned.slot(), unassigned_slot);
-
-        second.assign(GuestAddress(4 * page_size)).unwrap_err();
-        assert_eq!(second.bar_address(), Some(GuestAddress(2 * page_size)));
-        assert_eq!(second.slot(), second_slot);
-        assert_eq!(second.as_ptr(), second_ptr);
     }
 }
