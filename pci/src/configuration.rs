@@ -647,12 +647,24 @@ impl PciConfiguration {
             last_capability,
             msix_cap_reg_idx,
         ) = if let Some(state) = state {
-            let registers: Vec<u32> = state.registers.into();
-            let writable_bits: Vec<u32> = state.writable_bits.into();
+            let registers: [u32; NUM_CONFIGURATION_REGISTERS] =
+                Vec::from(state.registers).try_into().unwrap();
+            let mut writable_bits: [u32; NUM_CONFIGURATION_REGISTERS] =
+                Vec::from(state.writable_bits).try_into().unwrap();
+            let bars: [PciBar; NUM_BAR_REGS] = state.bars.try_into().unwrap();
+            // Legacy snapshots may leave bits below the BAR size writable.
+            for (bar_idx, bar) in bars.iter().enumerate() {
+                if bar.used {
+                    writable_bits[BAR0_REG + bar_idx] &= bar.size;
+                }
+            }
+            if state.rom_bar_used {
+                writable_bits[ROM_BAR_REG] &= state.rom_bar_size;
+            }
             (
-                registers.try_into().unwrap(),
-                writable_bits.try_into().unwrap(),
-                state.bars.try_into().unwrap(),
+                registers,
+                writable_bits,
+                bars,
                 state.rom_bar_addr,
                 state.rom_bar_size,
                 state.rom_bar_used,
@@ -733,23 +745,9 @@ impl PciConfiguration {
 
     /// Writes a 32bit register to `reg_idx` in the register map.
     pub fn write_reg(&mut self, reg_idx: usize, value: u32) {
-        let mut mask = self.writable_bits[reg_idx];
-
-        // Handle the case where all BAR address bits are set to retrieve
-        // the BAR size during the next BAR read.
-        if self.is_bar_size_probe(reg_idx, value) {
-            mask &= self.bars[reg_idx - BAR0_REG].size;
-        } else if reg_idx == ROM_BAR_REG {
-            // Handle very specific case where the BAR is being written with
-            // all 1's on bits 31-11 to retrieve the BAR size during next BAR
-            // reading.
-            if value & ROM_BAR_ADDR_MASK == ROM_BAR_ADDR_MASK {
-                mask &= self.rom_bar_size;
-            }
-        }
-
         if let Some(r) = self.registers.get_mut(reg_idx) {
-            *r = (*r & !self.writable_bits[reg_idx]) | (value & mask);
+            let mask = self.writable_bits[reg_idx];
+            *r = (*r & !mask) | (value & mask);
         } else {
             debug!("bad PCI register write {reg_idx}");
         }
@@ -1409,7 +1407,7 @@ mod tests {
     }
 
     #[test]
-    fn restored_bar_keeps_its_saved_writable_bits() {
+    fn restored_bar_narrows_saved_writable_bits() {
         let mut cfg = reloc_config(None);
         let bar = PciBarConfiguration::new(
             0,
@@ -1419,21 +1417,19 @@ mod tests {
         )
         .set_address(0xc000_0000);
         cfg.add_pci_bar(&bar).unwrap();
-        // The mask an older version saved, with the bits below the size writable.
+        // Simulate a legacy snapshot that left sub-size bits writable.
         cfg.writable_bits[BAR0_REG] = BAR_MEM_ADDR_MASK;
 
         let mut cfg = reloc_config(Some(cfg.state()));
         cfg.write_reg(COMMAND_REG, COMMAND_REG_MEMORY_SPACE_MASK);
 
-        assert_eq!(cfg.writable_bits[BAR0_REG], BAR_MEM_ADDR_MASK);
-        cfg.write_config_register(BAR0_REG, 0, &0xc000_0000u32.to_le_bytes());
+        assert_eq!(cfg.writable_bits[BAR0_REG], 0xfff0_0000);
+        cfg.write_config_register(BAR0_REG, 0, &0xc008_0000u32.to_le_bytes());
         assert_eq!(cfg.bar_address(0), Some(0xc000_0000));
         assert_eq!(cfg.read_reg(BAR0_REG), 0xc000_0000);
 
-        // The bits below the size stay writable, as in the older version.
-        cfg.write_config_register(BAR0_REG, 0, &0xc008_0000u32.to_le_bytes());
-        assert_eq!(cfg.bar_address(0), Some(0xc008_0000));
-        assert_eq!(cfg.read_reg(BAR0_REG), 0xc008_0000);
+        cfg.write_config_register(BAR0_REG, 0, &0xffff_ffffu32.to_le_bytes());
+        assert_eq!(cfg.read_reg(BAR0_REG), 0xfff0_0000);
     }
 
     #[test]
