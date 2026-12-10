@@ -598,13 +598,6 @@ pub(crate) struct VfioBarRegion {
     pub bar_memory_regions: Vec<VfioBarMemoryRegion>,
 }
 
-impl VfioBarRegion {
-    /// Whether the BAR can be mapped for peer to peer DMA.
-    fn is_p2p_mappable(&self) -> bool {
-        self.length >= get_page_size()
-    }
-}
-
 /// Shared mappable regions of a VFIO BAR exposed for peer-to-peer DMA lookups.
 #[derive(Clone)]
 pub struct VfioBar {
@@ -2939,7 +2932,7 @@ impl VfioPciDevice {
 
                 let region = &mut self.common.bars[region_idx];
                 let page_size = get_page_size();
-                let map_p2p = self.p2p_dma && region.is_p2p_mappable();
+                let map_p2p = self.p2p_dma && region.length >= page_size;
                 if self.p2p_dma && !map_p2p {
                     warn!(
                         "Skipping P2P DMA mapping of BAR {} of device {}: its size \
