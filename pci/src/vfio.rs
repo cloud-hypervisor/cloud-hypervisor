@@ -3346,6 +3346,26 @@ where
                 source: e.into(),
             })
     }
+
+    fn iova_ranges(&self) -> result::Result<Option<Vec<(u64, u64)>>, ExternalDmaMappingError> {
+        #[cfg(feature = "kvm")]
+        if let Some(vfio_iommufd) = self.vfio_ops.as_any().downcast_ref::<VfioIommufd>() {
+            let ranges: Vec<(u64, u64)> = vfio_iommufd
+                .ioas()
+                .iova_ranges()
+                .map_err(|e| ExternalDmaMappingError::GetIovaRanges { source: e.into() })?
+                .into_iter()
+                .filter(|r| r.start <= r.last)
+                .map(|r| (r.start, r.last))
+                .collect();
+            if ranges.is_empty() {
+                warn!("iommufd IOAS reported no valid IOVA ranges");
+                return Ok(None);
+            }
+            return Ok(Some(ranges));
+        }
+        Ok(None)
+    }
 }
 
 #[cfg(test)]
@@ -4649,6 +4669,40 @@ mod tests {
         restored.set_state(&state, None, None, None).unwrap();
 
         assert_eq!(restored.read_config_register(0x40 / 4), 0x0000_1234);
+    }
+
+    #[test]
+    fn vfio_dma_mapping_iova_ranges() {
+        struct StubVfioOps;
+        impl VfioOps for StubVfioOps {
+            unsafe fn vfio_dma_map(
+                &self,
+                _iova: u64,
+                _size: usize,
+                _user_addr: *mut u8,
+            ) -> Result<(), vfio_ioctls::VfioError> {
+                Ok(())
+            }
+
+            fn vfio_dma_unmap(
+                &self,
+                _iova: u64,
+                _size: usize,
+            ) -> Result<(), vfio_ioctls::VfioError> {
+                Ok(())
+            }
+
+            fn as_any(&self) -> &dyn Any {
+                self
+            }
+        }
+
+        let mem = Arc::new(GuestMemory::from_ranges(&[(GuestAddress(0), 0x1000)]).unwrap());
+        let mmio = Arc::new(Mutex::new(Vec::new()));
+        let ops: Arc<dyn VfioOps> = Arc::new(StubVfioOps);
+
+        let mapping = VfioDmaMapping::new(ops, mem, mmio, false);
+        assert!(mapping.iova_ranges().unwrap().is_none());
     }
 
     struct MockNvidiaDevice {

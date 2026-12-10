@@ -135,6 +135,7 @@ mod iommufd {
     // See include/uapi/linux/iommufd.h in the kernel code.
     pub(super) const IOMMU_DESTROY: u64 = 0x3b80;
     pub(super) const IOMMU_IOAS_ALLOC: u64 = 0x3b81;
+    pub(super) const IOMMU_IOAS_IOVA_RANGES: u64 = 0x3b84;
     pub(super) const IOMMU_IOAS_MAP: u64 = 0x3b85;
     pub(super) const IOMMU_IOAS_UNMAP: u64 = 0x3b86;
     pub(super) const IOMMU_HWPT_ALLOC: u64 = 0x3b89;
@@ -304,6 +305,7 @@ fn create_vmm_ioctl_seccomp_rule_iommufd() -> Result<Vec<SeccompRule>, BackendEr
     Ok(or![
         and![Cond::new(1, ArgLen::Dword, Eq, IOMMU_DESTROY)?],
         and![Cond::new(1, ArgLen::Dword, Eq, IOMMU_IOAS_ALLOC)?],
+        and![Cond::new(1, ArgLen::Dword, Eq, IOMMU_IOAS_IOVA_RANGES)?],
         and![Cond::new(1, ArgLen::Dword, Eq, IOMMU_IOAS_MAP)?],
         and![Cond::new(1, ArgLen::Dword, Eq, IOMMU_IOAS_UNMAP)?],
         and![Cond::new(1, ArgLen::Dword, Eq, IOMMU_HWPT_ALLOC)?],
@@ -946,6 +948,7 @@ fn create_vcpu_ioctl_seccomp_rule_iommufd() -> Result<Vec<SeccompRule>, BackendE
     use iommufd::*;
     Ok(or![
         and![Cond::new(1, ArgLen::Dword, Eq, IOMMU_DESTROY)?],
+        and![Cond::new(1, ArgLen::Dword, Eq, IOMMU_IOAS_IOVA_RANGES)?],
         and![Cond::new(1, ArgLen::Dword, Eq, IOMMU_IOAS_MAP)?],
         and![Cond::new(1, ArgLen::Dword, Eq, IOMMU_IOAS_UNMAP)?],
         and![Cond::new(1, ArgLen::Dword, Eq, IOMMU_HWPT_ALLOC)?],
