@@ -22,6 +22,7 @@ use crate::{DEVICE_FEATURES_OK, VirtioDevice};
 pub const VIRTIO_PCI_COMMON_CONFIG_ID: &str = "virtio_pci_common_config";
 
 pub(super) const VIRTIO_PCI_COMMON_DEVICE_FEATURE_SELECT: u64 = 0x00;
+pub(super) const VIRTIO_PCI_COMMON_DEVICE_FEATURE: u64 = 0x04;
 pub(super) const VIRTIO_PCI_COMMON_MSIX_CONFIG: u64 = 0x10;
 pub(super) const VIRTIO_PCI_COMMON_DEVICE_STATUS: u64 = 0x14;
 pub(super) const VIRTIO_PCI_COMMON_CONFIG_GENERATION: u64 = 0x15;
@@ -392,7 +393,7 @@ impl VirtioPciCommonConfig {
         debug!("read_common_config_dword: offset 0x{offset:x}");
         match offset {
             VIRTIO_PCI_COMMON_DEVICE_FEATURE_SELECT => self.device_feature_select,
-            0x04 => {
+            VIRTIO_PCI_COMMON_DEVICE_FEATURE => {
                 let locked_device = self.device.lock().unwrap();
                 if self.device_feature_select < 2 {
                     (locked_device.features() >> (self.device_feature_select * 32)) as u32
@@ -567,9 +568,9 @@ mod tests {
         assert_eq!(read_back[0], 0x55);
 
         // Device features is read-only and passed through from the device.
-        regs.write(0x04, &[0, 0, 0, 0], &mut queues);
+        regs.write(VIRTIO_PCI_COMMON_DEVICE_FEATURE, &[0, 0, 0, 0], &mut queues);
         let mut read_back = [0; 4];
-        regs.read(0x04, &mut read_back, &queues);
+        regs.read(VIRTIO_PCI_COMMON_DEVICE_FEATURE, &mut read_back, &queues);
         assert_eq!(u32::from_le_bytes(read_back), DUMMY_FEATURES as u32);
 
         // Feature select registers are read/write.
