@@ -12,9 +12,9 @@ use std::{fmt, io, mem, ptr, result};
 
 use log::{debug, warn};
 use pci::{
-    BarReprogrammingParams, PciBarConfiguration, PciBarPrefetchable, PciBarRegionType, PciBdf,
-    PciClassCode, PciConfiguration, PciDevice, PciDeviceError, PciHeaderType, PciSubclass,
-    UNASSIGNED_BAR_ADDRESS,
+    BarReprogrammingParams, PCI_CONFIGURATION_ID, PciBarConfiguration, PciBarPrefetchable,
+    PciBarRegionType, PciBdf, PciClassCode, PciConfiguration, PciDevice, PciDeviceError,
+    PciHeaderType, PciSubclass, UNASSIGNED_BAR_ADDRESS,
 };
 use thiserror::Error;
 use vm_allocator::GuestMemory;
@@ -52,6 +52,8 @@ pub enum Error {
     UnknownFunctionCode(u64),
     #[error("Libc call fail")]
     LibcFail(#[source] io::Error),
+    #[error("Failed to retrieve PCI configuration state")]
+    RetrievePciConfigurationState(#[source] MigratableError),
 }
 
 #[derive(Copy, Clone)]
@@ -317,7 +319,15 @@ pub struct PvmemcontrolDevice {
 }
 
 impl PvmemcontrolDevice {
-    pub fn new(id: String, bdf: PciBdf, mem: GuestMemory) -> Self {
+    pub fn new(
+        id: String,
+        bdf: PciBdf,
+        mem: GuestMemory,
+        snapshot: Option<&Snapshot>,
+    ) -> Result<Self, Error> {
+        let pci_configuration_state = vm_migration::state_from_id(snapshot, PCI_CONFIGURATION_ID)
+            .map_err(Error::RetrievePciConfigurationState)?;
+
         let configuration = PciConfiguration::new(
             PVMEMCONTROL_VENDOR_ID,
             PVMEMCONTROL_DEVICE_ID,
@@ -329,17 +339,17 @@ impl PvmemcontrolDevice {
             PVMEMCONTROL_SUBSYSTEM_VENDOR_ID,
             PVMEMCONTROL_SUBSYSTEM_ID,
             None,
-            None,
+            pci_configuration_state,
         );
         let (transport, state) = Self::error_state();
-        PvmemcontrolDevice {
+        Ok(PvmemcontrolDevice {
             id,
             bdf,
             configuration,
             mem,
             transport,
             state,
-        }
+        })
     }
 
     fn register_percpu_buf(
@@ -925,7 +935,7 @@ mod tests {
             Some(FileOffset::new(file.try_clone().unwrap(), 0)),
         )])
         .unwrap();
-        let dev = PvmemcontrolDevice::new("test".to_string(), 0.into(), mem);
+        let dev = PvmemcontrolDevice::new("test".to_string(), 0.into(), mem, None).unwrap();
 
         // A range starting in guest RAM but running past the region end.
         dev.process_request(FunctionCode::Dontneed, 0, 2 * REGION_SIZE as u64, 0)
@@ -941,9 +951,10 @@ mod tests {
     #[test]
     fn empty_transport_reads_back_zeroed() {
         let mem = GuestMemory::from_ranges(&[(GuestAddress(0), 0x1000)]).unwrap();
-        let mut reset_dev = PvmemcontrolDevice::new("test".to_string(), 0.into(), mem.clone());
+        let mut reset_dev =
+            PvmemcontrolDevice::new("test".to_string(), 0.into(), mem.clone(), None).unwrap();
         reset_dev.run_command(PvmemcontrolTransportCommand::Reset);
-        let error_dev = PvmemcontrolDevice::new("test".to_string(), 0.into(), mem);
+        let error_dev = PvmemcontrolDevice::new("test".to_string(), 0.into(), mem, None).unwrap();
 
         for dev in [reset_dev, error_dev] {
             let mut data = [0xffu8; PVMEMCONTROL_DEVICE_MMIO_SIZE as usize];
@@ -956,5 +967,39 @@ mod tests {
             assert!(data[..8].iter().all(|&b| b == 0), "payload: {data:02x?}");
             assert!(data[12..].iter().all(|&b| b == 0), "padding: {data:02x?}");
         }
+    }
+
+    #[test]
+    fn snapshot_restores_pci_configuration() {
+        let mem = GuestMemory::from_ranges(&[(GuestAddress(0), 0x1000)]).unwrap();
+        let mut dev =
+            PvmemcontrolDevice::new("test".to_string(), 0.into(), mem.clone(), None).unwrap();
+        dev.configure_bars(None).unwrap();
+
+        let bar_addr: u32 = 0xd000_0000;
+        dev.write_config_register(1, 0, &0x2u16.to_le_bytes());
+        dev.write_config_register(4, 0, &bar_addr.to_le_bytes());
+
+        let snapshot = dev.snapshot().unwrap();
+
+        let mut restored =
+            PvmemcontrolDevice::new("test".to_string(), 0.into(), mem, Some(&snapshot)).unwrap();
+        let restored_resources = vec![Resource::PciBar {
+            index: 0,
+            base: UNASSIGNED_BAR_ADDRESS,
+            size: PVMEMCONTROL_DEVICE_MMIO_SIZE,
+            type_: vm_device::PciBarType::Mmio32,
+            prefetchable: false,
+        }];
+        restored.configure_bars(Some(restored_resources)).unwrap();
+
+        assert_eq!(
+            restored.read_config_register(1),
+            dev.read_config_register(1)
+        );
+        assert_eq!(
+            restored.read_config_register(4),
+            dev.read_config_register(4)
+        );
     }
 }

@@ -633,6 +633,11 @@ pub enum DeviceManagerError {
     #[error("Failed retrieving device state from snapshot")]
     RestoreGetState(#[source] MigratableError),
 
+    #[cfg(feature = "pvmemcontrol")]
+    /// Cannot create a pvmemcontrol device
+    #[error("Cannot create a pvmemcontrol device")]
+    PvmemcontrolCreate(#[source] pvmemcontrol::Error),
+
     /// Cannot create a PvPanic device
     #[error("Cannot create a PvPanic device")]
     PvPanicCreate(#[source] pvpanic::PvPanicError),
@@ -1499,7 +1504,7 @@ impl DeviceManager {
         #[cfg(feature = "pvmemcontrol")]
         {
             if self.config.lock().unwrap().pvmemcontrol.is_some() {
-                self.make_pvmemcontrol_device()?;
+                self.make_pvmemcontrol_device(snapshot)?;
             }
         }
 
@@ -3779,19 +3784,25 @@ impl DeviceManager {
     }
 
     #[cfg(feature = "pvmemcontrol")]
-    fn make_pvmemcontrol_device(&mut self) -> DeviceManagerResult<()> {
+    fn make_pvmemcontrol_device(&mut self, snapshot: Option<&Snapshot>) -> DeviceManagerResult<()> {
         let id = String::from(PVMEMCONTROL_DEVICE_NAME);
         let pci_segment_id = 0x0_u16;
 
         let (pci_segment_id, pci_device_bdf, resources) =
             self.pci_resources(&id, pci_segment_id, None)?;
 
+        let snapshot = snapshot_from_id(snapshot, id.as_str());
+
         info!("Creating pvmemcontrol device: id = {id}");
-        let pvmemcontrol_device = Arc::new(Mutex::new(pvmemcontrol::PvmemcontrolDevice::new(
-            id.clone(),
-            pci_device_bdf,
-            self.memory_manager.lock().unwrap().guest_memory(),
-        )));
+        let pvmemcontrol_device = Arc::new(Mutex::new(
+            pvmemcontrol::PvmemcontrolDevice::new(
+                id.clone(),
+                pci_device_bdf,
+                self.memory_manager.lock().unwrap().guest_memory(),
+                snapshot,
+            )
+            .map_err(DeviceManagerError::PvmemcontrolCreate)?,
+        ));
 
         let (bars, new_resources) = self.configure_pci_bars(
             Arc::clone(&pvmemcontrol_device) as Arc<Mutex<dyn PciDevice>>,
