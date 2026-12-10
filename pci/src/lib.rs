@@ -25,10 +25,10 @@ pub use self::bus::{
     PciConfigIoState, PciConfigMmio, PciRoot, PciRootError,
 };
 pub use self::configuration::{
-    NUM_PCI_BARS, PCI_CONFIGURATION_ID, PasidCap, PciBarConfiguration, PciBarPrefetchable,
-    PciBarRegionType, PciCapability, PciCapabilityId, PciClassCode, PciConfiguration,
-    PciExpressCapability, PciExpressCapabilityId, PciHeaderType, PciMassStorageSubclass,
-    PciNetworkControllerSubclass, PciProgrammingInterface, PciSerialBusSubClass, PciSubclass,
+    PCI_CONFIGURATION_ID, PasidCap, PciBarConfiguration, PciBarPrefetchable, PciBarRegionType,
+    PciCapability, PciCapabilityId, PciClassCode, PciConfiguration, PciExpressCapability,
+    PciExpressCapabilityId, PciHeaderType, PciMassStorageSubclass, PciNetworkControllerSubclass,
+    PciProgrammingInterface, PciSerialBusSubClass, PciSubclass,
 };
 pub use self::device::{
     BarReprogrammingParams, DeviceRelocation, Error as PciDeviceError, PciBarRegion, PciDevice,

@@ -108,6 +108,8 @@ impl PciSegment {
         let pci_bus = Arc::new(Mutex::new(PciBus::new(
             pci_root,
             Arc::clone(pci_bar_manager) as Arc<dyn DeviceRelocation>,
+            Arc::clone(&address_manager.io_bus),
+            Arc::clone(&address_manager.mmio_bus),
         )));
 
         let pci_config_mmio = Arc::new(Mutex::new(PciConfigMmio::new(Arc::clone(&pci_bus))));
@@ -302,7 +304,12 @@ impl PciSegment {
         device_reloc: &Arc<dyn DeviceRelocation>,
     ) -> DeviceManagerResult<Self> {
         let pci_root = (id == 0).then(|| PciRoot::new(None));
-        let pci_bus = Arc::new(Mutex::new(PciBus::new(pci_root, Arc::clone(device_reloc))));
+        let pci_bus = Arc::new(Mutex::new(PciBus::new(
+            pci_root,
+            Arc::clone(device_reloc),
+            Arc::new(vm_device::Bus::new()),
+            Arc::new(vm_device::Bus::new()),
+        )));
 
         let pci_config_mmio = Arc::new(Mutex::new(PciConfigMmio::new(Arc::clone(&pci_bus))));
         let mmio_config_address =
@@ -631,7 +638,6 @@ mod tests {
             &self,
             _params: &pci::BarReprogrammingParams,
             _pci_dev: &mut dyn pci::PciDevice,
-            _bar_bus_device: &Arc<dyn BusDeviceSync>,
         ) -> Result<(), io::Error> {
             Ok(())
         }
