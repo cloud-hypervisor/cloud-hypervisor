@@ -1744,10 +1744,11 @@ fn update_cpuid_topology(
     let die_width = u16::BITS - (dies_per_package - 1).leading_zeros() + core_width;
 
     // The very old way: a flat number of logical CPUs per package: CPUID.1H:EBX[23:16] bits.
-    let core_count = dies_per_package as u32 * cores_per_die as u32 * threads_per_core as u32;
+    let threads_per_die = u32::from(cores_per_die) * u32::from(threads_per_core);
+    let threads_per_package = u32::from(dies_per_package) * threads_per_die;
     let mut cpu_ebx = CpuidPatch::get_cpuid_reg(cpuid, 0x1, None, CpuidReg::EBX).unwrap_or(0);
-    cpu_ebx &= !(0xff << 16);
-    cpu_ebx |= (core_count & 0xff) << 16;
+    cpu_ebx &= 0x0000_ffff;
+    cpu_ebx |= (x2apic_id << 24) | (threads_per_package.min(0xff) << 16);
     CpuidPatch::set_cpuid_reg(cpuid, 0x1, None, CpuidReg::EBX, cpu_ebx);
 
     let mut cpu_edx = CpuidPatch::get_cpuid_reg(cpuid, 0x1, None, CpuidReg::EDX).unwrap_or(0);
@@ -1765,6 +1766,7 @@ fn update_cpuid_topology(
         u32::from(threads_per_core),
     );
     CpuidPatch::set_cpuid_reg(cpuid, 0xb, Some(0), CpuidReg::ECX, 1 << 8);
+    CpuidPatch::set_cpuid_reg(cpuid, 0xb, Some(0), CpuidReg::EDX, x2apic_id);
 
     CpuidPatch::set_cpuid_reg(cpuid, 0xb, Some(1), CpuidReg::EAX, die_width);
     CpuidPatch::set_cpuid_reg(
@@ -1772,7 +1774,7 @@ fn update_cpuid_topology(
         0xb,
         Some(1),
         CpuidReg::EBX,
-        u32::from(dies_per_package * cores_per_die * threads_per_core),
+        threads_per_package.min(u32::from(u16::MAX)),
     );
     CpuidPatch::set_cpuid_reg(cpuid, 0xb, Some(1), CpuidReg::ECX, 2 << 8);
     CpuidPatch::set_cpuid_reg(cpuid, 0xb, Some(1), CpuidReg::EDX, x2apic_id);
@@ -1796,7 +1798,7 @@ fn update_cpuid_topology(
         0x1f,
         Some(1),
         CpuidReg::EBX,
-        u32::from(cores_per_die * threads_per_core),
+        threads_per_die.min(u32::from(u16::MAX)),
     );
     CpuidPatch::set_cpuid_reg(cpuid, 0x1f, Some(1), CpuidReg::ECX, 2 << 8);
     CpuidPatch::set_cpuid_reg(cpuid, 0x1f, Some(1), CpuidReg::EDX, x2apic_id);
@@ -1807,7 +1809,7 @@ fn update_cpuid_topology(
         0x1f,
         Some(2),
         CpuidReg::EBX,
-        u32::from(dies_per_package * cores_per_die * threads_per_core),
+        threads_per_package.min(u32::from(u16::MAX)),
     );
     CpuidPatch::set_cpuid_reg(cpuid, 0x1f, Some(2), CpuidReg::ECX, 5 << 8);
     CpuidPatch::set_cpuid_reg(cpuid, 0x1f, Some(2), CpuidReg::EDX, x2apic_id);
@@ -1839,22 +1841,30 @@ fn update_cpuid_topology(
     }
 
     if matches!(cpu_vendor, CpuVendor::AMD) {
+        let pkg_mask = ((1u64 << die_width.min(u32::BITS)) - 1) as u32;
+        let core_id = (x2apic_id & pkg_mask)
+            .checked_shr(thread_width)
+            .unwrap_or(0);
+        let node_id = x2apic_id.checked_shr(core_width).unwrap_or(0);
+        let nodes_per_processor = u32::from(dies_per_package - 1).min(0x7);
+
+        CpuidPatch::set_cpuid_reg(cpuid, 0x8000_001e, Some(0), CpuidReg::EAX, x2apic_id);
         CpuidPatch::set_cpuid_reg(
             cpuid,
             0x8000_001e,
             Some(0),
             CpuidReg::EBX,
-            ((threads_per_core as u32 - 1) << 8) | (x2apic_id & 0xff),
+            (u32::from(threads_per_core - 1).min(0xff) << 8) | (core_id & 0xff),
         );
         CpuidPatch::set_cpuid_reg(
             cpuid,
             0x8000_001e,
             Some(0),
             CpuidReg::ECX,
-            ((dies_per_package as u32 - 1) << 8) | (thread_width + die_width) & 0xff,
+            (nodes_per_processor << 8) | (node_id & 0xff),
         );
         CpuidPatch::set_cpuid_reg(cpuid, 0x8000_001e, Some(0), CpuidReg::EDX, 0);
-        if cores_per_die * threads_per_core > 1 {
+        if threads_per_package > 1 {
             let ecx =
                 CpuidPatch::get_cpuid_reg(cpuid, 0x8000_0001, Some(0), CpuidReg::ECX).unwrap_or(0);
             CpuidPatch::set_cpuid_reg(
@@ -1866,31 +1876,10 @@ fn update_cpuid_topology(
             );
             CpuidPatch::set_cpuid_reg(
                 cpuid,
-                0x0000_0001,
-                Some(0),
-                CpuidReg::EBX,
-                (x2apic_id << 24) | (8 << 8) | (((cores_per_die * threads_per_core) as u32) << 16),
-            );
-            let cpuid_patches = vec![
-                // Patch tsc deadline timer bit
-                CpuidPatch {
-                    function: 1,
-                    index: 0,
-                    flags_bit: None,
-                    eax_bit: None,
-                    ebx_bit: None,
-                    ecx_bit: None,
-                    edx_bit: Some(28),
-                },
-            ];
-            CpuidPatch::patch_cpuid(cpuid, &cpuid_patches);
-            CpuidPatch::set_cpuid_reg(
-                cpuid,
                 0x8000_0008,
                 Some(0),
                 CpuidReg::ECX,
-                ((thread_width + core_width + die_width) << 12)
-                    | ((cores_per_die * threads_per_core) - 1) as u32,
+                (die_width.min(0xf) << 12) | (threads_per_package - 1).min(0xff),
             );
         } else {
             CpuidPatch::set_cpuid_reg(cpuid, 0x8000_0008, Some(0), CpuidReg::ECX, 0u32);
@@ -2439,6 +2428,307 @@ mod tests {
         update_cpuid_topology(&mut cpuid, 2, 3000, 1, 1, CpuVendor::Intel, 0);
 
         assert_eq!(sharing_field(&cpuid, 0x4, 3), 0xfff);
+    }
+
+    fn run_topology_cpuid(
+        topology: (u16, u16, u16, u16),
+        vendor: CpuVendor,
+        id: u32,
+    ) -> Vec<CpuIdEntry> {
+        let mut cpuid = vec![
+            CpuIdEntry {
+                function: 0x1,
+                ebx: 0xaa55_0805,
+                ..Default::default()
+            },
+            CpuIdEntry {
+                function: 0x8000_0001,
+                ecx: 1 << SVM_ECX_BIT,
+                ..Default::default()
+            },
+            CpuIdEntry {
+                function: 0x8000_0008,
+                eax: 0x0030_3030,
+                ebx: 0x1234,
+                ..Default::default()
+            },
+        ];
+        update_cpuid_topology(
+            &mut cpuid, topology.0, topology.1, topology.2, topology.3, vendor, id,
+        );
+        cpuid
+    }
+
+    #[test]
+    fn test_update_cpuid_topology_large_packages() {
+        struct VcpuExpect {
+            id: u32,
+            x2apic_id: u32,
+            core_id: u32,
+            node_id: u32,
+        }
+        struct TopologyCase {
+            topology: (u16, u16, u16, u16),
+            die_width: u32,
+            pkg_threads: u32,
+            vcpus: &'static [VcpuExpect],
+        }
+
+        let cases = [
+            // 256 vCPUs per package (2 packages = 512 vCPUs)
+            TopologyCase {
+                topology: (2, 128, 1, 2),
+                die_width: 8,
+                pkg_threads: 256,
+                vcpus: &[
+                    VcpuExpect {
+                        id: 0,
+                        x2apic_id: 0,
+                        core_id: 0,
+                        node_id: 0,
+                    },
+                    VcpuExpect {
+                        id: 1,
+                        x2apic_id: 1,
+                        core_id: 0,
+                        node_id: 0,
+                    },
+                    VcpuExpect {
+                        id: 2,
+                        x2apic_id: 2,
+                        core_id: 1,
+                        node_id: 0,
+                    },
+                    VcpuExpect {
+                        id: 255,
+                        x2apic_id: 255,
+                        core_id: 127,
+                        node_id: 0,
+                    },
+                    VcpuExpect {
+                        id: 256,
+                        x2apic_id: 256,
+                        core_id: 0,
+                        node_id: 1,
+                    },
+                    VcpuExpect {
+                        id: 511,
+                        x2apic_id: 511,
+                        core_id: 127,
+                        node_id: 1,
+                    },
+                ],
+            },
+            // 384 vCPUs per package (2 packages = 768 vCPUs)
+            TopologyCase {
+                topology: (2, 192, 1, 2),
+                die_width: 9,
+                pkg_threads: 384,
+                vcpus: &[
+                    VcpuExpect {
+                        id: 0,
+                        x2apic_id: 0,
+                        core_id: 0,
+                        node_id: 0,
+                    },
+                    VcpuExpect {
+                        id: 1,
+                        x2apic_id: 1,
+                        core_id: 0,
+                        node_id: 0,
+                    },
+                    VcpuExpect {
+                        id: 2,
+                        x2apic_id: 2,
+                        core_id: 1,
+                        node_id: 0,
+                    },
+                    VcpuExpect {
+                        id: 382,
+                        x2apic_id: 382,
+                        core_id: 191,
+                        node_id: 0,
+                    },
+                    VcpuExpect {
+                        id: 383,
+                        x2apic_id: 383,
+                        core_id: 191,
+                        node_id: 0,
+                    },
+                    VcpuExpect {
+                        id: 384,
+                        x2apic_id: 512,
+                        core_id: 0,
+                        node_id: 1,
+                    },
+                    VcpuExpect {
+                        id: 385,
+                        x2apic_id: 513,
+                        core_id: 0,
+                        node_id: 1,
+                    },
+                    VcpuExpect {
+                        id: 767,
+                        x2apic_id: 895,
+                        core_id: 191,
+                        node_id: 1,
+                    },
+                ],
+            },
+        ];
+
+        for case in cases {
+            for vendor in [CpuVendor::Intel, CpuVendor::AMD] {
+                for vcpu in case.vcpus {
+                    let cpuid = run_topology_cpuid(case.topology, vendor, vcpu.id);
+
+                    let ebx1 = CpuidPatch::get_cpuid_reg(&cpuid, 0x1, None, CpuidReg::EBX).unwrap();
+                    assert_eq!(ebx1 >> 24, vcpu.x2apic_id & 0xff);
+                    assert_eq!((ebx1 >> 16) & 0xff, 255);
+                    assert_eq!(ebx1 & 0xffff, 0x0805);
+
+                    let edx1 = CpuidPatch::get_cpuid_reg(&cpuid, 0x1, None, CpuidReg::EDX).unwrap();
+                    assert_ne!(edx1 & (1 << 28), 0);
+
+                    assert_eq!(
+                        CpuidPatch::get_cpuid_reg(&cpuid, 0xb, Some(0), CpuidReg::EAX),
+                        Some(1)
+                    );
+                    assert_eq!(
+                        CpuidPatch::get_cpuid_reg(&cpuid, 0xb, Some(0), CpuidReg::EBX),
+                        Some(2)
+                    );
+                    assert_eq!(
+                        CpuidPatch::get_cpuid_reg(&cpuid, 0xb, Some(0), CpuidReg::EDX),
+                        Some(vcpu.x2apic_id)
+                    );
+                    assert_eq!(
+                        CpuidPatch::get_cpuid_reg(&cpuid, 0xb, Some(1), CpuidReg::EAX),
+                        Some(case.die_width)
+                    );
+                    assert_eq!(
+                        CpuidPatch::get_cpuid_reg(&cpuid, 0xb, Some(1), CpuidReg::EBX),
+                        Some(case.pkg_threads)
+                    );
+                    assert_eq!(
+                        CpuidPatch::get_cpuid_reg(&cpuid, 0xb, Some(1), CpuidReg::EDX),
+                        Some(vcpu.x2apic_id)
+                    );
+                    assert_eq!(
+                        CpuidPatch::get_cpuid_reg(&cpuid, 0x1f, Some(2), CpuidReg::EAX),
+                        Some(case.die_width)
+                    );
+                    assert_eq!(
+                        CpuidPatch::get_cpuid_reg(&cpuid, 0x1f, Some(2), CpuidReg::EBX),
+                        Some(case.pkg_threads)
+                    );
+                    assert_eq!(
+                        CpuidPatch::get_cpuid_reg(&cpuid, 0x1f, Some(2), CpuidReg::EDX),
+                        Some(vcpu.x2apic_id)
+                    );
+
+                    if matches!(vendor, CpuVendor::AMD) {
+                        assert_eq!(
+                            CpuidPatch::get_cpuid_reg(&cpuid, 0x8000_0001, Some(0), CpuidReg::ECX),
+                            Some((1 << SVM_ECX_BIT) | (1 << 1) | (1 << 22))
+                        );
+                        assert_eq!(
+                            CpuidPatch::get_cpuid_reg(&cpuid, 0x8000_0008, Some(0), CpuidReg::EAX),
+                            Some(0x0030_3030)
+                        );
+                        assert_eq!(
+                            CpuidPatch::get_cpuid_reg(&cpuid, 0x8000_0008, Some(0), CpuidReg::ECX),
+                            Some((case.die_width << 12) | 255)
+                        );
+                        assert_eq!(
+                            CpuidPatch::get_cpuid_reg(&cpuid, 0x8000_001e, Some(0), CpuidReg::EAX),
+                            Some(vcpu.x2apic_id)
+                        );
+                        assert_eq!(
+                            CpuidPatch::get_cpuid_reg(&cpuid, 0x8000_001e, Some(0), CpuidReg::EBX),
+                            Some((1 << 8) | vcpu.core_id)
+                        );
+                        assert_eq!(
+                            CpuidPatch::get_cpuid_reg(&cpuid, 0x8000_001e, Some(0), CpuidReg::ECX),
+                            Some(vcpu.node_id)
+                        );
+                        assert_eq!(
+                            CpuidPatch::get_cpuid_reg(&cpuid, 0x8000_001e, Some(0), CpuidReg::EDX),
+                            Some(0)
+                        );
+                    } else {
+                        assert_eq!(
+                            CpuidPatch::get_cpuid_reg(&cpuid, 0x8000_0008, Some(0), CpuidReg::ECX),
+                            Some(0)
+                        );
+                        assert_eq!(
+                            CpuidPatch::get_cpuid_reg(&cpuid, 0x8000_001e, Some(0), CpuidReg::EAX),
+                            None
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_update_cpuid_topology_amd_fields() {
+        // 2:8:1:1: die_width is 4 (cumulative), not thread_width + core_width + die_width = 9.
+        let cpuid = run_topology_cpuid((2, 8, 1, 1), CpuVendor::AMD, 5);
+        assert_eq!(
+            CpuidPatch::get_cpuid_reg(&cpuid, 0x1, None, CpuidReg::EBX),
+            Some((5 << 24) | (16 << 16) | 0x0805)
+        );
+        assert_eq!(
+            CpuidPatch::get_cpuid_reg(&cpuid, 0x8000_0008, Some(0), CpuidReg::ECX),
+            Some((4 << 12) | 15)
+        );
+        assert_eq!(
+            CpuidPatch::get_cpuid_reg(&cpuid, 0x8000_001e, Some(0), CpuidReg::EBX),
+            Some((1 << 8) | 2)
+        );
+        assert_eq!(
+            CpuidPatch::get_cpuid_reg(&cpuid, 0x8000_001e, Some(0), CpuidReg::ECX),
+            Some(0)
+        );
+
+        // 2:8:12:1: multi-die package with 192 threads; NodesPerProcessor saturates at 3 bits (7).
+        let cpuid = run_topology_cpuid((2, 8, 12, 1), CpuVendor::AMD, 191);
+        assert_eq!(
+            CpuidPatch::get_cpuid_reg(&cpuid, 0x1, None, CpuidReg::EBX),
+            Some((191 << 24) | (192 << 16) | 0x0805)
+        );
+        assert_eq!(
+            CpuidPatch::get_cpuid_reg(&cpuid, 0x8000_0008, Some(0), CpuidReg::ECX),
+            Some((8 << 12) | 191)
+        );
+        assert_eq!(
+            CpuidPatch::get_cpuid_reg(&cpuid, 0x8000_001e, Some(0), CpuidReg::EBX),
+            Some((1 << 8) | 95)
+        );
+        assert_eq!(
+            CpuidPatch::get_cpuid_reg(&cpuid, 0x8000_001e, Some(0), CpuidReg::ECX),
+            Some((7 << 8) | 11)
+        );
+
+        // 1:1:1:2: single vCPU per package across two packages.
+        let cpuid = run_topology_cpuid((1, 1, 1, 2), CpuVendor::AMD, 1);
+        assert_eq!(
+            CpuidPatch::get_cpuid_reg(&cpuid, 0x8000_0008, Some(0), CpuidReg::ECX),
+            Some(0)
+        );
+        assert_eq!(
+            CpuidPatch::get_cpuid_reg(&cpuid, 0x8000_001e, Some(0), CpuidReg::EAX),
+            Some(1)
+        );
+        assert_eq!(
+            CpuidPatch::get_cpuid_reg(&cpuid, 0x8000_001e, Some(0), CpuidReg::EBX),
+            Some(0)
+        );
+        assert_eq!(
+            CpuidPatch::get_cpuid_reg(&cpuid, 0x8000_001e, Some(0), CpuidReg::ECX),
+            Some(1)
+        );
     }
 
     #[test]
