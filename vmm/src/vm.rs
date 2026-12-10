@@ -500,11 +500,12 @@ fn is_restore_cow_supported(config: &VmConfig) -> bool {
             || z.reserve.unwrap_or(false)
             || z.mergeable
     });
-    !(passthrough
-        || pvmemcontrol
-        || mem.mergeable
-        || mem.hotplug_size.is_some()
-        || unsupported_zone)
+    // ACPI memory hotplug only reserves GPA space above boot RAM and maps new
+    // anonymous regions on growth; unlike virtio-mem it never shrinks or calls
+    // MADV_DONTNEED on restored regions.
+    let virtio_mem_hotplug =
+        mem.hotplug_size.is_some() && mem.hotplug_method != HotplugMethod::Acpi;
+    !(passthrough || pvmemcontrol || mem.mergeable || virtio_mem_hotplug || unsupported_zone)
 }
 
 /// Guest clock baseline captured for snapshot/restore, plus how it must be
@@ -1336,7 +1337,7 @@ impl Vm {
                 && !is_restore_cow_supported(&config)
             {
                 warn!(
-                    "Restore (mode=copyonwrite): requires non-resizable private RAM without passthrough, NUMA binding or KSM, falling back to copy"
+                    "Restore (mode=copyonwrite): requires private RAM without virtio-mem, passthrough, NUMA binding or KSM, falling back to copy"
                 );
                 memory_restore_mode = MemoryRestoreMode::Copy;
             }
@@ -3490,5 +3491,35 @@ mod tests {
             None,
         )
         .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod cow_restore_tests {
+    use super::*;
+    use crate::vm_config::MemoryConfig;
+
+    #[test]
+    fn cow_supported_allows_acpi_hotplug_and_rejects_virtio_mem() {
+        let mut cfg: VmConfig = serde_json::from_str("{}").unwrap();
+        cfg.memory = MemoryConfig {
+            size: 512 << 20,
+            mergeable: false,
+            hotplug_method: HotplugMethod::Acpi,
+            hotplug_size: Some(4 << 30),
+            ..Default::default()
+        };
+        assert!(is_restore_cow_supported(&cfg));
+
+        cfg.memory.hotplug_method = HotplugMethod::VirtioMem;
+        assert!(!is_restore_cow_supported(&cfg));
+
+        cfg.memory.hotplug_size = None;
+        assert!(is_restore_cow_supported(&cfg));
+
+        cfg.memory.hotplug_method = HotplugMethod::Acpi;
+        cfg.memory.hotplug_size = Some(4 << 30);
+        cfg.memory.mergeable = true;
+        assert!(!is_restore_cow_supported(&cfg));
     }
 }

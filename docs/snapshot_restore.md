@@ -191,11 +191,11 @@ Current constraints for `memory_restore_mode=copyonwrite`:
 - Plain private guest RAM only. Anything else falls back to the eager copy
   (logged): `shared=on` or hugepages (global or per-zone), zones with
   `host_numa_node`, `reserve`, `mergeable` or hotplug fields (a purely static
-  `id`+`size` zone is fine), resizable RAM (`hotplug_size`, virtio-mem), KSM
-  (`mergeable=on`), `--pvmemcontrol`, device passthrough
-  (`--device`/`--user-device`/`--vdpa`), and snapshot ranges that are not
-  page-aligned single-region extents. Each region's `reserve` policy and the
-  THP policy are re-applied to the mapped region.
+  `id`+`size` zone is fine), virtio-mem hotplug (`hotplug_size` with
+  `hotplug_method=virtio-mem`), KSM (`mergeable=on`), `--pvmemcontrol`, device
+  passthrough (`--device`/`--user-device`/`--vdpa`), and snapshot ranges that
+  are not page-aligned single-region extents. Each region's `reserve` policy
+  and the THP policy are re-applied to the mapped region.
 - A snapshot memory file shorter than the saved ranges is rejected up front (it
   would otherwise fault `SIGBUS` at run time).
 - `prefault` is rejected.
