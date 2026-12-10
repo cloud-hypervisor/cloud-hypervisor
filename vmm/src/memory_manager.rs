@@ -1103,17 +1103,36 @@ impl MemoryManager {
         Ok((mem_regions, memory_zones))
     }
 
-    fn virtio_mem_prefault_slices(
-        start: u64,
-        len: u64,
+    fn virtio_mem_prefault_regions(
+        region: &GuestRegion,
         ranges: Option<&MemoryRangeTable>,
-    ) -> impl Iterator<Item = (u64, u64)> + '_ {
-        ranges.into_iter().flat_map(|table| table.ranges()).filter_map(move |range| {
+        page_size: usize,
+        host_numa_node: Option<u32>,
+    ) -> Vec<prefault::PrefaultRegion> {
+        let Some(table) = ranges else {
+            return Vec::new();
+        };
+
+        let start = region.start_addr().raw_value();
+        let len = region.len();
+        let base = region.as_ptr() as usize;
+        let mut regions = Vec::new();
+        for range in table.ranges() {
             let offset = range.gpa.saturating_sub(start);
             let skipped = start.saturating_sub(range.gpa);
-            let size = len.saturating_sub(offset).min(range.length.saturating_sub(skipped));
-            (size > 0).then_some((offset, size))
-        })
+            let size = len
+                .saturating_sub(offset)
+                .min(range.length.saturating_sub(skipped));
+            if size > 0 {
+                regions.push(prefault::PrefaultRegion {
+                    addr: base + offset as usize,
+                    size: size as usize,
+                    page_size,
+                    host_numa_node,
+                });
+            }
+        }
+        regions
     }
 
     fn prefault_regions_from_zones(
@@ -1147,15 +1166,12 @@ impl MemoryManager {
                 let page_size =
                     Self::get_prefault_align_size(&None, zone.hugepages, zone.hugepage_size)?
                         as usize;
-                let region = &virtio_mem_zone.region;
-                for (offset, size) in Self::virtio_mem_prefault_slices(region.start_addr().raw_value(), region.len(), ranges) {
-                    prefault_regions.push(prefault::PrefaultRegion {
-                        addr: region.as_ptr() as usize + offset as usize,
-                        size: size as usize,
-                        page_size,
-                        host_numa_node: zone.host_numa_node,
-                    });
-                }
+                prefault_regions.extend(Self::virtio_mem_prefault_regions(
+                    &virtio_mem_zone.region,
+                    ranges,
+                    page_size,
+                    zone.host_numa_node,
+                ));
             }
         }
         Ok(prefault_regions)
@@ -4413,19 +4429,58 @@ fn do_mmap_cow_saved_regions<M: GuestMemoryBackend<R = GuestRegion>>(
 #[cfg(test)]
 mod tests {
     #[test]
-    fn virtio_mem_prefault_slices() {
-        fn slices(ranges: Option<&MemoryRangeTable>) -> Vec<(u64, u64)> {
-            super::MemoryManager::virtio_mem_prefault_slices(100, 100, ranges).collect()
-        }
+    fn virtio_mem_prefault_regions() {
+        let unit = get_page_size();
+        let region = GuestRegion::from(
+            vm_memory::GuestRegionMmap::new(
+                MmapRegion::new((100 * unit) as usize).unwrap(),
+                GuestAddress(100 * unit),
+            )
+            .unwrap(),
+        );
+        let base = region.as_ptr() as usize;
+        let page_size = 2 << 20;
+        let host_numa_node = Some(1);
+
+        let check = |ranges: Option<&MemoryRangeTable>, expected: &[(u64, u64)]| {
+            let regions = MemoryManager::virtio_mem_prefault_regions(
+                &region,
+                ranges,
+                page_size,
+                host_numa_node,
+            );
+            let actual: Vec<_> = regions
+                .into_iter()
+                .map(|r| {
+                    assert_eq!(r.page_size, page_size);
+                    assert_eq!(r.host_numa_node, host_numa_node);
+                    (r.addr - base, r.size)
+                })
+                .collect();
+            let expected: Vec<_> = expected
+                .iter()
+                .map(|&(off, len)| ((off * unit) as usize, (len * unit) as usize))
+                .collect();
+            assert_eq!(actual, expected);
+        };
+
         let mut sparse = MemoryRangeTable::default();
         for (gpa, length) in [(0, 40), (90, 20), (130, 10), (180, 30), (200, 10)] {
-            sparse.push(MemoryRange { gpa, length });
+            sparse.push(MemoryRange {
+                gpa: gpa * unit,
+                length: length * unit,
+            });
         }
-        assert_eq!(slices(Some(&sparse)), [(0, 10), (30, 10), (80, 20)]);
+        check(Some(&sparse), &[(0, 10), (30, 10), (80, 20)]);
+
         let mut covering = MemoryRangeTable::default();
-        covering.push(MemoryRange { gpa: 50, length: 200 });
-        assert_eq!(slices(Some(&covering)), [(0, 100)]);
-        assert!(slices(None).is_empty());
+        covering.push(MemoryRange {
+            gpa: 50 * unit,
+            length: 200 * unit,
+        });
+        check(Some(&covering), &[(0, 100)]);
+
+        check(None, &[]);
     }
 
     #[test]
