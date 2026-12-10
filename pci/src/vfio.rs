@@ -1358,7 +1358,8 @@ impl VfioCommon {
                 };
 
                 // First read flags
-                flags = self.vfio_wrapper.read_config_dword(bar_offset);
+                let bar_address = self.vfio_wrapper.read_config_dword(bar_offset);
+                flags = bar_address & 0b1111;
 
                 // Is this an IO BAR?
                 let io_bar = if bar_id == VFIO_PCI_ROM_REGION_INDEX {
@@ -1391,6 +1392,10 @@ impl VfioCommon {
                 // And read back BAR value. The device will write zeros for bits it doesn't care about
                 let mut lower = self.vfio_wrapper.read_config_dword(bar_offset);
 
+                // Set the BAR address back
+                self.vfio_wrapper
+                    .write_config_dword(bar_offset, bar_address);
+
                 if io_bar {
                     // Mask flag bits (lowest 2 for I/O bars)
                     lower &= !0b11;
@@ -1412,9 +1417,14 @@ impl VfioCommon {
 
                     // Query size of upper BAR of 64-bit BAR
                     let upper_offset: u32 = PCI_CONFIG_BAR_OFFSET + (bar_id + 1) * 4;
+                    let upper_address = self.vfio_wrapper.read_config_dword(upper_offset);
                     self.vfio_wrapper
                         .write_config_dword(upper_offset, 0xffff_ffff);
                     let upper = self.vfio_wrapper.read_config_dword(upper_offset);
+
+                    // Set upper BAR address back
+                    self.vfio_wrapper
+                        .write_config_dword(upper_offset, upper_address);
 
                     let mut combined_size = (u64::from(upper) << 32) | u64::from(lower);
 
