@@ -2753,58 +2753,38 @@ impl VfioPciDevice {
         Ok(())
     }
 
-    fn update_sparse_areas_msix_mappable(
+    fn update_sparse_areas_msix(
         &self,
         sparse_areas: &mut Vec<VfioRegionSparseMmapArea>,
         region_index: u32,
         region_size: u64,
         vfio_msix: Option<&VfioMsix>,
+        msix_mappable: bool,
     ) -> Result<(), VfioPciError> {
-        // In case the region contains the MSI-X vectors table or
-        // the MSI-X PBA table, we must calculate the subregions
-        // around them, leading to a list of sparse areas.
-        // We want to make sure we will still trap MMIO accesses
-        // to these MSI-X specific ranges. If these region don't align
-        // with pagesize, we can achieve it by enlarging its range.
-        //
-        // Using a BtreeMap as the list provided through the iterator is sorted
-        // by key. This ensures proper split of the whole region.
-        let mut inter_ranges = BTreeMap::new();
-        if let Some(msix) = vfio_msix {
-            if region_index == msix.cap.table_bir() {
-                let (offset, size) = msix.cap.table_range();
-                let offset = align_page_size_down(offset);
-                let size = align_page_size_up(size);
-                // MSI-X mmap region safety: when a device has a non page
-                // aligned MSI-X offset, fixup_msix_region() relocates MSI-X
-                // to the upper half of an enlarged virtual BAR, causing the
-                // offsets in msix.cap to exceed the physical BAR size. This
-                // check skips carving a hole, preventing invalid offsets from
-                // reaching the mmap path. With no holes,
-                // generate_sparse_areas() returns a single sparse region
-                // covering the entire physical BAR. The relocated MSI-X in
-                // the virtual BAR remains trapped because its upper half has
-                // no mmap backing. Exposing the physical MSI-X region through
-                // mmap is safe when the kernel advertises
-                // VFIO_REGION_INFO_CAP_MSIX_MAPPABLE. When MSI-X offsets are
-                // already page aligned, fixup_msix_region() does not relocate
-                // and this check is satisfied, so a hole is carved at the
-                // intended offset as before.
-                if offset < region_size {
-                    inter_ranges.insert(offset, size);
-                }
-            }
-            if region_index == msix.cap.pba_bir() {
-                let (offset, size) = msix.cap.pba_range();
-                let offset = align_page_size_down(offset);
-                let size = align_page_size_up(size);
-                // See MSI-X mmap safety comment above.
-                if offset < region_size {
-                    inter_ranges.insert(offset, size);
-                }
-            }
+        let Some(msix) = vfio_msix else {
+            return Ok(());
+        };
+        let msix_cap = if msix_mappable {
+            msix.cap
+        } else {
+            self.common.parse_msix_capabilities(msix.cap_offset)
+        };
+        if msix_cap.table_bir() != region_index {
+            return Ok(());
+        }
+        let (offset, size) = msix_cap.table_range();
+        if offset >= region_size {
+            return Ok(());
         }
 
+        let end = align_page_size_up(offset + size);
+        let start = align_page_size_down(offset);
+        if start == 0 && end >= region_size {
+            sparse_areas.clear();
+            return Ok(());
+        }
+
+        let inter_ranges = BTreeMap::from([(start, end - start)]);
         Self::carve_out_sparse_areas(sparse_areas, region_size, &inter_ranges)
     }
 
@@ -2834,28 +2814,25 @@ impl VfioPciDevice {
             offset: 0,
             size: region_size,
         }];
-        let mut msix_mappable = false;
 
         for cap in caps {
-            match cap {
-                VfioRegionInfoCap::SparseMmap(sparse_mmap) => {
-                    sparse_areas.clone_from(&sparse_mmap.areas);
-                }
-                VfioRegionInfoCap::MsixMappable => {
-                    msix_mappable = true;
-                }
-                _ => {}
+            if let VfioRegionInfoCap::SparseMmap(sparse_mmap) = cap {
+                sparse_areas = sparse_mmap
+                    .areas
+                    .iter()
+                    .filter(|area| area.size != 0)
+                    .copied()
+                    .collect();
             }
         }
 
-        if msix_mappable {
-            self.update_sparse_areas_msix_mappable(
-                &mut sparse_areas,
-                region_index,
-                region_size,
-                vfio_msix,
-            )?;
-        }
+        self.update_sparse_areas_msix(
+            &mut sparse_areas,
+            region_index,
+            region_size,
+            vfio_msix,
+            caps.contains(&VfioRegionInfoCap::MsixMappable),
+        )?;
 
         if self.common.vendor_id == VENDOR_NVIDIA && region_index == VFIO_PCI_BAR0_REGION_INDEX {
             let mirror_base = nvidia_bar0_config_mirror_offset(self.common.device_id);
@@ -2910,16 +2887,6 @@ impl VfioPciDevice {
                 } else {
                     Vec::new()
                 };
-
-                // Don't try to mmap the region if it contains MSI-X table or
-                // MSI-X PBA subregion, and if we couldn't find MSIX_MAPPABLE
-                // in the list of supported capabilities.
-                if let Some(msix) = self.common.interrupt.msix.as_ref()
-                    && (region.index == msix.cap.table_bir() || region.index == msix.cap.pba_bir())
-                    && !caps.contains(&VfioRegionInfoCap::MsixMappable)
-                {
-                    continue;
-                }
 
                 let mmap_size = self.device.get_region_size(region.index);
                 let mmap_offset = self.device.get_region_offset(region.index);
