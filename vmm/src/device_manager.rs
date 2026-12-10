@@ -468,6 +468,10 @@ pub enum DeviceManagerError {
     #[error("Failed to remove a PCI device from the PCI bus")]
     RemoveDeviceFromPciBus(#[source] pci::PciRootError),
 
+    /// Failed to update PCI BAR mappings.
+    #[error("Failed to update PCI BAR mappings")]
+    UpdatePciBarMappings(#[source] pci::PciRootError),
+
     /// Not allowed to remove this type of device from the VM.
     #[error("Not allowed to remove this type of device from the VM: {0}")]
     RemovalNotAllowed(vm_virtio::VirtioDeviceType),
@@ -1516,7 +1520,12 @@ impl DeviceManager {
         }
 
         for segment in &mut self.pci_segments {
-            let pci_bus = segment.pci_bus.lock().unwrap();
+            let mut pci_bus = segment.pci_bus.lock().unwrap();
+            if snapshot.is_some() {
+                pci_bus
+                    .update_bar_mappings()
+                    .map_err(DeviceManagerError::UpdatePciBarMappings)?;
+            }
             for slot in &mut segment.slots {
                 slot.ejectable = pci_bus.is_device_removable(slot.device_id).unwrap_or(true);
             }

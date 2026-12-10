@@ -450,7 +450,7 @@ impl PciBus {
     /// resource reassignment: the BAR's previous range is unmapped so swaps
     /// and multi-BAR cycles cannot deadlock. Other bus or device relocation
     /// errors are returned to the caller.
-    fn update_bar_mappings(&mut self) -> Result<()> {
+    pub fn update_bar_mappings(&mut self) -> Result<()> {
         loop {
             let mut progress = false;
             for d in self.devices.values_mut() {
@@ -1335,6 +1335,85 @@ mod tests {
         assert_eq!(read_tag(&mmio_bus, 0x3000_0000), Some(0x20));
         assert_eq!(read_tag(&mmio_bus, 0x2000_0000), Some(0x10));
         assert_eq!(bus.devices[&1].bars[0].mapped_address, 0x2000_0000);
+    }
+
+    #[test]
+    fn restored_pending_bar_maps_when_blocker_absent_after_restore() {
+        let mmio_bus = Arc::new(Bus::new());
+        let mut bus = PciBus::new(
+            None,
+            Arc::new(MockDeviceRelocation),
+            Arc::new(Bus::new()),
+            Arc::clone(&mmio_bus),
+        );
+
+        // Simulate restore after a snapshot taken between a hot-unplug request
+        // (which removed the blocker from VmConfig) and guest eject: dev1's
+        // config holds 0x2000_0000 with MEM_EN=1, its saved BAR resource is
+        // UNASSIGNED, and the blocker is no longer present.
+        let dev1_cfg_bar = mmio_bar(0, 0x2000_0000);
+        let dev1_restored_bar = mmio_bar(0, UNASSIGNED_BAR_ADDRESS);
+
+        bus.add_device(
+            1,
+            Arc::new(Mutex::new(TestBarDevice::new(
+                1,
+                0x10,
+                &[dev1_cfg_bar],
+                true,
+            ))),
+            &[dev1_restored_bar],
+        )
+        .unwrap();
+        assert_eq!(read_tag(&mmio_bus, 0x2000_0000), None);
+
+        bus.update_bar_mappings().unwrap();
+        assert_eq!(read_tag(&mmio_bus, 0x2000_0000), Some(0x10));
+        assert_eq!(bus.devices[&1].bars[0].mapped_address, 0x2000_0000);
+    }
+
+    #[test]
+    fn update_bar_mappings_returns_relocation_error() {
+        struct FailingReloc;
+
+        impl DeviceRelocation for FailingReloc {
+            fn move_bar(
+                &self,
+                _bar_idx: usize,
+                _old_base: u64,
+                _new_base: u64,
+                _pci_dev: &mut dyn PciDevice,
+            ) -> result::Result<(), io::Error> {
+                Err(io::Error::other("ioeventfd failed"))
+            }
+        }
+
+        let mmio_bus = Arc::new(Bus::new());
+        let mut bus = PciBus::new(
+            None,
+            Arc::new(FailingReloc),
+            Arc::new(Bus::new()),
+            Arc::clone(&mmio_bus),
+        );
+
+        let dev1_cfg_bar = mmio_bar(0, 0x2000_0000);
+        let dev1_restored_bar = mmio_bar(0, UNASSIGNED_BAR_ADDRESS);
+        bus.add_device(
+            1,
+            Arc::new(Mutex::new(TestBarDevice::new(
+                1,
+                0x10,
+                &[dev1_cfg_bar],
+                true,
+            ))),
+            &[dev1_restored_bar],
+        )
+        .unwrap();
+
+        assert!(matches!(
+            bus.update_bar_mappings(),
+            Err(PciRootError::MoveBar { bar: 0, .. })
+        ));
     }
 
     #[test]
