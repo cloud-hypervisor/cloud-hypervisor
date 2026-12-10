@@ -5246,7 +5246,8 @@ impl DeviceManager {
     }
 
     pub fn activate_virtio_devices(&self) -> DeviceManagerResult<()> {
-        for activator in self.pending_activations.lock().unwrap().drain(..) {
+        let activators = take(&mut *self.pending_activations.lock().unwrap());
+        for activator in activators {
             // Failures are logged and signalled to the guest via
             // NEEDS_RESET by the activator, hence keep going.
             let _ = activator.activate();
