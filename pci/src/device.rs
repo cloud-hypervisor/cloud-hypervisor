@@ -12,7 +12,7 @@ use hypervisor::IoEventAddress;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use vm_allocator::{GuestRegion, GuestRegionError};
-use vm_device::{BusDeviceSync, Resource};
+use vm_device::Resource;
 use vm_memory::{Address, GuestAddress, GuestMemoryRegion, GuestUsize};
 use vmm_sys_util::eventfd::EventFd;
 
@@ -108,7 +108,6 @@ pub trait DeviceRelocation: Send + Sync {
         &self,
         params: &BarReprogrammingParams,
         pci_dev: &mut dyn PciDevice,
-        bar_bus_device: &Arc<dyn BusDeviceSync>,
     ) -> result::Result<(), io::Error>;
 }
 
