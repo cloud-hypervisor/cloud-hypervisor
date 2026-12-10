@@ -23,6 +23,7 @@ pub const VIRTIO_PCI_COMMON_CONFIG_ID: &str = "virtio_pci_common_config";
 
 pub(super) const VIRTIO_PCI_COMMON_DEVICE_FEATURE_SELECT: u64 = 0x00;
 pub(super) const VIRTIO_PCI_COMMON_DEVICE_FEATURE: u64 = 0x04;
+pub(super) const VIRTIO_PCI_COMMON_DRIVER_FEATURE_SELECT: u64 = 0x08;
 pub(super) const VIRTIO_PCI_COMMON_MSIX_CONFIG: u64 = 0x10;
 pub(super) const VIRTIO_PCI_COMMON_DEVICE_STATUS: u64 = 0x14;
 pub(super) const VIRTIO_PCI_COMMON_CONFIG_GENERATION: u64 = 0x15;
@@ -401,7 +402,7 @@ impl VirtioPciCommonConfig {
                     0
                 }
             }
-            0x08 => self.driver_feature_select,
+            VIRTIO_PCI_COMMON_DRIVER_FEATURE_SELECT => self.driver_feature_select,
             _ => {
                 debug!("invalid virtio register dword read: 0x{offset:x}");
                 0
@@ -414,7 +415,7 @@ impl VirtioPciCommonConfig {
 
         match offset {
             VIRTIO_PCI_COMMON_DEVICE_FEATURE_SELECT => self.device_feature_select = value,
-            0x08 => self.driver_feature_select = value,
+            VIRTIO_PCI_COMMON_DRIVER_FEATURE_SELECT => self.driver_feature_select = value,
             0x0c => {
                 // Virtio 1.4, 3.1.1: features are fixed once FEATURES_OK is
                 // set. Enabled queues were set up for the features accepted
@@ -586,9 +587,17 @@ mod tests {
             &queues,
         );
         assert_eq!(u32::from_le_bytes(read_back), 0x0403_0201);
-        regs.write(0x08, &[1, 2, 3, 4], &mut queues);
+        regs.write(
+            VIRTIO_PCI_COMMON_DRIVER_FEATURE_SELECT,
+            &[1, 2, 3, 4],
+            &mut queues,
+        );
         let mut read_back = [0; 4];
-        regs.read(0x08, &mut read_back, &queues);
+        regs.read(
+            VIRTIO_PCI_COMMON_DRIVER_FEATURE_SELECT,
+            &mut read_back,
+            &queues,
+        );
         assert_eq!(u32::from_le_bytes(read_back), 0x0403_0201);
 
         // 'queue_select' can be read and written.
@@ -815,9 +824,17 @@ mod tests {
         // FEATURES_OK, as FreeBSD's vtnet does with hw.vtnet.lro_disable=0.
         // Only the last write counts.
         regs.write(0x0c, &0b11u32.to_le_bytes(), &mut queues);
-        regs.write(0x08, &1u32.to_le_bytes(), &mut queues);
+        regs.write(
+            VIRTIO_PCI_COMMON_DRIVER_FEATURE_SELECT,
+            &1u32.to_le_bytes(),
+            &mut queues,
+        );
         regs.write(0x0c, &1u32.to_le_bytes(), &mut queues);
-        regs.write(0x08, &0u32.to_le_bytes(), &mut queues);
+        regs.write(
+            VIRTIO_PCI_COMMON_DRIVER_FEATURE_SELECT,
+            &0u32.to_le_bytes(),
+            &mut queues,
+        );
         regs.write(0x0c, &0b10u32.to_le_bytes(), &mut queues);
         assert_eq!(device.lock().unwrap().0, (1 << 32) | 0b10);
 
