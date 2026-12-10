@@ -531,8 +531,11 @@ pub enum DeviceManagerError {
     #[error("Directory {0:?} cannot be used for non-writable persistent memory")]
     PmemWithDirectoryNotWritable(PathBuf),
 
-    /// Trying to use a size that is not multiple of 2MiB
-    #[error("Size {size:#x} of persistent memory file {path:?} is not a multiple of 2MiB")]
+    /// The persistent memory size must be a positive multiple of 2 MiB.
+    #[error(
+        "Persistent memory file {path:?} has size {size:#x}, which must be a positive \
+         multiple of 2 MiB"
+    )]
     PmemSizeNotAligned { path: PathBuf, size: u64 },
 
     /// Could not find the node in the device tree.
@@ -3749,7 +3752,7 @@ impl DeviceManager {
                 })?
         };
 
-        if !size.is_multiple_of(0x20_0000) {
+        if size == 0 || !size.is_multiple_of(0x20_0000) {
             return Err(DeviceManagerError::PmemSizeNotAligned {
                 path: pmem_cfg.file.clone(),
                 size,
