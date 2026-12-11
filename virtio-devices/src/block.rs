@@ -39,6 +39,7 @@ use rate_limiter::group::{RateLimiterGroup, RateLimiterGroupHandle};
 use seccompiler::SeccompAction;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use util::flatten_error_chain_to_string;
 use virtio_bindings::virtio_blk::*;
 use virtio_bindings::virtio_config::*;
 use virtio_bindings::virtio_ring::{VIRTIO_RING_F_EVENT_IDX, VIRTIO_RING_F_INDIRECT_DESC};
@@ -295,7 +296,10 @@ impl BlockEpollHandler {
                 (Ok(request), Some(status_addr)) => (request, status_addr),
                 (Ok(_), None) => unreachable!("parse() returns the status address with a request"),
                 (Err(e), status_addr) => {
-                    warn!("Failed to parse virtio-blk request at head {head}: {e}");
+                    warn!(
+                        "Failed to parse virtio-blk request at head {head}: {}",
+                        flatten_error_chain_to_string(&e)
+                    );
                     if let Some(status_addr) = status_addr {
                         desc_chain
                             .memory()
@@ -313,7 +317,10 @@ impl BlockEpollHandler {
             };
 
             if let Err(e) = Self::check_request(self.acked_features, &request) {
-                warn!("Request check failed: {request:x?} {e}");
+                warn!(
+                    "Request check failed: {request:x?} {}",
+                    flatten_error_chain_to_string(&e)
+                );
                 desc_chain
                     .memory()
                     .write_slice(e.status().as_bytes(), status_addr)
@@ -392,7 +399,10 @@ impl BlockEpollHandler {
                 let status = match result {
                     Ok(_) => VIRTIO_BLK_S_OK,
                     Err(e) => {
-                        warn!("Request failed: {request:x?} {e}");
+                        warn!(
+                            "Request failed: {request:x?} {}",
+                            flatten_error_chain_to_string(&e)
+                        );
                         e.status() as u32
                     }
                 };
@@ -431,7 +441,10 @@ impl BlockEpollHandler {
                 Err(e) => {
                     // If batch submission fails, report VIRTIO_BLK_S_IOERR for all requests.
                     for (user_data, request, status_addr) in batch_inflight_requests {
-                        warn!("Request failed with batch submission: {request:x?} {e}");
+                        warn!(
+                            "Request failed with batch submission: {request:x?} {}",
+                            flatten_error_chain_to_string(&e)
+                        );
                         let desc_index = user_data;
                         let mem = self.mem.memory();
                         mem.write_slice((VIRTIO_BLK_S_IOERR as u8).as_bytes(), status_addr)
@@ -471,13 +484,16 @@ impl BlockEpollHandler {
             Err(e @ (Error::QueueIterator(_) | Error::QueueDuplicatedHeadIndex)) => {
                 // Virtqueue is corrupted or guest driver is misbehaving; exit
                 // the worker so spawn_worker marks the device NEEDS_RESET.
-                return Err(EpollHelperError::HandleEvent(anyhow!(
-                    "Failed to process queue (submit): {e}"
-                )));
+                return Err(EpollHelperError::HandleEvent(
+                    anyhow::Error::new(e).context("Failed to process queue (submit)"),
+                ));
             }
             Err(e) => {
                 // Per-request errors are logged but non-device fatal.
-                warn!("Failed to process queue (submit): {e}");
+                warn!(
+                    "Failed to process queue (submit): {}",
+                    flatten_error_chain_to_string(&e)
+                );
             }
         }
 
@@ -756,7 +772,10 @@ impl EpollHelperHandler for BlockEpollHandler {
                     .map_err(EpollHelperError::HandleEvent)?;
 
                 if let Err(e) = self.process_queue_complete() {
-                    warn!("Failed to process queue (complete): {e}");
+                    warn!(
+                        "Failed to process queue (complete): {}",
+                        flatten_error_chain_to_string(&e)
+                    );
                 }
 
                 self.try_signal_used_queue()?;
@@ -1029,10 +1048,11 @@ impl Block {
                     (Err(e), Err(_)) => {
                         let fallback = LockGranularity::WholeFile;
                         warn!(
-                            "Can't get disk size for id={},path={}, falling back to {:?}: error: {e}",
+                            "Can't get disk size for id={},path={}, falling back to {:?}: error: {}",
                             self.id,
                             self.disk_path.display(),
-                            fallback
+                            fallback,
+                            flatten_error_chain_to_string(&e)
                         );
                         fallback
                     }
@@ -1407,7 +1427,11 @@ impl Transportable for Block {}
 impl Migratable for Block {
     fn notify_started_migration(&mut self) -> result::Result<(), MigratableError> {
         if let Err(e) = self.disk_image.sync_metadata() {
-            warn!("Failed to flush disk {} before migration: {e}", self.id);
+            warn!(
+                "Failed to flush disk {} before migration: {}",
+                self.id,
+                flatten_error_chain_to_string(&e)
+            );
         }
         Ok(())
     }
