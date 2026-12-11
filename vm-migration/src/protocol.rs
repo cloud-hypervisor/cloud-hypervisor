@@ -101,12 +101,32 @@ use std::io::{Read, Write};
 use std::iter;
 use std::ops::RangeInclusive;
 
-use anyhow::anyhow;
 use serde::{Deserialize, Serialize};
+use thiserror::Error;
 use zerocopy::{FromBytes, Immutable, IntoBytes, TryFromBytes};
 
 use crate::MigratableError;
 use crate::bitpos_iterator::BitposIteratorExt;
+
+#[derive(Debug, Error)]
+enum ProtocolError {
+    #[error("Unknown connection role {0}")]
+    UnknownConnectionRole(u16),
+    #[error(
+        "Migration protocol version {version} of sender doesn't match any supported version: {supported}"
+    )]
+    UnsupportedVersion { version: u16, supported: String },
+    #[error("Received request with unknown command")]
+    UnknownCommand,
+    #[error("Received response with unknown status")]
+    UnknownStatus,
+    #[error("Receiver reported an error for the {0:?} request")]
+    ReceiverReportedError(Command),
+    #[error(
+        "Memory range table size {length:#x} must be a multiple of MemoryRange size {range_size:#x}"
+    )]
+    UnalignedMemoryRangeTable { length: u64, range_size: usize },
+}
 
 /// The commands of the [live-migration protocol].
 ///
@@ -190,9 +210,9 @@ impl TryFrom<u16> for ConnectionRole {
             0 => Ok(ConnectionRole::Invalid),
             1 => Ok(ConnectionRole::PrecopyMemory),
             2 => Ok(ConnectionRole::Fault),
-            _ => Err(MigratableError::MigrateReceive(anyhow!(
-                "unknown connection role: {value}"
-            ))),
+            _ => Err(MigratableError::MigrateReceive(
+                ProtocolError::UnknownConnectionRole(value).into(),
+            )),
         }
     }
 }
@@ -295,9 +315,13 @@ impl Request {
                 .map(|version| version.to_string())
                 .collect::<Vec<_>>()
                 .join(", ");
-            return Err(MigratableError::MigrateReceive(anyhow!(
-                "Migration protocol version {sender_version} of sender doesn't match any supported version: {supported_versions}"
-            )));
+            return Err(MigratableError::MigrateReceive(
+                ProtocolError::UnsupportedVersion {
+                    version: sender_version,
+                    supported: supported_versions,
+                }
+                .into(),
+            ));
         }
 
         Ok(sender_version)
@@ -308,9 +332,8 @@ impl Request {
         fd.read_exact(&mut buf)
             .map_err(MigratableError::MigrateSocket)?;
 
-        Request::try_read_from_bytes(&buf).map_err(|_| {
-            MigratableError::MigrateReceive(anyhow!("received request with unknown command"))
-        })
+        Request::try_read_from_bytes(&buf)
+            .map_err(|_| MigratableError::MigrateReceive(ProtocolError::UnknownCommand.into()))
     }
 
     pub fn write_to(&self, fd: &mut dyn Write) -> Result<(), MigratableError> {
@@ -366,9 +389,8 @@ impl Response {
         fd.read_exact(&mut buf)
             .map_err(MigratableError::MigrateSocket)?;
 
-        Response::try_read_from_bytes(&buf).map_err(|_| {
-            MigratableError::MigrateReceive(anyhow!("received response with unknown status"))
-        })
+        Response::try_read_from_bytes(&buf)
+            .map_err(|_| MigratableError::MigrateReceive(ProtocolError::UnknownStatus.into()))
     }
 
     /// Return the response if its status is `Ok`.
@@ -378,9 +400,9 @@ impl Response {
     pub fn ok_or_fatal_error(self, command: Command) -> Result<Response, MigratableError> {
         if self.status != Status::Ok {
             // The receiver's actual error is unknown to the sender VMM.
-            return Err(MigratableError::MigrateSend(anyhow!(
-                "Receiver reported an error for the {command:?} request"
-            )));
+            return Err(MigratableError::MigrateSend(
+                ProtocolError::ReceiverReportedError(command).into(),
+            ));
         }
         Ok(self)
     }
@@ -501,10 +523,13 @@ impl MemoryRangeTable {
 
     pub fn read_from(fd: &mut dyn Read, length: u64) -> Result<MemoryRangeTable, MigratableError> {
         if !(length as usize).is_multiple_of(size_of::<MemoryRange>()) {
-            return Err(MigratableError::MigrateReceive(anyhow!(
-                "Memory range table size {length} must be a multiple of MemoryRange size {}",
-                size_of::<MemoryRange>()
-            )));
+            return Err(MigratableError::MigrateReceive(
+                ProtocolError::UnalignedMemoryRangeTable {
+                    length,
+                    range_size: size_of::<MemoryRange>(),
+                }
+                .into(),
+            ));
         }
 
         let mut data: Vec<MemoryRange> =
