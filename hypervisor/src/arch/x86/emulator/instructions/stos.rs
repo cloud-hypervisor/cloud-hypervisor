@@ -10,8 +10,6 @@
 // STOS - Store String
 //
 
-use anyhow::anyhow;
-
 use crate::arch::x86::emulator::instructions::*;
 
 macro_rules! stos {
@@ -25,7 +23,7 @@ macro_rules! stos {
             let rcx = if insn.has_rep_prefix() {
                 state
                     .read_reg(Register::ECX)
-                    .map_err(|e| EmulationError::InvalidOperand(anyhow!(e)))?
+                    .map_err(|e| EmulationError::InvalidOperand(e.into()))?
             } else {
                 0
             };
@@ -33,11 +31,11 @@ macro_rules! stos {
 
             let rax = state
                 .read_reg(Register::RAX)
-                .map_err(|e| EmulationError::InvalidOperand(anyhow!(e)))?;
+                .map_err(|e| EmulationError::InvalidOperand(e.into()))?;
 
             let mut rdi = state
                 .read_reg(Register::RDI)
-                .map_err(|e| EmulationError::InvalidOperand(anyhow!(e)))?;
+                .map_err(|e| EmulationError::InvalidOperand(e.into()))?;
 
             let backwards = string_op_backwards(state.flags());
             let len = size_of::<$bound>();
@@ -46,7 +44,7 @@ macro_rules! stos {
             while count > 0 {
                 let dst = state
                     .linearize(Register::ES, rdi, true)
-                    .map_err(|e| EmulationError::InvalidOperand(anyhow!(e)))?;
+                    .map_err(|e| EmulationError::InvalidOperand(e.into()))?;
 
                 platform
                     .write_memory(dst, &rax_bytes[0..len])
@@ -58,11 +56,11 @@ macro_rules! stos {
 
             state
                 .write_reg(Register::RDI, rdi)
-                .map_err(|e| EmulationError::InvalidOperand(anyhow!(e)))?;
+                .map_err(|e| EmulationError::InvalidOperand(e.into()))?;
             if insn.has_rep_prefix() {
                 state
                     .write_reg(Register::ECX, 0)
-                    .map_err(|e| EmulationError::InvalidOperand(anyhow!(e)))?;
+                    .map_err(|e| EmulationError::InvalidOperand(e.into()))?;
             }
 
             Ok(())

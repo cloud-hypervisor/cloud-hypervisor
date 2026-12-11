@@ -10,8 +10,6 @@
 // MOVS - Move Data from String to String
 //
 
-use anyhow::anyhow;
-
 use crate::arch::x86::emulator::instructions::*;
 
 macro_rules! movs {
@@ -25,7 +23,7 @@ macro_rules! movs {
             let rcx = if insn.has_rep_prefix() {
                 state
                     .read_reg(Register::ECX)
-                    .map_err(|e| EmulationError::InvalidOperand(anyhow!(e)))?
+                    .map_err(|e| EmulationError::InvalidOperand(e.into()))?
             } else {
                 0
             };
@@ -33,10 +31,10 @@ macro_rules! movs {
 
             let mut rsi = state
                 .read_reg(Register::RSI)
-                .map_err(|e| EmulationError::InvalidOperand(anyhow!(e)))?;
+                .map_err(|e| EmulationError::InvalidOperand(e.into()))?;
             let mut rdi = state
                 .read_reg(Register::RDI)
-                .map_err(|e| EmulationError::InvalidOperand(anyhow!(e)))?;
+                .map_err(|e| EmulationError::InvalidOperand(e.into()))?;
 
             let backwards = string_op_backwards(state.flags());
             let len = size_of::<$bound>();
@@ -49,10 +47,10 @@ macro_rules! movs {
 
                 let src = state
                     .linearize(src_segment, rsi, false)
-                    .map_err(|e| EmulationError::InvalidOperand(anyhow!(e)))?;
+                    .map_err(|e| EmulationError::InvalidOperand(e.into()))?;
                 let dst = state
                     .linearize(Register::ES, rdi, true)
-                    .map_err(|e| EmulationError::InvalidOperand(anyhow!(e)))?;
+                    .map_err(|e| EmulationError::InvalidOperand(e.into()))?;
 
                 platform
                     .read_memory(src, &mut memory[0..len])
@@ -68,14 +66,14 @@ macro_rules! movs {
 
             state
                 .write_reg(Register::RSI, rsi)
-                .map_err(|e| EmulationError::InvalidOperand(anyhow!(e)))?;
+                .map_err(|e| EmulationError::InvalidOperand(e.into()))?;
             state
                 .write_reg(Register::RDI, rdi)
-                .map_err(|e| EmulationError::InvalidOperand(anyhow!(e)))?;
+                .map_err(|e| EmulationError::InvalidOperand(e.into()))?;
             if insn.has_rep_prefix() {
                 state
                     .write_reg(Register::ECX, 0)
-                    .map_err(|e| EmulationError::InvalidOperand(anyhow!(e)))?;
+                    .map_err(|e| EmulationError::InvalidOperand(e.into()))?;
             }
 
             Ok(())

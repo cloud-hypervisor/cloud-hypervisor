@@ -4,11 +4,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 
-use anyhow::anyhow;
 use iced_x86::*;
 
 use crate::arch::emulator::{EmulationError, PlatformEmulator, PlatformError};
-use crate::arch::x86::emulator::CpuStateManager;
+use crate::arch::x86::emulator::{CpuStateManager, Error};
 use crate::arch::x86::regs::DF;
 
 pub(super) mod cmp;
@@ -41,15 +40,15 @@ fn get_op<T: CpuStateManager>(
     platform: &dyn PlatformEmulator<CpuState = T>,
 ) -> Result<u64, PlatformError> {
     if insn.op_count() < op_index + 1 {
-        return Err(PlatformError::InvalidOperand(anyhow!(
-            "Invalid operand {op_index:?}"
-        )));
+        return Err(PlatformError::InvalidOperand(
+            Error::InvalidOperandIndex(op_index).into(),
+        ));
     }
 
     if !matches!(op_size, 1 | 2 | 4 | 8) {
-        return Err(PlatformError::InvalidOperand(anyhow!(
-            "Invalid operand size {op_size:?}"
-        )));
+        return Err(PlatformError::InvalidOperand(
+            Error::InvalidOperandSize(op_size).into(),
+        ));
     }
 
     let value = match insn
@@ -74,7 +73,11 @@ fn get_op<T: CpuStateManager>(
         OpKind::Immediate32 => insn.immediate32() as u64,
         OpKind::Immediate32to64 => insn.immediate32to64() as u64,
         OpKind::Immediate64 => insn.immediate64(),
-        k => return Err(PlatformError::InvalidOperand(anyhow!("{k:?}"))),
+        k => {
+            return Err(PlatformError::InvalidOperand(
+                Error::UnsupportedOperandKind(k).into(),
+            ));
+        }
     };
 
     Ok(value)
@@ -89,15 +92,15 @@ fn set_op<T: CpuStateManager>(
     value: u64,
 ) -> Result<(), PlatformError> {
     if insn.op_count() < op_index + 1 {
-        return Err(PlatformError::InvalidOperand(anyhow!(
-            "Invalid operand {op_index:?}"
-        )));
+        return Err(PlatformError::InvalidOperand(
+            Error::InvalidOperandIndex(op_index).into(),
+        ));
     }
 
     if !matches!(op_size, 1 | 2 | 4 | 8) {
-        return Err(PlatformError::InvalidOperand(anyhow!(
-            "Invalid operand size {op_size:?}"
-        )));
+        return Err(PlatformError::InvalidOperand(
+            Error::InvalidOperandSize(op_size).into(),
+        ));
     }
 
     match insn
@@ -113,7 +116,11 @@ fn set_op<T: CpuStateManager>(
             let addr = memory_operand_address(insn, state, true)?;
             platform.write_memory(addr, &value.to_le_bytes()[..op_size])?;
         }
-        k => return Err(PlatformError::InvalidOperand(anyhow!("{k:?}"))),
+        k => {
+            return Err(PlatformError::InvalidOperand(
+                Error::UnsupportedOperandKind(k).into(),
+            ));
+        }
     }
 
     Ok(())
