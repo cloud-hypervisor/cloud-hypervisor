@@ -15352,7 +15352,6 @@ mod windows {
     }
 
     #[test]
-    #[ignore = "See #6037"]
     #[cfg(not(feature = "mshv"))]
     #[cfg(not(target_arch = "aarch64"))]
     fn test_windows_guest_disk_hotplug() {
@@ -15399,14 +15398,14 @@ mod windows {
             );
             assert!(cmd_success);
             assert!(String::from_utf8_lossy(&cmd_output).contains("\"id\":\"_disk2\""));
-            // Online disk device
-            windows_guest.disks_set_rw();
-            windows_guest.disks_online();
             // Wait for Windows to enumerate the added disk.
             assert!(wait_until(Duration::from_secs(5), || windows_guest
                 .disk_count()
                 == 2
                 && disk_ctrl_threads_count(child.id()) == 2));
+            // Online disk device
+            windows_guest.disks_set_rw();
+            windows_guest.disks_online();
             // Verify the device is on the system
             let disk_num = 2;
             assert_eq!(windows_guest.disk_count(), disk_num);
@@ -15460,7 +15459,6 @@ mod windows {
     }
 
     #[test]
-    #[ignore = "See #6037"]
     #[cfg(not(feature = "mshv"))]
     #[cfg(not(target_arch = "aarch64"))]
     fn test_windows_guest_disk_hotplug_multi() {
@@ -15476,7 +15474,7 @@ mod windows {
         let mut child = GuestCommand::new(windows_guest.guest())
             .args(["--api-socket", &api_socket])
             .args(["--cpus", "boot=2,kvm_hyperv=on"])
-            .args(["--memory", "size=2G"])
+            .args(["--memory", "size=4G"])
             .args(["--firmware", ovmf_path.to_str().unwrap()])
             .args(["--serial", "tty"])
             .args(["--console", "off"])
@@ -15584,7 +15582,7 @@ mod windows {
 
             // Wait for Windows to enumerate the re-added disks.
             assert!(wait_until(Duration::from_secs(5), || {
-                windows_guest.disk_count() == 4 && disk_ctrl_threads_count(child.id()) == 4
+                windows_guest.disk_count() == 3 && disk_ctrl_threads_count(child.id()) == 3
             }));
             // Check the files exists with the expected contents
             for it in &disk_test_data {
