@@ -12,7 +12,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::{cmp, io, result};
 
-use anyhow::Context;
 use event_monitor::event;
 use libc::{EFD_NONBLOCK, TIOCGWINSZ};
 use log::{error, info, warn};
@@ -61,8 +60,22 @@ const VIRTIO_CONSOLE_F_SIZE: u64 = 0;
 
 #[derive(Error, Debug)]
 enum Error {
-    #[error("Failed to add used index")]
-    QueueAddUsed(#[source] virtio_queue::Error),
+    #[error("Failed to add used index to input queue")]
+    InputQueueAddUsed(#[source] virtio_queue::Error),
+    #[error("Failed to add used index to output queue")]
+    OutputQueueAddUsed(#[source] virtio_queue::Error),
+    #[error("Failed to get queue event")]
+    ReadQueueEvent(#[source] io::Error),
+    #[error("Failed to signal used queue")]
+    SignalUsedQueue(#[source] DeviceError),
+    #[error("Failed to get config event")]
+    ReadConfigEvent(#[source] io::Error),
+    #[error("Failed to signal console driver")]
+    SignalConsoleDriver(#[source] io::Error),
+    #[error("Failed to get resize event")]
+    ReadResizeEvent(#[source] io::Error),
+    #[error("Failed to flush PTY")]
+    FlushPty(#[source] io::Error),
 }
 
 #[derive(Copy, Clone, Debug, Serialize, Deserialize, FromBytes, Immutable, IntoBytes)]
@@ -258,7 +271,7 @@ impl ConsoleEpollHandler {
 
             recv_queue
                 .add_used(desc_chain.memory(), desc_chain.head_index(), total_len)
-                .map_err(Error::QueueAddUsed)?;
+                .map_err(Error::InputQueueAddUsed)?;
             used_descs = true;
 
             if in_buffer.is_empty() {
@@ -305,7 +318,7 @@ impl ConsoleEpollHandler {
             }
             trans_queue
                 .add_used(desc_chain.memory(), desc_chain.head_index(), 0)
-                .map_err(Error::QueueAddUsed)?;
+                .map_err(Error::OutputQueueAddUsed)?;
             used_descs = true;
         }
 
@@ -374,13 +387,13 @@ impl ConsoleEpollHandler {
     // connected. It verifies if this is the first time it's been invoked
     // after the connection happened, and if that's the case it flushes
     // all output from the console to the PTY. Otherwise, it's a no-op.
-    fn trigger_pty_flush(&mut self) -> result::Result<(), anyhow::Error> {
+    fn trigger_pty_flush(&mut self) -> result::Result<(), Error> {
         if let (Some(pty_write_out), Some(out)) = (&self.write_out, &mut self.out) {
             if pty_write_out.load(Ordering::Acquire) {
                 return Ok(());
             }
             pty_write_out.store(true, Ordering::Release);
-            out.flush().context("Failed to flush PTY")
+            out.flush().map_err(Error::FlushPty)
         } else {
             Ok(())
         }
@@ -440,16 +453,15 @@ impl EpollHelperHandler for ConsoleEpollHandler {
             INPUT_QUEUE_EVENT => {
                 self.input_queue_evt
                     .read()
-                    .context("Failed to get queue event")
-                    .map_err(EpollHelperError::HandleEvent)?;
+                    .map_err(Error::ReadQueueEvent)
+                    .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
                 let needs_notification = self
                     .process_input_queue()
-                    .context("Failed to process input queue")
-                    .map_err(EpollHelperError::HandleEvent)?;
+                    .map_err(|e| EpollHelperError::ProcessQueue(e.into()))?;
                 if needs_notification {
                     self.signal_used_queue(0)
-                        .context("Failed to signal used queue")
-                        .map_err(EpollHelperError::HandleEvent)?;
+                        .map_err(Error::SignalUsedQueue)
+                        .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
                 }
                 if self.input_paused && self.can_take_input() {
                     self.input_paused = false;
@@ -464,35 +476,34 @@ impl EpollHelperHandler for ConsoleEpollHandler {
             OUTPUT_QUEUE_EVENT => {
                 self.output_queue_evt
                     .read()
-                    .context("Failed to get queue event")
-                    .map_err(EpollHelperError::HandleEvent)?;
+                    .map_err(Error::ReadQueueEvent)
+                    .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
                 let needs_notification = self
                     .process_output_queue()
-                    .context("Failed to process output queue")
-                    .map_err(EpollHelperError::HandleEvent)?;
+                    .map_err(|e| EpollHelperError::ProcessQueue(e.into()))?;
                 if needs_notification {
                     self.signal_used_queue(1)
-                        .context("Failed to signal used queue")
-                        .map_err(EpollHelperError::HandleEvent)?;
+                        .map_err(Error::SignalUsedQueue)
+                        .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
                 }
             }
             CONFIG_EVENT => {
                 self.config_evt
                     .read()
-                    .context("Failed to get config event")
-                    .map_err(EpollHelperError::HandleEvent)?;
+                    .map_err(Error::ReadConfigEvent)
+                    .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
                 self.interrupt_cb
                     .trigger(VirtioInterruptType::Config)
-                    .context("Failed to signal console driver")
-                    .map_err(EpollHelperError::HandleEvent)?;
+                    .map_err(Error::SignalConsoleDriver)
+                    .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
             }
             RESIZE_EVENT => {
                 self.resize_pipe
                     .as_ref()
                     .unwrap()
                     .read_exact(&mut [0])
-                    .context("Failed to get resize event")
-                    .map_err(EpollHelperError::HandleEvent)?;
+                    .map_err(Error::ReadResizeEvent)
+                    .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
                 self.resizer.update_console_size();
             }
             SOCKET_EVENT => {
@@ -586,12 +597,11 @@ impl EpollHelperHandler for ConsoleEpollHandler {
 
                     let needs_notification = self
                         .process_input_queue()
-                        .context("Failed to process input queue")
-                        .map_err(EpollHelperError::HandleEvent)?;
+                        .map_err(|e| EpollHelperError::ProcessQueue(e.into()))?;
                     if needs_notification {
                         self.signal_used_queue(0)
-                            .context("Failed to signal used queue")
-                            .map_err(EpollHelperError::HandleEvent)?;
+                            .map_err(Error::SignalUsedQueue)
+                            .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
                     }
                 }
                 // Leave the input with the sender until the guest posts receive buffers.
@@ -620,7 +630,7 @@ impl EpollHelperHandler for ConsoleEpollHandler {
                         // can assume the other end of the PTY is connected and therefore
                         // we can flush the output of the serial to it.
                         self.trigger_pty_flush()
-                            .map_err(EpollHelperError::HandleTimeout)?;
+                            .map_err(|e| EpollHelperError::HandleTimeout(e.into()))?;
 
                         self.register_file_event(helper)?;
                     }
@@ -646,7 +656,7 @@ impl EpollHelperHandler for ConsoleEpollHandler {
             // connected at the other end of the PTY. That's why getting no event
             // means we can flush the output of the console through the PTY.
             self.trigger_pty_flush()
-                .map_err(EpollHelperError::HandleTimeout)?;
+                .map_err(|e| EpollHelperError::HandleTimeout(e.into()))?;
         }
 
         // Every time we hit the timeout, let's register the FILE_EVENT to give
@@ -676,7 +686,7 @@ impl EpollHelperHandler for ConsoleEpollHandler {
             // connected at the other end of the PTY. That's why getting no event
             // means we can flush the output of the console through the PTY.
             self.trigger_pty_flush()
-                .map_err(EpollHelperError::HandleTimeout)?;
+                .map_err(|e| EpollHelperError::HandleTimeout(e.into()))?;
         }
 
         self.register_file_event(helper)
