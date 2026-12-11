@@ -290,6 +290,7 @@ dependencies = [
  "serde",
  "thiserror",
  "tpm",
+ "util",
  "vm-allocator",
  "vm-device",
  "vm-memory",

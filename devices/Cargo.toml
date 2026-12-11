@@ -21,6 +21,7 @@ pci = { path = "../pci" }
 serde = { workspace = true, features = ["derive", "std"] }
 thiserror = { workspace = true }
 tpm = { path = "../tpm" }
+util = { path = "../util" }
 vm-allocator = { path = "../vm-allocator" }
 vm-device = { path = "../vm-device" }
 vm-memory = { workspace = true, features = [

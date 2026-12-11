@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tpm::TPM_CRB_BUFFER_MAX;
 use tpm::emulator::{self, Emulator};
+use util::flatten_error_chain_to_string;
 use vm_device::BusDevice;
 use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
 
@@ -361,7 +362,10 @@ impl Tpm {
         let len = match self.emulator.receive_response(&mut self.data_buff[len..]) {
             Ok(n) => len + n,
             Err(e) => {
-                error!("Failed to receive TPM response: {e}");
+                error!(
+                    "Failed to receive TPM response: {}",
+                    flatten_error_chain_to_string(&e)
+                );
                 self.response_len = None;
                 self.request_completed(false);
                 return;
@@ -578,7 +582,10 @@ impl BusDevice for Tpm {
                         && (self.regs[CRB_CTRL_START as usize] & CRB_START_INVOKE != 0)
                         && let Err(e) = self.emulator.cancel_cmd()
                     {
-                        error!("Failed to run cancel command: {e}");
+                        error!(
+                            "Failed to run cancel command: {}",
+                            flatten_error_chain_to_string(&e)
+                        );
                     }
                 }
                 CRB_CTRL_START => {
@@ -592,7 +599,10 @@ impl BusDevice for Tpm {
                         match self.emulator.send_request(&self.data_buff[..len]) {
                             Ok(()) => self.response_len = Some(0),
                             Err(e) => {
-                                error!("Failed to send TPM command: {e}");
+                                error!(
+                                    "Failed to send TPM command: {}",
+                                    flatten_error_chain_to_string(&e)
+                                );
                                 self.request_completed(false);
                             }
                         }
