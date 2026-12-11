@@ -6,7 +6,6 @@
 use std::collections::BTreeMap;
 use std::{io, result};
 
-use anyhow::anyhow;
 pub use context::{
     CompletedMigrationContext, DowntimeContext, MemoryMigrationContext, MigrationContextError,
     OngoingMigrationContext,
@@ -58,6 +57,18 @@ pub enum UffdError {
 
     #[error("Handler failed after startup")]
     HandlerFailed(#[source] io::Error),
+}
+
+#[derive(Error, Debug)]
+enum SnapshotDataError {
+    #[error("Error deserialising")]
+    Deserialize(#[source] serde_json::Error),
+
+    #[error("Error serialising")]
+    Serialize(#[source] serde_json::Error),
+
+    #[error("Missing snapshot data")]
+    Missing,
 }
 
 #[derive(Error, Debug)]
@@ -151,7 +162,7 @@ impl SnapshotData {
         T: Deserialize<'a>,
     {
         serde_json::from_str(&self.state)
-            .map_err(|e| MigratableError::Restore(anyhow!("Error deserialising: {e}")))
+            .map_err(|e| MigratableError::Restore(SnapshotDataError::Deserialize(e).into()))
     }
 
     /// Create from state that can be serialized
@@ -160,7 +171,7 @@ impl SnapshotData {
         T: Serialize,
     {
         let state = serde_json::to_string(state)
-            .map_err(|e| MigratableError::Snapshot(anyhow!("Error serialising: {e}")))?;
+            .map_err(|e| MigratableError::Snapshot(SnapshotDataError::Serialize(e).into()))?;
 
         Ok(SnapshotData { state })
     }
@@ -217,7 +228,7 @@ impl Snapshot {
     {
         self.snapshot_data
             .as_ref()
-            .ok_or_else(|| MigratableError::Restore(anyhow!("Missing snapshot data")))?
+            .ok_or_else(|| MigratableError::Restore(SnapshotDataError::Missing.into()))?
             .to_state()
     }
 }
