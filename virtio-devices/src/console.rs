@@ -967,16 +967,12 @@ mod tests {
         }
     }
 
-    #[test]
-    fn input_waits_for_receive_buffers() {
-        let guest_memory = GuestMemory::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
-        let mem = guest_memory.memory();
-        let rx = GuestQ::new(GuestAddress(0x1000), &*mem, 4);
-        let tx = GuestQ::new(GuestAddress(0x2000), &*mem, 4);
-        let (mut sender, input) = UnixStream::pair().unwrap();
-        let output = OpenOptions::new().write(true).open("/dev/null").unwrap();
-        let endpoint =
-            Endpoint::FilePair(Arc::new(output), Arc::new(File::from(OwnedFd::from(input))));
+    fn setup_handler(
+        guest_memory: GuestMemory,
+        rx: Queue,
+        tx: Queue,
+        endpoint: Endpoint,
+    ) -> (ConsoleEpollHandler, EpollHelper) {
         let evt = || EventFd::new(EFD_NONBLOCK).unwrap();
         let resizer = Arc::new(ConsoleResizer {
             config_evt: evt(),
@@ -984,10 +980,10 @@ mod tests {
             config: Arc::new(Mutex::new(VirtioConsoleConfig::default())),
             acked_features: AtomicU64::new(0),
         });
-        let mut handler = ConsoleEpollHandler::new(
-            guest_memory.clone(),
-            rx.create_queue(),
-            tx.create_queue(),
+        let handler = ConsoleEpollHandler::new(
+            guest_memory,
+            rx,
+            tx,
             Arc::new(NoopInterrupt),
             Arc::new(Mutex::new(VecDeque::new())),
             resizer,
@@ -1000,7 +996,26 @@ mod tests {
             evt(),
             None,
         );
-        let mut helper = EpollHelper::new(&handler.kill_evt, &handler.pause_evt).unwrap();
+        let helper = EpollHelper::new(&handler.kill_evt, &handler.pause_evt).unwrap();
+        (handler, helper)
+    }
+
+    #[test]
+    fn input_waits_for_receive_buffers() {
+        let guest_memory = GuestMemory::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
+        let mem = guest_memory.memory();
+        let rx = GuestQ::new(GuestAddress(0x1000), &*mem, 4);
+        let tx = GuestQ::new(GuestAddress(0x2000), &*mem, 4);
+        let (mut sender, input) = UnixStream::pair().unwrap();
+        let output = OpenOptions::new().write(true).open("/dev/null").unwrap();
+        let endpoint =
+            Endpoint::FilePair(Arc::new(output), Arc::new(File::from(OwnedFd::from(input))));
+        let (mut handler, mut helper) = setup_handler(
+            guest_memory.clone(),
+            rx.create_queue(),
+            tx.create_queue(),
+            endpoint,
+        );
         let input_fd = handler.endpoint.in_file().unwrap().as_raw_fd();
         helper.add_event(input_fd, FILE_EVENT).unwrap();
         let file_event = epoll::Event::new(epoll::Events::EPOLLIN, FILE_EVENT.into());
