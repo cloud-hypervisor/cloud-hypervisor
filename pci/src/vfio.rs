@@ -19,6 +19,7 @@ use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use log::{debug, error, info, warn};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use util::flatten_error_chain_to_string;
 use vfio_bindings::bindings::vfio::{
     vfio_device_mig_state_VFIO_DEVICE_STATE_ERROR as VFIO_DEV_STATE_ERROR,
     vfio_device_mig_state_VFIO_DEVICE_STATE_PRE_COPY as VFIO_DEV_STATE_PRE_COPY,
@@ -2152,7 +2153,10 @@ impl VfioCommon {
             if self.interrupt.msix_table_accessed(region_index, offset) {
                 self.interrupt.msix_write_table(offset, data);
                 if let Err(e) = self.update_msix_vectors(Some(offset)) {
-                    error!("Could not update MSI-X vectors: {e}");
+                    error!(
+                        "Could not update MSI-X vectors: {}",
+                        flatten_error_chain_to_string(&e)
+                    );
                 }
             } else if let Some(config_offset) = self.nvidia_bar0_config_offset(region_index, offset)
             {
@@ -2217,12 +2221,18 @@ impl VfioCommon {
             match cap_id {
                 PciCapabilityId::MessageSignalledInterrupts => {
                     if let Err(e) = self.update_msi_capabilities(cap_offset, data) {
-                        error!("Could not update MSI capabilities: {e}");
+                        error!(
+                            "Could not update MSI capabilities: {}",
+                            flatten_error_chain_to_string(&e)
+                        );
                     }
                 }
                 PciCapabilityId::MsiX => {
                     if let Err(e) = self.update_msix_capabilities(cap_offset, data) {
-                        error!("Could not update MSI-X capabilities: {e}");
+                        error!(
+                            "Could not update MSI-X capabilities: {}",
+                            flatten_error_chain_to_string(&e)
+                        );
                     }
                 }
                 _ => {}
@@ -2466,7 +2476,10 @@ impl VfioCommon {
         // The reset returns the device to RUNNING. Reapply PCI_COMMAND and the
         // interrupt eventfds the same way the restore path does.
         if let Err(e) = self.sync_command_and_interrupts() {
-            error!("VFIO device rearm after reset failed: {e}");
+            error!(
+                "VFIO device rearm after reset failed: {}",
+                flatten_error_chain_to_string(&e)
+            );
         }
     }
 
