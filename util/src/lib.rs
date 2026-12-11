@@ -49,7 +49,7 @@ pub fn cli_print_error_chain<'a>(
     // Function optionally returning the display representation of an error.
     display_modifier: impl Fn(
         /* level */ usize,
-        /*indention */ usize,
+        /* indention */ usize,
         &'a (dyn StdError + 'static),
     ) -> Option<String>,
 ) {
