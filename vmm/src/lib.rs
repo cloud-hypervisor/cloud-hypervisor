@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 use std::{any, io, mem, panic, path, process, result, thread};
 
-use anyhow::{Context, anyhow};
+use anyhow::anyhow;
 #[cfg(feature = "dbus_api")]
 use api::dbus::{DBusApiOptions, DBusApiShutdownChannels};
 use api::http::HttpApiHandle;
@@ -42,7 +42,7 @@ use thiserror::Error;
 use tracer::trace_scoped;
 use util::flatten_error_chain_to_string;
 use vm_allocator::{GuestMemory, GuestRegion};
-use vm_memory::{Bytes, GuestAddress, GuestAddressSpace};
+use vm_memory::{Bytes, GuestAddress, GuestAddressSpace, GuestMemoryError};
 use vm_migration::protocol::*;
 use vm_migration::{
     MemoryMigrationContext, Migratable, MigratableError, OngoingMigrationContext, Pausable,
@@ -55,8 +55,8 @@ use vmm_sys_util::sock_ctrl_msg::ScmSocket;
 
 use crate::api::{
     ApiRequest, ApiResponse, BalloonStatsResponse, MigrationMode, RequestHandler, TimeoutStrategy,
-    VmInfoResponse, VmReceiveMigrationConfigError, VmReceiveMigrationData, VmSendMigrationData,
-    VmmPingResponse,
+    VmInfoResponse, VmReceiveMigrationConfigError, VmReceiveMigrationData,
+    VmSendMigrationConfigError, VmSendMigrationData, VmmPingResponse,
 };
 use crate::config::{
     MemoryRestoreMode, RestoreConfig, ValidationError, VmMemoryZoneUpdateData, VmSnapshotConfig,
@@ -260,6 +260,51 @@ pub enum MemoryZoneUpdateError {
 }
 
 #[derive(Debug, Error)]
+pub(crate) enum MigrationSendError {
+    #[error("VM is not running")]
+    VmNotRunning,
+
+    #[error("VM is not running or paused: {0:?}")]
+    VmNotRunningOrPaused(VmState),
+
+    #[error("Invalid send migration configuration")]
+    InvalidConfig(#[source] VmSendMigrationConfigError),
+
+    #[cfg(target_arch = "aarch64")]
+    #[error("Live migration not supported with aarch64 nested virtualization")]
+    NestedVirtualization,
+
+    #[error(
+        "Migration with memory_mode=memfds requires shared=on or hugepages=on in --memory or in every --memory-zone"
+    )]
+    MemoryFdsWithoutSharedMemory,
+
+    #[error("Failed to query VM info snapshot")]
+    QueryVmInfo(#[source] VmError),
+
+    #[error("Failed to clone check_migration_evt FD")]
+    CloneCheckMigrationEvent(#[source] io::Error),
+
+    #[error("Error creating migration seccomp filter")]
+    CreateWorkerSeccompFilter(#[source] seccompiler::Error),
+
+    #[error("Error creating migration TCP worker seccomp filter")]
+    CreateTcpWorkerSeccompFilter(#[source] seccompiler::Error),
+
+    #[error("Error applying migration seccomp filter")]
+    ApplyWorkerSeccompFilter(#[source] seccompiler::Error),
+
+    #[error("Precopy: Timeout reached: {}s: migration didn't converge in time", .0.as_secs())]
+    PrecopyTimeout(Duration),
+
+    #[error("Memory FD migration is only supported with UNIX sockets")]
+    MemoryFdsWithoutUnixSocket,
+
+    #[error("Unexpected memory transfer configuration: socket:{socket}, mode:{mode:?}")]
+    UnexpectedMemoryTransfer { socket: String, mode: MigrationMode },
+}
+
+#[derive(Debug, Error)]
 enum MigrationReceiveError {
     #[error("Invalid receive migration configuration")]
     InvalidConfig(#[source] VmReceiveMigrationConfigError),
@@ -376,6 +421,32 @@ enum PostcopyError {
         "Postcopy migration is incompatible with memory prefault: the source VM must not be configured with prefault=on"
     )]
     IncompatibleWithPrefault,
+
+    #[error("Error creating postcopy serve seccomp filter")]
+    CreateSeccompFilter(#[source] seccompiler::Error),
+
+    #[error("Error spawning postcopy serve thread")]
+    SpawnServeThread(#[source] io::Error),
+
+    #[error("Postcopy serve thread panicked")]
+    ServeThreadPanicked,
+
+    #[error("Error applying postcopy serve seccomp filter")]
+    ApplySeccompFilter(#[source] seccompiler::Error),
+
+    #[error("Postcopy: invalid page length {0:#x}")]
+    InvalidPageLength(usize),
+
+    #[error("Postcopy: reading guest memory gpa={gpa:#x} len={length:#x}")]
+    ReadPage {
+        gpa: u64,
+        length: u64,
+        #[source]
+        source: GuestMemoryError,
+    },
+
+    #[error("Postcopy: unexpected command in serve loop: {0:?}")]
+    UnexpectedCommand(Command),
 }
 
 impl From<&VmConfig> for hypervisor::HypervisorVmConfig {
@@ -1840,13 +1911,9 @@ impl Vmm {
         // this is fine: precopy takes the longest and the earlier steps are negligible.
         if ctx.migration_begin.elapsed() >= send_data_migration.timeout() {
             return match send_data_migration.timeout_strategy {
-                TimeoutStrategy::Cancel => {
-                    let msg = format!(
-                        "Precopy: Timeout reached: {}s: migration didn't converge in time",
-                        send_data_migration.timeout().as_secs()
-                    );
-                    Err(MigratableError::MigrateSend(anyhow!("{msg}")))
-                }
+                TimeoutStrategy::Cancel => Err(MigratableError::MigrateSend(
+                    MigrationSendError::PrecopyTimeout(send_data_migration.timeout()).into(),
+                )),
                 TimeoutStrategy::Ignore => {
                     info!(
                         "Precopy: Pausing VM, ignoring target downtime ({}ms) due to timeout ({}s): Estimated downtime: {}ms",
@@ -1964,9 +2031,9 @@ impl Vmm {
                 vm.send_memory_fds(unix_socket)?;
             }
             (_, MigrationMode::MemFDs) => {
-                return Err(MigratableError::MigrateSend(anyhow!(
-                    "Memory FD migration is only supported with UNIX sockets",
-                )));
+                return Err(MigratableError::MigrateSend(
+                    MigrationSendError::MemoryFdsWithoutUnixSocket.into(),
+                ));
             }
             (_, _) => (),
         }
@@ -2013,8 +2080,8 @@ impl Vmm {
                             guest_memory,
                         )
                     })
-                    .context("Spawning postcopy serve thread")
-                    .map_err(MigratableError::MigrateSend)?;
+                    .map_err(PostcopyError::SpawnServeThread)
+                    .map_err(|e| MigratableError::MigrateSend(e.into()))?;
                 handles.push(handle);
             }
             Some(handles)
@@ -2070,9 +2137,13 @@ impl Vmm {
                 );
             }
             (mode, socket) => {
-                return Err(MigratableError::MigrateSend(anyhow!(
-                    "Unexpected memory transfer configuration: socket:{socket:?}, mode:{mode:?}",
-                )));
+                return Err(MigratableError::MigrateSend(
+                    MigrationSendError::UnexpectedMemoryTransfer {
+                        socket: format!("{socket:?}"),
+                        mode,
+                    }
+                    .into(),
+                ));
             }
         }
 
@@ -2155,9 +2226,9 @@ impl Vmm {
             for handle in handles {
                 let thread_result = match handle.join() {
                     Ok(thread_result) => thread_result,
-                    Err(e) => Err(MigratableError::MigrateSend(anyhow!(
-                        "postcopy serve thread panicked: {e:?}"
-                    ))),
+                    Err(_) => Err(MigratableError::MigrateSend(
+                        PostcopyError::ServeThreadPanicked.into(),
+                    )),
                 };
                 if result.is_ok() {
                     result = thread_result;
@@ -2193,8 +2264,8 @@ impl Vmm {
         // nothing to apply.
         if !seccomp_filter.is_empty() {
             apply_filter(seccomp_filter)
-                .context("applying postcopy serve seccomp filter")
-                .map_err(MigratableError::MigrateSend)?;
+                .map_err(PostcopyError::ApplySeccompFilter)
+                .map_err(|e| MigratableError::MigrateSend(e.into()))?;
         }
 
         let mut buf: Vec<u8> = Vec::new();
@@ -2221,29 +2292,28 @@ impl Vmm {
                     let len = range.length as usize;
                     const MAX_PAGE: usize = 1 << 30; // 1 GiB
                     if len == 0 || len > MAX_PAGE {
-                        return Err(MigratableError::MigrateSend(anyhow!(
-                            "Postcopy: invalid page length {len}"
-                        )));
+                        return Err(MigratableError::MigrateSend(
+                            PostcopyError::InvalidPageLength(len).into(),
+                        ));
                     }
                     buf.resize(len, 0);
                     let mem = guest_memory.memory();
                     mem.read_slice(&mut buf[..len], GuestAddress(range.gpa))
-                        .map_err(|e| {
-                            MigratableError::MigrateSend(anyhow!(
-                                "Postcopy: reading guest memory gpa={:#x} len={}: {e}",
-                                range.gpa,
-                                range.length
-                            ))
-                        })?;
+                        .map_err(|source| PostcopyError::ReadPage {
+                            gpa: range.gpa,
+                            length: range.length,
+                            source,
+                        })
+                        .map_err(|e| MigratableError::MigrateSend(e.into()))?;
                     Response::new(Status::Ok, range.length).write_to(&mut socket)?;
                     socket
                         .write_all(&buf[..len])
                         .map_err(MigratableError::MigrateSocket)?;
                 }
                 c => {
-                    return Err(MigratableError::MigrateSend(anyhow!(
-                        "Postcopy: unexpected command in serve loop: {c:?}",
-                    )));
+                    return Err(MigratableError::MigrateSend(
+                        PostcopyError::UnexpectedCommand(c).into(),
+                    ));
                 }
             }
         }
@@ -3667,14 +3737,16 @@ impl RequestHandler for Vmm {
                 )));
             }
             VmOwnership::None => {
-                return Err(MigratableError::MigrateSend(anyhow!("VM is not running")));
+                return Err(MigratableError::MigrateSend(
+                    MigrationSendError::VmNotRunning.into(),
+                ));
             }
         }
 
         send_data_migration
             .validate()
-            .context("Invalid send migration configuration")
-            .map_err(MigratableError::MigrateSend)?;
+            .map_err(MigrationSendError::InvalidConfig)
+            .map_err(|e| MigratableError::MigrateSend(e.into()))?;
 
         info!(
             "Sending migration: destination_url={},memory_mode={:?},tls={},downtime={}ms,timeout={}s,timeout_strategy={:?}",
@@ -3698,16 +3770,16 @@ impl RequestHandler for Vmm {
             let vm_config = self.vm_config.as_ref().unwrap().lock().unwrap();
             #[cfg(target_arch = "aarch64")]
             if vm_config.cpus.nested {
-                return Err(MigratableError::MigrateSend(anyhow!(
-                    "Live migration not supported with aarch64 nested virtualization"
-                )));
+                return Err(MigratableError::MigrateSend(
+                    MigrationSendError::NestedVirtualization.into(),
+                ));
             }
             if !vm_config.backed_by_shared_memory()
                 && send_data_migration.effective_memory_mode() == MigrationMode::MemFDs
             {
-                return Err(MigratableError::MigrateSend(anyhow!(
-                    "Migration with memory_mode=memfds requires shared=on or hugepages=on in --memory or in every --memory-zone"
-                )));
+                return Err(MigratableError::MigrateSend(
+                    MigrationSendError::MemoryFdsWithoutSharedMemory.into(),
+                ));
             }
             if send_data_migration.effective_memory_mode() == MigrationMode::Postcopy {
                 vm_config
@@ -3719,54 +3791,45 @@ impl RequestHandler for Vmm {
         let vm = self
             .vm
             .as_mut()
-            .ok_or_else(|| MigratableError::MigrateSend(anyhow!("VM is not running")))?;
+            .ok_or_else(|| MigratableError::MigrateSend(MigrationSendError::VmNotRunning.into()))?;
 
         let initial_vm_state = vm.get_state();
         if initial_vm_state != VmState::Running && initial_vm_state != VmState::Paused {
-            return Err(MigratableError::MigrateSend(anyhow!(
-                "VM is not running or paused: {initial_vm_state:?}"
-            )));
+            return Err(MigratableError::MigrateSend(
+                MigrationSendError::VmNotRunningOrPaused(initial_vm_state).into(),
+            ));
         }
 
         let vm_info_snapshot = self
             .vm_info()
-            .context("Failed to query VM info snapshot")
-            .map_err(MigratableError::MigrateSend)?;
+            .map_err(MigrationSendError::QueryVmInfo)
+            .map_err(|e| MigratableError::MigrateSend(e.into()))?;
 
         let check_migration_evt = self
             .check_migration_evt
             .try_clone()
-            .with_context(|| "Failed to clone check_migration_evt FD")
-            .map_err(MigratableError::MigrateSend)?;
+            .map_err(MigrationSendError::CloneCheckMigrationEvent)
+            .map_err(|e| MigratableError::MigrateSend(e.into()))?;
 
         // We are creating all seccomp filters beforehand, as:
         // - this simplifies the code (especially error propagation)
         // - the overhead is negligible
         let seccomp_filters = {
             let worker = get_seccomp_filter(&self.seccomp_action, Thread::MigrationWorker, None)
-                .map_err(|e| {
-                    MigratableError::MigrateSend(anyhow!(
-                        "Error creating migration seccomp filter: {e}"
-                    ))
-                })?;
+                .map_err(MigrationSendError::CreateWorkerSeccompFilter)
+                .map_err(|e| MigratableError::MigrateSend(e.into()))?;
 
             let tcp_worker =
                 get_seccomp_filter(&self.seccomp_action, Thread::MigrationTcpWorker, None)
-                    .map_err(|e| {
-                        MigratableError::MigrateSend(anyhow!(
-                            "Error creating migration TCP worker seccomp filter: {e}"
-                        ))
-                    })?;
+                    .map_err(MigrationSendError::CreateTcpWorkerSeccompFilter)
+                    .map_err(|e| MigratableError::MigrateSend(e.into()))?;
 
             // Build the seccomp filter on the parent thread so any failure aborts
             // the migration before the serve threads are spawned.
             let postcopy_server =
                 get_seccomp_filter(&self.seccomp_action, Thread::MigrateSendPostcopy, None)
-                    .map_err(|e| {
-                        MigratableError::MigrateSend(anyhow!(
-                            "creating postcopy serve seccomp filter: {e}"
-                        ))
-                    })?;
+                    .map_err(PostcopyError::CreateSeccompFilter)
+                    .map_err(|e| MigratableError::MigrateSend(e.into()))?;
 
             MigrationSeccompFilters {
                 worker,
