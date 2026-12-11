@@ -2424,6 +2424,7 @@ dependencies = [
  "log",
  "option_parser",
  "thiserror",
+ "util",
  "vhost",
  "vhost-user-backend",
  "virtio-bindings",

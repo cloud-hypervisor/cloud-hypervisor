@@ -25,8 +25,8 @@ use libc::EFD_NONBLOCK;
 use log::{debug, error, info, warn};
 use option_parser::{OptionParser, OptionParserError, Toggle};
 use thiserror::Error;
-use vhost::vhost_user::Listener;
 use vhost::vhost_user::message::*;
+use vhost::vhost_user::{Error as VhostUserError, Listener};
 use vhost_user_backend::bitmap::BitmapMmapRegion;
 use vhost_user_backend::{VhostUserBackendMut, VhostUserDaemon, VringRwLock, VringState, VringT};
 use virtio_bindings::virtio_blk::*;
@@ -86,6 +86,30 @@ enum Error {
     /// No socket provided
     #[error("No socket provided")]
     SocketParameterMissing,
+}
+
+/// Errors that prevent the backend from starting.
+#[derive(Error, Debug)]
+enum StartError {
+    #[error("Failed parsing parameters")]
+    ParseParameters(#[source] Error),
+    #[error("Failed to create vhost-user-block backend")]
+    CreateBackend(#[source] Error),
+    #[error("Failed to listen on vhost-user-block socket {path:?}")]
+    Listen {
+        path: String,
+        #[source]
+        source: VhostUserError,
+    },
+    // vhost_user_backend::Error does not implement std::error::Error, but
+    // its Display output already includes the inner error.
+    #[error("Failed to create vhost-user-block daemon: {0}")]
+    CreateDaemon(vhost_user_backend::Error),
+    #[error("Failed to start daemon for vhost-user-block on socket {path:?}: {error}")]
+    StartDaemon {
+        path: String,
+        error: vhost_user_backend::Error,
+    },
 }
 
 pub const SYNTAX: &str = "vhost-user-block backend parameters \
@@ -574,17 +598,19 @@ impl VhostUserBlkBackendConfig {
 }
 
 pub fn start_block_backend(backend_command: &str) {
-    let backend_config = match VhostUserBlkBackendConfig::parse(backend_command) {
-        Ok(config) => config,
-        Err(e) => {
-            println!("Failed parsing parameters: {e}");
-            process::exit(1);
-        }
-    };
+    if let Err(e) = run_block_backend(backend_command) {
+        util::cli_print_error_chain(&e, "vhost_user_block", |_, _, _| None);
+        process::exit(1);
+    }
+}
+
+fn run_block_backend(backend_command: &str) -> result::Result<(), StartError> {
+    let backend_config =
+        VhostUserBlkBackendConfig::parse(backend_command).map_err(StartError::ParseParameters)?;
 
     let mem = GuestMemoryAtomic::new(GuestMemoryMmap::new());
 
-    let blk_backend = match VhostUserBlkBackend::new(
+    let blk_backend = VhostUserBlkBackend::new(
         &backend_config.path,
         backend_config.num_queues,
         backend_config.readonly,
@@ -592,40 +618,30 @@ pub fn start_block_backend(backend_command: &str) {
         backend_config.poll_queue,
         backend_config.queue_size,
         mem.clone(),
-    ) {
-        Ok(backend) => Arc::new(RwLock::new(backend)),
-        Err(e) => {
-            error!("Failed to create vhost-user-block backend: {e}");
-            process::exit(1);
-        }
-    };
+    )
+    .map_err(StartError::CreateBackend)?;
+    let blk_backend = Arc::new(RwLock::new(blk_backend));
 
     debug!("blk_backend is created!\n");
 
-    let mut listener = match Listener::new(&backend_config.socket, true) {
-        Ok(listener) => listener,
-        Err(e) => {
-            error!("Failed to listen on vhost-user-block socket: {e}");
-            process::exit(1);
-        }
-    };
+    let mut listener =
+        Listener::new(&backend_config.socket, true).map_err(|e| StartError::Listen {
+            path: backend_config.socket.clone(),
+            source: e,
+        })?;
 
     let name = "vhost-user-blk-backend";
-    let mut blk_daemon = match VhostUserDaemon::new(name.to_string(), Arc::clone(&blk_backend), mem)
-    {
-        Ok(daemon) => daemon,
-        Err(e) => {
-            error!("Failed to create vhost-user-block daemon: {e}");
-            process::exit(1);
-        }
-    };
+    let mut blk_daemon = VhostUserDaemon::new(name.to_string(), Arc::clone(&blk_backend), mem)
+        .map_err(StartError::CreateDaemon)?;
 
     debug!("blk_daemon is created!\n");
 
-    if let Err(e) = blk_daemon.start(&mut listener) {
-        error!("Failed to start daemon for vhost-user-block with error: {e}\n");
-        process::exit(1);
-    }
+    blk_daemon
+        .start(&mut listener)
+        .map_err(|e| StartError::StartDaemon {
+            path: backend_config.socket.clone(),
+            error: e,
+        })?;
 
     if let Err(e) = blk_daemon.wait() {
         error!("Error from the main thread: {e}");
@@ -636,4 +652,6 @@ pub fn start_block_backend(backend_command: &str) {
             error!("Error shutting down worker thread: {e}");
         }
     }
+
+    Ok(())
 }
