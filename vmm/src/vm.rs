@@ -533,6 +533,7 @@ pub struct Vm {
     numa_nodes: NumaNodes,
     stop_on_boot: bool,
     load_payload_handle: Option<thread::JoinHandle<Result<EntryPoint>>>,
+    snapshot_metadata: Arc<SnapshotMetadata>,
 }
 
 impl Drop for Vm {
@@ -564,6 +565,7 @@ impl Vm {
         console_info: Option<ConsoleInfo>,
         console_resize_pipe: Option<Arc<File>>,
         original_termios: Arc<Mutex<Option<termios>>>,
+        snapshot_metadata: Arc<SnapshotMetadata>,
         snapshot: Option<&Snapshot>,
         #[cfg(feature = "igvm")] igvm_file: Option<IgvmFile>,
     ) -> Result<Self> {
@@ -691,6 +693,7 @@ impl Vm {
             numa_nodes,
             stop_on_boot,
             load_payload_handle,
+            snapshot_metadata,
         })
     }
 
@@ -1284,6 +1287,7 @@ impl Vm {
         console_info: Option<ConsoleInfo>,
         console_resize_pipe: Option<Arc<File>>,
         original_termios: Arc<Mutex<Option<termios>>>,
+        snapshot_metadata: Arc<SnapshotMetadata>,
         snapshot: Option<&Snapshot>,
         source_url: Option<&str>,
         prefault: Option<bool>,
@@ -1388,6 +1392,7 @@ impl Vm {
             console_info,
             console_resize_pipe,
             original_termios,
+            snapshot_metadata,
             snapshot,
             #[cfg(feature = "igvm")]
             igvm_file,
@@ -2955,6 +2960,31 @@ pub struct VmSnapshot {
     pub clock: Option<hypervisor::ClockState>,
     #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
     pub common_cpuid: Vec<x86::CpuIdEntry>,
+    /// `None` for VM state from v55 and older.
+    #[serde(default)]
+    pub metadata: Option<SnapshotMetadata>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(test, derive(Default))]
+pub struct SnapshotMetadata {
+    pub compat: SnapshotCompat,
+    #[serde(default)]
+    pub info: SnapshotInfo,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(test, derive(Default))]
+pub struct SnapshotCompat {
+    /// Cloud Hypervisor version, e.g. "56.0.0".
+    pub version: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct SnapshotInfo {
+    /// Cloud Hypervisor build version, including CH_EXTRA_VERSION.
+    pub build_version: String,
 }
 
 pub const VM_SNAPSHOT_ID: &str = "vm";
@@ -2988,6 +3018,7 @@ impl Vm {
             clock: self.saved_clock.map(|saved| saved.state),
             #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
             common_cpuid,
+            metadata: Some(SnapshotMetadata::clone(&self.snapshot_metadata)),
         };
 
         let mut vm_snapshot = Snapshot::new_from_state(&vm_snapshot_state)?;
