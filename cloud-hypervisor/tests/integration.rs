@@ -14036,7 +14036,6 @@ mod common_sequential {
     use crate::*;
 
     #[test]
-    #[ignore = "See #6970"]
     fn test_snapshot_restore_with_fd() {
         let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
         let guest = Guest::new(Box::new(disk_config));
@@ -14104,13 +14103,12 @@ mod common_sequential {
         // Create the snapshot directory
         let snapshot_dir = temp_snapshot_dir_path(&guest.tmp_dir);
 
-        let r = panic::catch_unwind(|| {
+        let mut taps = Some(taps);
+        let r = panic::catch_unwind(panic::AssertUnwindSafe(|| {
             guest.wait_vm_boot().unwrap();
 
             // close the fds after VM boots, as CH duplicates them before using
-            for tap in taps.iter() {
-                unsafe { libc::close(tap.as_raw_fd()) };
-            }
+            drop(taps.take());
 
             // Check the number of vCPUs
             assert_eq!(guest.get_cpu_count().unwrap_or_default(), n_cpu);
@@ -14125,7 +14123,7 @@ mod common_sequential {
                 &snapshot_dir,
                 &event_path,
             );
-        });
+        }));
 
         // Shutdown the source VM and check console output
         kill_child(&mut child);
@@ -14188,9 +14186,7 @@ mod common_sequential {
         }));
 
         // close the fds as CH duplicates them before using
-        for tap in taps.iter() {
-            unsafe { libc::close(tap.as_raw_fd()) };
-        }
+        drop(taps);
 
         let expected_events = [
             &MetaEvent {
