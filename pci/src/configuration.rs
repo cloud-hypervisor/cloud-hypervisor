@@ -963,7 +963,7 @@ impl PciConfiguration {
                 return Some(UNASSIGNED_BAR_ADDRESS);
             }
             let mask = self.writable_bits[ROM_BAR_REG];
-            let address = self.rom_bar_addr & mask;
+            let address = self.registers[ROM_BAR_REG] & mask;
             if address == mask {
                 return Some(UNASSIGNED_BAR_ADDRESS);
             }
@@ -977,10 +977,10 @@ impl PciConfiguration {
 
         let reg_idx = BAR0_REG + bar_idx;
         let mask_lo = self.writable_bits[reg_idx];
-        let lo = self.bars[bar_idx].addr & mask_lo;
+        let lo = self.registers[reg_idx] & mask_lo;
         if region_type == PciBarRegionType::Memory64BitRegion {
             let mask_hi = self.writable_bits[reg_idx + 1];
-            let hi = self.bars[bar_idx + 1].addr & mask_hi;
+            let hi = self.registers[reg_idx + 1] & mask_hi;
             if lo == mask_lo && hi == mask_hi {
                 return Some(UNASSIGNED_BAR_ADDRESS);
             }
@@ -1353,20 +1353,8 @@ mod tests {
     }
 
     #[test]
-    fn mem_bar_size_probe_ignores_all_address_bits_set() {
-        let mut cfg = PciConfiguration::new(
-            0x1234,
-            0x5678,
-            0x1,
-            PciClassCode::MultimediaController,
-            &PciMultimediaSubclass::AudioController,
-            None,
-            PciHeaderType::Device,
-            0xABCD,
-            0x2468,
-            None,
-            None,
-        );
+    fn mem_bar_size_probe_reports_unassigned_while_probed() {
+        let mut cfg = reloc_config(None);
         let bar_addr = 0xc000_0000;
         let bar = PciBarConfiguration::new(
             0,
@@ -1375,14 +1363,32 @@ mod tests {
             PciBarPrefetchable::NotPrefetchable,
         )
         .set_address(bar_addr);
-
         cfg.add_pci_bar(&bar).unwrap();
+        let bar64_addr = 0x4_0000_0000;
+        let bar64 = PciBarConfiguration::new(
+            2,
+            0x80000,
+            PciBarRegionType::Memory64BitRegion,
+            PciBarPrefetchable::NotPrefetchable,
+        )
+        .set_address(bar64_addr);
+        cfg.add_pci_bar(&bar64).unwrap();
         cfg.write_reg(COMMAND_REG, COMMAND_REG_MEMORY_SPACE_MASK);
 
         cfg.write_config_register(BAR0_REG, 0, &0xffff_fff0u32.to_le_bytes());
-
         assert_eq!(cfg.read_reg(BAR0_REG), 0xfff8_0000);
+        assert_eq!(cfg.bar_address(0), Some(UNASSIGNED_BAR_ADDRESS));
+
+        cfg.write_config_register(BAR0_REG, 0, &(bar_addr as u32).to_le_bytes());
         assert_eq!(cfg.bar_address(0), Some(bar_addr));
+
+        cfg.write_config_register(BAR0_REG + 2, 0, &0xffff_ffffu32.to_le_bytes());
+        cfg.write_config_register(BAR0_REG + 3, 0, &0xffff_ffffu32.to_le_bytes());
+        assert_eq!(cfg.bar_address(2), Some(UNASSIGNED_BAR_ADDRESS));
+
+        cfg.write_config_register(BAR0_REG + 2, 0, &(bar64_addr as u32).to_le_bytes());
+        cfg.write_config_register(BAR0_REG + 3, 0, &((bar64_addr >> 32) as u32).to_le_bytes());
+        assert_eq!(cfg.bar_address(2), Some(bar64_addr));
     }
 
     #[test]
@@ -1530,7 +1536,7 @@ mod tests {
     }
 
     #[test]
-    fn bar_address_waits_for_upper_half_of_64bit_bar() {
+    fn bar_address_reads_64bit_bar_regardless_of_write_order() {
         let mut cfg = reloc_config(None);
         let bar = PciBarConfiguration::new(
             0,
@@ -1540,15 +1546,37 @@ mod tests {
         )
         .set_address(0x4_0000_0000);
         cfg.add_pci_bar(&bar).unwrap();
-        cfg.write_reg(COMMAND_REG, COMMAND_REG_MEMORY_SPACE_MASK);
 
-        // The low bar write does not change bar_address() until the upper half is written.
+        // Update the upper half before the lower half while decoding is off.
+        cfg.write_config_register(BAR0_REG + 1, 0, &8u32.to_le_bytes());
         cfg.write_config_register(BAR0_REG, 0, &0x1000_0000u32.to_le_bytes());
-        assert_eq!(cfg.bar_address(0), Some(0x4_0000_0000));
+        assert_eq!(cfg.bar_address(0), Some(UNASSIGNED_BAR_ADDRESS));
         assert_eq!(cfg.bar_address(1), None);
 
-        cfg.write_config_register(BAR0_REG + 1, 0, &8u32.to_le_bytes());
+        cfg.write_reg(COMMAND_REG, COMMAND_REG_MEMORY_SPACE_MASK);
         assert_eq!(cfg.bar_address(0), Some(0x8_1000_0000));
+    }
+
+    #[test]
+    fn bar_address_reflects_narrow_config_writes() {
+        let mut cfg = reloc_config(None);
+        let bar = PciBarConfiguration::new(
+            0,
+            RELOC_BAR_SIZE,
+            PciBarRegionType::Memory32BitRegion,
+            PciBarPrefetchable::NotPrefetchable,
+        )
+        .set_address(0xc000_0000);
+        cfg.add_pci_bar(&bar).unwrap();
+        cfg.write_reg(COMMAND_REG, COMMAND_REG_MEMORY_SPACE_MASK);
+
+        cfg.write_config_register(BAR0_REG, 2, &0xd120u16.to_le_bytes());
+        assert_eq!(cfg.read_reg(BAR0_REG), 0xd120_0000);
+        assert_eq!(cfg.bar_address(0), Some(0xd120_0000));
+
+        cfg.write_config_register(BAR0_REG, 3, &[0xe4]);
+        assert_eq!(cfg.read_reg(BAR0_REG), 0xe420_0000);
+        assert_eq!(cfg.bar_address(0), Some(0xe420_0000));
     }
 
     #[test]
@@ -1624,10 +1652,13 @@ mod tests {
         cfg.add_pci_bar(&bar).unwrap();
         cfg.write_reg(COMMAND_REG, COMMAND_REG_MEMORY_SPACE_MASK);
 
-        // Probe 32-bit BAR 0 size, then write 0 to unused BAR 1.
+        // Probe 32-bit BAR 0 size, write 0 to unused BAR 1, then restore BAR 0.
         cfg.write_config_register(BAR0_REG, 0, &0xffff_ffffu32.to_le_bytes());
         cfg.write_config_register(BAR0_REG + 1, 0, &0u32.to_le_bytes());
+        assert_eq!(cfg.bar_address(0), Some(UNASSIGNED_BAR_ADDRESS));
+        assert_eq!(cfg.bar_address(1), None);
 
+        cfg.write_config_register(BAR0_REG, 0, &(bar_address as u32).to_le_bytes());
         assert_eq!(cfg.bar_address(0), Some(bar_address));
         assert_eq!(cfg.bar_address(1), None);
     }

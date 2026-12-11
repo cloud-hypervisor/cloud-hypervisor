@@ -150,7 +150,7 @@ struct PciBar {
     config: PciBarConfiguration,
     /// Guest address where this BAR is currently mapped on the I/O or MMIO
     /// bus. Differs from PCI config space while decoding is disabled or
-    /// before a 64-bit BAR write completes.
+    /// during a BAR size probe.
     mapped_address: u64,
 }
 
