@@ -15,7 +15,7 @@ use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::io::AsRawFd;
 use std::os::unix::net::UnixListener;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::string::String;
 use std::sync::Mutex;
@@ -14568,13 +14568,16 @@ mod windows {
             format!("{}.{}.{}", nums[0], nums[1], nums[2])
         }
 
-        // TODO Cleanup image file explicitly after test, if there's some space issues.
         fn disk_new(&self, fs: u8, sz: usize) -> String {
             let mut guard = NEXT_DISK_ID.lock().unwrap();
             let id = *guard;
             *guard = id + 1;
 
-            let img = PathBuf::from(format!("/tmp/test-hotplug-{id}.raw"));
+            let img = self
+                .guest
+                .tmp_dir
+                .as_path()
+                .join(format!("test-hotplug-{id}.raw"));
             let _ = fs::remove_file(&img);
 
             // Create an image file
@@ -16021,7 +16024,7 @@ mod vfio {
             .expect("no vfio-dev entry")
             .unwrap()
             .file_name();
-        let cdev_path = PathBuf::from("/dev/vfio/devices").join(&cdev_name);
+        let cdev_path = Path::new("/dev/vfio/devices").join(&cdev_name);
 
         let cdev_file = OpenOptions::new()
             .read(true)
