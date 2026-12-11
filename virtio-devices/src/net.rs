@@ -16,14 +16,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU64, Ordering};
 use std::time::Duration;
 
-use anyhow::{Context, anyhow};
 use event_monitor::event;
 use log::{debug, error, info, warn};
 #[cfg(not(fuzzing))]
 use net_util::virtio_features_to_tap_offload;
 use net_util::{
-    CtrlQueue, MAC_ADDR_LEN, MacAddr, NetCounters, NetQueuePair, OpenTapError, RxVirtio, Tap,
-    TapError, TxVirtio, VirtioNetConfig, associate_taps, open_tap, vnet_hdr_len,
+    CtrlQueue, CtrlQueueError, MAC_ADDR_LEN, MacAddr, NetCounters, NetQueuePair, OpenTapError,
+    RxVirtio, Tap, TapError, TxVirtio, VirtioNetConfig, associate_taps, open_tap, vnet_hdr_len,
 };
 use seccompiler::SeccompAction;
 use serde::{Deserialize, Serialize};
@@ -35,6 +34,7 @@ use virtio_queue::{Queue, QueueT};
 use vm_memory::GuestAddressSpace;
 use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
 use vm_virtio::AccessPlatform;
+use vmm_sys_util::errno;
 use vmm_sys_util::eventfd::EventFd;
 use vmm_sys_util::timerfd::TimerFd;
 use zerocopy::IntoBytes;
@@ -106,15 +106,15 @@ impl NetCtrlEpollHandler {
                 Self::ANNOUNCE_RETRY_INTERVAL,
                 Some(Self::ANNOUNCE_RETRY_INTERVAL),
             )
-            .context("Failed to arm announcement retry timer")
-            .map_err(EpollHelperError::HandleEvent)
+            .map_err(Error::ArmAnnounceRetryTimer)
+            .map_err(|e| EpollHelperError::HandleEvent(e.into()))
     }
 
     fn disarm_retry_timer(&mut self) -> result::Result<(), EpollHelperError> {
         self.announce_retry_timer
             .clear()
-            .context("Failed to disarm announcement retry timer")
-            .map_err(EpollHelperError::HandleEvent)
+            .map_err(Error::DisarmAnnounceRetryTimer)
+            .map_err(|e| EpollHelperError::HandleEvent(e.into()))
     }
 }
 
@@ -130,27 +130,26 @@ impl EpollHelperHandler for NetCtrlEpollHandler {
                 let mem = self.mem.memory();
                 self.queue_evt
                     .read()
-                    .context("Failed to get control queue event")
-                    .map_err(EpollHelperError::HandleEvent)?;
+                    .map_err(Error::ReadCtrlQueueEvent)
+                    .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
                 self.ctrl_q
                     .process(
                         mem.deref(),
                         &mut self.queue,
                         self.access_platform.as_deref(),
                     )
-                    .context("Failed to process control queue")
-                    .map_err(EpollHelperError::HandleEvent)?;
+                    .map_err(Error::ProcessCtrlQueue)
+                    .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
                 match self.queue.needs_notification(mem.deref()) {
                     Ok(true) => {
                         self.signal_used_queue(self.queue_index)
-                            .context("Error signalling that control queue was used")
-                            .map_err(EpollHelperError::HandleEvent)?;
+                            .map_err(Error::SignalCtrlQueue)
+                            .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
                     }
                     Ok(false) => {}
                     Err(e) => {
                         return Err(EpollHelperError::HandleEvent(
-                            anyhow::Error::from(e)
-                                .context("Error getting notification state of control queue"),
+                            Error::CtrlQueueNeedsNotification(e).into(),
                         ));
                     }
                 }
@@ -158,8 +157,8 @@ impl EpollHelperHandler for NetCtrlEpollHandler {
             START_ANNOUNCEMENTS_EVENT => {
                 self.announce_evt
                     .read()
-                    .context("Failed to get start announcements event")
-                    .map_err(EpollHelperError::HandleEvent)?;
+                    .map_err(Error::ReadStartAnnouncementsEvent)
+                    .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
 
                 self.announcer.initialize();
                 match self.announcer.send_announce() {
@@ -170,8 +169,8 @@ impl EpollHelperHandler for NetCtrlEpollHandler {
             RETRY_ANNOUNCEMENTS_EVENT => {
                 self.announce_retry_timer
                     .wait()
-                    .context("Failed to get retry announcements event")
-                    .map_err(EpollHelperError::HandleEvent)?;
+                    .map_err(Error::ReadRetryAnnouncementsEvent)
+                    .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
 
                 match self.announcer.send_announce() {
                     AnnounceOutcome::Done => self.disarm_retry_timer()?,
@@ -223,6 +222,38 @@ pub enum Error {
     BadQueueNum,
     #[error("Error creating EventFd")]
     CreateEventFd(#[source] io::Error),
+    #[error("Failed to arm announcement retry timer")]
+    ArmAnnounceRetryTimer(#[source] errno::Error),
+    #[error("Failed to disarm announcement retry timer")]
+    DisarmAnnounceRetryTimer(#[source] errno::Error),
+    #[error("Failed to get control queue event")]
+    ReadCtrlQueueEvent(#[source] io::Error),
+    #[error("Failed to process control queue")]
+    ProcessCtrlQueue(#[source] CtrlQueueError),
+    #[error("Error signalling that control queue was used")]
+    SignalCtrlQueue(#[source] DeviceError),
+    #[error("Error getting notification state of control queue")]
+    CtrlQueueNeedsNotification(#[source] virtio_queue::Error),
+    #[error("Failed to get start announcements event")]
+    ReadStartAnnouncementsEvent(#[source] io::Error),
+    #[error("Failed to get retry announcements event")]
+    ReadRetryAnnouncementsEvent(#[source] errno::Error),
+    #[error("Error processing RX queue")]
+    ProcessRxQueue(#[source] DeviceError),
+    #[error("Error processing TX queue")]
+    ProcessTxQueue(#[source] DeviceError),
+    #[error("Error processing TX queue (TAP event)")]
+    ProcessTxQueueTapEvent(#[source] DeviceError),
+    #[error("Error processing tap queue")]
+    ProcessTapQueue(#[source] DeviceError),
+    #[error("Failed to handle rate limiter event")]
+    HandleRateLimiterEvent(#[source] rate_limiter::Error),
+    #[error("Failed to register tap listener on RX rate limiter event")]
+    RegisterTapListener(#[source] io::Error),
+    #[error("Unexpected RX rate limiter event without RX rate limiter")]
+    UnexpectedRxRateLimiterEvent,
+    #[error("Unexpected TX rate limiter event without TX rate limiter")]
+    UnexpectedTxRateLimiterEvent,
 }
 
 pub type Result<T> = result::Result<T, Error>;
@@ -370,8 +401,8 @@ impl EpollHelperHandler for NetEpollHandler {
         match ev_type {
             RX_QUEUE_EVENT => {
                 self.handle_rx_event()
-                    .context("Error processing RX queue")
-                    .map_err(EpollHelperError::HandleEvent)?;
+                    .map_err(Error::ProcessRxQueue)
+                    .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
             }
             TX_QUEUE_EVENT => {
                 let queue_evt = &self.queue_evt_pair.1;
@@ -379,18 +410,18 @@ impl EpollHelperHandler for NetEpollHandler {
                     error!("Failed to get tx queue event: {e}");
                 }
                 self.handle_tx_event()
-                    .context("Error processing TX queue")
-                    .map_err(EpollHelperError::HandleEvent)?;
+                    .map_err(Error::ProcessTxQueue)
+                    .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
             }
             TX_TAP_EVENT => {
                 self.handle_tx_event()
-                    .context("Error processing TX queue (TAP event)")
-                    .map_err(EpollHelperError::HandleEvent)?;
+                    .map_err(Error::ProcessTxQueueTapEvent)
+                    .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
             }
             RX_TAP_EVENT => {
                 self.handle_rx_tap_event()
-                    .context("Error processing tap queue")
-                    .map_err(EpollHelperError::HandleEvent)?;
+                    .map_err(Error::ProcessTapQueue)
+                    .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
             }
             RX_RATE_LIMITER_EVENT => {
                 if let Some(rate_limiter) = &mut self.net.rx_rate_limiter {
@@ -398,8 +429,8 @@ impl EpollHelperHandler for NetEpollHandler {
                     // TAP fd for further processing if some RX buffers are available
                     rate_limiter
                         .event_handler()
-                        .context("Error from 'rate_limiter.event_handler()'")
-                        .map_err(EpollHelperError::HandleEvent)?;
+                        .map_err(Error::HandleRateLimiterEvent)
+                        .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
 
                     if !self.net.rx_tap_listening && self.net.rx_desc_avail {
                         net_util::register_listener(
@@ -408,15 +439,15 @@ impl EpollHelperHandler for NetEpollHandler {
                             epoll::Events::EPOLLIN,
                             u64::from(self.net.tap_rx_event_id),
                         )
-                        .context("Error register_listener with `RX_RATE_LIMITER_EVENT`")
-                        .map_err(EpollHelperError::HandleEvent)?;
+                        .map_err(Error::RegisterTapListener)
+                        .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
 
                         self.net.rx_tap_listening = true;
                     }
                 } else {
-                    return Err(EpollHelperError::HandleEvent(anyhow!(
-                        "Unexpected RX_RATE_LIMITER_EVENT"
-                    )));
+                    return Err(EpollHelperError::HandleEvent(
+                        Error::UnexpectedRxRateLimiterEvent.into(),
+                    ));
                 }
             }
             TX_RATE_LIMITER_EVENT => {
@@ -425,15 +456,15 @@ impl EpollHelperHandler for NetEpollHandler {
                     // and restart processing the queue.
                     rate_limiter
                         .event_handler()
-                        .context("Error from 'rate_limiter.event_handler()'")
-                        .map_err(EpollHelperError::HandleEvent)?;
+                        .map_err(Error::HandleRateLimiterEvent)
+                        .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
                     self.process_tx()
-                        .context("Error processing TX queue")
-                        .map_err(EpollHelperError::HandleEvent)?;
+                        .map_err(Error::ProcessTxQueue)
+                        .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
                 } else {
-                    return Err(EpollHelperError::HandleEvent(anyhow!(
-                        "Unexpected TX_RATE_LIMITER_EVENT"
-                    )));
+                    return Err(EpollHelperError::HandleEvent(
+                        Error::UnexpectedTxRateLimiterEvent.into(),
+                    ));
                 }
             }
             _ => {
