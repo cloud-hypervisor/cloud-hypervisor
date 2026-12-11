@@ -5,6 +5,7 @@
 
 use std::any::type_name;
 use std::collections::BTreeMap;
+use std::error::Error as StdError;
 use std::{io, result};
 
 pub use context::{
@@ -83,22 +84,22 @@ enum SnapshotDataError {
 #[derive(Error, Debug)]
 pub enum MigratableError {
     #[error("Failed to pause migratable component")]
-    Pause(#[source] anyhow::Error),
+    Pause(#[source] Box<dyn StdError + Send + Sync>),
 
     #[error("Failed to resume migratable component")]
-    Resume(#[source] anyhow::Error),
+    Resume(#[source] Box<dyn StdError + Send + Sync>),
 
     #[error("Failed to snapshot migratable component")]
-    Snapshot(#[source] anyhow::Error),
+    Snapshot(#[source] Box<dyn StdError + Send + Sync>),
 
     #[error("Failed to restore migratable component")]
-    Restore(#[source] anyhow::Error),
+    Restore(#[source] Box<dyn StdError + Send + Sync>),
 
     #[error("Failed to send migratable component snapshot")]
-    MigrateSend(#[source] anyhow::Error),
+    MigrateSend(#[source] Box<dyn StdError + Send + Sync>),
 
     #[error("Failed to receive migratable component snapshot")]
-    MigrateReceive(#[source] anyhow::Error),
+    MigrateReceive(#[source] Box<dyn StdError + Send + Sync>),
 
     #[error("On-demand restore failed")]
     OnDemandRestore(#[source] UffdError),
@@ -107,28 +108,28 @@ pub enum MigratableError {
     MigrateSocket(#[source] io::Error),
 
     #[error("Failed to start dirty logging for migratable component")]
-    StartDirtyLog(#[source] anyhow::Error),
+    StartDirtyLog(#[source] Box<dyn StdError + Send + Sync>),
 
     #[error("Failed to stop dirty logging for migratable component")]
-    StopDirtyLog(#[source] anyhow::Error),
+    StopDirtyLog(#[source] Box<dyn StdError + Send + Sync>),
 
     #[error("Failed to retrieve dirty ranges for migratable component")]
-    DirtyLog(#[source] anyhow::Error),
+    DirtyLog(#[source] Box<dyn StdError + Send + Sync>),
 
     #[error("Failed to start migration for migratable component")]
-    StartMigration(#[source] anyhow::Error),
+    StartMigration(#[source] Box<dyn StdError + Send + Sync>),
 
     #[error("Failed to abort migration for migratable component")]
-    AbortMigration(#[source] anyhow::Error),
+    AbortMigration(#[source] Box<dyn StdError + Send + Sync>),
 
     #[error("Failed to complete migration for migratable component")]
-    CompleteMigration(#[source] anyhow::Error),
+    CompleteMigration(#[source] Box<dyn StdError + Send + Sync>),
 
     #[error("Migration was cancelled")]
     Cancelled,
 
     #[error("Failed to release a disk lock")]
-    UnlockError(#[source] anyhow::Error),
+    UnlockError(#[source] Box<dyn StdError + Send + Sync>),
 
     #[error("Lifecycle operation skipped for disconnected component {0}")]
     DeviceDisconnected(String),
@@ -137,7 +138,7 @@ pub enum MigratableError {
     Tls(#[source] tls::TlsError),
 
     #[error("The request conflicts with current state")]
-    Conflict(#[source] anyhow::Error),
+    Conflict(#[source] Box<dyn StdError + Send + Sync>),
 }
 
 /// A Pausable component can be paused and resumed.
