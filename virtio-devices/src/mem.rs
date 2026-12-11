@@ -125,12 +125,20 @@ pub enum Error {
     BufferLengthTooSmall,
     #[error("Guest sent us invalid request")]
     InvalidRequest,
-    #[error("Resize invalid argument")]
-    ResizeError(#[source] anyhow::Error),
+    #[error("New size {size:#x} is identical to the requested size")]
+    ResizeUnchanged { size: u64 },
+    #[error("New size {size:#x} exceeds the region size {region_size:#x}")]
+    ResizeTooBig { size: u64, region_size: u64 },
+    #[error("New size {size:#x} is not aligned to the block size {block_size:#x}")]
+    ResizeUnaligned { size: u64, block_size: u64 },
     #[error("Failed to signal guest about resize")]
     SignalGuestResize(#[source] io::Error),
-    #[error("Invalid configuration")]
-    ValidateError(#[source] anyhow::Error),
+    #[error("Config field {field} {value:#x} is not aligned to the block size {block_size:#x}")]
+    UnalignedConfig {
+        field: &'static str,
+        value: u64,
+        block_size: u64,
+    },
     #[error("Fallocate failed at region offset {offset:#x} with size {size:#x}")]
     FallocateFail {
         offset: u64,
@@ -198,40 +206,20 @@ pub struct VirtioMemConfig {
 
 impl VirtioMemConfig {
     fn validate(&self) -> result::Result<(), Error> {
-        if !self.addr.is_multiple_of(self.block_size) {
-            return Err(Error::ValidateError(anyhow!(
-                "addr 0x{:x} is not aligned on block_size 0x{:x}",
-                self.addr,
-                self.block_size
-            )));
-        }
-        if !self.region_size.is_multiple_of(self.block_size) {
-            return Err(Error::ValidateError(anyhow!(
-                "region_size 0x{:x} is not aligned on block_size 0x{:x}",
-                self.region_size,
-                self.block_size
-            )));
-        }
-        if !self.usable_region_size.is_multiple_of(self.block_size) {
-            return Err(Error::ValidateError(anyhow!(
-                "usable_region_size 0x{:x} is not aligned on block_size 0x{:x}",
-                self.usable_region_size,
-                self.block_size
-            )));
-        }
-        if !self.plugged_size.is_multiple_of(self.block_size) {
-            return Err(Error::ValidateError(anyhow!(
-                "plugged_size 0x{:x} is not aligned on block_size 0x{:x}",
-                self.plugged_size,
-                self.block_size
-            )));
-        }
-        if !self.requested_size.is_multiple_of(self.block_size) {
-            return Err(Error::ValidateError(anyhow!(
-                "requested_size 0x{:x} is not aligned on block_size 0x{:x}",
-                self.requested_size,
-                self.block_size
-            )));
+        for (field, value) in [
+            ("addr", self.addr),
+            ("region_size", self.region_size),
+            ("usable_region_size", self.usable_region_size),
+            ("plugged_size", self.plugged_size),
+            ("requested_size", self.requested_size),
+        ] {
+            if !value.is_multiple_of(self.block_size) {
+                return Err(Error::UnalignedConfig {
+                    field,
+                    value,
+                    block_size: self.block_size,
+                });
+            }
         }
 
         Ok(())
@@ -239,21 +227,17 @@ impl VirtioMemConfig {
 
     fn resize(&mut self, size: u64) -> result::Result<(), Error> {
         if self.requested_size == size {
-            return Err(Error::ResizeError(anyhow!(
-                "new size 0x{size:x} and requested_size are identical"
-            )));
+            return Err(Error::ResizeUnchanged { size });
         } else if size > self.region_size {
-            return Err(Error::ResizeError(anyhow!(
-                "new size 0x{:x} is bigger than region_size 0x{:x}",
+            return Err(Error::ResizeTooBig {
                 size,
-                self.region_size
-            )));
+                region_size: self.region_size,
+            });
         } else if !size.is_multiple_of(self.block_size) {
-            return Err(Error::ResizeError(anyhow!(
-                "new size 0x{:x} is not aligned on block_size 0x{:x}",
+            return Err(Error::ResizeUnaligned {
                 size,
-                self.block_size
-            )));
+                block_size: self.block_size,
+            });
         }
 
         self.requested_size = size;
