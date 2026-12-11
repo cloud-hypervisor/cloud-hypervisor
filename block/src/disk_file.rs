@@ -73,6 +73,11 @@ pub trait SparseCapable: Send + Debug {
     fn supports_sparse_operations(&self) -> bool {
         false
     }
+
+    /// Whether the entire range reads back as zeroes after a successful [`AsyncIo::punch_hole`].
+    fn punch_hole_zeroes_data(&self) -> bool {
+        false
+    }
 }
 
 /// Live disk resize support.

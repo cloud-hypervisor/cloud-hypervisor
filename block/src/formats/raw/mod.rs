@@ -99,6 +99,14 @@ impl disk_file::SparseCapable for RawDisk {
     fn supports_sparse_operations(&self) -> bool {
         probe_sparse_support(&self.file)
     }
+
+    fn punch_hole_zeroes_data(&self) -> bool {
+        // On a regular file, punch_hole() creates a hole that reads back as zeroes.
+        // On a block device, punch_hole() issues BLKDISCARD, which can leave old data readable.
+        self.file
+            .metadata()
+            .is_ok_and(|metadata| metadata.is_file())
+    }
 }
 
 impl disk_file::Resizable for RawDisk {
