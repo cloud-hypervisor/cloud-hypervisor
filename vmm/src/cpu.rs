@@ -250,7 +250,7 @@ pub enum Error {
 
     #[cfg(feature = "mshv")]
     #[error("Failed to set partition property")]
-    SetPartitionProperty(#[source] anyhow::Error),
+    SetPartitionProperty(#[source] mshv::mshv_ioctls::MshvError),
 
     #[error("Error enabling core scheduling")]
     CoreScheduling(#[source] io::Error),

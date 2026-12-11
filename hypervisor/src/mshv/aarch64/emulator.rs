@@ -3,12 +3,10 @@
 // Copyright © 2025, Microsoft Corporation
 //
 
-use anyhow::anyhow;
-
 use crate::arch::aarch64::regs::{EsrEl2, ExceptionClass, IssDataAbort};
 use crate::arch::emulator::PlatformError;
 use crate::cpu::Vcpu;
-use crate::mshv::MshvVcpu;
+use crate::mshv::{Error, MshvVcpu};
 
 pub struct MshvEmulatorContext<'a> {
     pub vcpu: &'a MshvVcpu,
@@ -103,9 +101,7 @@ impl<'a> Emulator<'a> {
     pub fn emulate(&mut self) -> Result<(), PlatformError> {
         match self.emulate_with_syndrome() {
             Ok(true) => Ok(()),
-            Ok(false) => Err(PlatformError::InvalidState(anyhow!(
-                "Failed to decode instruction using syndrome register"
-            ))),
+            Ok(false) => Err(PlatformError::InvalidState(Error::DecodeSyndrome.into())),
             Err(e) => Err(e),
         }
         // TODO: Add support for instruction decoding in case of failure from

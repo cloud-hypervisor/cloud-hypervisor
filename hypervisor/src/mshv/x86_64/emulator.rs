@@ -5,7 +5,6 @@
 
 use std::cmp;
 
-use anyhow::anyhow;
 use iced_x86::Register;
 use log::debug;
 use mshv_bindings::*;
@@ -13,7 +12,7 @@ use mshv_bindings::*;
 use crate::arch::emulator::{PlatformEmulator, PlatformError};
 use crate::arch::x86::emulator::{CpuStateManager, EmulatorCpuState};
 use crate::cpu::Vcpu;
-use crate::mshv::MshvVcpu;
+use crate::mshv::{Error, MshvVcpu};
 
 /// Returns how many bytes of an access at `gva` are in the first page.
 fn first_page_len(gva: u64, len: usize) -> usize {
@@ -88,13 +87,15 @@ impl MshvEmulatorContext<'_> {
         let (gpa, result_code) = self
             .vcpu
             .translate_gva(gva, flags.into())
-            .map_err(|e| PlatformError::TranslateVirtualAddress(anyhow!(e)))?;
+            .map_err(|e| PlatformError::TranslateVirtualAddress(e.into()))?;
 
         match result_code {
             hv_translate_gva_result_code_HV_TRANSLATE_GVA_SUCCESS => {
                 Ok((gpa & page_base) | page_offset)
             }
-            _ => Err(PlatformError::TranslateVirtualAddress(anyhow!(result_code))),
+            _ => Err(PlatformError::TranslateVirtualAddress(
+                Error::TranslateGva { gva, result_code }.into(),
+            )),
         }
     }
 
@@ -162,11 +163,13 @@ impl MshvEmulatorContext<'_> {
         new_state: &<Self as PlatformEmulator>::CpuState,
     ) -> Result<(), PlatformError> {
         if cpu_id != self.vcpu.vp_index as usize {
-            return Err(PlatformError::SetCpuStateFailure(anyhow!(
-                "CPU id mismatch {:?} {:?}",
-                cpu_id,
-                self.vcpu.vp_index
-            )));
+            return Err(PlatformError::SetCpuStateFailure(
+                Error::CpuIdMismatch {
+                    cpu_id,
+                    vp_index: self.vcpu.vp_index,
+                }
+                .into(),
+            ));
         }
 
         debug!("mshv emulator: Updating CPU state");
@@ -229,11 +232,13 @@ impl PlatformEmulator for MshvEmulatorContext<'_> {
 
     fn cpu_state(&self, cpu_id: usize) -> Result<Self::CpuState, PlatformError> {
         if cpu_id != self.vcpu.vp_index as usize {
-            return Err(PlatformError::GetCpuStateFailure(anyhow!(
-                "CPU id mismatch {:?} {:?}",
-                cpu_id,
-                self.vcpu.vp_index
-            )));
+            return Err(PlatformError::GetCpuStateFailure(
+                Error::CpuIdMismatch {
+                    cpu_id,
+                    vp_index: self.vcpu.vp_index,
+                }
+                .into(),
+            ));
         }
 
         let regs = self
@@ -274,11 +279,13 @@ impl PlatformEmulator for MshvEmulatorContext<'_> {
 
     fn set_cpu_state(&self, cpu_id: usize, state: Self::CpuState) -> Result<(), PlatformError> {
         if cpu_id != self.vcpu.vp_index as usize {
-            return Err(PlatformError::SetCpuStateFailure(anyhow!(
-                "CPU id mismatch {:?} {:?}",
-                cpu_id,
-                self.vcpu.vp_index
-            )));
+            return Err(PlatformError::SetCpuStateFailure(
+                Error::CpuIdMismatch {
+                    cpu_id,
+                    vp_index: self.vcpu.vp_index,
+                }
+                .into(),
+            ));
         }
 
         debug!("mshv emulator: Setting new CPU state");

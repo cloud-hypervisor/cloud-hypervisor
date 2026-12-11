@@ -3,7 +3,6 @@
 // SPDX-License-Identifier: Apache-2.0 OR BSD-3-Clause
 //
 
-use anyhow::anyhow;
 use iced_x86::Register;
 use mshv_bindings::{
     HV_INTERCEPT_ACCESS_READ, HV_INTERCEPT_ACCESS_WRITE, HV_X64_REGISTER_CLASS_GENERAL,
@@ -20,8 +19,8 @@ use crate::arch::x86::emulator::{
     string_op_repeat_count,
 };
 use crate::cpu;
-use crate::mshv::MshvVcpu;
 use crate::mshv::emulator::MshvEmulatorContext;
+use crate::mshv::{Error, MshvVcpu};
 
 impl MshvVcpu {
     #[cfg(target_arch = "x86_64")]
@@ -32,9 +31,9 @@ impl MshvVcpu {
 
         match len {
             1 | 2 | 4 => Ok(len),
-            _ => Err(cpu::HypervisorCpuError::RunVcpu(anyhow!(
-                "Unsupported MSHV I/O port access size {len}"
-            ))),
+            _ => Err(cpu::HypervisorCpuError::RunVcpu(
+                Error::UnsupportedIoPortAccessSize(len).into(),
+            )),
         }
     }
 
@@ -43,9 +42,9 @@ impl MshvVcpu {
         match info.header.intercept_access_type as u32 {
             HV_INTERCEPT_ACCESS_READ => Ok(false),
             HV_INTERCEPT_ACCESS_WRITE => Ok(true),
-            access => Err(cpu::HypervisorCpuError::RunVcpu(anyhow!(
-                "Unsupported MSHV I/O port access type {access}"
-            ))),
+            access => Err(cpu::HypervisorCpuError::RunVcpu(
+                Error::UnsupportedIoPortAccessType(access).into(),
+            )),
         }
     }
 
@@ -72,9 +71,9 @@ impl MshvVcpu {
             self.handle_string_io_port_intercept(info)
         } else {
             if Self::io_port_has_rep(info) {
-                return Err(cpu::HypervisorCpuError::RunVcpu(anyhow!(
-                    "REP prefix without string I/O is not supported"
-                )));
+                return Err(cpu::HypervisorCpuError::RunVcpu(
+                    Error::RepWithoutStringIo.into(),
+                ));
             }
 
             self.handle_scalar_io_port_intercept(info)
