@@ -21,6 +21,7 @@ libc = { workspace = true }
 log = { workspace = true }
 option_parser = { path = "../option_parser" }
 thiserror = { workspace = true }
+util = { path = "../util" }
 vhost = { workspace = true, features = ["vhost-user-backend"] }
 vhost-user-backend = { workspace = true, features = ["postcopy"] }
 virtio-bindings = { workspace = true }
