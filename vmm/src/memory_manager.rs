@@ -3703,7 +3703,7 @@ impl MemoryManager {
     ) -> result::Result<(), GuestDebuggableError> {
         let snapshot_memory_ranges = self
             .memory_range_table(MemoryRangePolicy::Full)
-            .map_err(|e| GuestDebuggableError::Coredump(e.into()))?;
+            .map_err(GuestDebuggableError::GetMemoryRanges)?;
 
         if snapshot_memory_ranges.is_empty() {
             return Ok(());
@@ -3723,7 +3723,10 @@ impl MemoryManager {
                         &mut coredump_file.as_fd(),
                         (range.length - offset) as usize,
                     )
-                    .map_err(|e| GuestDebuggableError::Coredump(e.into()))?;
+                    .map_err(|e| GuestDebuggableError::WriteGuestMemory {
+                        address: range.gpa + offset,
+                        source: e,
+                    })?;
                 offset += bytes_written as u64;
                 total_bytes += bytes_written as u64;
 

@@ -27,8 +27,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use std::{cmp, result, str, thread};
 
-#[cfg(all(target_arch = "x86_64", feature = "guest_debug"))]
-use anyhow::anyhow;
 #[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
 use arch::PciSpaceInfo;
 #[cfg(target_arch = "x86_64")]
@@ -3318,10 +3316,8 @@ impl GuestDebuggable for Vm {
                 resume = true;
             }
             VmState::Paused => {}
-            _ => {
-                return Err(GuestDebuggableError::Coredump(anyhow!(
-                    "Trying to coredump while VM is not running or paused"
-                )));
+            state => {
+                return Err(GuestDebuggableError::InvalidVmState(state));
             }
         }
 

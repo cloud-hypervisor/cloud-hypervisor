@@ -8,11 +8,15 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::{collections, io, result};
 
+use hypervisor::HypervisorCpuError;
 #[cfg(target_arch = "x86_64")]
 use hypervisor::arch::x86::{DescriptorTable, SegmentRegister};
 use linux_loader::elf;
 use thiserror::Error;
+use vm_memory::GuestMemoryError;
 use zerocopy::{FromBytes, Immutable, IntoBytes};
+
+use crate::vm::VmState;
 
 #[derive(Clone)]
 pub struct CoredumpMemoryRegion {
@@ -38,8 +42,36 @@ pub struct DumpState {
 
 #[derive(Error, Debug)]
 pub enum GuestDebuggableError {
-    #[error("Coredump")]
-    Coredump(#[source] anyhow::Error),
+    #[error("Trying to coredump while VM is not running or paused: {0:?}")]
+    InvalidVmState(VmState),
+    #[error("Could not extract file from URL {0:?}")]
+    CoredumpUrlScheme(String),
+    #[error("Failed to get regs of vCPU {vcpu_id}")]
+    GetRegs {
+        vcpu_id: u32,
+        #[source]
+        source: HypervisorCpuError,
+    },
+    #[error("Failed to get sregs of vCPU {vcpu_id}")]
+    GetSregs {
+        vcpu_id: u32,
+        #[source]
+        source: HypervisorCpuError,
+    },
+    #[error("Failed to get MSRs of vCPU {vcpu_id}")]
+    GetMsrs {
+        vcpu_id: u32,
+        #[source]
+        source: HypervisorCpuError,
+    },
+    #[error("Error getting the guest memory ranges")]
+    GetMemoryRanges(#[source] vm_migration::MigratableError),
+    #[error("Error writing guest memory at {address:#x}")]
+    WriteGuestMemory {
+        address: u64,
+        #[source]
+        source: GuestMemoryError,
+    },
     #[error("Coredump file")]
     CoredumpFile(#[source] io::Error),
     #[error("Cannot create coredump file {path:?}")]
