@@ -19,16 +19,15 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread::JoinHandle;
 use std::{io, thread};
 
-use anyhow::anyhow;
 use event_monitor::event;
 use log::warn;
 use seccompiler::{BpfProgram, apply_filter};
 use vm_migration::MigratableError;
 use vmm_sys_util::eventfd::EventFd;
 
-use crate::Vmm;
 use crate::api::VmSendMigrationData;
 use crate::vm::{Vm, VmState};
+use crate::{MigrationSendError, Vmm};
 
 #[derive(thiserror::Error)]
 #[error("Migration worker could not be spawned: {spawn_error}")]
@@ -99,11 +98,9 @@ impl MigrationWorker {
         let seccomp_res = if self.seccomp_filters.worker.is_empty() {
             Ok(())
         } else {
-            apply_filter(&self.seccomp_filters.worker).map_err(|e| {
-                MigratableError::MigrateSend(anyhow!(
-                    "Error applying migration seccomp filter: {e}"
-                ))
-            })
+            apply_filter(&self.seccomp_filters.worker)
+                .map_err(MigrationSendError::ApplyWorkerSeccompFilter)
+                .map_err(|e| MigratableError::MigrateSend(e.into()))
         };
 
         let mut vm = self.vm_receiver.recv().expect("VMM should send VM");
