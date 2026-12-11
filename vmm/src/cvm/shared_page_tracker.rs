@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 
+use std::error::Error as StdError;
 use std::result;
 use std::sync::{Arc, Mutex, Weak};
 
@@ -199,7 +200,12 @@ impl CvmSharedPageTracker {
 }
 
 impl MemoryConversionHandler for CvmSharedPageTracker {
-    fn handle_conversion(&self, gpa: u64, size: u64, to_shared: bool) -> anyhow::Result<()> {
+    fn handle_conversion(
+        &self,
+        gpa: u64,
+        size: u64,
+        to_shared: bool,
+    ) -> result::Result<(), Box<dyn StdError + Send + Sync>> {
         self.set_shared(gpa, size, to_shared)?;
         Ok(())
     }

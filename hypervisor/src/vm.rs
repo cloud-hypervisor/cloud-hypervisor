@@ -11,6 +11,7 @@
 //
 
 use std::any::Any;
+use std::error::Error as StdError;
 #[cfg(feature = "sev_snp")]
 use std::io;
 use std::result;
@@ -266,7 +267,12 @@ pub enum InterruptSourceConfig {
 /// and private states.
 pub trait MemoryConversionHandler: Send + Sync {
     /// Handles conversion of `[gpa, gpa + size)` to shared or private memory.
-    fn handle_conversion(&self, gpa: u64, size: u64, to_shared: bool) -> anyhow::Result<()>;
+    fn handle_conversion(
+        &self,
+        gpa: u64,
+        size: u64,
+        to_shared: bool,
+    ) -> result::Result<(), Box<dyn StdError + Send + Sync>>;
 }
 
 /// Whether guest memory is shared or private from the host
