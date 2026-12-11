@@ -14,6 +14,7 @@ hypervisor = { path = "../hypervisor" }
 libc = { workspace = true }
 log = { workspace = true }
 thiserror = { workspace = true }
+util = { path = "../util" }
 vm-memory = { workspace = true, features = [
   "backend-atomic",
   "backend-bitmap",
