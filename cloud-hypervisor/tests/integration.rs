@@ -3972,21 +3972,23 @@ mod common_parallel {
     }
 
     #[test]
-    #[cfg_attr(target_arch = "aarch64", ignore = "See #8187")]
     fn test_memory_hotplug() {
         let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
-        let guest = Guest::new(Box::new(disk_config));
+        #[cfg_attr(not(target_arch = "aarch64"), expect(unused_mut))]
+        let mut guest = Guest::new(Box::new(disk_config));
+        #[cfg(target_arch = "aarch64")]
+        {
+            guest.kernel_cmdline = Some(format!("{DIRECT_KERNEL_BOOT_CMDLINE} acpi=on"));
+        }
         let api_socket = temp_api_path(&guest.tmp_dir);
 
         let mut cmd = GuestCommand::new(&guest);
-        cmd.args(["--cpus", "boot=2,max=4"]).args([
-            "--memory",
-            "size=512M,hotplug_method=acpi,hotplug_size=8192M",
-        ]);
-        #[cfg(target_arch = "x86_64")]
-        cmd.default_kernel_cmdline();
-        #[cfg(target_arch = "aarch64")]
-        cmd.args(["--firmware", edk2_path().to_str().unwrap()]);
+        cmd.args(["--cpus", "boot=2,max=4"])
+            .args([
+                "--memory",
+                "size=512M,hotplug_method=acpi,hotplug_size=8192M",
+            ])
+            .default_kernel_cmdline();
 
         let mut child = cmd
             .default_disks()
@@ -6324,20 +6326,23 @@ mod common_parallel {
     }
 
     #[test]
-    #[cfg_attr(target_arch = "aarch64", ignore = "See #8187")]
     fn test_pmem_hotplug() {
         _test_pmem_hotplug(None);
     }
 
     #[test]
-    #[cfg_attr(target_arch = "aarch64", ignore = "See #8187")]
     fn test_pmem_multi_segment_hotplug() {
         _test_pmem_hotplug(Some(15));
     }
 
     fn _test_pmem_hotplug(pci_segment: Option<u16>) {
         let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
-        let guest = Guest::new(Box::new(disk_config));
+        #[cfg_attr(not(target_arch = "aarch64"), expect(unused_mut))]
+        let mut guest = Guest::new(Box::new(disk_config));
+        #[cfg(target_arch = "aarch64")]
+        {
+            guest.kernel_cmdline = Some(format!("{DIRECT_KERNEL_BOOT_CMDLINE} acpi=on"));
+        }
 
         let api_socket = temp_api_path(&guest.tmp_dir);
 
@@ -6345,12 +6350,11 @@ mod common_parallel {
 
         cmd.args(["--api-socket", &api_socket])
             .default_cpus()
-            .default_memory();
-        #[cfg(target_arch = "x86_64")]
-        cmd.default_kernel_cmdline();
-        #[cfg(target_arch = "aarch64")]
-        cmd.args(["--firmware", edk2_path().to_str().unwrap()]);
-        cmd.default_disks().default_net().capture_output();
+            .default_memory()
+            .default_kernel_cmdline()
+            .default_disks()
+            .default_net()
+            .capture_output();
 
         if pci_segment.is_some() {
             cmd.args([
@@ -16500,7 +16504,6 @@ mod aarch64_acpi {
     }
 
     #[test]
-    #[cfg_attr(target_arch = "aarch64", ignore = "See #8187")]
     fn test_virtio_iommu() {
         _test_virtio_iommu(true);
     }

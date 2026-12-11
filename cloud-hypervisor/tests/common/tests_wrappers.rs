@@ -1385,17 +1385,15 @@ pub(crate) fn test_memory_mergeable(mergeable: bool) {
 // The last interesting part of this test is that it exercises the network
 // interface attached to the virtual IOMMU since this is the one used to
 // send all commands through SSH.
-pub(crate) fn _test_virtio_iommu(use_fw: bool) {
+pub(crate) fn _test_virtio_iommu(use_acpi: bool) {
     let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
-    let guest = Guest::new(Box::new(disk_config));
+    let mut guest = Guest::new(Box::new(disk_config));
+    if use_acpi {
+        guest.kernel_cmdline = Some(format!("{DIRECT_KERNEL_BOOT_CMDLINE} acpi=on"));
+    }
 
     let mut cmd = GuestCommand::new(&guest);
-    cmd.default_cpus().default_memory();
-    if use_fw {
-        cmd.args(["--firmware", edk2_path().to_str().unwrap()]);
-    } else {
-        cmd.default_kernel_cmdline();
-    }
+    cmd.default_cpus().default_memory().default_kernel_cmdline();
 
     let mut child = cmd
         .args([
