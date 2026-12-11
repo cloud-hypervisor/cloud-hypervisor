@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 
+use std::error::Error as StdError;
 use std::result;
 
 use thiserror::Error;
@@ -11,52 +12,52 @@ use thiserror::Error;
 #[derive(Error, Debug)]
 pub enum PlatformError {
     #[error("Invalid address")]
-    InvalidAddress(#[source] anyhow::Error),
+    InvalidAddress(#[source] Box<dyn StdError + Send + Sync>),
 
     #[error("Invalid register")]
-    InvalidRegister(#[source] anyhow::Error),
+    InvalidRegister(#[source] Box<dyn StdError + Send + Sync>),
 
     #[error("Invalid state")]
-    InvalidState(#[source] anyhow::Error),
+    InvalidState(#[source] Box<dyn StdError + Send + Sync>),
 
     #[error("Memory read failure")]
-    MemoryReadFailure(#[source] anyhow::Error),
+    MemoryReadFailure(#[source] Box<dyn StdError + Send + Sync>),
 
     #[error("Memory write failure")]
-    MemoryWriteFailure(#[source] anyhow::Error),
+    MemoryWriteFailure(#[source] Box<dyn StdError + Send + Sync>),
 
     #[error("Get CPU state failure")]
-    GetCpuStateFailure(#[source] anyhow::Error),
+    GetCpuStateFailure(#[source] Box<dyn StdError + Send + Sync>),
 
     #[error("Set CPU state failure")]
-    SetCpuStateFailure(#[source] anyhow::Error),
+    SetCpuStateFailure(#[source] Box<dyn StdError + Send + Sync>),
 
     #[error("Translate virtual address")]
-    TranslateVirtualAddress(#[source] anyhow::Error),
+    TranslateVirtualAddress(#[source] Box<dyn StdError + Send + Sync>),
 
     #[error("Unsupported CPU Mode")]
-    UnsupportedCpuMode(#[source] anyhow::Error),
+    UnsupportedCpuMode(#[source] Box<dyn StdError + Send + Sync>),
 
     #[error("Invalid instruction operand")]
-    InvalidOperand(#[source] anyhow::Error),
+    InvalidOperand(#[source] Box<dyn StdError + Send + Sync>),
 }
 
 #[derive(Error, Debug)]
 pub enum EmulationError {
     #[error("Unsupported instruction")]
-    UnsupportedInstruction(#[source] anyhow::Error),
+    UnsupportedInstruction(#[source] Box<dyn StdError + Send + Sync>),
 
     #[error("Invalid operand")]
-    InvalidOperand(#[source] anyhow::Error),
+    InvalidOperand(#[source] Box<dyn StdError + Send + Sync>),
 
     #[error("Instruction fetching error")]
-    InstructionFetchingError(#[source] anyhow::Error),
+    InstructionFetchingError(#[source] Box<dyn StdError + Send + Sync>),
 
     #[error("Platform emulation error")]
     PlatformEmulationError(#[source] PlatformError),
 
     #[error(transparent)]
-    EmulationError(#[from] anyhow::Error),
+    EmulationError(#[from] Box<dyn StdError + Send + Sync>),
 }
 
 /// The PlatformEmulator trait emulates a guest platform.

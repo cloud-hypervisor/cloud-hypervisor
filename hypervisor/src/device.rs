@@ -9,6 +9,8 @@
 // Copyright 2020, ARM Limited
 //
 
+use std::error::Error as StdError;
+
 use thiserror::Error;
 
 #[derive(Error, Debug)]
@@ -20,7 +22,7 @@ pub enum HypervisorDeviceError {
         group: u32,
         attr: u64,
         #[source]
-        source: anyhow::Error,
+        source: Box<dyn StdError + Send + Sync>,
     },
     /// Get device attribute error
     #[error("Failed to get device attribute {attr:#x} in group {group}")]
@@ -28,6 +30,6 @@ pub enum HypervisorDeviceError {
         group: u32,
         attr: u64,
         #[source]
-        source: anyhow::Error,
+        source: Box<dyn StdError + Send + Sync>,
     },
 }

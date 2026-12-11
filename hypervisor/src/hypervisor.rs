@@ -9,6 +9,7 @@
 //
 #[cfg(target_arch = "x86_64")]
 use std::arch::x86_64;
+use std::error::Error as StdError;
 use std::result;
 use std::sync::Arc;
 
@@ -27,35 +28,35 @@ use crate::{HypervisorType, HypervisorVmConfig};
 pub enum HypervisorError {
     /// Hypervisor availability check error
     #[error("Failed to check availability of the hypervisor")]
-    HypervisorAvailableCheck(#[source] anyhow::Error),
+    HypervisorAvailableCheck(#[source] Box<dyn StdError + Send + Sync>),
     /// hypervisor creation error
     #[error("Failed to create the {backend} hypervisor backend")]
     HypervisorCreate {
         backend: HypervisorType,
         #[source]
-        source: anyhow::Error,
+        source: Box<dyn StdError + Send + Sync>,
     },
     /// No hypervisor device node exists
     #[error("No hypervisor device found, checked {device_nodes}")]
     NoHypervisorDevice { device_nodes: String },
     /// Vm creation failure
     #[error("Failed to create Vm")]
-    VmCreate(#[source] anyhow::Error),
+    VmCreate(#[source] Box<dyn StdError + Send + Sync>),
     /// CpuId error
     #[error("Failed to get cpuid")]
-    GetCpuId(#[source] anyhow::Error),
+    GetCpuId(#[source] Box<dyn StdError + Send + Sync>),
     /// Failed to retrieve list of MSRs.
     #[error("Failed to get the list of supported MSRs")]
-    GetMsrList(#[source] anyhow::Error),
+    GetMsrList(#[source] Box<dyn StdError + Send + Sync>),
     /// API version is not compatible
     #[error("Incompatible API version")]
     IncompatibleApiVersion,
     /// Checking extensions failed
     #[error("Host KVM lacks a required capability")]
-    CheckExtensions(#[source] anyhow::Error),
+    CheckExtensions(#[source] Box<dyn StdError + Send + Sync>),
     /// Failed to check the exit hypercall capability
     #[error("Failed to check the exit hypercall capability")]
-    CheckExitHypercall(#[source] anyhow::Error),
+    CheckExitHypercall(#[source] Box<dyn StdError + Send + Sync>),
     /// KVM cannot save and restore nested vCPU state
     #[cfg(target_arch = "x86_64")]
     #[error("Nested virtualization (--cpus nested=on) requires KVM nested state support")]
@@ -67,10 +68,10 @@ pub enum HypervisorError {
     /// Failed to enable KVM exception payload support
     #[cfg(target_arch = "x86_64")]
     #[error("Failed to enable KVM exception payload support")]
-    EnableExceptionPayload(#[source] anyhow::Error),
+    EnableExceptionPayload(#[source] Box<dyn StdError + Send + Sync>),
     /// Failed to set partition property
     #[error("Failed to set partition property")]
-    SetPartitionProperty(#[source] anyhow::Error),
+    SetPartitionProperty(#[source] Box<dyn StdError + Send + Sync>),
 
     /// The attempt to enable AMX tile state components failed
     #[cfg(target_arch = "x86_64")]
@@ -78,10 +79,10 @@ pub enum HypervisorError {
     CouldNotEnableAmxStateComponents(#[source] AmxGuestSupportError),
     /// Failed to open the SEV device
     #[error("Failed to open /dev/sev")]
-    OpenSevDevice(#[source] anyhow::Error),
+    OpenSevDevice(#[source] Box<dyn StdError + Send + Sync>),
     /// Unable to read the requested feature MSRs
     #[error("Failed to get feature MSRs")]
-    GetFeatureMsrs(#[source] anyhow::Error),
+    GetFeatureMsrs(#[source] Box<dyn StdError + Send + Sync>),
     /// Unable to read all feature MSRs advertised by the Hypervisor
     #[error("Unable to read all feature MSRs")]
     GetFeatureMsrsPartial,

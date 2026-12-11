@@ -4012,6 +4012,7 @@ mod tests {
 #[cfg(target_arch = "aarch64")]
 #[cfg(test)]
 mod tests {
+    use std::error::Error as StdError;
     #[cfg(feature = "kvm")]
     use std::mem::offset_of;
     use std::sync::Arc;
@@ -4107,11 +4108,12 @@ mod tests {
         let mut kvi = vcpu.create_vcpu_init();
         vm.get_preferred_target(&mut kvi).unwrap();
 
-        fn hypervisor_cpu_error_to_raw_os_error(error: &anyhow::Error) -> libc::c_int {
-            let cause = error.chain().next().expect("should have root cause");
-            cause
+        fn hypervisor_cpu_error_to_raw_os_error(
+            error: &(dyn StdError + Send + Sync + 'static),
+        ) -> libc::c_int {
+            error
                 .downcast_ref::<errno::Error>()
-                .unwrap_or_else(|| panic!("should be io::Error but is: {cause:?}"))
+                .unwrap_or_else(|| panic!("should be io::Error but is: {error:?}"))
                 .errno() as libc::c_int
         }
 
@@ -4121,7 +4123,7 @@ mod tests {
                 .get_regs()
                 .expect_err("should fail as vCPU is not initialized");
             let io_error_raw = if let HypervisorCpuError::GetAarchCoreRegister(error) = error {
-                hypervisor_cpu_error_to_raw_os_error(&error)
+                hypervisor_cpu_error_to_raw_os_error(&*error)
             } else {
                 panic!("get_regs() must fail with error HypervisorCpuError::GetAarchCoreRegister");
             };
@@ -4135,7 +4137,7 @@ mod tests {
                 .set_regs(&state)
                 .expect_err("should fail as vCPU is not initialized");
             let io_error_raw = if let HypervisorCpuError::SetAarchCoreRegister(error) = error {
-                hypervisor_cpu_error_to_raw_os_error(&error)
+                hypervisor_cpu_error_to_raw_os_error(&*error)
             } else {
                 panic!("set_regs() must fail with error HypervisorCpuError::SetAarchCoreRegister");
             };
