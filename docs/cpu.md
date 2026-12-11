@@ -300,6 +300,29 @@ the profile path, such as `{"File": "/path/to/cpu_profile.json"}`. See the
 `CpuProfileConfig` schema in
 [the OpenAPI definition](../vmm/src/api/openapi/cloud-hypervisor.yaml).
 
+A file profile compatible with the current host can be generated with:
+
+```shell
+cloud-hypervisor --generate-cpu-profile name path
+```
+this generates a CPU profile as a json file written to the given path where
+the given name will overwrite the virtual CPUs brand string when the profile
+is loaded.
+
+The generated CPU profile should **not** be understood as a portable
+representation of `host` (the default CPU profile), because it is designed
+to mask out features that are deprecated (e.g. Intel MPX) or otherwise deemed
+undesirable in a live migration context (e.g. PMU support).
+
+This command requires access to `/dev/kvm` and may produce different output
+depending on the host's Linux kernel version. There is also no guarantee that
+two different Cloud Hypervisor versions will produce the same output, even
+on the same host.
+
+Note that CPU profiles are mainly informative: They inform a guest about
+CPU features they can assume to be available, but this is not enforced
+and should thus not be seen as a security enhancing feature.
+
 ### `x-cpuid-overrides` (experimental, x86-64 only)
 
 This option is experimental and may change between releases.

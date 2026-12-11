@@ -14,6 +14,8 @@ use std::ptr::from_ref;
 use std::sync::mpsc::channel;
 use std::{cmp, env, io, num, process};
 
+#[cfg(target_arch = "x86_64")]
+use arch::x86_64::cpu_profile::profile_generation::CpuProfileGenerationError;
 use clap::{ArgAction, ArgGroup, Parser, ValueEnum};
 use event_monitor::event;
 use libc::EFD_NONBLOCK;
@@ -150,6 +152,19 @@ enum Error {
     CreateExitEventFd(#[source] io::Error),
     #[error("Failed to open hypervisor interface (is hypervisor interface available?)")]
     CreateHypervisor(#[source] hypervisor::HypervisorError),
+    #[cfg(target_arch = "x86_64")]
+    #[error("Failed to generate CPU profile")]
+    GenerateCpuProfile(#[source] CpuProfileGenerationError),
+    #[cfg(target_arch = "x86_64")]
+    #[error("Failed to serialize CPU profile")]
+    SerializeCpuProfile(#[source] serde_json::Error),
+    #[cfg(target_arch = "x86_64")]
+    #[error("Failed to write the generated CPU profile")]
+    WriteCpuProfile {
+        #[source]
+        error: io::Error,
+        file_path: PathBuf,
+    },
     #[error("Failed to create main thread seccomp filter")]
     CreateSeccompFilter(#[source] seccompiler::Error),
     #[error("Failed to apply main thread seccomp filter")]
@@ -420,6 +435,14 @@ struct Cli {
         group = "vmm-config"
     )]
     gdb: Option<String>,
+    #[cfg(target_arch = "x86_64")]
+    #[arg(
+        long,
+        help = "Write a CPU profile compatible with this host as JSON and exit: name, path",
+        num_args = 2,
+        conflicts_with_all = ["log_file", "log_format"]
+    )]
+    generate_cpu_profile: Option<Vec<String>>,
     #[arg(
         long,
         help = GenericVhostUserConfig::SYNTAX,
@@ -837,6 +860,7 @@ fn start_vmm(
     info!("{} starting", env!("BUILD_VERSION"));
 
     let hypervisor = hypervisor::new().map_err(Error::CreateHypervisor)?;
+
     let main_seccomp_filter = get_seccomp_filter(&seccomp_action, Thread::Main, None)
         .map_err(Error::CreateSeccompFilter)?;
 
@@ -1104,6 +1128,21 @@ fn expand_fdtable() -> Result<(), FdTableError> {
     Ok(())
 }
 
+#[cfg(target_arch = "x86_64")]
+fn generate_cpu_profile(file_path: &str, name: &str, log_level: LevelFilter) -> Result<(), Error> {
+    env_logger::Builder::new().filter_level(log_level).init();
+    let hypervisor = hypervisor::new().map_err(Error::CreateHypervisor)?;
+    let profile = arch::x86_64::generate_cpu_profile(hypervisor.as_ref(), name)
+        .map_err(Error::GenerateCpuProfile)?;
+    let mut contents =
+        serde_json::to_string_pretty(&profile).map_err(Error::SerializeCpuProfile)?;
+    contents.push('\n');
+    fs::write(file_path, contents).map_err(|error| Error::WriteCpuProfile {
+        error,
+        file_path: file_path.into(),
+    })
+}
+
 fn main() {
     #[cfg(all(feature = "sev_snp", not(target_arch = "x86_64")))]
     compile_error!("Feature 'sev_snp' needs target 'x86_64'");
@@ -1131,10 +1170,32 @@ fn main() {
         return;
     }
 
+    let print_errors = |top_error| {
+        cloud_hypervisor::cli_print_error_chain(&top_error, "Cloud Hypervisor", |_, _, _| None);
+    };
+
+    #[cfg(target_arch = "x86_64")]
+    if let Some([name, file_path]) = cmd_arguments.generate_cpu_profile.as_deref() {
+        let log_level = match cmd_arguments.v {
+            0 => LevelFilter::Warn,
+            1 => LevelFilter::Info,
+            2 => LevelFilter::Debug,
+            _ => LevelFilter::Trace,
+        };
+        let exit_code = match generate_cpu_profile(file_path, name, log_level) {
+            Ok(()) => 0,
+            Err(top_error) => {
+                print_errors(top_error);
+                1
+            }
+        };
+        process::exit(exit_code);
+    }
+
     let (api_socket_path, api_socket_fd) = match parse_api_socket(&cmd_arguments) {
         Ok(p) => p,
         Err(top_error) => {
-            cloud_hypervisor::cli_print_error_chain(&top_error, "Cloud Hypervisor", |_, _, _| None);
+            print_errors(top_error);
             process::exit(1);
         }
     };
@@ -1147,7 +1208,7 @@ fn main() {
             0
         }
         Err(top_error) => {
-            cloud_hypervisor::cli_print_error_chain(&top_error, "Cloud Hypervisor", |_, _, _| None);
+            print_errors(top_error);
             1
         }
     };
