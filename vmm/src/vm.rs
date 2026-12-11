@@ -25,7 +25,7 @@ use std::process::exit;
 use std::sync::{Arc, Mutex};
 #[cfg(not(target_arch = "riscv64"))]
 use std::time::Instant;
-use std::{any, cmp, result, str, thread};
+use std::{cmp, result, str, thread};
 
 use anyhow::{Context, anyhow};
 #[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
@@ -189,9 +189,6 @@ pub enum Error {
     #[error("Cannot spawn a signal handler thread")]
     SignalHandlerSpawn(#[source] io::Error),
 
-    #[error("Failed to join on threads: {0:?}")]
-    ThreadCleanup(Box<dyn any::Any + Send>),
-
     #[error("VM config is missing")]
     VmMissingConfig,
 
@@ -288,8 +285,8 @@ pub enum Error {
     #[error("Error spawning kernel loading thread")]
     KernelLoadThreadSpawn(#[source] io::Error),
 
-    #[error("Error joining kernel loading thread: {0:?}")]
-    KernelLoadThreadJoin(Box<dyn any::Any + Send>),
+    #[error("Error joining kernel loading thread")]
+    KernelLoadThreadJoin,
 
     #[cfg(all(target_arch = "x86_64", feature = "guest_debug"))]
     #[error("Error coredumping VM")]
@@ -2439,7 +2436,7 @@ impl Vm {
 
         self.load_payload_handle
             .take()
-            .map(|handle| handle.join().map_err(Error::KernelLoadThreadJoin)?)
+            .map(|handle| handle.join().map_err(|_| Error::KernelLoadThreadJoin)?)
             .transpose()
     }
 

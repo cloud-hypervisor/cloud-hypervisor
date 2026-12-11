@@ -18,7 +18,7 @@ use std::mem::zeroed;
 use std::os::unix::thread::JoinHandleExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Barrier, Condvar, Mutex, OnceLock};
-use std::{any, cmp, hint, io, panic, result, thread, time};
+use std::{cmp, hint, io, panic, result, thread, time};
 
 #[cfg(target_arch = "aarch64")]
 use acpi_tables::pptt::{CacheNodeBuilder, CacheType, PPTT, ProcessorNode};
@@ -176,8 +176,8 @@ pub enum Error {
     #[error("Error initialising GICR base address")]
     VcpuSetGicrBaseAddr(#[source] hypervisor::HypervisorCpuError),
 
-    #[error("Failed to join on vCPU threads: {0:?}")]
-    ThreadCleanup(Box<dyn any::Any + Send>),
+    #[error("Failed to join on vCPU threads")]
+    ThreadCleanup,
 
     #[error("Timeout when waiting for signal to be acknowledged")]
     SignalAcknowledgeTimeout,
@@ -924,7 +924,7 @@ impl VcpuState {
 
     fn join_thread(&mut self) -> Result<()> {
         if let Some(handle) = self.handle.take() {
-            handle.join().map_err(Error::ThreadCleanup)?;
+            handle.join().map_err(|_| Error::ThreadCleanup)?;
         }
 
         Ok(())
