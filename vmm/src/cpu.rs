@@ -24,8 +24,6 @@ use std::{cmp, hint, io, panic, result, thread, time};
 use acpi_tables::pptt::{CacheNodeBuilder, CacheType, PPTT, ProcessorNode};
 use acpi_tables::sdt::Sdt;
 use acpi_tables::{Aml, aml};
-#[cfg(all(target_arch = "x86_64", feature = "guest_debug"))]
-use anyhow::anyhow;
 #[cfg(target_arch = "aarch64")]
 use arch::aarch64::cache::{CacheTopologyInfo, read_cache_topology};
 #[cfg(target_arch = "x86_64")]
@@ -3259,7 +3257,7 @@ impl CpuElf64Writable for CpuManager {
                 .unwrap()
                 .vcpu
                 .get_regs()
-                .map_err(|_e| GuestDebuggableError::Coredump(anyhow!("get regs failed")))?;
+                .map_err(|e| GuestDebuggableError::GetRegs { vcpu_id, source: e })?;
 
             let regs1 = [
                 gregs.get_r15(),
@@ -3287,7 +3285,7 @@ impl CpuElf64Writable for CpuManager {
                 .unwrap()
                 .vcpu
                 .get_sregs()
-                .map_err(|_e| GuestDebuggableError::Coredump(anyhow!("get sregs failed")))?;
+                .map_err(|e| GuestDebuggableError::GetSregs { vcpu_id, source: e })?;
 
             debug!(
                 "rip 0x{:x} rsp 0x{:x} gs 0x{:x} cs 0x{:x} ss 0x{:x} ds 0x{:x}",
@@ -3361,7 +3359,7 @@ impl CpuElf64Writable for CpuManager {
                 .unwrap()
                 .vcpu
                 .get_regs()
-                .map_err(|_e| GuestDebuggableError::Coredump(anyhow!("get regs failed")))?;
+                .map_err(|e| GuestDebuggableError::GetRegs { vcpu_id, source: e })?;
 
             let regs1 = [
                 gregs.get_rax(),
@@ -3390,7 +3388,7 @@ impl CpuElf64Writable for CpuManager {
                 .unwrap()
                 .vcpu
                 .get_sregs()
-                .map_err(|_e| GuestDebuggableError::Coredump(anyhow!("get sregs failed")))?;
+                .map_err(|e| GuestDebuggableError::GetSregs { vcpu_id, source: e })?;
 
             let mut msrs = vec![MsrEntry {
                 index: msr_index::MSR_KERNEL_GS_BASE,
@@ -3402,7 +3400,7 @@ impl CpuElf64Writable for CpuManager {
                 .unwrap()
                 .vcpu
                 .get_msrs(&mut msrs)
-                .map_err(|_e| GuestDebuggableError::Coredump(anyhow!("get msr failed")))?;
+                .map_err(|e| GuestDebuggableError::GetMsrs { vcpu_id, source: e })?;
             let kernel_gs_base = msrs[0].data;
 
             let cs = CpuSegment::new(sregs.cs);

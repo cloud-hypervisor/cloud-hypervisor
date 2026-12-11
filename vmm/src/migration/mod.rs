@@ -30,10 +30,6 @@ pub(crate) enum Error {
     #[error("Snapshot path {0:?} is not an existing directory")]
     SnapshotPathNotDirectory(PathBuf),
 
-    #[cfg(all(target_arch = "x86_64", feature = "guest_debug"))]
-    #[error("Could not extract file from URL {0:?}")]
-    CoredumpUrlScheme(String),
-
     #[error("Error opening VM config snapshot file {path:?}")]
     OpenConfig {
         path: PathBuf,
@@ -260,9 +256,7 @@ pub fn url_to_path(url: &str) -> result::Result<PathBuf, MigratableError> {
 pub fn url_to_file(url: &str) -> result::Result<PathBuf, GuestDebuggableError> {
     let file: PathBuf = url
         .strip_prefix("file://")
-        .ok_or_else(|| {
-            GuestDebuggableError::Coredump(Error::CoredumpUrlScheme(url.to_owned()).into())
-        })
+        .ok_or_else(|| GuestDebuggableError::CoredumpUrlScheme(url.to_owned()))
         .map(|s| s.into())?;
 
     Ok(file)
