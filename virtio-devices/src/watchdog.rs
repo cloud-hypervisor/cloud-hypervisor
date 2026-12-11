@@ -14,7 +14,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use std::{ptr, result};
 
-use anyhow::{Context, anyhow};
 use event_monitor::event;
 use log::{error, info};
 use seccompiler::SeccompAction;
@@ -64,6 +63,16 @@ enum Error {
     InvalidDescriptor,
     #[error("Failed to write to guest memory")]
     GuestMemoryWrite(#[source] guest_memory::Error),
+    #[error("Failed to get queue event")]
+    ReadQueueEvent(#[source] io::Error),
+    #[error("Failed to signal used queue")]
+    SignalUsedQueue(#[source] DeviceError),
+    #[error("Error reading from timer fd")]
+    ReadTimer(#[source] io::Error),
+    #[error("Error clearing timer")]
+    ClearTimer(#[source] io::Error),
+    #[error("Error setting timer")]
+    SetTimer(#[source] io::Error),
 }
 
 struct WatchdogEpollHandler {
@@ -151,25 +160,24 @@ impl EpollHelperHandler for WatchdogEpollHandler {
             QUEUE_AVAIL_EVENT => {
                 self.queue_evt
                     .read()
-                    .context("Failed to get queue event")
-                    .map_err(EpollHelperError::HandleEvent)?;
+                    .map_err(|e| EpollHelperError::HandleEvent(Error::ReadQueueEvent(e).into()))?;
 
                 let needs_notification = self
                     .process_queue()
                     .map_err(|e| EpollHelperError::ProcessQueue(e.into()))?;
                 if needs_notification {
-                    self.signal_used_queue()
-                        .context("Failed to signal used queue")
-                        .map_err(EpollHelperError::HandleEvent)?;
+                    self.signal_used_queue().map_err(|e| {
+                        EpollHelperError::HandleEvent(Error::SignalUsedQueue(e).into())
+                    })?;
                 }
             }
             TIMER_EXPIRED_EVENT => {
                 // When reading from the timerfd you get 8 bytes indicating
                 // the number of times this event has elapsed since the last read.
                 let mut buf = vec![0; 8];
-                self.timer.read_exact(&mut buf).map_err(|e| {
-                    EpollHelperError::HandleEvent(anyhow!("Error reading from timer fd: {e:}"))
-                })?;
+                self.timer
+                    .read_exact(&mut buf)
+                    .map_err(|e| EpollHelperError::HandleEvent(Error::ReadTimer(e).into()))?;
 
                 if let Some(last_ping_time) = self.last_ping_time.lock().unwrap().as_ref() {
                     let now = Instant::now();
@@ -431,8 +439,7 @@ impl Pausable for Watchdog {
     fn pause(&mut self) -> result::Result<(), MigratableError> {
         info!("Watchdog paused - disabling timer");
         timerfd_setup(&self.timer, 0)
-            .context("Error clearing timer")
-            .map_err(MigratableError::Pause)?;
+            .map_err(|e| MigratableError::Pause(Error::ClearTimer(e).into()))?;
         self.common.pause()
     }
 
@@ -449,9 +456,7 @@ impl Pausable for Watchdog {
             };
             #[cfg(not(fuzzing))]
             let setup = timerfd_setup(&self.timer, WATCHDOG_TIMER_INTERVAL);
-            setup
-                .context("Error setting timer")
-                .map_err(MigratableError::Resume)?;
+            setup.map_err(|e| MigratableError::Resume(Error::SetTimer(e).into()))?;
         }
         self.common.resume()
     }
