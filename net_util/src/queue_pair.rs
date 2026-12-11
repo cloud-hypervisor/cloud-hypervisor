@@ -38,6 +38,9 @@ const CHAIN_INLINE_DESCS: usize = 19;
 
 type Iovecs = SmallVec<[libc::iovec; CHAIN_INLINE_DESCS]>;
 
+// The virtio-iommu advertises 4 KiB as its minimum mapping granule.
+const IOMMU_PAGE_SIZE: u64 = 0x1000;
+
 /// Resolves guest ranges to host iovecs for readv()/writev(). The pointers
 /// stay valid as long as `mem` is mapped.
 fn guest_ranges_to_iovecs<M: GuestMemoryBackend>(
@@ -155,13 +158,28 @@ impl TxVirtio {
                         );
                         return Err(NetQueuePairError::DescriptorChainInvalid);
                     }
-                    let desc_addr = desc
-                        .addr()
-                        .translate_gva(access_platform, desc.len() as usize, AccessType::Read)
-                        .map_err(|e| {
-                            NetQueuePairError::GuestMemory(vm_memory::GuestMemoryError::IOError(e))
-                        })?;
-                    guest_ranges.push((desc_addr, desc.len() as usize));
+                    let mut addr = desc.addr();
+                    let end = addr.0.checked_add(u64::from(desc.len())).ok_or(
+                        NetQueuePairError::GuestMemory(
+                            vm_memory::GuestMemoryError::InvalidGuestAddress(addr),
+                        ),
+                    )?;
+                    while addr.0 < end {
+                        let len = if access_platform.is_some() {
+                            (end - addr.0).min(IOMMU_PAGE_SIZE - addr.0 % IOMMU_PAGE_SIZE)
+                        } else {
+                            end - addr.0
+                        } as usize;
+                        let gpa = addr
+                            .translate_gva(access_platform, len, AccessType::Read)
+                            .map_err(|e| {
+                                NetQueuePairError::GuestMemory(
+                                    vm_memory::GuestMemoryError::IOError(e),
+                                )
+                            })?;
+                        guest_ranges.push((gpa, len));
+                        addr.0 += len as u64;
+                    }
                     next_desc = desc_chain.next();
                 }
                 // Copy the header out of the guest ranges because the guest
@@ -956,6 +974,71 @@ mod tests {
         let mut buf = [0u8; 16];
         mem.read_slice(&mut buf, GuestAddress(BUF0)).unwrap();
         assert_eq!(buf, [CANARY; 16]);
+    }
+
+    #[derive(Debug)]
+    struct NonContiguousMapping;
+
+    impl AccessPlatform for NonContiguousMapping {
+        fn translate_gva(&self, base: u64, size: u64, access_type: AccessType) -> io::Result<u64> {
+            assert_eq!(access_type, AccessType::Read);
+            let gpa = match base & !0xfff {
+                0x10000 => 0x20000,
+                0x11000 => 0x40000,
+                _ => return Err(io::Error::from(io::ErrorKind::NotFound)),
+            };
+            if size > 0x1000 - base % 0x1000 {
+                return Err(io::Error::other("Translation crosses a mapping boundary"));
+            }
+            Ok(gpa + base % 0x1000)
+        }
+
+        fn translate_gpa(&self, _base: u64, _size: u64) -> io::Result<u64> {
+            Err(io::Error::from(io::ErrorKind::Unsupported))
+        }
+    }
+
+    #[test]
+    fn tx_spans_noncontiguous_iommu_mappings() {
+        for offset in [0xb50, 0xff5] {
+            let mem = GuestMemoryMmap::<AtomicBitmap>::from_ranges(&[(GuestAddress(0), 0x10_0000)])
+                .unwrap();
+            let mut packet = [0xab; 0x4d4];
+            packet[..vnet_hdr_len()].fill(0);
+            let first_len = 0x1000 - offset;
+            mem.write_slice(&packet[..first_len], GuestAddress(0x20000 + offset as u64))
+                .unwrap();
+            mem.write_slice(&packet[first_len..], GuestAddress(0x40000))
+                .unwrap();
+            let vq = MockSplitQueue::new(&mem, 16);
+            vq.add_desc_chains(
+                &[RawDescriptor::from(Descriptor::new(
+                    0x10000 + offset as u64,
+                    packet.len() as u32,
+                    0,
+                    0,
+                ))],
+                0,
+            )
+            .unwrap();
+            let mut queue: Queue = vq.create_queue().unwrap();
+            let (tap_end, peer) = UnixDatagram::pair().unwrap();
+            peer.set_nonblocking(true).unwrap();
+            let tap = Tap::new_for_fuzzing(File::from(OwnedFd::from(tap_end)), "test");
+            TxVirtio::new(0)
+                .process_desc_chain(
+                    &mem,
+                    &tap,
+                    &mut queue,
+                    &mut None,
+                    Some(&NonContiguousMapping),
+                )
+                .unwrap();
+            let mut received = [0; 0x4d5];
+            assert_eq!(peer.recv(&mut received).unwrap(), packet.len());
+            assert_eq!(&received[..packet.len()], packet);
+            assert_eq!(u16::from_le(vq.used().idx().load()), 1);
+        }
     }
 
     #[derive(Debug)]
