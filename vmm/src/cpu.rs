@@ -25,7 +25,7 @@ use acpi_tables::pptt::{CacheNodeBuilder, CacheType, PPTT, ProcessorNode};
 use acpi_tables::sdt::Sdt;
 use acpi_tables::{Aml, aml};
 use anyhow::Context;
-#[cfg(feature = "guest_debug")]
+#[cfg(all(target_arch = "x86_64", feature = "guest_debug"))]
 use anyhow::anyhow;
 #[cfg(target_arch = "aarch64")]
 use arch::aarch64::cache::{CacheTopologyInfo, read_cache_topology};
@@ -75,6 +75,8 @@ use tracer::trace_scoped;
 use util::flatten_error_chain_to_string;
 use vm_device::BusDevice;
 use vm_memory::GuestAddress;
+#[cfg(all(target_arch = "aarch64", feature = "guest_debug"))]
+use vm_memory::GuestMemoryError;
 #[cfg(feature = "guest_debug")]
 use vm_memory::{Bytes, GuestAddressSpace};
 use vm_migration::{
@@ -133,7 +135,13 @@ const VCPU_SERIALIZE_MIN_CHUNKS_PER_THREAD: usize = 4;
 #[derive(Debug, Error)]
 pub enum Error {
     #[error("Error creating vCPU")]
-    VcpuCreate(#[source] anyhow::Error),
+    VcpuCreate(#[source] hypervisor::HypervisorVmError),
+
+    #[error("Error restoring vCPU state")]
+    VcpuRestore(#[source] MigratableError),
+
+    #[error("Error loading CPU manager state from snapshot")]
+    LoadState(#[source] MigratableError),
 
     #[error("Error running vCPU")]
     VcpuRun(#[source] hypervisor::HypervisorCpuError),
@@ -212,7 +220,19 @@ pub enum Error {
 
     #[cfg(feature = "guest_debug")]
     #[error("Error translating virtual address")]
-    TranslateVirtualAddress(#[source] anyhow::Error),
+    TranslateVirtualAddress(#[source] hypervisor::HypervisorCpuError),
+
+    #[cfg(all(target_arch = "aarch64", feature = "guest_debug"))]
+    #[error("Unsupported physical address range {0}")]
+    UnsupportedPaRange(u64),
+
+    #[cfg(all(target_arch = "aarch64", feature = "guest_debug"))]
+    #[error("Error reading translation table descriptor at {address:#x}")]
+    ReadTranslationTable {
+        address: u64,
+        #[source]
+        source: GuestMemoryError,
+    },
 
     #[cfg(target_arch = "x86_64")]
     #[error("Error setting up AMX")]
@@ -525,7 +545,7 @@ impl Vcpu {
                 #[cfg(target_arch = "x86_64")]
                 msr_config_update,
             )
-            .map_err(|e| Error::VcpuCreate(e.into()))?;
+            .map_err(Error::VcpuCreate)?;
         // Initially the cpuid per vCPU is the one supported by this VM.
         Ok(Vcpu {
             vcpu,
@@ -1204,7 +1224,7 @@ impl CpuManager {
                 VCPU_SERIALIZE_MAX_THREADS,
                 VCPU_SERIALIZE_MIN_CHUNKS_PER_THREAD,
             )
-            .map_err(|e| Error::VcpuCreate(e.into()))?;
+            .map_err(Error::VcpuRestore)?;
         }
 
         #[cfg(target_arch = "x86_64")]
@@ -1642,7 +1662,7 @@ impl CpuManager {
             .filter(|snapshot| snapshot.snapshot_data.is_some())
             .map(Snapshot::to_state)
             .transpose()
-            .map_err(|e| Error::VcpuCreate(e.into()))?;
+            .map_err(Error::LoadState)?;
         let num_vcpus = self
             .state
             .as_ref()
@@ -2264,7 +2284,7 @@ impl CpuManager {
             .unwrap()
             .vcpu
             .translate_gva(gva, /* flags: unused */ 0)
-            .map_err(|e| Error::TranslateVirtualAddress(e.into()))?;
+            .map_err(Error::TranslateVirtualAddress)?;
         Ok(gpa)
     }
 
@@ -2289,13 +2309,13 @@ impl CpuManager {
             (
                 vcpu.vcpu
                     .get_sys_reg(TCR_EL1)
-                    .map_err(|e| Error::TranslateVirtualAddress(e.into()))?,
+                    .map_err(Error::TranslateVirtualAddress)?,
                 vcpu.vcpu
                     .get_sys_reg(TTBR1_EL1)
-                    .map_err(|e| Error::TranslateVirtualAddress(e.into()))?,
+                    .map_err(Error::TranslateVirtualAddress)?,
                 vcpu.vcpu
                     .get_sys_reg(ID_AA64MMFR0_EL1)
-                    .map_err(|e| Error::TranslateVirtualAddress(e.into()))?,
+                    .map_err(Error::TranslateVirtualAddress)?,
             )
         };
 
@@ -2346,9 +2366,7 @@ impl CpuManager {
             5 => 48,
             6 => 52,
             _ => {
-                return Err(Error::TranslateVirtualAddress(anyhow!(format!(
-                    "PA range not supported {pa_range}"
-                ))));
+                return Err(Error::UnsupportedPaRange(pa_range));
             }
         };
 
@@ -2383,7 +2401,10 @@ impl CpuManager {
             guest_memory
                 .memory()
                 .read(&mut buf, GuestAddress(descaddr))
-                .map_err(|e| Error::TranslateVirtualAddress(e.into()))?;
+                .map_err(|source| Error::ReadTranslationTable {
+                    address: descaddr,
+                    source,
+                })?;
             let descriptor = u64::from_le_bytes(buf);
 
             descaddr = descriptor & descaddrmask;
