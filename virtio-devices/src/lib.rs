@@ -137,6 +137,8 @@ pub enum Error {
     SetShmRegionsNotSupported,
     #[error("Failed to process net queue")]
     NetQueuePair(#[source] ::net_util::NetQueuePairError),
+    #[error("Could not notify restored virtio worker on resume")]
+    NotifyRestoredWorker(#[source] io::Error),
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
