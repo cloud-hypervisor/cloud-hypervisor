@@ -3523,7 +3523,7 @@ impl BusDevice for AcpiCpuHotplugController {
                 }
             }
             _ => {
-                debug!("Unexpected offset for accessing CPU manager device: {offset:#}");
+                debug!("Unexpected offset for accessing CPU manager device: {offset:#x}");
             }
         }
     }
@@ -3585,7 +3585,7 @@ impl BusDevice for AcpiCpuHotplugController {
                 }
             }
             _ => {
-                debug!("Unexpected offset for accessing CPU manager device: {offset:#}");
+                debug!("Unexpected offset for accessing CPU manager device: {offset:#x}");
             }
         }
         None

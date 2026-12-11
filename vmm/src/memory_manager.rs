@@ -917,7 +917,7 @@ impl BusDevice for MemoryManager {
                     }
                 }
                 _ => {
-                    debug!("Unexpected offset for accessing memory manager device: {offset:#}");
+                    debug!("Unexpected offset for accessing memory manager device: {offset:#x}");
                 }
             }
         } else {
@@ -950,7 +950,7 @@ impl BusDevice for MemoryManager {
                 }
             }
             _ => {
-                debug!("Unexpected offset for accessing memory manager device: {offset:#}");
+                debug!("Unexpected offset for accessing memory manager device: {offset:#x}");
             }
         }
         None
