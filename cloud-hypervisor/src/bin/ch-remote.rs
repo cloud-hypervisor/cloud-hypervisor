@@ -23,6 +23,8 @@ use clap::{Parser, Subcommand};
 use log::error;
 use option_parser::ByteSized;
 use thiserror::Error;
+#[cfg(feature = "dbus_api")]
+use util::flatten_error_chain_to_string;
 use vmm::api;
 use vmm::config::{self, RestoreConfig};
 use vmm::external_fds::ScmRights;
@@ -1060,7 +1062,10 @@ fn main() {
             DBusApi1ProxyBlocking::new_connection(dbus_name, dbus_path, cli.dbus_system_bus)
                 .map_err(Error::DBusApiClient)
                 .unwrap_or_else(|e| {
-                    error!("FATAL: Error creating D-Bus proxy: {e}");
+                    error!(
+                        "FATAL: Error creating D-Bus proxy: {}",
+                        flatten_error_chain_to_string(&e)
+                    );
                     process::exit(1)
                 }),
         ),
