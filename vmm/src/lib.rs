@@ -1453,14 +1453,9 @@ impl Vmm {
                 .map_err(MigratableError::MigrateReceive)?;
         }
 
-        let vm = Vm::create_hypervisor_vm(self.hypervisor.as_ref(), (&*vm_config).into()).map_err(
-            |e| {
-                MigratableError::MigrateReceive(anyhow!(
-                    "Error creating hypervisor VM from snapshot: {}",
-                    flatten_error_chain_to_string(&e)
-                ))
-            },
-        )?;
+        let vm = Vm::create_hypervisor_vm(self.hypervisor.as_ref(), (&*vm_config).into())
+            .context("Error creating hypervisor VM from snapshot")
+            .map_err(MigratableError::MigrateReceive)?;
 
         #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
         if vm_config.max_apic_id() > arch::x86_64::MAX_SUPPORTED_CPUS_LEGACY {
@@ -1577,21 +1572,13 @@ impl Vmm {
                 #[cfg(feature = "igvm")]
                 None,
             )
-            .map_err(|e| {
-                MigratableError::MigrateReceive(anyhow!(
-                    "Error creating VM from snapshot: {}",
-                    flatten_error_chain_to_string(&e)
-                ))
-            })?;
+            .context("Error creating VM from snapshot")
+            .map_err(MigratableError::MigrateReceive)?;
 
             // Create VM
-            vm.restore(&snapshot, clock_restore_mode).map_err(|e| {
-                // Inner error cannot be wrapped in anyhow::Error => print it
-                MigratableError::MigrateReceive(anyhow!(
-                    "Failed restoring the VM: {}",
-                    flatten_error_chain_to_string(&e)
-                ))
-            })?;
+            vm.restore(&snapshot, clock_restore_mode)
+                .context("Failed restoring the VM")
+                .map_err(MigratableError::MigrateReceive)?;
 
             Ok(vm)
         })?;
@@ -1964,10 +1951,8 @@ impl Vmm {
         // The VM is already stopped.
         // Keep the locks held if the source VM must be preserved.
         if !send_data_migration.preserve_source {
-            // Inner error cannot be wrapped in anyhow::Error => print it
-            vm.release_disk_locks().map_err(|e| {
-                MigratableError::UnlockError(anyhow!("{}", flatten_error_chain_to_string(&e)))
-            })?;
+            vm.release_disk_locks()
+                .map_err(|e| MigratableError::UnlockError(e.into()))?;
         }
 
         let (vm_snapshot, snapshot_duration) = measure_ok(|| {
@@ -3609,9 +3594,10 @@ impl RequestHandler for Vmm {
             )));
         }
 
-        let vm_info_snapshot = self.vm_info().map_err(|e| {
-            MigratableError::MigrateSend(anyhow!("Failed to query VM info snapshot: {e}"))
-        })?;
+        let vm_info_snapshot = self
+            .vm_info()
+            .context("Failed to query VM info snapshot")
+            .map_err(MigratableError::MigrateSend)?;
 
         let check_migration_evt = self
             .check_migration_evt

@@ -2889,16 +2889,14 @@ impl Pausable for Vm {
         let new_state = VmState::Paused;
         self.state
             .valid_transition(new_state)
-            .map_err(|e| MigratableError::Pause(anyhow!("Invalid transition: {e}")))?;
+            .context("Invalid transition")
+            .map_err(MigratableError::Pause)?;
 
         // Before pausing the vCPUs activate any pending virtio devices that might
         // need activation between starting the pause (or e.g. a migration it's part of)
-        self.activate_virtio_devices().map_err(|e| {
-            MigratableError::Pause(anyhow!(
-                "Error activating pending virtio devices: {}",
-                flatten_error_chain_to_string(&e)
-            ))
-        })?;
+        self.activate_virtio_devices()
+            .context("Error activating pending virtio devices")
+            .map_err(MigratableError::Pause)?;
 
         self.cpu_manager.lock().unwrap().pause()?;
 
@@ -2925,7 +2923,8 @@ impl Pausable for Vm {
 
         self.state
             .valid_transition(new_state)
-            .map_err(|e| MigratableError::Resume(anyhow!("Invalid transition: {e}")))?;
+            .context("Invalid transition")
+            .map_err(MigratableError::Resume)?;
 
         // Restore the guest clock before the vCPUs start running.
         self.restore_guest_clock()?;

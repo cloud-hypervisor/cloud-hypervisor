@@ -24,7 +24,9 @@ use std::{cmp, hint, io, panic, result, thread, time};
 use acpi_tables::pptt::{CacheNodeBuilder, CacheType, PPTT, ProcessorNode};
 use acpi_tables::sdt::Sdt;
 use acpi_tables::{Aml, aml};
-use anyhow::{Context, anyhow};
+use anyhow::Context;
+#[cfg(feature = "guest_debug")]
+use anyhow::anyhow;
 #[cfg(target_arch = "aarch64")]
 use arch::aarch64::cache::{CacheTopologyInfo, read_cache_topology};
 #[cfg(target_arch = "x86_64")]
@@ -729,12 +731,9 @@ impl Vcpu {
             .map_err(MigratableError::Restore)?;
 
         #[cfg(target_arch = "aarch64")]
-        self.finalize(state.pre_finalize_regs()).map_err(|e| {
-            MigratableError::Restore(anyhow!(
-                "Could not finalize vCPU state: {}",
-                flatten_error_chain_to_string(&e)
-            ))
-        })?;
+        self.finalize(state.pre_finalize_regs())
+            .context("Could not finalize vCPU state")
+            .map_err(MigratableError::Restore)?;
 
         self.vcpu
             .set_state(&state)
@@ -2827,7 +2826,8 @@ impl Pausable for CpuManager {
         self.vcpus_pause_signalled.store(true, Ordering::SeqCst);
 
         self.signal_vcpus()
-            .map_err(|e| MigratableError::Pause(anyhow!("Error signalling vCPUs: {e}")))?;
+            .context("Error signalling vCPUs")
+            .map_err(MigratableError::Pause)?;
 
         // The vCPU thread will change its paused state before parking, wait here for each
         // activated vCPU change their state to ensure they have parked.
