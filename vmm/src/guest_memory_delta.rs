@@ -7,9 +7,8 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufReader, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use anyhow::Context;
 use thiserror::Error;
 use vm_memory::{Bytes, GuestAddress, GuestMemoryBackend};
 use vm_migration::MigratableError;
@@ -37,6 +36,16 @@ pub enum DeltaError {
     OutsideLayout { gpa: u64, length: u64 },
     #[error("Delta data size does not match its entry table")]
     SizeMismatch,
+    #[error("Error creating memory delta file {path:?}")]
+    Create {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("Error writing memory delta header")]
+    WriteHeader(#[source] io::Error),
+    #[error("Error syncing memory delta file")]
+    Sync(#[source] io::Error),
 }
 
 fn read_u64(reader: &mut impl Read) -> Result<u64, DeltaError> {
@@ -140,13 +149,20 @@ pub(crate) fn write_memory_delta<M: GuestMemoryBackend>(
         .write(true)
         .create_new(true)
         .open(path)
-        .with_context(|| format!("Error creating memory delta file {path:?}"))
-        .map_err(MigratableError::MigrateSend)?;
+        .map_err(|source| {
+            MigratableError::MigrateSend(
+                DeltaError::Create {
+                    path: path.to_path_buf(),
+                    source,
+                }
+                .into(),
+            )
+        })?;
     let header = GuestMemoryDeltaHeader::from_memory_ranges(entries);
     let header_bytes = header.to_bytes();
     file.write_all(&header_bytes)
-        .context("Error writing memory delta header")
-        .map_err(MigratableError::MigrateSend)?;
+        .map_err(DeltaError::WriteHeader)
+        .map_err(|e| MigratableError::MigrateSend(e.into()))?;
     let mut file_offset = header_bytes.len() as u64;
     for entry in header.entries() {
         write_guest_range(
@@ -159,8 +175,8 @@ pub(crate) fn write_memory_delta<M: GuestMemoryBackend>(
         file_offset += entry.length;
     }
     file.sync_all()
-        .context("Error syncing memory delta file")
-        .map_err(MigratableError::MigrateSend)?;
+        .map_err(DeltaError::Sync)
+        .map_err(|e| MigratableError::MigrateSend(e.into()))?;
     Ok(())
 }
 
