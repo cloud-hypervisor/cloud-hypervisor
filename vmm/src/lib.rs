@@ -62,8 +62,6 @@ use crate::device_manager::DeviceManager;
 use crate::landlock::Landlock;
 use crate::locked_unix_listener::LockedUnixListener;
 use crate::memory_manager::{MemoryManager, MemoryRangePolicy};
-#[cfg(all(feature = "kvm", target_arch = "x86_64"))]
-use crate::migration::get_vm_snapshot;
 use crate::migration::transport::{
     self, CONNECTION_SETUP_TIMEOUT, ReceiveAdditionalConnections, ReceiveListener,
     SendAdditionalConnections, SocketStream,
@@ -71,9 +69,9 @@ use crate::migration::transport::{
 use crate::migration::worker::{
     MigrationSeccompFilters, MigrationWorker, MigrationWorkerHandle, MigrationWorkerResult,
 };
-use crate::migration::{recv_vm_config, recv_vm_state};
+use crate::migration::{check_vm_state_origin, get_vm_snapshot, recv_vm_config, recv_vm_state};
 use crate::seccomp_filters::{Thread, get_seccomp_filter};
-use crate::vm::{Error as VmError, Vm, VmState};
+use crate::vm::{Error as VmError, SnapshotCompat, SnapshotInfo, SnapshotMetadata, Vm, VmState};
 use crate::vm_config::{
     DeviceConfig, DiskConfig, FsConfig, GenericVhostUserConfig, HotplugMethod, NetConfig,
     PmemConfig, UserDeviceConfig, VdpaConfig, VmConfig, VsockConfig,
@@ -773,6 +771,7 @@ pub struct Vmm {
     #[cfg(feature = "guest_debug")]
     vm_debug_evt: EventFd,
     version: VmmVersionInfo,
+    snapshot_metadata: Arc<SnapshotMetadata>,
     vm: VmOwnership,
     vm_config: Option<Arc<Mutex<VmConfig>>>,
     seccomp_action: SeccompAction,
@@ -1001,6 +1000,15 @@ impl Vmm {
             .add_event(&check_migration_evt, EpollDispatch::CheckMigration)
             .map_err(Error::Epoll)?;
 
+        let snapshot_metadata = SnapshotMetadata {
+            compat: SnapshotCompat {
+                version: vmm_version.version.clone(),
+            },
+            info: SnapshotInfo {
+                build_version: vmm_version.build_version.clone(),
+            },
+        };
+
         Ok(Vmm {
             epoll,
             exit_evt,
@@ -1012,6 +1020,7 @@ impl Vmm {
             #[cfg(feature = "guest_debug")]
             vm_debug_evt,
             version: vmm_version,
+            snapshot_metadata: Arc::new(snapshot_metadata),
             vm: VmOwnership::None,
             vm_config: None,
             seccomp_action,
@@ -1502,6 +1511,10 @@ impl Vmm {
                 .context("Error deserialising snapshot")
                 .map_err(MigratableError::MigrateReceive)
         })?;
+        check_vm_state_origin(
+            get_vm_snapshot(&snapshot)?.metadata.as_ref(),
+            &self.snapshot_metadata,
+        )?;
 
         if let Some(memory_snapshot) = snapshot.snapshots.get(MEMORY_MANAGER_SNAPSHOT_ID) {
             mm.lock().unwrap().restore_state(memory_snapshot)?;
@@ -1556,6 +1569,7 @@ impl Vmm {
                 self.console_info.clone(),
                 self.console_resize_pipe.clone(),
                 Arc::clone(&self.original_termios_opt),
+                Arc::clone(&self.snapshot_metadata),
                 Some(&snapshot),
                 #[cfg(feature = "igvm")]
                 None,
@@ -2173,8 +2187,9 @@ impl Vmm {
             VmOwnership::Migration { .. } => Err(VmError::VmMigrating),
             VmOwnership::None => {
                 let snapshot = recv_vm_state(source_url).map_err(VmError::Restore)?;
-                #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
                 let vm_snapshot = get_vm_snapshot(&snapshot).map_err(VmError::Restore)?;
+                check_vm_state_origin(vm_snapshot.metadata.as_ref(), &self.snapshot_metadata)
+                    .map_err(VmError::Restore)?;
 
                 #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
                 self.vm_check_cpuid_compatibility(&vm_config, &vm_snapshot.common_cpuid)
@@ -2215,6 +2230,7 @@ impl Vmm {
                     self.console_info.clone(),
                     self.console_resize_pipe.clone(),
                     Arc::clone(&self.original_termios_opt),
+                    Arc::clone(&self.snapshot_metadata),
                     Some(&snapshot),
                     Some(source_url),
                     Some(prefault),
@@ -2621,6 +2637,7 @@ impl RequestHandler for Vmm {
                             self.console_info.clone(),
                             self.console_resize_pipe.clone(),
                             Arc::clone(&self.original_termios_opt),
+                            Arc::clone(&self.snapshot_metadata),
                             None,
                             None,
                             None,
@@ -2834,6 +2851,7 @@ impl RequestHandler for Vmm {
             self.console_info.clone(),
             self.console_resize_pipe.clone(),
             Arc::clone(&self.original_termios_opt),
+            Arc::clone(&self.snapshot_metadata),
             None,
             None,
             None,

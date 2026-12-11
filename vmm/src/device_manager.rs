@@ -6679,7 +6679,7 @@ mod tests {
         use vmm_sys_util::eventfd::EFD_NONBLOCK;
 
         use crate::pci_segment::PciDevSlot;
-        use crate::vm::Vm;
+        use crate::vm::{SnapshotMetadata, Vm};
 
         let firmware = tempfile::NamedTempFile::new().unwrap();
         firmware.as_file().set_len(0x200000).unwrap();
@@ -6701,6 +6701,7 @@ mod tests {
             }),
             None,
             Arc::new(Mutex::new(None)),
+            Arc::new(SnapshotMetadata::default()),
             None,
             None,
             None,

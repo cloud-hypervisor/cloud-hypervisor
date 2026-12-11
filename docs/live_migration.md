@@ -401,6 +401,10 @@ strongly recommended to do incremental upgrades, e.g., `v54 -> v56 -> v58`.
 Backward migrations, such as `v54 -> v52`, are **not** supported. Experimental
 features, such as `memory_mode=postcopy`, are excluded from this guarantee.
 
+Since `v56`, snapshots and migrated VM state record the Cloud Hypervisor
+version. On restore and incoming migration, Cloud Hypervisor logs it and warns
+if it is outside "n-2".
+
 New VMM functionality is designed in a way that it does not cause any
 incompatibility for VMs coming from older versions of Cloud Hypervisor. If new
 features are added to existing device models or the VMM, the corresponding
