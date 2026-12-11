@@ -8,11 +8,11 @@ use std::any::Any;
 use std::sync::{Arc, Barrier};
 use std::{io, result};
 
-use anyhow::anyhow;
 use hypervisor::IoEventAddress;
 use log::error;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use util::flatten_error_chain_to_string;
 use vm_allocator::{GuestRegion, GuestRegionError};
 use vm_device::{BusDeviceSync, Resource};
 use vm_memory::{Address, GuestAddress, GuestMemoryRegion, GuestUsize};
@@ -209,8 +209,8 @@ impl PciBarRegion {
                 });
             if let Err(restore_err) = restored {
                 error!(
-                    "Failed to restore BAR memory mapping: {:#}",
-                    anyhow!(restore_err)
+                    "Failed to restore BAR memory mapping: {}",
+                    flatten_error_chain_to_string(&restore_err)
                 );
             }
         })
