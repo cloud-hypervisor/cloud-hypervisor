@@ -9,7 +9,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::{io, result};
 
-use anyhow::Context;
 use event_monitor::event;
 use log::{debug, error, info, warn};
 use seccompiler::SeccompAction;
@@ -311,6 +310,10 @@ enum Error {
     ExternalUnmapping(#[source] ExternalDmaMappingError),
     #[error("Failed adding used index")]
     QueueAddUsed(#[source] virtio_queue::Error),
+    #[error("Failed to get queue event")]
+    ReadQueueEvent(#[source] io::Error),
+    #[error("Failed to signal used queue")]
+    SignalUsedQueue(#[source] DeviceError),
 }
 
 impl Error {
@@ -341,7 +344,9 @@ impl Error {
             | Self::DescriptorChainTooShort
             | Self::BufferLengthTooSmall
             | Self::InvalidRequest
-            | Self::QueueAddUsed(_) => None,
+            | Self::QueueAddUsed(_)
+            | Self::ReadQueueEvent(_)
+            | Self::SignalUsedQueue(_) => None,
         }
     }
 }
@@ -755,16 +760,15 @@ impl EpollHelperHandler for IommuEpollHandler {
             REQUEST_Q_EVENT => {
                 self.request_queue_evt
                     .read()
-                    .context("Failed to get queue event")
-                    .map_err(EpollHelperError::HandleEvent)?;
+                    .map_err(|e| EpollHelperError::HandleEvent(Error::ReadQueueEvent(e).into()))?;
 
                 let needs_notification = self
                     .request_queue()
                     .map_err(|e| EpollHelperError::ProcessQueue(e.into()))?;
                 if needs_notification {
-                    self.signal_used_queue(0)
-                        .context("Failed to signal used queue")
-                        .map_err(EpollHelperError::HandleEvent)?;
+                    self.signal_used_queue(0).map_err(|e| {
+                        EpollHelperError::HandleEvent(Error::SignalUsedQueue(e).into())
+                    })?;
                 }
             }
             _ => {
