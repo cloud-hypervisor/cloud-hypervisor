@@ -314,6 +314,20 @@ pub(crate) enum MigrationSendError {
     #[error("Memory FD migration is only supported with UNIX sockets")]
     MemoryFdsWithoutUnixSocket,
 
+    #[error("Error sending memory fd request for slot {slot}")]
+    SendMemoryFdRequest {
+        slot: u32,
+        #[source]
+        source: MigratableError,
+    },
+
+    #[error("Error sending memory fd for slot {slot}")]
+    SendMemoryFd {
+        slot: u32,
+        #[source]
+        source: errno::Error,
+    },
+
     #[error("Unexpected memory transfer configuration: socket:{socket}, mode:{mode:?}")]
     UnexpectedMemoryTransfer { socket: String, mode: MigrationMode },
 }

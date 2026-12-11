@@ -71,6 +71,43 @@ pub(crate) enum Error {
     #[error("Could not find VM config snapshot section")]
     MissingVmSnapshot,
 
+    #[error("Error creating VM config snapshot file {path:?}")]
+    CreateConfig {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+
+    #[error("Error serializing VM config snapshot")]
+    SerializeConfig(#[source] serde_json::Error),
+
+    #[error("Error writing VM config snapshot file {path:?}")]
+    WriteConfig {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+
+    #[error("Error creating VM state snapshot file {path:?}")]
+    CreateState {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+
+    #[error("Error serializing VM state snapshot")]
+    SerializeState(#[source] serde_json::Error),
+
+    #[error("Error writing VM state snapshot file {path:?}")]
+    WriteState {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+
+    #[error("Missing memory manager snapshot")]
+    MissingMemoryManagerSnapshot,
+
     #[error("Invalid Cloud Hypervisor version {0:?} in the VM state")]
     InvalidStateVersion(String),
 
