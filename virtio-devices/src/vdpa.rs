@@ -7,7 +7,6 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::{io, process, result};
 
-use anyhow::{Context, anyhow};
 use event_monitor::event;
 use log::{debug, error, info, warn};
 use serde::{Deserialize, Serialize};
@@ -96,6 +95,18 @@ pub enum Error {
     SetVringNum(#[source] vhost::Error),
     #[error("Failed to translate address")]
     TranslateAddress(#[source] io::Error),
+    #[error("Can't pause a vDPA device outside live migration")]
+    PauseOutsideMigration,
+    #[error("Can't resume a vDPA device outside live migration")]
+    ResumeOutsideMigration,
+    #[error("Can't snapshot a vDPA device outside live migration")]
+    SnapshotOutsideMigration,
+    #[error("Error suspending vDPA device")]
+    Suspend(#[source] vhost::Error),
+    #[error("vDPA device can't be suspended")]
+    SuspendNotSupported,
+    #[error("Error resuming vDPA device")]
+    Resume(#[source] io::Error),
 }
 
 pub type Result<T> = result::Result<T, Error>;
@@ -504,9 +515,7 @@ impl Pausable for Vdpa {
         if self.migrating {
             Ok(())
         } else {
-            Err(MigratableError::Pause(anyhow!(
-                "Can't pause a vDPA device outside live migration"
-            )))
+            Err(MigratableError::Pause(Error::PauseOutsideMigration.into()))
         }
     }
 
@@ -518,9 +527,9 @@ impl Pausable for Vdpa {
         if self.migrating {
             Ok(())
         } else {
-            Err(MigratableError::Resume(anyhow!(
-                "Can't resume a vDPA device outside live migration"
-            )))
+            Err(MigratableError::Resume(
+                Error::ResumeOutsideMigration.into(),
+            ))
         }
     }
 }
@@ -532,17 +541,15 @@ impl Snapshottable for Vdpa {
 
     fn snapshot(&mut self) -> result::Result<Snapshot, MigratableError> {
         if !self.migrating {
-            return Err(MigratableError::Snapshot(anyhow!(
-                "Can't snapshot a vDPA device outside live migration"
-            )));
+            return Err(MigratableError::Snapshot(
+                Error::SnapshotOutsideMigration.into(),
+            ));
         }
 
-        let snapshot = Snapshot::new_from_state(
-            &self
-                .state()
-                .context("Error snapshotting vDPA device")
-                .map_err(MigratableError::Snapshot)?,
-        )?;
+        let state = self
+            .state()
+            .map_err(|e| MigratableError::Snapshot(e.into()))?;
+        let snapshot = Snapshot::new_from_state(&state)?;
 
         // Force the vhost handler to be dropped in order to close the vDPA
         // file. This will ensure the device can be accessed if the VM is
@@ -567,19 +574,20 @@ impl Migratable for Vdpa {
         // Given there's no way to track dirty pages, we must suspend the
         // device as soon as the migration process starts.
         if self.backend_features & (1 << VHOST_BACKEND_F_SUSPEND) != 0 {
-            let vhost = self.vhost.as_ref().ok_or_else(|| {
-                MigratableError::StartMigration(anyhow!("Missing vDPA device to suspend"))
-            })?;
+            let vhost = self
+                .vhost
+                .as_ref()
+                .ok_or_else(|| MigratableError::StartMigration(Error::MissingDevice.into()))?;
             vhost
                 .suspend()
-                .context("Error suspending vDPA device")
-                .map_err(MigratableError::StartMigration)?;
+                .map_err(Error::Suspend)
+                .map_err(|e| MigratableError::StartMigration(e.into()))?;
             self.migrating = true;
             Ok(())
         } else {
-            Err(MigratableError::StartMigration(anyhow!(
-                "vDPA device can't be suspended"
-            )))
+            Err(MigratableError::StartMigration(
+                Error::SuspendNotSupported.into(),
+            ))
         }
     }
 
@@ -589,14 +597,14 @@ impl Migratable for Vdpa {
         }
 
         // Snapshot might have taken the device already.
-        let vhost = self.vhost.as_ref().ok_or_else(|| {
-            MigratableError::AbortMigration(anyhow!("Missing vDPA device to resume"))
-        })?;
+        let vhost = self
+            .vhost
+            .as_ref()
+            .ok_or_else(|| MigratableError::AbortMigration(Error::MissingDevice.into()))?;
         // SAFETY: vhost owns a valid vDPA fd and this ioctl takes no arguments.
         if unsafe { ioctl(vhost, VHOST_VDPA_RESUME()) } < 0 {
             return Err(MigratableError::AbortMigration(
-                anyhow::Error::new(io::Error::last_os_error())
-                    .context("Error resuming vDPA device"),
+                Error::Resume(io::Error::last_os_error()).into(),
             ));
         }
         self.migrating = false;
