@@ -154,6 +154,15 @@ pub trait AsyncIo: Send {
     fn punch_hole(&mut self, offset: u64, length: u64, user_data: u64) -> AsyncIoResult<()>;
     fn write_zeroes(&mut self, offset: u64, length: u64, user_data: u64) -> AsyncIoResult<()>;
 
+    /// Whether a successful `punch_hole()` leaves the whole range reading back
+    /// as zeroes. A `WRITE_ZEROES` request with the `UNMAP` flag deallocates
+    /// through `punch_hole()` only when this holds, and otherwise uses
+    /// `write_zeroes()`: `UNMAP` permits deallocation, but the range must still
+    /// read back as zeroes.
+    fn punch_hole_zeroes(&self) -> bool {
+        true
+    }
+
     /// Returns the next owned completion, if one is available.
     ///
     /// Read completions from owned host-memory buffers return that buffer here.

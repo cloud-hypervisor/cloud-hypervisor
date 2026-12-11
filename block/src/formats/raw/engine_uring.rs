@@ -117,4 +117,25 @@ impl AsyncIo for RawAsync {
             .submit_nop(user_data)
             .map_err(AsyncIoError::WriteZeroes)
     }
+
+    fn punch_hole_zeroes(&self) -> bool {
+        // Same as RawSync: BLKDISCARD does not guarantee zeroes.
+        !self.is_block_device
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use vmm_sys_util::tempfile::TempFile;
+
+    use super::*;
+
+    #[test]
+    fn test_punch_hole_zeroes_only_on_regular_files() {
+        let temp_file = TempFile::new().unwrap();
+        let mut async_io = RawAsync::new(temp_file.into_file(), false, 128).unwrap();
+        assert!(async_io.punch_hole_zeroes());
+        async_io.is_block_device = true;
+        assert!(!async_io.punch_hole_zeroes());
+    }
 }

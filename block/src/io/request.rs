@@ -440,7 +440,10 @@ impl Request {
 
                 let wz_length = (wz_num_sectors as u64) * SECTOR_SIZE;
 
-                if wz_flags & VIRTIO_BLK_WRITE_ZEROES_FLAG_UNMAP != 0 && self.may_unmap {
+                if wz_flags & VIRTIO_BLK_WRITE_ZEROES_FLAG_UNMAP != 0
+                    && self.may_unmap
+                    && disk_image.punch_hole_zeroes()
+                {
                     disk_image
                         .punch_hole(wz_offset, wz_length, user_data)
                         .map_err(ExecuteError::AsyncPunchHole)?;
@@ -688,6 +691,7 @@ mod tests {
         submitted: Vec<AsyncIoOperation>,
         punch_hole_calls: usize,
         write_zeroes_calls: usize,
+        punch_hole_zeroes: bool,
     }
 
     impl RecordingAsyncIo {
@@ -697,6 +701,7 @@ mod tests {
                 submitted: Vec::new(),
                 punch_hole_calls: 0,
                 write_zeroes_calls: 0,
+                punch_hole_zeroes: true,
             }
         }
     }
@@ -719,6 +724,9 @@ mod tests {
         fn write_zeroes(&mut self, _: u64, _: u64, _: u64) -> AsyncIoResult<()> {
             self.write_zeroes_calls += 1;
             Ok(())
+        }
+        fn punch_hole_zeroes(&self) -> bool {
+            self.punch_hole_zeroes
         }
         fn next_completed_request(&mut self) -> Option<AsyncIoCompletion> {
             None
@@ -845,6 +853,59 @@ mod tests {
         request.may_unmap = true;
         request.execute_async(mem, 1024, &mut disk, &[], 0).unwrap();
         assert_eq!((disk.punch_hole_calls, disk.write_zeroes_calls), (1, 1));
+    }
+
+    #[test]
+    fn write_zeroes_with_unmap_punches_only_when_that_reads_back_zeroes() {
+        let unmap = VIRTIO_BLK_WRITE_ZEROES_FLAG_UNMAP;
+        // Sector 1, 32 sectors: 16 KiB starting 512 bytes into the disk.
+        let cases = [
+            // (request, flags, backend punch_hole_zeroes, expected (punch_hole, write_zeroes))
+            (RequestType::WriteZeroes, unmap, false, (0, 1)),
+            (RequestType::WriteZeroes, unmap, true, (1, 0)),
+            (RequestType::WriteZeroes, 0, false, (0, 1)),
+            (RequestType::WriteZeroes, 0, true, (0, 1)),
+            (RequestType::Discard, 0, false, (1, 0)),
+            (RequestType::Discard, 0, true, (1, 0)),
+        ];
+        for (request_type, flags, punch_hole_zeroes, expected) in cases {
+            let mem =
+                Arc::new(GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), 4096)]).unwrap());
+            let segment = GuestAddress(0);
+            mem.write_obj(
+                1u64.to_le(),
+                segment.unchecked_add(DISCARD_WZ_SECTOR_OFFSET),
+            )
+            .unwrap();
+            mem.write_obj(
+                32u32.to_le(),
+                segment.unchecked_add(DISCARD_WZ_NUM_SECTORS_OFFSET),
+            )
+            .unwrap();
+            mem.write_obj(
+                flags.to_le(),
+                segment.unchecked_add(DISCARD_WZ_FLAGS_OFFSET),
+            )
+            .unwrap();
+            let mut request = Request {
+                request_type,
+                sector: 0,
+                data_descriptors: SmallVec::from_slice(&[(segment, DISCARD_WZ_SEG_SIZE)]),
+                writeback: true,
+                may_unmap: true,
+                start: Instant::now(),
+            };
+            let mut disk = RecordingAsyncIo::new();
+            disk.punch_hole_zeroes = punch_hole_zeroes;
+
+            request.execute_async(mem, 1024, &mut disk, &[], 0).unwrap();
+
+            assert_eq!(
+                (disk.punch_hole_calls, disk.write_zeroes_calls),
+                expected,
+                "{request_type:?} flags={flags:#x} punch_hole_zeroes={punch_hole_zeroes}"
+            );
+        }
     }
 
     /// Drives the real submit path: page-aligned buffers are read straight

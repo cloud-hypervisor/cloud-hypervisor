@@ -103,6 +103,12 @@ impl AsyncIo for RawSync {
             .complete(AsyncIoCompletion::new(user_data, 0, None));
         Ok(())
     }
+
+    fn punch_hole_zeroes(&self) -> bool {
+        // On a block device punch_hole() is BLKDISCARD, which does not
+        // guarantee zeroes (for example, a zvol keeps partial volblocks).
+        !self.is_block_device
+    }
 }
 
 #[cfg(test)]
@@ -126,6 +132,15 @@ mod tests {
         let mut file = temp_file.into_file();
         let mut async_io = RawSync::new(AlignedFile::new(file.try_clone().unwrap(), false));
         test_helpers::test_write_zeroes(&mut async_io, &mut file);
+    }
+
+    #[test]
+    fn test_punch_hole_zeroes_only_on_regular_files() {
+        let temp_file = TempFile::new().unwrap();
+        let mut async_io = RawSync::new(AlignedFile::new(temp_file.into_file(), false));
+        assert!(async_io.punch_hole_zeroes());
+        async_io.is_block_device = true;
+        assert!(!async_io.punch_hole_zeroes());
     }
 
     #[test]

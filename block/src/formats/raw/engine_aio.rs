@@ -106,6 +106,11 @@ impl AsyncIo for RawAio {
 
         Ok(())
     }
+
+    fn punch_hole_zeroes(&self) -> bool {
+        // Same as RawSync: BLKDISCARD does not guarantee zeroes.
+        !self.is_block_device
+    }
 }
 
 #[cfg(test)]
@@ -121,6 +126,15 @@ mod tests {
         let mut file = temp_file.into_file();
         let mut async_io = RawAio::new(file.try_clone().unwrap(), false, 128).unwrap();
         test_helpers::test_punch_hole(&mut async_io, &mut file);
+    }
+
+    #[test]
+    fn test_punch_hole_zeroes_only_on_regular_files() {
+        let temp_file = TempFile::new().unwrap();
+        let mut async_io = RawAio::new(temp_file.into_file(), false, 128).unwrap();
+        assert!(async_io.punch_hole_zeroes());
+        async_io.is_block_device = true;
+        assert!(!async_io.punch_hole_zeroes());
     }
 
     #[test]
