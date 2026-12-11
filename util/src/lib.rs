@@ -53,8 +53,7 @@ pub fn cli_print_error_chain<'a>(
         &'a (dyn StdError + 'static),
     ) -> Option<String>,
 ) {
-    // Debug info.
-    error!("Fatal error: {top_error:?}");
+    error!("FATAL: {}", flatten_error_chain_to_string(top_error));
 
     eprint!("Error: {component} exited with the following ");
     if top_error.source().is_none() {
