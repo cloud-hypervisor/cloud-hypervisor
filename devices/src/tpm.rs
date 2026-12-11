@@ -9,7 +9,6 @@ use std::sync::{Arc, Barrier};
 use std::time::{Duration, Instant};
 use std::{cmp, result, thread};
 
-use anyhow::anyhow;
 #[cfg(target_arch = "aarch64")]
 use arch::aarch64::layout::{TPM_SIZE, TPM_START};
 #[cfg(target_arch = "x86_64")]
@@ -29,8 +28,10 @@ pub enum Error {
     Init(#[source] emulator::Error),
     #[error("Invalid TPM device state")]
     InvalidState,
+    #[error("TPM command still running")]
+    CommandRunning,
 }
-type Result<T> = anyhow::Result<T, Error>;
+type Result<T> = result::Result<T, Error>;
 
 #[expect(dead_code)]
 #[derive(Copy, Clone)]
@@ -701,16 +702,14 @@ impl Snapshottable for Tpm {
 
     fn snapshot(&mut self) -> result::Result<Snapshot, MigratableError> {
         if self.response_len.is_some() {
-            return Err(MigratableError::Snapshot(anyhow!(
-                "TPM command still running"
-            )));
+            return Err(MigratableError::Snapshot(Error::CommandRunning.into()));
         }
         let mut state = self.state();
         self.relock_storage = true;
         state.backend = self
             .emulator
             .get_state_blobs()
-            .map_err(|e| MigratableError::Snapshot(anyhow!(e)))?;
+            .map_err(|e| MigratableError::Snapshot(e.into()))?;
         if state.backend.is_none() {
             warn!("TPM backend cannot hand out its state, it is not part of the snapshot");
         }
