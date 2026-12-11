@@ -20,7 +20,6 @@ use std::os::unix::io::{AsRawFd, RawFd};
 use std::sync::{Arc, Mutex, Weak};
 use std::{io, result};
 
-use anyhow::Context;
 use event_monitor::event;
 use log::{error, info, warn};
 use seccompiler::SeccompAction;
@@ -161,6 +160,10 @@ pub enum Error {
     InvalidDmaMappingHandler,
     #[error("Failed adding used index")]
     QueueAddUsed(#[source] virtio_queue::Error),
+    #[error("Failed to get queue event")]
+    ReadQueueEvent(#[source] io::Error),
+    #[error("Failed to signal used queue")]
+    SignalUsedQueue(#[source] DeviceError),
 }
 
 #[repr(C)]
@@ -706,16 +709,15 @@ impl EpollHelperHandler for MemEpollHandler {
             QUEUE_AVAIL_EVENT => {
                 self.queue_evt
                     .read()
-                    .context("Failed to get queue event")
-                    .map_err(EpollHelperError::HandleEvent)?;
+                    .map_err(|e| EpollHelperError::HandleEvent(Error::ReadQueueEvent(e).into()))?;
 
                 let needs_notification = self
                     .process_queue()
                     .map_err(|e| EpollHelperError::ProcessQueue(e.into()))?;
                 if needs_notification {
-                    self.signal(VirtioInterruptType::Queue(0))
-                        .context("Failed to signal used queue")
-                        .map_err(EpollHelperError::HandleEvent)?;
+                    self.signal(VirtioInterruptType::Queue(0)).map_err(|e| {
+                        EpollHelperError::HandleEvent(Error::SignalUsedQueue(e).into())
+                    })?;
                 }
             }
             _ => {
