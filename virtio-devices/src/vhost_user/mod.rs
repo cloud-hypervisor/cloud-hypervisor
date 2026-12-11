@@ -10,7 +10,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use std::{io, mem, process, result};
 
-use anyhow::{Context, anyhow};
 use event_monitor::event;
 use log::{error, info, warn};
 use seccompiler::SeccompAction;
@@ -222,6 +221,30 @@ pub enum Error {
     ConnectKilled,
     #[error("Timed out after {timeout:?} waiting for vhost-user connection on socket {path:?}")]
     VhostUserConnectTimeout { path: String, timeout: Duration },
+    #[error("Failed to reconnect vhost-user backend for socket {path:?}")]
+    Reconnect {
+        path: String,
+        #[source]
+        source: EpollHelperError,
+    },
+    #[error("Failed to handle request from vhost-user backend")]
+    HandleBackendRequest(#[source] VhostUserError),
+    #[error("Error pausing vhost-user backend for socket {path:?}")]
+    PauseBackend {
+        path: String,
+        #[source]
+        source: Box<Error>,
+    },
+    #[error("Error signaling vhost-user resume for socket {path:?}")]
+    SignalResume {
+        path: String,
+        #[source]
+        source: io::Error,
+    },
+    #[error("Missing guest memory")]
+    MissingGuestMemory,
+    #[error("Error killing vhost-user thread")]
+    KillThread(#[source] io::Error),
 }
 type Result<T> = result::Result<T, Error>;
 
@@ -459,14 +482,15 @@ impl<S: VhostUserFrontendReqHandler> EpollHelperHandler for VhostUserEpollHandle
                     "vhost-user backend for socket {} disconnected, attempting reconnection",
                     self.socket_path
                 );
-                self.reconnect(helper)
-                    .with_context(|| {
-                        format!(
-                            "Failed to reconnect vhost-user backend for socket {}",
-                            self.socket_path
-                        )
-                    })
-                    .map_err(EpollHelperError::HandleEvent)
+                self.reconnect(helper).map_err(|source| {
+                    EpollHelperError::HandleEvent(
+                        Error::Reconnect {
+                            path: self.socket_path.clone(),
+                            source,
+                        }
+                        .into(),
+                    )
+                })
             }
             BACKEND_REQ_EVENT => {
                 if let Some(backend_req_handler) = self.backend_req_handler.as_mut() {
@@ -480,8 +504,7 @@ impl<S: VhostUserFrontendReqHandler> EpollHelperHandler for VhostUserEpollHandle
                             Ok(())
                         }
                         Err(e) => Err(EpollHelperError::HandleEvent(
-                            anyhow::Error::from(e)
-                                .context("Failed to handle request from vhost-user backend"),
+                            Error::HandleBackendRequest(e).into(),
                         )),
                     }
                 } else {
@@ -501,26 +524,14 @@ impl<S: VhostUserFrontendReqHandler> EpollHelperHandler for VhostUserEpollHandle
                         &self.backend_req_handler,
                         self.inflight.as_mut(),
                     )
-                    .with_context(|| {
-                        format!(
-                            "Failed to resume vhost-user backend for socket {}",
-                            self.socket_path
-                        )
-                    })
-                    .map_err(EpollHelperError::HandleEvent)
+                    .map_err(|e| EpollHelperError::HandleEvent(e.into()))
             }
             POSTCOPY_DONE_EVENT => self
                 .vu
                 .lock()
                 .unwrap()
                 .stop_postcopy()
-                .with_context(|| {
-                    format!(
-                        "Failed to end postcopy on vhost-user backend for socket {}",
-                        self.socket_path
-                    )
-                })
-                .map_err(EpollHelperError::HandleEvent),
+                .map_err(|e| EpollHelperError::HandleEvent(e.into())),
             _ => Err(EpollHelperError::UnexpectedEvent(ev_type)),
         };
 
@@ -850,12 +861,13 @@ impl VhostUserCommon {
                 ));
             }
 
-            return Err(MigratableError::Pause(anyhow::Error::from(e).context(
-                format!(
-                    "Error pausing vhost-user backend for socket {}",
-                    self.socket_path
-                ),
-            )));
+            return Err(MigratableError::Pause(
+                Error::PauseBackend {
+                    path: self.socket_path.clone(),
+                    source: Box::new(e),
+                }
+                .into(),
+            ));
         }
         if self.server {
             self.virtio_common.pause()?;
@@ -874,11 +886,14 @@ impl VhostUserCommon {
             return Ok(());
         };
 
-        evt.write(1).map_err(|e| {
-            MigratableError::Resume(anyhow!(
-                "Error signaling vhost-user resume for socket {}: {e}",
-                self.socket_path
-            ))
+        evt.write(1).map_err(|source| {
+            MigratableError::Resume(
+                Error::SignalResume {
+                    path: self.socket_path.clone(),
+                    source,
+                }
+                .into(),
+            )
         })
     }
 
@@ -913,15 +928,13 @@ impl VhostUserCommon {
             if vu_locked.supports_device_state() {
                 let (backend_state, vring_bases) = vu_locked
                     .save_backend_state()
-                    .context("Failed saving backend state")
-                    .map_err(MigratableError::Snapshot)?;
+                    .map_err(|e| MigratableError::Snapshot(e.into()))?;
                 state.backend_state = Some(backend_state);
                 state.vring_bases = Some(vring_bases);
             } else if self.migration_started && self.virtio_common.workers.is_some() {
                 vu_locked
                     .stop_vrings()
-                    .context("Failed stopping vhost-user vrings")
-                    .map_err(MigratableError::Snapshot)?;
+                    .map_err(|e| MigratableError::Snapshot(e.into()))?;
             }
         }
 
@@ -972,14 +985,13 @@ impl VhostUserCommon {
                 vu.lock()
                     .unwrap()
                     .start_dirty_log(last_ram_addr)
-                    .context("Error starting migration for vhost-user backend")
-                    .map_err(MigratableError::StartDirtyLog)?;
+                    .map_err(|e| MigratableError::StartDirtyLog(e.into()))?;
                 self.dirty_logging = true;
                 Ok(())
             } else {
-                Err(MigratableError::StartDirtyLog(anyhow!(
-                    "Missing guest memory"
-                )))
+                Err(MigratableError::StartDirtyLog(
+                    Error::MissingGuestMemory.into(),
+                ))
             }
         } else {
             Ok(())
@@ -993,8 +1005,7 @@ impl VhostUserCommon {
             vu.lock()
                 .unwrap()
                 .stop_dirty_log()
-                .context("Error stopping migration for vhost-user backend")
-                .map_err(MigratableError::StopDirtyLog)?;
+                .map_err(|e| MigratableError::StopDirtyLog(e.into()))?;
         }
 
         self.dirty_logging = false;
@@ -1011,10 +1022,9 @@ impl VhostUserCommon {
                 vu.lock()
                     .unwrap()
                     .dirty_log(last_ram_addr)
-                    .context("Error retrieving dirty ranges from vhost-user backend")
-                    .map_err(MigratableError::DirtyLog)
+                    .map_err(|e| MigratableError::DirtyLog(e.into()))
             } else {
-                Err(MigratableError::DirtyLog(anyhow!("Missing guest memory")))
+                Err(MigratableError::DirtyLog(Error::MissingGuestMemory.into()))
             }
         } else {
             Ok(MemoryRangeTable::default())
@@ -1044,8 +1054,8 @@ impl VhostUserCommon {
         if let Some(workers) = self.virtio_common.workers.as_ref() {
             workers
                 .signal_exit()
-                .context("Error killing vhost-user thread")
-                .map_err(MigratableError::CompleteMigration)?;
+                .map_err(Error::KillThread)
+                .map_err(|e| MigratableError::CompleteMigration(e.into()))?;
         }
 
         // Drop the vhost-user handler to avoid further calls to fail because
