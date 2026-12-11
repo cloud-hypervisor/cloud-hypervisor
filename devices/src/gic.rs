@@ -5,7 +5,6 @@
 use std::sync::{Arc, Mutex};
 use std::{io, result};
 
-use anyhow::Context;
 use arch::layout;
 use hypervisor::arch::aarch64::gic::{GicState, Vgic, VgicConfig};
 use vm_device::interrupt::{
@@ -176,8 +175,7 @@ impl Pausable for Gic {
             .lock()
             .unwrap()
             .save_data_tables()
-            .context("Could not save GICv3ITS GIC pending tables")
-            .map_err(MigratableError::Pause)?;
+            .map_err(|e| MigratableError::Pause(Error::SaveGicPendingTables(e).into()))?;
         Ok(())
     }
 }
