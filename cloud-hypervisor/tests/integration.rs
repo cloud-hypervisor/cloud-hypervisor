@@ -5966,7 +5966,6 @@ mod common_parallel {
     }
 
     #[test]
-    #[ignore = "fallocate() preallocation requires native filesystem support (fails on overlay/tmpfs in CI)"]
     fn test_virtio_block_sparse_off_raw() {
         const TEST_DISK_SIZE: &str = "2G";
         const TEST_DISK_SIZE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
@@ -6058,7 +6057,9 @@ mod common_parallel {
             .parse()
             .expect("Failed to parse block size from stat");
 
-        let expected_max = logical_size.div_ceil(block_size) * block_size;
+        // Allow small filesystem metadata overhead (for example XFS extent
+        // blocks) beyond the exact logical size.
+        let expected_max = logical_size.div_ceil(block_size) * block_size + 16 * block_size;
 
         assert!(
             physical_size >= logical_size,
