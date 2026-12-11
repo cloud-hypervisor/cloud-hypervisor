@@ -13,7 +13,6 @@ use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::{fs, io, result};
 
-use anyhow::Context;
 use event_monitor::event;
 use log::{debug, error, info, warn};
 use seccompiler::SeccompAction;
@@ -72,8 +71,20 @@ pub(super) const BACKEND_EVENT: u16 = EPOLL_HELPER_EVENT_LAST + 4;
 
 #[derive(Error, Debug)]
 enum Error {
-    #[error("Failed adding used index")]
-    QueueAddUsed(#[source] virtio_queue::Error),
+    #[error("Failed adding used index to RX queue")]
+    RxQueueAddUsed(#[source] virtio_queue::Error),
+    #[error("Failed adding used index to TX queue")]
+    TxQueueAddUsed(#[source] virtio_queue::Error),
+    #[error("Failed to get RX queue event")]
+    ReadRxQueueEvent(#[source] io::Error),
+    #[error("Failed to get TX queue event")]
+    ReadTxQueueEvent(#[source] io::Error),
+    #[error("Failed to get EVT queue event")]
+    ReadEvtQueueEvent(#[source] io::Error),
+    #[error("Failed to signal used RX queue")]
+    SignalUsedRxQueue(#[source] DeviceError),
+    #[error("Failed to signal used TX queue")]
+    SignalUsedTxQueue(#[source] DeviceError),
 }
 
 /// The `VsockEpollHandler` implements the runtime logic of our vsock device:
@@ -183,7 +194,7 @@ where
 
             self.queues[0]
                 .add_used(desc_chain.memory(), desc_chain.head_index(), used_len)
-                .map_err(Error::QueueAddUsed)?;
+                .map_err(Error::RxQueueAddUsed)?;
             used_descs = true;
         }
 
@@ -197,12 +208,11 @@ where
         }
         let (used, starved) = self
             .process_rx()
-            .context("Failed to process RX queue")
-            .map_err(EpollHelperError::HandleEvent)?;
+            .map_err(|e| EpollHelperError::ProcessQueue(e.into()))?;
         if used {
             self.signal_used_queue(0)
-                .context("Failed to signal used RX queue")
-                .map_err(EpollHelperError::HandleEvent)?;
+                .map_err(Error::SignalUsedRxQueue)
+                .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
         }
         if starved != self.backend_parked {
             let evset = if starved {
@@ -237,7 +247,7 @@ where
                     error!("vsock: error reading TX packet: {e}");
                     self.queues[1]
                         .add_used(desc_chain.memory(), desc_chain.head_index(), 0)
-                        .map_err(Error::QueueAddUsed)?;
+                        .map_err(Error::TxQueueAddUsed)?;
                     used_descs = true;
                     continue;
                 }
@@ -247,7 +257,7 @@ where
                 error!("vsock: dropping SEQPACKET packet without feature negotiation");
                 self.queues[1]
                     .add_used(desc_chain.memory(), desc_chain.head_index(), 0)
-                    .map_err(Error::QueueAddUsed)?;
+                    .map_err(Error::TxQueueAddUsed)?;
                 used_descs = true;
                 continue;
             }
@@ -259,7 +269,7 @@ where
 
             self.queues[1]
                 .add_used(desc_chain.memory(), desc_chain.head_index(), 0)
-                .map_err(Error::QueueAddUsed)?;
+                .map_err(Error::TxQueueAddUsed)?;
             used_descs = true;
         }
 
@@ -302,8 +312,8 @@ where
                 debug!("vsock: RX queue event");
                 self.queue_evts[0]
                     .read()
-                    .context("Failed to get RX queue event")
-                    .map_err(EpollHelperError::HandleEvent)?;
+                    .map_err(Error::ReadRxQueueEvent)
+                    .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
                 if self.backend_parked {
                     self.backend.write().unwrap().notify(epoll::Events::EPOLLIN);
                 }
@@ -313,20 +323,19 @@ where
                 debug!("vsock: TX queue event");
                 self.queue_evts[1]
                     .read()
-                    .context("Failed to get TX queue event")
-                    .map_err(EpollHelperError::HandleEvent)?;
+                    .map_err(Error::ReadTxQueueEvent)
+                    .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
                 if self.backend_parked {
                     self.backend.write().unwrap().notify(epoll::Events::EPOLLIN);
                 }
 
                 let needs_notification = self
                     .process_tx()
-                    .context("Failed to process TX queue")
-                    .map_err(EpollHelperError::HandleEvent)?;
+                    .map_err(|e| EpollHelperError::ProcessQueue(e.into()))?;
                 if needs_notification {
                     self.signal_used_queue(1)
-                        .context("Failed to signal used TX queue")
-                        .map_err(EpollHelperError::HandleEvent)?;
+                        .map_err(Error::SignalUsedTxQueue)
+                        .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
                 }
 
                 // The backend may have queued up responses to the packets we sent during TX queue
@@ -338,8 +347,8 @@ where
                 debug!("vsock: EVT queue event");
                 self.queue_evts[2]
                     .read()
-                    .context("Failed to get EVT queue event")
-                    .map_err(EpollHelperError::HandleEvent)?;
+                    .map_err(Error::ReadEvtQueueEvent)
+                    .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
             }
             BACKEND_EVENT => {
                 debug!("vsock: backend event");
@@ -351,12 +360,11 @@ where
                 // TX queue again.
                 let needs_notification = self
                     .process_tx()
-                    .context("Failed to process TX queue")
-                    .map_err(EpollHelperError::HandleEvent)?;
+                    .map_err(|e| EpollHelperError::ProcessQueue(e.into()))?;
                 if needs_notification {
                     self.signal_used_queue(1)
-                        .context("Failed to signal used TX queue")
-                        .map_err(EpollHelperError::HandleEvent)?;
+                        .map_err(Error::SignalUsedTxQueue)
+                        .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
                 }
                 self.rx_and_park(helper)?;
             }
