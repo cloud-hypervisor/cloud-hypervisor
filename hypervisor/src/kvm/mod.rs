@@ -12,6 +12,8 @@
 
 use std::any::Any;
 use std::collections::HashMap;
+#[cfg(feature = "sev_snp")]
+use std::error::Error as StdError;
 #[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
 use std::mem::offset_of;
 #[cfg(feature = "sev_snp")]
@@ -1457,6 +1459,18 @@ pub enum KvmError {
     #[cfg(feature = "sev_snp")]
     #[error("KVM_SET_MSRS did not set EFER")]
     SetEfer,
+    #[cfg(feature = "sev_snp")]
+    #[error(
+        "Failed to convert {size:#x} bytes at {gpa:#x} to {}",
+        if *.to_shared { "shared" } else { "private" }
+    )]
+    ConvertMemory {
+        gpa: u64,
+        size: u64,
+        to_shared: bool,
+        #[source]
+        source: Box<dyn StdError + Send + Sync>,
+    },
 }
 
 pub type KvmResult<T> = result::Result<T, KvmError>;
@@ -1836,7 +1850,13 @@ impl KvmVcpu {
         if let Some(handler) = self.memory_conversion_handler.get() {
             handler
                 .handle_conversion(gpa, size, to_shared)
-                .map_err(cpu::HypervisorCpuError::RunVcpu)?;
+                .map_err(|e| KvmError::ConvertMemory {
+                    gpa,
+                    size,
+                    to_shared,
+                    source: e,
+                })
+                .map_err(|e| cpu::HypervisorCpuError::RunVcpu(e.into()))?;
         }
         Ok(())
     }
