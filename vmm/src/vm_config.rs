@@ -56,6 +56,7 @@ pub enum CoreScheduling {
     #[default]
     Vm, // All vCPUs have the same cookie so can share a core
     Vcpu, // Each vCPU has a unique cookie so can't share a core
+    Pid,  // All vCPUs share the cookie of the thread given by --core-scheduling-pid
     Off,
 }
 

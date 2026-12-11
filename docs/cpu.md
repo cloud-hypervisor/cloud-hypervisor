@@ -223,7 +223,7 @@ This option controls Linux core scheduling (`PR_SCHED_CORE`) for vCPU threads,
 which prevents untrusted tasks from sharing SMT siblings. This mitigates
 side-channel attacks (e.g. MDS, L1TF) between vCPU threads.
 
-Three modes are available:
+Four modes are available:
 
 - `vm` (default): All vCPU threads share a single core scheduling cookie.
   vCPUs may be co-scheduled on SMT siblings of the same core, providing
@@ -231,7 +231,76 @@ Three modes are available:
 - `vcpu`: Each vCPU thread gets its own unique cookie. No two vCPUs can
   share SMT siblings, providing the strongest isolation between vCPUs at
   the cost of performance.
+- `pid`: All vCPU threads share the core scheduling cookie of the process
+  or thread given by the `--core-scheduling-pid <pid>` command line option.
+  Giving the same process or thread to several Cloud Hypervisor instances
+  allows the vCPUs of all of these VMs to be co-scheduled on SMT siblings
+  of the same core, which is useful for a group of VMs that trust each
+  other.
 - `off`: No core scheduling is applied.
+
+In all modes, only vCPU threads are given a cookie, except for the
+`cookie-holder` thread described below with `pid`. The other Cloud
+Hypervisor threads keep the cookie of the process, which is normally none,
+so they are never co-scheduled with vCPUs on SMT siblings.
+
+`--core-scheduling-pid` accepts either the PID of a process or the TID of
+a thread. The kernel copies the cookie of that exact thread: for a PID,
+this is the main thread of the process. When the cookie is only set on
+another thread of a process, the TID of that thread must be given.
+
+With `pid`, Cloud Hypervisor copies the cookie of the given thread when it
+starts, to a thread named `cookie-holder` that keeps it for the lifetime
+of the Cloud Hypervisor process. vCPU threads copy the cookie from that
+thread. The thread given by `--core-scheduling-pid`:
+
+- must be running and have a core scheduling cookie when Cloud Hypervisor
+  starts, otherwise Cloud Hypervisor fails to start;
+- must pass the kernel's ptrace read access check from Cloud Hypervisor,
+  which the kernel requires to copy its cookie. Typically, this means
+  running as the same user and being dumpable, or Cloud Hypervisor having
+  `CAP_SYS_PTRACE`. A process stops being dumpable when it changes its
+  user or group IDs, e.g. when a program started as root switches to
+  another user, unless it restores the flag with
+  `prctl(PR_SET_DUMPABLE, 1)`;
+- is identified by its PID or TID in the PID namespace of Cloud
+  Hypervisor;
+- is not accessed after Cloud Hypervisor has started, so it may exit
+  without affecting running VMs, including CPU hotplug and VM reboot. It
+  is still needed to start new Cloud Hypervisor instances in the group.
+
+As the PID or TID is resolved when Cloud Hypervisor starts, the thread
+must not exit, letting its ID be reused, between the time the ID is chosen
+and the time Cloud Hypervisor has started. For a process, this is
+guaranteed if it is a child of the program starting Cloud Hypervisor that
+isn't reaped in the meantime. A thread's ID can be reused as soon as the
+thread exits, so the thread must be kept running until Cloud Hypervisor
+has started.
+
+The cookie holder can be a dedicated process, or a dedicated thread of the
+program starting Cloud Hypervisor. With a thread:
+
+- the thread must stay idle, e.g. blocked waiting for an event. While it
+  runs, it can be co-scheduled on SMT siblings with the untrusted vCPUs of
+  the group, which could observe data used by the program;
+- the thread must not create other threads, as new threads inherit its
+  cookie;
+- it must be a real, dedicated OS thread, and not e.g. a task of a runtime
+  that can move tasks between OS threads;
+- the thread has the credentials and dumpable flag of the program, so the
+  ptrace read access check fails if the program runs as a different user
+  than Cloud Hypervisor, e.g. as root, or isn't dumpable, e.g. after
+  switching from root to the user of Cloud Hypervisor, unless Cloud
+  Hypervisor has `CAP_SYS_PTRACE`.
+
+A dedicated process avoids these constraints, and can be started as the
+same user as Cloud Hypervisor.
+
+The option is given on the command line rather than in the VM
+configuration because a PID is only meaningful on the host where Cloud
+Hypervisor runs. When restoring a snapshot or receiving a migration of a VM
+using `pid`, the destination Cloud Hypervisor must be started with its own
+`--core-scheduling-pid`, otherwise creating the VM fails.
 
 If the host kernel is built without `CONFIG_SCHED_CORE`, the option has no
 effect and Cloud Hypervisor logs a warning. On hosts without SMT, the option
@@ -246,6 +315,24 @@ _Example_
 In this example, both vCPUs will share the same core scheduling cookie,
 allowing them to be co-scheduled on SMT siblings while preventing host
 threads from sharing those siblings.
+
+_Example_
+
+Using `coresched` from util-linux (2.40 or later), start a process holding
+a new cookie for a group of VMs, then give it to each VM of the group:
+
+```
+coresched new -- sleep infinity &
+group=$!
+cloud-hypervisor --core-scheduling-pid $group \
+    --cpus boot=2,core_scheduling=pid ... &
+cloud-hypervisor --core-scheduling-pid $group \
+    --cpus boot=2,core_scheduling=pid ...
+```
+
+In this example, the vCPUs of both VMs can be co-scheduled on SMT siblings
+of the same core, while threads outside the group, including the other
+threads of both Cloud Hypervisor processes, can't share a core with them.
 
 ### `profile`
 

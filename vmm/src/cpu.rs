@@ -17,8 +17,8 @@ use std::io::Write;
 use std::mem::zeroed;
 use std::os::unix::thread::JoinHandleExt;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Barrier, Condvar, Mutex, OnceLock};
-use std::{any, cmp, hint, io, panic, result, thread, time};
+use std::sync::{Arc, Barrier, Condvar, Mutex, Once, OnceLock, mpsc};
+use std::{any, cmp, hint, io, panic, ptr, result, thread, time};
 
 #[cfg(target_arch = "aarch64")]
 use acpi_tables::pptt::{CacheNodeBuilder, CacheType, PPTT, ProcessorNode};
@@ -238,6 +238,24 @@ pub enum Error {
 
     #[error("Cannot clone EventFd")]
     EventFdClone(#[source] io::Error),
+
+    #[error("Core scheduling mode pid requires --core-scheduling-pid")]
+    CoreSchedulingPidMissing,
+
+    #[error("Error copying core scheduling cookie of PID {0}")]
+    CoreSchedulingPidCookie(i32, #[source] io::Error),
+
+    #[error("PID {0} has no core scheduling cookie")]
+    CoreSchedulingPidNoCookie(i32),
+
+    #[error("Error checking that PID {0} exists")]
+    CoreSchedulingPidNotFound(i32, #[source] io::Error),
+
+    #[error("Core scheduling PID already set up")]
+    CoreSchedulingPidAlreadySet,
+
+    #[error("Error spawning core scheduling cookie holder thread")]
+    CoreSchedulingHolderSpawn(#[source] io::Error),
 }
 pub type Result<T> = result::Result<T, Error>;
 
@@ -303,25 +321,150 @@ fn core_scheduling_share_from(tid: i32) -> Result<()> {
     Ok(())
 }
 
-/// Read the core scheduling cookie of the current thread.
-/// Returns 0 if no cookie is set or the kernel doesn't support PR_SCHED_CORE.
-fn core_scheduling_cookie() -> u64 {
+/// Read the core scheduling cookie of the thread identified by `tid`, or of
+/// the current thread if `tid` is 0.
+fn core_scheduling_get_cookie(tid: i32) -> io::Result<u64> {
     let mut cookie: u64 = 0;
-    // SAFETY: PR_SCHED_CORE_GET with pid=0 reads the current thread's cookie
-    // into the provided pointer. We pass a valid mutable reference.
+    // SAFETY: PR_SCHED_CORE_GET reads the cookie of thread tid (the current
+    // thread for 0) into the provided pointer. We pass a valid mutable
+    // reference.
     let ret = unsafe {
         libc::prctl(
             PR_SCHED_CORE,
             PR_SCHED_CORE_GET,
-            0,
+            tid,
             PR_SCHED_CORE_SCOPE_THREAD,
             &raw mut cookie,
         )
     };
     if ret == -1 {
-        return 0;
+        return Err(io::Error::last_os_error());
     }
-    cookie
+    Ok(cookie)
+}
+
+/// Read the core scheduling cookie of the current thread.
+/// Returns 0 if no cookie is set or the kernel doesn't support PR_SCHED_CORE.
+fn core_scheduling_cookie() -> u64 {
+    core_scheduling_get_cookie(0).unwrap_or(0)
+}
+
+/// Whether `err` means that core scheduling is not available, either because
+/// the kernel lacks PR_SCHED_CORE support (EINVAL) or because SMT is not
+/// present or enabled (ENODEV).
+fn core_scheduling_unavailable(err: &io::Error) -> bool {
+    matches!(err.raw_os_error(), Some(libc::EINVAL | libc::ENODEV))
+}
+
+/// Core scheduling cookie shared by vCPU threads with `CoreScheduling::Pid`,
+/// set up from the command line.
+static CORE_SCHEDULING_SOURCE: OnceLock<CoreSchedulingSource> = OnceLock::new();
+
+struct CoreSchedulingSource {
+    /// PID or TID of the thread the cookie was copied from.
+    pid: i32,
+    /// TID of the thread holding a copy of the cookie, or `None` if core
+    /// scheduling is not available.
+    holder_tid: Option<i32>,
+    /// Warn only once that the cookie is not used, rather than every time
+    /// a VM is created or rebooted.
+    unused_warning: Once,
+}
+
+/// Copy the core scheduling cookie of thread `pid` to the current thread,
+/// then lock the thread down with `seccomp_filter`. Returns the TID of the
+/// current thread, or `None` if core scheduling is not available.
+fn core_scheduling_hold(pid: i32, seccomp_filter: &BpfProgram) -> Result<Option<i32>> {
+    core_scheduling_share_from(pid).map_err(|e| match e {
+        Error::CoreScheduling(e) => Error::CoreSchedulingPidCookie(pid, e),
+        e => e,
+    })?;
+    match core_scheduling_get_cookie(0) {
+        Ok(0) => return Err(Error::CoreSchedulingPidNoCookie(pid)),
+        Ok(_) => {}
+        // core_scheduling_share_from() silently succeeds in this case.
+        Err(e) if core_scheduling_unavailable(&e) => return Ok(None),
+        Err(e) => return Err(Error::CoreScheduling(e)),
+    }
+
+    if !seccomp_filter.is_empty() {
+        apply_filter(seccomp_filter).map_err(Error::ApplySeccompFilter)?;
+    }
+
+    // SAFETY: gettid() is always safe to call.
+    Ok(Some(unsafe { libc::gettid() }))
+}
+
+/// Set up the core scheduling cookie shared by vCPU threads with
+/// `CoreScheduling::Pid`, by copying the cookie of thread `pid` to a thread
+/// that keeps it for the lifetime of the process. `pid` is either the TID of
+/// a thread, or the PID of a process to use the cookie of its main thread.
+///
+/// This must be called at most once, at startup, before Landlock is applied,
+/// as Landlock denies access to the cookie of processes outside of the
+/// sandbox. vCPU threads copy the cookie from the holder thread, so thread
+/// `pid` is not accessed afterwards and may exit.
+pub fn set_core_scheduling_pid(pid: i32, seccomp_action: &SeccompAction) -> Result<()> {
+    // Check that the thread exists even if core scheduling turns out not to
+    // be available, so that an invalid PID or TID is always reported.
+    // SAFETY: kill() with signal 0 only checks that the thread exists, and
+    // accepts TIDs as well as PIDs.
+    if unsafe { libc::kill(pid, 0) } == -1 {
+        let e = io::Error::last_os_error();
+        // EPERM: the thread exists but we can't send it signals.
+        if e.raw_os_error() != Some(libc::EPERM) {
+            return Err(Error::CoreSchedulingPidNotFound(pid, e));
+        }
+    }
+
+    let seccomp_filter = get_seccomp_filter(seccomp_action, Thread::CoreSchedulingHolder, None)
+        .map_err(Error::CreateSeccompFilter)?;
+    // A sync channel has a preallocated buffer, so sending doesn't need
+    // syscalls beyond what the seccomp filter allows.
+    let (result_tx, result_rx) = mpsc::sync_channel(1);
+
+    thread::Builder::new()
+        .name("cookie-holder".to_string())
+        .spawn(move || {
+            // Block all signals so this thread never runs signal handlers,
+            // which could need syscalls denied by the seccomp filter.
+            // SAFETY: sigset is a valid, zero-initialized sigset_t that
+            // sigfillset() fully initializes before use.
+            unsafe {
+                let mut sigset: libc::sigset_t = zeroed();
+                libc::sigfillset(&mut sigset);
+                libc::pthread_sigmask(libc::SIG_BLOCK, &sigset, ptr::null_mut());
+            }
+
+            let result = core_scheduling_hold(pid, &seccomp_filter);
+            let holding = matches!(result, Ok(Some(_)));
+            let _ = result_tx.send(result);
+            if holding {
+                // result_tx is never dropped once the seccomp filter is
+                // applied: if the receiver is already gone, the drop would
+                // free the channel, and the allocator may then need syscalls
+                // denied by the filter.
+                loop {
+                    thread::park();
+                }
+            }
+        })
+        .map_err(Error::CoreSchedulingHolderSpawn)?;
+
+    let holder_tid = result_rx.recv().map_err(|_| {
+        Error::CoreSchedulingHolderSpawn(io::Error::other("holder thread exited"))
+    })??;
+    if holder_tid.is_none() {
+        warn!("Core scheduling not available - ignoring --core-scheduling-pid {pid}");
+    }
+
+    CORE_SCHEDULING_SOURCE
+        .set(CoreSchedulingSource {
+            pid,
+            holder_tid,
+            unused_warning: Once::new(),
+        })
+        .map_err(|_| Error::CoreSchedulingPidAlreadySet)
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -960,6 +1103,19 @@ impl CpuManager {
             ));
         }
 
+        if config.core_scheduling == CoreScheduling::Pid {
+            if CORE_SCHEDULING_SOURCE.get().is_none() {
+                return Err(Error::CoreSchedulingPidMissing);
+            }
+        } else if let Some(source) = CORE_SCHEDULING_SOURCE.get() {
+            source.unused_warning.call_once(|| {
+                warn!(
+                    "Ignoring --core-scheduling-pid {}: core_scheduling is not pid",
+                    source.pid
+                );
+            });
+        }
+
         let max_vcpus = usize::try_from(config.max_vcpus).unwrap();
         let mut vcpu_states = Vec::with_capacity(max_vcpus);
         vcpu_states.resize_with(max_vcpus, VcpuState::default);
@@ -1308,6 +1464,14 @@ impl CpuManager {
 
         let core_scheduling = self.config.core_scheduling;
         let core_scheduling_group_leader = Arc::clone(&self.core_scheduling_group_leader);
+        let core_scheduling_holder = if core_scheduling == CoreScheduling::Pid {
+            CORE_SCHEDULING_SOURCE
+                .get()
+                .ok_or(Error::CoreSchedulingPidMissing)?
+                .holder_tid
+        } else {
+            None
+        };
 
         #[cfg(target_arch = "x86_64")]
         let interrupt_controller_clone = self.interrupt_controller.as_ref().cloned();
@@ -1376,6 +1540,19 @@ impl CpuManager {
                                     );
                                     return;
                                 }
+                            }
+                        }
+                        CoreScheduling::Pid => {
+                            // Share the cookie copied at startup from the
+                            // process given on the command line.
+                            if let Some(holder_tid) = core_scheduling_holder
+                                && let Err(e) = core_scheduling_share_from(holder_tid)
+                            {
+                                error!(
+                                    "Failed to share core scheduling cookie \
+                                     to vCPU {vcpu_id}: {e}"
+                                );
+                                return;
                             }
                         }
                         CoreScheduling::Off => {}
@@ -4089,5 +4266,31 @@ mod tests {
 
         let state = vcpu.get_mp_state().unwrap();
         vcpu.set_mp_state(state).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod core_scheduling_unit_tests {
+    use std::fs;
+
+    use seccompiler::SeccompAction;
+
+    use super::{Error, set_core_scheduling_pid};
+
+    #[test]
+    fn test_core_scheduling_pid_not_found() {
+        // PIDs are always lower than pid_max, so no thread has this PID.
+        let pid_max: i32 = fs::read_to_string("/proc/sys/kernel/pid_max")
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+
+        let err = set_core_scheduling_pid(pid_max, &SeccompAction::Allow).unwrap_err();
+        assert!(
+            matches!(err, Error::CoreSchedulingPidNotFound(pid, ref e)
+                if pid == pid_max && e.raw_os_error() == Some(libc::ESRCH)),
+            "unexpected error: {err:?}"
+        );
     }
 }
