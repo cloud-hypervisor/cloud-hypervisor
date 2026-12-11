@@ -553,9 +553,8 @@ pub fn http_api_graceful_shutdown(http_handle: HttpApiHandle) -> Result<()> {
 mod tests {
     use std::io;
 
-    use anyhow::anyhow;
-
     use super::*;
+    use crate::MigrationConflictError;
 
     #[test]
     fn test_missing_target_maps_to_not_found() {
@@ -650,13 +649,13 @@ mod tests {
         );
         assert_eq!(
             api_error_status_code(&ApiError::VmSendMigration(MigratableError::Conflict(
-                anyhow!("A migration is already in progress")
+                MigrationConflictError::MigrationInProgress.into()
             ))),
             StatusCode::Conflict
         );
         assert_eq!(
             api_error_status_code(&ApiError::VmReceiveMigration(MigratableError::Conflict(
-                anyhow!("A VM already exists on this VMM")
+                MigrationConflictError::VmAlreadyExists.into()
             ))),
             StatusCode::Conflict
         );
