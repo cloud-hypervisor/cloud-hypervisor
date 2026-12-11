@@ -12078,7 +12078,7 @@ mod common_parallel {
             &api_socket(3),
             &delta_dir,
             "copyonwrite",
-            "MissingSnapshotDeltaBase",
+            "Delta snapshot has no base",
         );
         provide_base(&delta_dir);
 
@@ -12101,7 +12101,7 @@ mod common_parallel {
                 &api_socket(4),
                 &delta_dir2,
                 mode,
-                "InvalidSnapshotDeltaRestoreMode",
+                "A delta snapshot cannot be restored with an on-demand memory_restore_mode",
             );
         }
 
