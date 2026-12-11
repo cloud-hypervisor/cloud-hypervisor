@@ -20,7 +20,6 @@ use std::sync::{Arc, Barrier, Mutex};
 use std::{cmp, ffi, panic, process, result, thread};
 
 use acpi_tables::{Aml, aml};
-use anyhow::{Context, anyhow};
 use arch::{RegionType, layout};
 #[cfg(target_arch = "x86_64")]
 use devices::ioapic;
@@ -776,6 +775,54 @@ pub enum Error {
     /// Failed to prefault memory
     #[error("Failed to prefault memory")]
     PrefaultMemory(#[source] io::Error),
+
+    #[error("The VM was not restored with memory_restore_mode=copyonwrite")]
+    SnapshotDeltaWithoutCowRestore,
+
+    #[error("The guest memory layout changed since the restore")]
+    SnapshotDeltaLayoutChanged,
+
+    #[error("Delta snapshot without a copy-on-write restore source")]
+    SnapshotDeltaWithoutCowSource,
+
+    #[error("Error creating memory snapshot file {path:?}")]
+    SnapshotCreate {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+
+    #[error("Error writing sparse memory snapshot region")]
+    SnapshotWriteSparse(#[source] io::Error),
+
+    #[error("Error seeking memory snapshot file")]
+    SnapshotSeek(#[source] io::Error),
+
+    #[error("Error writing memory snapshot region")]
+    SnapshotWrite(#[source] GuestMemoryError),
+
+    #[error("Error locating guest memory range")]
+    LocateGuestRange(#[source] GuestMemoryError),
+
+    #[error("Error reading the pagemap")]
+    ReadPagemap(#[source] io::Error),
+
+    #[error("Error starting dirty log at {address:#x}")]
+    StartDirtyLog {
+        address: u64,
+        #[source]
+        source: hypervisor::HypervisorVmError,
+    },
+
+    #[error("Error stopping dirty log at {address:#x}")]
+    StopDirtyLog {
+        address: u64,
+        #[source]
+        source: hypervisor::HypervisorVmError,
+    },
+
+    #[error("Error getting VM dirty log")]
+    GetDirtyLog(#[source] hypervisor::HypervisorVmError),
 }
 
 impl From<UffdError> for Error {
@@ -4111,14 +4158,14 @@ impl MemoryManager {
         // A delta needs the copy-on-write restore source and its memory layout
         if mode == SnapshotMode::Delta {
             let Some(source) = &self.cow_source else {
-                return Err(MigratableError::Snapshot(anyhow!(
-                    "The VM was not restored with memory_restore_mode=copyonwrite"
-                )));
+                return Err(MigratableError::Snapshot(
+                    Error::SnapshotDeltaWithoutCowRestore.into(),
+                ));
             };
             if memory_ranges != source.ranges {
-                return Err(MigratableError::Snapshot(anyhow!(
-                    "The guest memory layout changed since the restore"
-                )));
+                return Err(MigratableError::Snapshot(
+                    Error::SnapshotDeltaLayoutChanged.into(),
+                ));
             }
         }
 
@@ -4163,11 +4210,9 @@ impl Transportable for MemoryManager {
 
         let state: MemoryManagerSnapshotData = snapshot.to_state()?;
         if state.snapshot_mode == SnapshotMode::Delta {
-            let source = self
-                .cow_source
-                .as_ref()
-                .context("Delta snapshot without a copy-on-write restore source")
-                .map_err(MigratableError::MigrateSend)?;
+            let source = self.cow_source.as_ref().ok_or_else(|| {
+                MigratableError::MigrateSend(Error::SnapshotDeltaWithoutCowSource.into())
+            })?;
             let guest_memory = self.guest_memory.memory();
             // No merge gap, so a restore keeps the unchanged pages shared
             let entries = private_guest_ranges(&*guest_memory, source, 0)?
@@ -4186,8 +4231,15 @@ impl Transportable for MemoryManager {
             .write(true)
             .create_new(true)
             .open(&memory_file_path)
-            .with_context(|| format!("Error creating memory snapshot file {memory_file_path:?}"))
-            .map_err(MigratableError::MigrateSend)?;
+            .map_err(|source| {
+                MigratableError::MigrateSend(
+                    Error::SnapshotCreate {
+                        path: memory_file_path.clone(),
+                        source,
+                    }
+                    .into(),
+                )
+            })?;
 
         let total_len: u64 = self
             .snapshot_memory_ranges
@@ -4240,8 +4292,8 @@ impl Transportable for MemoryManager {
                     file_cursor,
                     range.length,
                 )
-                .context("Error writing sparse memory snapshot region")
-                .map_err(MigratableError::MigrateSend)?;
+                .map_err(Error::SnapshotWriteSparse)
+                .map_err(|e| MigratableError::MigrateSend(e.into()))?;
             }
 
             if !wrote_sparse {
@@ -4269,15 +4321,15 @@ impl Migratable for MemoryManager {
     fn start_dirty_log(&mut self) -> result::Result<(), MigratableError> {
         for guest_ram_region in &self.guest_ram_regions {
             let region = &guest_ram_region.region;
-            region
-                .start_dirty_log()
-                .with_context(|| {
-                    format!(
-                        "Error starting dirty log at {:#x}",
-                        region.start_addr().raw_value()
-                    )
-                })
-                .map_err(MigratableError::MigrateSend)?;
+            region.start_dirty_log().map_err(|source| {
+                MigratableError::MigrateSend(
+                    Error::StartDirtyLog {
+                        address: region.start_addr().raw_value(),
+                        source,
+                    }
+                    .into(),
+                )
+            })?;
         }
 
         Ok(())
@@ -4286,15 +4338,15 @@ impl Migratable for MemoryManager {
     fn stop_dirty_log(&mut self) -> result::Result<(), MigratableError> {
         for guest_ram_region in &self.guest_ram_regions {
             let region = &guest_ram_region.region;
-            region
-                .stop_dirty_log()
-                .with_context(|| {
-                    format!(
-                        "Error stopping dirty log at {:#x}",
-                        region.start_addr().raw_value()
-                    )
-                })
-                .map_err(MigratableError::MigrateSend)?;
+            region.stop_dirty_log().map_err(|source| {
+                MigratableError::MigrateSend(
+                    Error::StopDirtyLog {
+                        address: region.start_addr().raw_value(),
+                        source,
+                    }
+                    .into(),
+                )
+            })?;
         }
 
         Ok(())
@@ -4312,8 +4364,8 @@ impl Migratable for MemoryManager {
             let vm_dirty_bitmap = self
                 .vm
                 .get_dirty_log(slot, gpa, region.len())
-                .context("Error getting VM dirty log")
-                .map_err(MigratableError::MigrateSend)?;
+                .map_err(Error::GetDirtyLog)
+                .map_err(|e| MigratableError::MigrateSend(e.into()))?;
             let vmm_dirty_bitmap = region.deref().bitmap().get_and_reset();
 
             let dirty_bitmap = vm_dirty_bitmap
@@ -4345,16 +4397,16 @@ pub(crate) fn write_guest_range<M: GuestMemoryBackend>(
     length: u64,
 ) -> result::Result<(), MigratableError> {
     file.seek(SeekFrom::Start(file_offset))
-        .context("Error seeking memory snapshot file")
-        .map_err(MigratableError::MigrateSend)?;
+        .map_err(Error::SnapshotSeek)
+        .map_err(|e| MigratableError::MigrateSend(e.into()))?;
     let mut offset: u64 = 0;
     // Manual partial-write loop preserves the workaround for
     // https://github.com/rust-vmm/vm-memory/issues/174
     while offset < length {
         let bytes_written = guest_memory
             .write_volatile_to(GuestAddress(gpa + offset), file, (length - offset) as usize)
-            .context("Error writing memory snapshot region")
-            .map_err(MigratableError::MigrateSend)?;
+            .map_err(Error::SnapshotWrite)
+            .map_err(|e| MigratableError::MigrateSend(e.into()))?;
         offset += bytes_written as u64;
     }
     Ok(())
@@ -4373,13 +4425,13 @@ fn private_guest_ranges<M: GuestMemoryBackend>(
     for range in source.ranges.ranges() {
         let host_addr = guest_memory
             .get_host_address(GuestAddress(range.gpa))
-            .context("Error locating guest memory range")
-            .map_err(MigratableError::MigrateSend)?;
+            .map_err(Error::LocateGuestRange)
+            .map_err(|e| MigratableError::MigrateSend(e.into()))?;
         let private_ranges = source
             .pagemap
             .private_ranges(host_addr as u64, range.length, merge_gap)
-            .context("Error reading the pagemap")
-            .map_err(MigratableError::MigrateSend)?;
+            .map_err(Error::ReadPagemap)
+            .map_err(|e| MigratableError::MigrateSend(e.into()))?;
         for private in private_ranges {
             ranges.push((
                 file_offset + private.start,
