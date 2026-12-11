@@ -179,9 +179,7 @@ impl EpollHelperHandler for NetCtrlEpollHandler {
                 }
             }
             _ => {
-                return Err(EpollHelperError::HandleEvent(anyhow!(
-                    "Unknown event for virtio-net control queue"
-                )));
+                return Err(EpollHelperError::UnexpectedEvent(ev_type));
             }
         }
 
@@ -439,9 +437,7 @@ impl EpollHelperHandler for NetEpollHandler {
                 }
             }
             _ => {
-                return Err(EpollHelperError::HandleEvent(anyhow!(
-                    "Unexpected event: {ev_type}"
-                )));
+                return Err(EpollHelperError::UnexpectedEvent(ev_type));
             }
         }
         Ok(())

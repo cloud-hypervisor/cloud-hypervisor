@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::{fs, io, result};
 
-use anyhow::{Context, anyhow};
+use anyhow::Context;
 use event_monitor::event;
 use log::{debug, error, info, warn};
 use seccompiler::SeccompAction;
@@ -361,9 +361,7 @@ where
                 self.rx_and_park(helper)?;
             }
             _ => {
-                return Err(EpollHelperError::HandleEvent(anyhow!(
-                    "Unknown event for virtio-vsock"
-                )));
+                return Err(EpollHelperError::UnexpectedEvent(ev_type));
             }
         }
 

@@ -521,9 +521,7 @@ impl<S: VhostUserFrontendReqHandler> EpollHelperHandler for VhostUserEpollHandle
                     )
                 })
                 .map_err(EpollHelperError::HandleEvent),
-            _ => Err(EpollHelperError::HandleEvent(anyhow!(
-                "Unknown event for vhost-user thread"
-            ))),
+            _ => Err(EpollHelperError::UnexpectedEvent(ev_type)),
         };
 
         // If the backend hits and error it is unusable from this point on.

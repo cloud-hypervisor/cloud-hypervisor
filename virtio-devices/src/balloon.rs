@@ -759,9 +759,7 @@ impl EpollHelperHandler for BalloonEpollHandler {
                 }
             }
             _ => {
-                return Err(EpollHelperError::HandleEvent(anyhow!(
-                    "Unknown event for virtio-balloon"
-                )));
+                return Err(EpollHelperError::UnexpectedEvent(ev_type));
             }
         }
 

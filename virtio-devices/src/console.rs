@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::{cmp, io, result};
 
-use anyhow::{Context, anyhow};
+use anyhow::Context;
 use event_monitor::event;
 use libc::{EFD_NONBLOCK, TIOCGWINSZ};
 use log::{error, info, warn};
@@ -627,9 +627,7 @@ impl EpollHelperHandler for ConsoleEpollHandler {
                 }
             }
             _ => {
-                return Err(EpollHelperError::HandleEvent(anyhow!(
-                    "Unknown event for virtio-console"
-                )));
+                return Err(EpollHelperError::UnexpectedEvent(ev_type));
             }
         }
         Ok(())

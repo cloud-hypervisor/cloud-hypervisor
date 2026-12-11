@@ -12,7 +12,7 @@ use std::os::unix::io::AsRawFd;
 use std::sync::{Arc, Mutex};
 use std::{io, result};
 
-use anyhow::{Context, anyhow};
+use anyhow::Context;
 use event_monitor::event;
 use log::{error, info, warn};
 use pci::{PciBarRegion, UNASSIGNED_BAR_ADDRESS};
@@ -256,9 +256,7 @@ impl EpollHelperHandler for PmemEpollHandler {
                 }
             }
             _ => {
-                return Err(EpollHelperError::HandleEvent(anyhow!(
-                    "Unexpected event: {ev_type}"
-                )));
+                return Err(EpollHelperError::UnexpectedEvent(ev_type));
             }
         }
         Ok(())
