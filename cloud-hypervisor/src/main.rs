@@ -1134,7 +1134,7 @@ fn main() {
     let (api_socket_path, api_socket_fd) = match parse_api_socket(&cmd_arguments) {
         Ok(p) => p,
         Err(top_error) => {
-            cloud_hypervisor::cli_print_error_chain(&top_error, "Cloud Hypervisor", |_, _, _| None);
+            util::cli_print_error_chain(&top_error, "Cloud Hypervisor", |_, _, _| None);
             process::exit(1);
         }
     };
@@ -1147,7 +1147,7 @@ fn main() {
             0
         }
         Err(top_error) => {
-            cloud_hypervisor::cli_print_error_chain(&top_error, "Cloud Hypervisor", |_, _, _| None);
+            util::cli_print_error_chain(&top_error, "Cloud Hypervisor", |_, _, _| None);
             1
         }
     };
