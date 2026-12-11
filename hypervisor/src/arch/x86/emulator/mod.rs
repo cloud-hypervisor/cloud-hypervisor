@@ -4,9 +4,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 
-use anyhow::{Context, anyhow};
 use iced_x86::*;
 use log::debug;
+use thiserror::Error;
 
 use crate::StandardRegisters;
 use crate::arch::emulator::{EmulationError, EmulationResult, PlatformEmulator, PlatformError};
@@ -19,6 +19,65 @@ use crate::arch::x86::{
 #[macro_use]
 mod instructions;
 pub use instructions::{advance_string_op_index, string_op_backwards, string_op_repeat_count};
+
+#[derive(Debug, Error)]
+enum Error {
+    #[error("Logical address {logical_addr:#x} cannot be linearized with segment {segment:#x?}")]
+    LinearizeOverflow {
+        logical_addr: u64,
+        segment: SegmentRegister,
+    },
+
+    #[error("Cannot write to read-only segment {0:?}")]
+    WriteToReadOnlySegment(Register),
+
+    #[error("Address {logical_addr:#x} is off limits {limit:#x} (expand down)")]
+    OffLimitsExpandDown { logical_addr: u64, limit: u32 },
+
+    #[error("Address {logical_addr:#x} is off limits {limit:#x}")]
+    OffLimits { logical_addr: u64, limit: u32 },
+
+    #[error("CPU mode {0:?} cannot linearize addresses")]
+    LinearizeUnsupportedMode(CpuMode),
+
+    #[error("Cannot read register {0:?}")]
+    ReadRegister(Register),
+
+    #[error("Cannot write register {0:?}")]
+    WriteRegister(Register),
+
+    #[error("{0:?} is not a segment register")]
+    NotSegmentRegister(Register),
+
+    #[error("Unsupported segment register {0:?}")]
+    UnsupportedSegmentRegister(Register),
+
+    #[error("Protection must be enabled in long mode")]
+    LongModeWithoutProtection,
+
+    #[error("Invalid operand index {0}")]
+    InvalidOperandIndex(u32),
+
+    #[error("Invalid operand size {0}")]
+    InvalidOperandSize(usize),
+
+    #[error("Unsupported operand kind {0:?}")]
+    UnsupportedOperandKind(OpKind),
+
+    #[error("Failed to decode fetched instruction {0:?}")]
+    DecodeFetchedInstruction(Code),
+
+    #[error("No handler for {code:?} in {insn_stream:x?}")]
+    NoHandler { code: Code, insn_stream: Vec<u8> },
+
+    #[error("Failed to emulate {code:?} {insn_stream:x?}")]
+    Emulate {
+        code: Code,
+        insn_stream: Vec<u8>,
+        #[source]
+        source: EmulationError,
+    },
+}
 
 /// x86 CPU modes
 #[derive(Debug, PartialEq, Eq)]
@@ -129,9 +188,13 @@ pub trait CpuStateManager: Clone {
                 Ok(logical_addr
                     .checked_add(segment_register.base)
                     .ok_or_else(|| {
-                        PlatformError::InvalidAddress(anyhow!(
-                            "Logical address {logical_addr:#x} cannot be linearized with segment {segment_register:#x?}"
-                        ))
+                        PlatformError::InvalidAddress(
+                            Error::LinearizeOverflow {
+                                logical_addr,
+                                segment: segment_register,
+                            }
+                            .into(),
+                        )
                     })?)
             }
 
@@ -140,9 +203,9 @@ pub trait CpuStateManager: Clone {
 
                 // Must not write to a read-only segment.
                 if segment_type_ro(segment_type) && write {
-                    return Err(PlatformError::InvalidAddress(anyhow!(
-                        "Cannot write to a read-only segment"
-                    )));
+                    return Err(PlatformError::InvalidAddress(
+                        Error::WriteToReadOnlySegment(segment).into(),
+                    ));
                 }
 
                 let logical_addr = logical_addr & 0xffff_ffffu64;
@@ -155,9 +218,13 @@ pub trait CpuStateManager: Clone {
                 // Expand-down segment
                 if segment_type_expand_down(segment_type) {
                     if logical_addr <= segment_limit.into() {
-                        return Err(PlatformError::InvalidAddress(anyhow!(
-                            "{logical_addr:#x} is off limits {segment_limit:#x} (expand down)"
-                        )));
+                        return Err(PlatformError::InvalidAddress(
+                            Error::OffLimitsExpandDown {
+                                logical_addr,
+                                limit: segment_limit,
+                            }
+                            .into(),
+                        ));
                     }
 
                     if segment_register.db() != 0 {
@@ -168,15 +235,21 @@ pub trait CpuStateManager: Clone {
                 }
 
                 if logical_addr > segment_limit.into() {
-                    return Err(PlatformError::InvalidAddress(anyhow!(
-                        "{logical_addr:#x} is off limits {segment_limit:#x}"
-                    )));
+                    return Err(PlatformError::InvalidAddress(
+                        Error::OffLimits {
+                            logical_addr,
+                            limit: segment_limit,
+                        }
+                        .into(),
+                    ));
                 }
 
                 Ok(logical_addr.wrapping_add(segment_register.base))
             }
 
-            _ => Err(PlatformError::UnsupportedCpuMode(anyhow!("{mode:?}"))),
+            _ => Err(PlatformError::UnsupportedCpuMode(
+                Error::LinearizeUnsupportedMode(mode).into(),
+            )),
         }
     }
 }
@@ -239,9 +312,9 @@ impl CpuStateManager for EmulatorCpuState {
             Register::CR8 => self.sregs.cr8,
 
             r => {
-                return Err(PlatformError::InvalidRegister(anyhow!(
-                    "read_reg invalid GPR {r:?}"
-                )));
+                return Err(PlatformError::InvalidRegister(
+                    Error::ReadRegister(r).into(),
+                ));
             }
         };
 
@@ -262,9 +335,9 @@ impl CpuStateManager for EmulatorCpuState {
                 reg_value & REGISTER_MASK_8
             }
         } else {
-            return Err(PlatformError::InvalidRegister(anyhow!(
-                "read_reg invalid GPR {reg:?}"
-            )));
+            return Err(PlatformError::InvalidRegister(
+                Error::ReadRegister(reg).into(),
+            ));
         };
 
         debug!("Register read: {reg_value:#x} from {reg:?}");
@@ -297,9 +370,9 @@ impl CpuStateManager for EmulatorCpuState {
                 (val & REGISTER_MASK_8, !REGISTER_MASK_8)
             }
         } else {
-            return Err(PlatformError::InvalidRegister(anyhow!(
-                "write_reg invalid register {reg:?}"
-            )));
+            return Err(PlatformError::InvalidRegister(
+                Error::WriteRegister(reg).into(),
+            ));
         };
 
         match reg {
@@ -357,9 +430,9 @@ impl CpuStateManager for EmulatorCpuState {
             Register::CR4 => set_reg!(self.sregs.cr4, mask, reg_value),
             Register::CR8 => set_reg!(self.sregs.cr8, mask, reg_value),
             _ => {
-                return Err(PlatformError::InvalidRegister(anyhow!(
-                    "write_reg invalid register {reg:?}"
-                )));
+                return Err(PlatformError::InvalidRegister(
+                    Error::WriteRegister(reg).into(),
+                ));
             }
         }
 
@@ -368,9 +441,9 @@ impl CpuStateManager for EmulatorCpuState {
 
     fn read_segment(&self, reg: Register) -> Result<SegmentRegister, PlatformError> {
         if !reg.is_segment_register() {
-            return Err(PlatformError::InvalidRegister(anyhow!(
-                "read_segment {reg:?} is not a segment register"
-            )));
+            return Err(PlatformError::InvalidRegister(
+                Error::NotSegmentRegister(reg).into(),
+            ));
         }
 
         match reg {
@@ -380,9 +453,9 @@ impl CpuStateManager for EmulatorCpuState {
             Register::FS => Ok(self.sregs.fs),
             Register::GS => Ok(self.sregs.gs),
             Register::SS => Ok(self.sregs.ss),
-            r => Err(PlatformError::InvalidRegister(anyhow!(
-                "read_segment invalid register {r:?}"
-            ))),
+            r => Err(PlatformError::InvalidRegister(
+                Error::UnsupportedSegmentRegister(r).into(),
+            )),
         }
     }
 
@@ -392,7 +465,9 @@ impl CpuStateManager for EmulatorCpuState {
         segment_register: SegmentRegister,
     ) -> Result<(), PlatformError> {
         if !reg.is_segment_register() {
-            return Err(PlatformError::InvalidRegister(anyhow!("{reg:?}")));
+            return Err(PlatformError::InvalidRegister(
+                Error::NotSegmentRegister(reg).into(),
+            ));
         }
 
         match reg {
@@ -402,7 +477,11 @@ impl CpuStateManager for EmulatorCpuState {
             Register::FS => self.sregs.fs = segment_register,
             Register::GS => self.sregs.gs = segment_register,
             Register::SS => self.sregs.ss = segment_register,
-            r => return Err(PlatformError::InvalidRegister(anyhow!("{r:?}"))),
+            r => {
+                return Err(PlatformError::InvalidRegister(
+                    Error::UnsupportedSegmentRegister(r).into(),
+                ));
+            }
         }
 
         Ok(())
@@ -439,9 +518,9 @@ impl CpuStateManager for EmulatorCpuState {
 
         if (efer & EFER_LMA) == EFER_LMA {
             if mode != CpuMode::Protected {
-                return Err(PlatformError::InvalidState(anyhow!(
-                    "Protection must be enabled in long mode"
-                )));
+                return Err(PlatformError::InvalidState(
+                    Error::LongModeWithoutProtection.into(),
+                ));
             }
 
             mode = CpuMode::Long;
@@ -573,28 +652,34 @@ impl<T: CpuStateManager> Emulator<'_, T> {
                 decoder.set_ip(last_decoded_ip);
                 decoder.decode_out(&mut insn);
                 if decoder.last_error() != DecoderError::None {
-                    return Err(EmulationError::InstructionFetchingError(anyhow!(
-                        "{:?}",
-                        insn.code()
-                    )));
+                    return Err(EmulationError::InstructionFetchingError(
+                        Error::DecodeFetchedInstruction(insn.code()).into(),
+                    ));
                 }
             }
 
             // Emulate the decoded instruction
             Emulator::get_handler(insn.code())
                 .ok_or_else(|| {
-                    EmulationError::UnsupportedInstruction(anyhow!(
-                        "{:?} {:x?}",
-                        insn.code(),
-                        insn_stream
-                    ))
+                    EmulationError::UnsupportedInstruction(
+                        Error::NoHandler {
+                            code: insn.code(),
+                            insn_stream: insn_stream.to_vec(),
+                        }
+                        .into(),
+                    )
                 })?
                 .emulate(&insn, &mut state, self.platform)
-                .context(anyhow!(
-                    "Failed to emulate {:?} {:x?}",
-                    insn.code(),
-                    insn_stream
-                ))?;
+                .map_err(|source| {
+                    EmulationError::EmulationError(
+                        Error::Emulate {
+                            code: insn.code(),
+                            insn_stream: insn_stream.to_vec(),
+                            source,
+                        }
+                        .into(),
+                    )
+                })?;
 
             last_decoded_ip = decoder.ip();
             num_insn_emulated += 1;
