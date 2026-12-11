@@ -1529,6 +1529,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+ "util",
  "vfio-bindings",
  "vfio-ioctls",
  "vfio_user",

@@ -11,6 +11,7 @@ use std::{io, process, result};
 
 use log::{error, info, warn};
 use thiserror::Error;
+use util::flatten_error_chain_to_string;
 use vfio_bindings::bindings::vfio::*;
 use vfio_ioctls::VfioIrq;
 use vfio_user::{Client, Error as VfioUserError};
@@ -520,7 +521,7 @@ where
         if region.file_offset().is_some() {
             let gpa = region.start_addr().raw_value();
             if let Err(e) = self.map(gpa, gpa, region.len()) {
-                error!("FATAL: vfio-user: {e}");
+                error!("FATAL: vfio-user: {}", flatten_error_chain_to_string(&e));
                 process::exit(1);
             }
         }
@@ -530,7 +531,7 @@ where
         if region.file_offset().is_some()
             && let Err(e) = self.unmap(region.start_addr().raw_value(), region.len())
         {
-            error!("FATAL: vfio-user: {e}");
+            error!("FATAL: vfio-user: {}", flatten_error_chain_to_string(&e));
             process::exit(1);
         }
     }
