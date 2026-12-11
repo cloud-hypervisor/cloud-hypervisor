@@ -4,8 +4,6 @@
 //
 
 use std::borrow::Borrow;
-use std::error::Error as StdError;
-use std::iter::successors;
 use std::ops::Deref;
 use std::os::fd::AsFd;
 use std::sync::{Arc, Mutex, Weak};
@@ -13,6 +11,7 @@ use std::{fmt, io, mem, process};
 
 use log::{error, info, warn};
 use thiserror::Error;
+use util::flatten_error_chain_to_string;
 use vm_memory::bitmap::{AtomicBitmap, BS, NewBitmap};
 use vm_memory::mmap::{FromRangesError, MmapRegionBuilder, MmapRegionError};
 use vm_memory::{
@@ -405,11 +404,10 @@ impl Drop for GuestRegion {
         if *self.registered.get_mut().unwrap()
             && let Err(e) = self.unregister()
         {
-            let err_chain = successors(Some(&e as &dyn StdError), |err| (*err).source())
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join(": ");
-            error!("FATAL: Error releasing memory region: {err_chain}");
+            error!(
+                "FATAL: Error releasing memory region: {}",
+                flatten_error_chain_to_string(&e)
+            );
             process::exit(1);
         }
         if self.mergeable {

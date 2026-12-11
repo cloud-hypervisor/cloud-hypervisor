@@ -1213,6 +1213,7 @@ dependencies = [
  "libc",
  "log",
  "thiserror",
+ "util",
  "vm-memory",
 ]
 
