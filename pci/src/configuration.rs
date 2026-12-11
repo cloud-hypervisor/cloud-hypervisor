@@ -950,8 +950,9 @@ impl PciConfiguration {
 
     /// Returns the decoded guest base address for `bar_idx`, or
     /// [`UNASSIGNED_BAR_ADDRESS`] when its address space decoding is disabled
-    /// in the command register. Returns `None` for unused slots and the upper
-    /// half of a 64-bit BAR.
+    /// in the command register or its address sits at the top of its address
+    /// space (as during a size probe). Returns `None` for unused slots and the
+    /// upper half of a 64-bit BAR.
     pub fn bar_address(&self, bar_idx: usize) -> Option<u64> {
         let command = self.read_reg(COMMAND_REG);
         if bar_idx == ROM_BAR_IDX {
@@ -961,9 +962,12 @@ impl PciConfiguration {
             if command & COMMAND_REG_MEMORY_SPACE_MASK == 0 {
                 return Some(UNASSIGNED_BAR_ADDRESS);
             }
-            return Some(u64::from(
-                self.rom_bar_addr & self.writable_bits[ROM_BAR_REG],
-            ));
+            let mask = self.writable_bits[ROM_BAR_REG];
+            let address = self.rom_bar_addr & mask;
+            if address == mask {
+                return Some(UNASSIGNED_BAR_ADDRESS);
+            }
+            return Some(u64::from(address));
         }
 
         let region_type = self.bars.get(bar_idx)?.r#type?;
@@ -972,12 +976,21 @@ impl PciConfiguration {
         }
 
         let reg_idx = BAR0_REG + bar_idx;
-        let mut address = u64::from(self.bars[bar_idx].addr & self.writable_bits[reg_idx]);
+        let mask_lo = self.writable_bits[reg_idx];
+        let lo = self.bars[bar_idx].addr & mask_lo;
         if region_type == PciBarRegionType::Memory64BitRegion {
-            address |=
-                u64::from(self.bars[bar_idx + 1].addr & self.writable_bits[reg_idx + 1]) << 32;
+            let mask_hi = self.writable_bits[reg_idx + 1];
+            let hi = self.bars[bar_idx + 1].addr & mask_hi;
+            if lo == mask_lo && hi == mask_hi {
+                return Some(UNASSIGNED_BAR_ADDRESS);
+            }
+            Some((u64::from(hi) << 32) | u64::from(lo))
+        } else {
+            if lo == mask_lo {
+                return Some(UNASSIGNED_BAR_ADDRESS);
+            }
+            Some(u64::from(lo))
         }
-        Some(address)
     }
 
     /// Adds the capability `cap_data` to the list of capabilities.
@@ -1558,6 +1571,42 @@ mod tests {
 
         cfg.write_config_register(ROM_BAR_REG, 0, &0xf100_0000u32.to_le_bytes());
         assert_eq!(cfg.bar_address(ROM_BAR_IDX), Some(0xf100_0000));
+    }
+
+    #[test]
+    fn bar_address_treats_top_of_space_as_unassigned() {
+        let mut cfg = reloc_config(None);
+        let bar32 = PciBarConfiguration::new(
+            0,
+            RELOC_BAR_SIZE,
+            PciBarRegionType::Memory32BitRegion,
+            PciBarPrefetchable::NotPrefetchable,
+        )
+        .set_address(u64::from(u32::MAX) + 1 - RELOC_BAR_SIZE);
+        cfg.add_pci_bar(&bar32).unwrap();
+
+        let bar64 = PciBarConfiguration::new(
+            2,
+            RELOC_BAR_SIZE,
+            PciBarRegionType::Memory64BitRegion,
+            PciBarPrefetchable::NotPrefetchable,
+        )
+        .set_address(u64::MAX - RELOC_BAR_SIZE + 1);
+        cfg.add_pci_bar(&bar64).unwrap();
+
+        let rom = PciBarConfiguration::new(
+            ROM_BAR_IDX,
+            RELOC_BAR_SIZE,
+            PciBarRegionType::Memory32BitRegion,
+            PciBarPrefetchable::NotPrefetchable,
+        )
+        .set_address(u64::from(u32::MAX) + 1 - RELOC_BAR_SIZE);
+        cfg.add_pci_rom_bar(&rom, 1).unwrap();
+
+        cfg.write_reg(COMMAND_REG, COMMAND_REG_MEMORY_SPACE_MASK);
+        assert_eq!(cfg.bar_address(0), Some(UNASSIGNED_BAR_ADDRESS));
+        assert_eq!(cfg.bar_address(2), Some(UNASSIGNED_BAR_ADDRESS));
+        assert_eq!(cfg.bar_address(ROM_BAR_IDX), Some(UNASSIGNED_BAR_ADDRESS));
     }
 
     #[test]
