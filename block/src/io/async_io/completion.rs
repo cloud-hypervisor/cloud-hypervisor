@@ -72,6 +72,11 @@ impl CompletionCommon {
         self.eventfd.write(1).unwrap();
     }
 
+    /// Enqueues a completion without signalling eventfd.
+    pub(crate) fn enqueue(&mut self, completion: AsyncIoCompletion) {
+        self.queue.push_back(completion);
+    }
+
     pub(crate) fn next_completed(&mut self) -> Option<AsyncIoCompletion> {
         self.queue.pop_front()
     }

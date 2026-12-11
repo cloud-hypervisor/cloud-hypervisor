@@ -133,6 +133,10 @@ impl AioDataIo {
             return Some(completion);
         }
 
+        if self.in_flight.is_empty() {
+            return None;
+        }
+
         let mut events = [aio::IoEvent::default(); 32];
         let rc = match self.ctx.get_events(0, &mut events, None) {
             Ok(rc) => rc,
@@ -142,7 +146,7 @@ impl AioDataIo {
             }
         };
         for event in &events[..rc] {
-            self.completions.complete(AsyncIoCompletion::new(
+            self.completions.enqueue(AsyncIoCompletion::new(
                 event.data,
                 event.res as i32,
                 self.in_flight
@@ -218,5 +222,38 @@ mod tests {
         assert_eq!(completion.result, -libc::EIO);
         assert!(completion.buffer.is_none());
         assert!(data_io.next_completion().is_none());
+    }
+
+    #[test]
+    fn aio_kernel_completion_does_not_resignal_notifier() {
+        let temp = TempFile::new().unwrap();
+        let file = temp.as_file();
+        file.set_len(4096).unwrap();
+
+        let mut data_io = AioDataIo::new(8).unwrap();
+        data_io
+            .submit_operation(
+                file.as_raw_fd(),
+                AsyncIoOperation::write_from_vec(0, OwnedIoBuffer::new(512, 512).unwrap(), 42),
+            )
+            .unwrap();
+
+        // Wait for kernel AIO to signal the notifier, then clear it as
+        // BlockEpollHandler does before draining completions.
+        for _ in 0..1000 {
+            if data_io.notifier().read().is_ok() {
+                break;
+            }
+            sleep(Duration::from_millis(1));
+        }
+
+        let completion = wait_for_completion(&mut data_io);
+        assert_eq!(completion.user_data, 42);
+        assert_eq!(completion.result, 512);
+        assert!(data_io.next_completion().is_none());
+
+        // Draining kernel completions must not write to the eventfd again.
+        let err = data_io.notifier().read().unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
     }
 }
