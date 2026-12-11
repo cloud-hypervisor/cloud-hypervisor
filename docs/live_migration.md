@@ -402,8 +402,9 @@ Backward migrations, such as `v54 -> v52`, are **not** supported. Experimental
 features, such as `memory_mode=postcopy`, are excluded from this guarantee.
 
 Since `v56`, snapshots and migrated VM state record the Cloud Hypervisor
-version. On restore and incoming migration, Cloud Hypervisor logs it and warns
-if it is outside "n-2".
+version, the CPU architecture, and the hypervisor. On restore and incoming
+migration, Cloud Hypervisor logs the version, warns if it is outside "n-2", and
+rejects state from another CPU architecture or hypervisor.
 
 New VMM functionality is designed in a way that it does not cause any
 incompatibility for VMs coming from older versions of Cloud Hypervisor. If new

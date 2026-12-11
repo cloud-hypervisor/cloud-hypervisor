@@ -2978,6 +2978,10 @@ pub struct SnapshotMetadata {
 pub struct SnapshotCompat {
     /// Cloud Hypervisor version, e.g. "56.0.0".
     pub version: String,
+    /// CPU architecture, e.g. "x86_64".
+    pub arch: String,
+    /// Hypervisor, e.g. "KVM".
+    pub hypervisor: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]

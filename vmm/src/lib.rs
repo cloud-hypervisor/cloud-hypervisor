@@ -4,6 +4,7 @@
 //
 
 use std::collections::{HashMap, HashSet};
+use std::env::consts::ARCH;
 use std::fs::File;
 use std::io::{Read, Write, stdout};
 use std::net::TcpListener;
@@ -1003,6 +1004,8 @@ impl Vmm {
         let snapshot_metadata = SnapshotMetadata {
             compat: SnapshotCompat {
                 version: vmm_version.version.clone(),
+                arch: ARCH.to_owned(),
+                hypervisor: hypervisor.hypervisor_type().to_string(),
             },
             info: SnapshotInfo {
                 build_version: vmm_version.build_version.clone(),
