@@ -21,7 +21,6 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 use std::{any, io, mem, panic, path, process, result, thread};
 
-use anyhow::anyhow;
 #[cfg(feature = "dbus_api")]
 use api::dbus::{DBusApiOptions, DBusApiShutdownChannels};
 use api::http::HttpApiHandle;
@@ -257,6 +256,21 @@ pub enum MemoryZoneUpdateError {
     /// rejected because no assumptions can be made about which update is the correct one.
     #[error("Multiple updates were specified for memory zone with ID \"{0}\"")]
     MultipleUpdates(String),
+}
+
+#[derive(Debug, Error)]
+pub(crate) enum MigrationConflictError {
+    #[error("There is already an existing VM")]
+    VmAlreadyExists,
+
+    #[error("A migration is already in progress")]
+    MigrationInProgress,
+
+    #[error("An on-demand memory restore is still in progress")]
+    OnDemandRestoreInProgress,
+
+    #[error("There is no ongoing migration")]
+    NoOngoingMigration,
 }
 
 #[derive(Debug, Error)]
@@ -3654,14 +3668,14 @@ impl RequestHandler for Vmm {
     ) -> result::Result<(), MigratableError> {
         match &self.vm {
             VmOwnership::Owned(_vm) => {
-                return Err(MigratableError::Conflict(anyhow!(
-                    "There is already an existing VM"
-                )));
+                return Err(MigratableError::Conflict(
+                    MigrationConflictError::VmAlreadyExists.into(),
+                ));
             }
             VmOwnership::Migration { .. } => {
-                return Err(MigratableError::Conflict(anyhow!(
-                    "A migration is already in progress"
-                )));
+                return Err(MigratableError::Conflict(
+                    MigrationConflictError::MigrationInProgress.into(),
+                ));
             }
             VmOwnership::None => {}
         }
@@ -3726,15 +3740,15 @@ impl RequestHandler for Vmm {
         match self.vm {
             VmOwnership::Owned(ref vm) => {
                 if vm.restoring() {
-                    return Err(MigratableError::Conflict(anyhow!(
-                        "An on-demand memory restore is still in progress"
-                    )));
+                    return Err(MigratableError::Conflict(
+                        MigrationConflictError::OnDemandRestoreInProgress.into(),
+                    ));
                 }
             }
             VmOwnership::Migration { .. } => {
-                return Err(MigratableError::Conflict(anyhow!(
-                    "A migration is already in progress"
-                )));
+                return Err(MigratableError::Conflict(
+                    MigrationConflictError::MigrationInProgress.into(),
+                ));
             }
             VmOwnership::None => {
                 return Err(MigratableError::MigrateSend(
@@ -3878,9 +3892,9 @@ impl RequestHandler for Vmm {
             ..
         } = &self.vm
         else {
-            return Err(MigratableError::Conflict(anyhow!(
-                "There is no ongoing migration"
-            )));
+            return Err(MigratableError::Conflict(
+                MigrationConflictError::NoOngoingMigration.into(),
+            ));
         };
 
         migration_worker_handle.try_cancel_migration();
