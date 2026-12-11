@@ -38,7 +38,6 @@ const STATUS_REG_W1C_MASK: u32 = 0xf900_0000;
 const BAR0_REG: usize = 4;
 const ROM_BAR_REG: usize = 12;
 const ROM_BAR_IDX: usize = 6;
-const BAR_SIZE_PROBE_ALL_ONES: u32 = 0xffff_ffff;
 const BAR_IO_ADDR_MASK: u32 = 0xffff_fffc;
 const BAR_MEM_ADDR_MASK: u32 = 0xffff_fff0;
 const ROM_BAR_ADDR_MASK: u32 = 0xffff_f800;
@@ -528,7 +527,6 @@ pub struct PciConfiguration {
     registers: [u32; NUM_CONFIGURATION_REGISTERS],
     writable_bits: [u32; NUM_CONFIGURATION_REGISTERS], // writable bits for each register.
     bars: [PciBar; NUM_BAR_REGS],
-    rom_bar_addr: u32,
     rom_bar_size: u32,
     rom_bar_used: bool,
     // Contains the byte offset and size of the last capability.
@@ -652,7 +650,6 @@ impl PciConfiguration {
             registers,
             writable_bits,
             bars,
-            rom_bar_addr,
             rom_bar_size,
             rom_bar_used,
             last_capability,
@@ -676,7 +673,6 @@ impl PciConfiguration {
                 registers,
                 writable_bits,
                 bars,
-                state.rom_bar_addr,
                 state.rom_bar_size,
                 state.rom_bar_used,
                 state.last_capability,
@@ -715,7 +711,6 @@ impl PciConfiguration {
                 writable_bits,
                 [PciBar::default(); NUM_BAR_REGS],
                 0,
-                0,
                 false,
                 None,
                 None,
@@ -726,7 +721,6 @@ impl PciConfiguration {
             registers,
             writable_bits,
             bars,
-            rom_bar_addr,
             rom_bar_size,
             rom_bar_used,
             last_capability,
@@ -736,11 +730,21 @@ impl PciConfiguration {
     }
 
     fn state(&self) -> PciConfigurationState {
+        let mut bars = self.bars.to_vec();
+        for (bar_idx, bar) in bars.iter_mut().enumerate() {
+            if bar.used {
+                bar.addr = self.registers[BAR0_REG + bar_idx];
+            }
+        }
         PciConfigurationState {
             registers: (&self.registers).into(),
             writable_bits: (&self.writable_bits).into(),
-            bars: self.bars.to_vec(),
-            rom_bar_addr: self.rom_bar_addr,
+            bars,
+            rom_bar_addr: if self.rom_bar_used {
+                self.registers[ROM_BAR_REG]
+            } else {
+                0
+            },
             rom_bar_size: self.rom_bar_size,
             rom_bar_used: self.rom_bar_used,
             last_capability: self.last_capability,
@@ -880,7 +884,6 @@ impl PciConfiguration {
 
                 self.registers[reg_idx + 1] = (config.addr >> 32) as u32;
                 self.writable_bits[reg_idx + 1] = !((config.size - 1) >> 32) as u32;
-                self.bars[bar_idx + 1].addr = self.registers[reg_idx + 1];
                 self.bars[bar_idx].size = bar_size_lo;
                 self.bars[bar_idx + 1].size = bar_size_hi;
                 self.bars[bar_idx + 1].used = true;
@@ -898,7 +901,6 @@ impl PciConfiguration {
 
         self.registers[reg_idx] = ((config.addr as u32) & mask) | lower_bits;
         self.writable_bits[reg_idx] = mask;
-        self.bars[bar_idx].addr = self.registers[reg_idx];
         self.bars[bar_idx].used = true;
         self.bars[bar_idx].r#type = Some(config.region_type);
 
@@ -940,7 +942,6 @@ impl PciConfiguration {
 
         self.registers[reg_idx] = (config.addr as u32) | active;
         self.writable_bits[reg_idx] = ROM_BAR_ADDR_MASK & !(config.size - 1) as u32;
-        self.rom_bar_addr = self.registers[reg_idx];
         self.rom_bar_size =
             encode_32_bits_bar_size(config.size as u32).ok_or(Error::Encode32BarSize)?;
         self.rom_bar_used = true;
@@ -1086,60 +1087,6 @@ impl PciConfiguration {
                 u32::from_le_bytes(*data.as_array().expect("data should be 4 bytes")),
             ),
             _ => (),
-        }
-
-        self.commit_bar_address(reg_idx, data);
-    }
-
-    fn commit_bar_address(&mut self, reg_idx: usize, data: &[u8]) {
-        let Some(data) = data.as_array::<4>() else {
-            return;
-        };
-        let value = u32::from_le_bytes(*data);
-
-        // Ignore the case where the BAR size is being asked for.
-        if self.is_bar_size_probe(reg_idx, value) {
-            return;
-        }
-
-        if (BAR0_REG..BAR0_REG + NUM_BAR_REGS).contains(&reg_idx) {
-            let bar_idx = reg_idx - BAR0_REG;
-            if let Some(bar_type) = self.bars[bar_idx].r#type {
-                // In case of 64 bits memory BAR, wait until the upper register
-                // is written so we don't expose a half-updated address.
-                if bar_type != PciBarRegionType::Memory64BitRegion {
-                    self.bars[bar_idx].addr = value;
-                }
-            } else if bar_idx > 0
-                && self.bars[bar_idx].used
-                && self.bars[bar_idx - 1].r#type == Some(PciBarRegionType::Memory64BitRegion)
-            {
-                self.bars[bar_idx].addr = value;
-                self.bars[bar_idx - 1].addr = self.registers[reg_idx - 1];
-            }
-        } else if reg_idx == ROM_BAR_REG && (value & ROM_BAR_ADDR_MASK != ROM_BAR_ADDR_MASK) {
-            self.rom_bar_addr = value;
-        }
-    }
-
-    /// Guests determine a BAR's size by disabling address decoding, writing
-    /// ones to its address bits, and reading back the device's size mask.
-    /// Matching only the address portion recognizes probes that preserve the
-    /// BAR type bits, such as OpenBSD's `0xffff_fff0`, and keeps them out of
-    /// the BAR reprogramming path. A 64-bit BAR's upper half and an unused BAR
-    /// have no type bits and therefore use the literal all-ones pattern.
-    fn is_bar_size_probe(&self, reg_idx: usize, value: u32) -> bool {
-        if !(BAR0_REG..BAR0_REG + NUM_BAR_REGS).contains(&reg_idx) {
-            return false;
-        }
-
-        let bar_idx = reg_idx - BAR0_REG;
-        match self.bars[bar_idx].r#type {
-            Some(PciBarRegionType::IoRegion) => value & BAR_IO_ADDR_MASK == BAR_IO_ADDR_MASK,
-            Some(PciBarRegionType::Memory32BitRegion | PciBarRegionType::Memory64BitRegion) => {
-                value & BAR_MEM_ADDR_MASK == BAR_MEM_ADDR_MASK
-            }
-            None => value == BAR_SIZE_PROBE_ALL_ONES,
         }
     }
 }
@@ -1496,8 +1443,8 @@ mod tests {
 
         cfg.add_pci_bar(&bar).unwrap();
 
-        cfg.write_config_register(BAR0_REG, 0, &BAR_SIZE_PROBE_ALL_ONES.to_le_bytes());
-        cfg.write_config_register(BAR0_REG + 1, 0, &BAR_SIZE_PROBE_ALL_ONES.to_le_bytes());
+        cfg.write_config_register(BAR0_REG, 0, &0xffff_ffffu32.to_le_bytes());
+        cfg.write_config_register(BAR0_REG + 1, 0, &0xffff_ffffu32.to_le_bytes());
         cfg.write_config_register(BAR0_REG, 0, &(bar_addr as u32).to_le_bytes());
         cfg.write_config_register(COMMAND_REG, 0, &COMMAND_REG_MEMORY_SPACE_MASK.to_le_bytes());
 
