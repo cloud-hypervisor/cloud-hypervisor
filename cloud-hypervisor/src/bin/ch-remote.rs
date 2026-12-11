@@ -1028,7 +1028,7 @@ fn main() {
     let cli = Cli::parse();
 
     let fd_command = prepare_fd_command(&cli.command).unwrap_or_else(|error| {
-        cloud_hypervisor::cli_print_error_chain(&error, "ch-remote", |_, _, _| None);
+        util::cli_print_error_chain(&error, "ch-remote", |_, _, _| None);
         process::exit(1);
     });
 
@@ -1141,11 +1141,7 @@ fn main() {
         }
 
         let top_error: &dyn error::Error = &top_error;
-        cloud_hypervisor::cli_print_error_chain(
-            top_error,
-            "ch-remote",
-            server_api_error_display_modifier,
-        );
+        util::cli_print_error_chain(top_error, "ch-remote", server_api_error_display_modifier);
         process::exit(1)
     }
 }
