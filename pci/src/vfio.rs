@@ -435,8 +435,8 @@ impl VfioBarMemoryRegion {
                 if was_p2p_mapped {
                     self.map_for_p2p(vfio).unwrap_or_else(|rollback| {
                         error!(
-                            "FATAL: Failed to restore BAR P2P mapping: {:#}",
-                            anyhow!(rollback)
+                            "FATAL: Failed to restore BAR P2P mapping: {}",
+                            flatten_error_chain_to_string(&rollback)
                         );
                         process::exit(1);
                     });
@@ -471,8 +471,8 @@ impl VfioBarMemoryRegion {
             })
             .unwrap_or_else(|rollback| {
                 error!(
-                    "FATAL: Failed to restore BAR mapping: {:#}",
-                    anyhow!(rollback)
+                    "FATAL: Failed to restore BAR mapping: {}",
+                    flatten_error_chain_to_string(&rollback)
                 );
                 process::exit(1);
             });
@@ -492,8 +492,8 @@ impl VfioBarMemoryRegion {
                 if was_p2p_mapped {
                     self.map_for_p2p(vfio).unwrap_or_else(|rollback| {
                         error!(
-                            "FATAL: Failed to restore BAR P2P mapping: {:#}",
-                            anyhow!(rollback)
+                            "FATAL: Failed to restore BAR P2P mapping: {}",
+                            flatten_error_chain_to_string(&rollback)
                         );
                         process::exit(1);
                     });
@@ -1116,16 +1116,16 @@ impl VfioCommon {
                 if memory_space_enabled {
                     if let Err(e) = bar_memory_region.map_for_p2p(&*self.vfio_wrapper) {
                         error!(
-                            "Could not map region {} for peer to peer DMA: {:#}",
+                            "Could not map region {} for peer to peer DMA: {}",
                             mmio_region.index,
-                            anyhow!(e)
+                            flatten_error_chain_to_string(&e)
                         );
                     }
                 } else if let Err(e) = bar_memory_region.unmap_p2p() {
                     error!(
-                        "Could not unmap region {} for peer to peer DMA: {:#}",
+                        "Could not unmap region {} for peer to peer DMA: {}",
                         mmio_region.index,
-                        anyhow!(e)
+                        flatten_error_chain_to_string(&e)
                     );
                 }
             }
@@ -1176,8 +1176,8 @@ impl VfioCommon {
                         if let Err(rollback) = rollback {
                             // Continuing would leave the BAR with inconsistent mappings.
                             error!(
-                                "FATAL: Failed to restore BAR mapping: {:#}",
-                                anyhow!(rollback)
+                                "FATAL: Failed to restore BAR mapping: {}",
+                                flatten_error_chain_to_string(&rollback)
                             );
                             process::exit(1);
                         }
