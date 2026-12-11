@@ -225,7 +225,7 @@ impl GuestRegion {
         }
 
         info!(
-            "Created userspace mapping: {:#} -> {:#} {:#}",
+            "Created userspace mapping: {:#x} -> {:#x} {:#x}",
             guest_phys_addr, userspace_addr as usize, memory_size
         );
 
@@ -294,7 +294,7 @@ impl GuestRegion {
         *registered = false;
 
         info!(
-            "Removed userspace mapping: {:#} -> {:#} {:#}",
+            "Removed userspace mapping: {:#x} -> {:#x} {:#x}",
             guest_phys_addr, userspace_addr as usize, memory_size
         );
 
