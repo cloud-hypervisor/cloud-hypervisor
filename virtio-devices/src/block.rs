@@ -953,7 +953,8 @@ impl Block {
                 if avail_features & (1u64 << VIRTIO_BLK_F_WRITE_ZEROES) != 0 {
                     config.max_write_zeroes_sectors = u32::MAX;
                     config.max_write_zeroes_seg = MAX_DISCARD_WRITE_ZEROES_SEG;
-                    config.write_zeroes_may_unmap = if discard_supported { 1 } else { 0 };
+                    config.write_zeroes_may_unmap =
+                        u8::from(discard_supported && disk_image.punch_hole_zeroes_data());
                 }
                 if avail_features & (1u64 << VIRTIO_BLK_F_DISCARD) != 0 {
                     config.max_discard_sectors = u32::MAX;
