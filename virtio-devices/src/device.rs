@@ -13,7 +13,6 @@ use std::sync::atomic::AtomicU8;
 use std::sync::{Arc, Mutex};
 use std::{cmp, io, result, thread};
 
-use anyhow::anyhow;
 use libc::EFD_NONBLOCK;
 use log::{error, info, warn};
 use pci::PciBarRegion;
@@ -463,11 +462,10 @@ impl Pausable for VirtioCommon {
         // Signal each activated queue eventfd so workers process restored queues
         // that may already contain pending requests.
         for (_, queue_evt) in &self.queue_evts {
-            queue_evt.write(1).map_err(|e| {
-                MigratableError::Resume(anyhow!(
-                    "Could not notify restored virtio worker on resume: {e}"
-                ))
-            })?;
+            queue_evt
+                .write(1)
+                .map_err(Error::NotifyRestoredWorker)
+                .map_err(|e| MigratableError::Resume(e.into()))?;
         }
 
         // Also trigger interrupts into the guest to wake up the driver to avoid a "livelock"
