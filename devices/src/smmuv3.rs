@@ -6,7 +6,6 @@ use std::collections::BTreeSet;
 use std::result;
 use std::sync::{Arc, Barrier};
 
-use anyhow::anyhow;
 use log::{debug, warn};
 use serde::{Deserialize, Serialize};
 use thiserror::Error as ThisError;
@@ -286,6 +285,8 @@ pub enum Error {
     AccessWidth(usize),
     #[error("Unknown register offset {0:#x}")]
     UnknownOffset(u64),
+    #[error("SMMUv3 with a Tegra241 CMDQV does not support snapshot")]
+    SnapshotWithCmdqv,
 }
 
 impl Error {
@@ -1078,9 +1079,7 @@ impl Snapshottable for Smmuv3 {
 
     fn snapshot(&mut self) -> result::Result<Snapshot, MigratableError> {
         if self.cmdqv.is_some() {
-            return Err(MigratableError::Snapshot(anyhow!(
-                "SMMUv3 with a Tegra241 CMDQV does not support snapshot"
-            )));
+            return Err(MigratableError::Snapshot(Error::SnapshotWithCmdqv.into()));
         }
 
         Snapshot::new_from_state(&self.state())
