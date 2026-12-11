@@ -13,7 +13,6 @@ use std::path::PathBuf;
 use std::sync::{Arc, Barrier, Mutex};
 use std::{cmp, io, process, result};
 
-use anyhow::{Context, anyhow};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use log::{debug, error, info, warn};
@@ -166,8 +165,32 @@ pub enum VfioPciError {
     ExtendedCapNoSpace(u16),
     #[error("Mismatched dwords and write masks for the extended capability {0:#x}")]
     ExtendedCapMismatchedWriteMasks(u16),
-    #[error("Failed to restore VFIO migration state")]
-    RestoreMigration(#[source] anyhow::Error),
+    #[error("Failed to retrieve VfioMigrationData")]
+    RetrieveVfioMigrationData(#[source] MigratableError),
+    #[error("Snapshot carries VFIO migration state but the device does not support migration")]
+    MigrationStateWithoutSupport,
+    #[error("Failed to base64-decode the VFIO migration blob: {0}")]
+    DecodeMigrationBlob(base64::DecodeError),
+    #[error("Failed to load migration data for restoring VFIO device")]
+    LoadMigrationData(#[source] MigratableError),
+}
+
+#[derive(Debug, Error)]
+pub(crate) enum VfioMigrationError {
+    #[error("VFIO set_migration_state({0:?}) failed")]
+    SetMigrationState(VfioMigrationState, #[source] VfioError),
+    #[error("VFIO migration data read failed")]
+    ReadMigrationData(#[source] VfioError),
+    #[error("VFIO migration data write failed")]
+    WriteMigrationData(#[source] VfioError),
+    #[error("VFIO start_dma_logging failed")]
+    StartDmaLogging(#[source] VfioError),
+    #[error("VFIO stop_dma_logging failed")]
+    StopDmaLogging(#[source] VfioError),
+    #[error("VFIO report_dma_logging failed")]
+    ReportDmaLogging(#[source] VfioError),
+    #[error("VFIO device live migration is not supported behind a virtual IOMMU")]
+    BehindVirtualIommu,
 }
 
 #[derive(Copy, Clone)]
@@ -1272,11 +1295,8 @@ impl VfioCommon {
 
         if let Some(state) = state.as_ref() {
             let mig: Option<VfioMigrationData> =
-                vm_migration::state_from_id(snapshot, VFIO_MIGRATION_ID).map_err(|e| {
-                    VfioPciError::RestoreMigration(anyhow!(
-                        "Failed to get VfioMigrationData from Snapshot: {e}"
-                    ))
-                })?;
+                vm_migration::state_from_id(snapshot, VFIO_MIGRATION_ID)
+                    .map_err(VfioPciError::RetrieveVfioMigrationData)?;
             vfio_common.set_state(state, msi_state, msix_state, mig)?;
         } else {
             vfio_common.parse_capabilities(bdf)?;
@@ -2393,9 +2413,7 @@ impl VfioCommon {
         // A snapshot carrying VFIO migration state cannot be restored onto a
         // device without migration support.
         if migration_data.is_some() && self.migration_flags.is_none() {
-            return Err(VfioPciError::RestoreMigration(anyhow!(
-                "snapshot carries VFIO migration state but the device does not support migration"
-            )));
+            return Err(VfioPciError::MigrationStateWithoutSupport);
         }
 
         if let (Some(intx), Some(interrupt_source_group)) =
@@ -2422,14 +2440,11 @@ impl VfioCommon {
         // Replay the opaque device state captured at snapshot. The kernel walks
         // the intermediate STOP arc internally, so RESUMING is a single write.
         if let Some(mig) = migration_data {
-            let blob = BASE64_STANDARD.decode(mig.blob.as_bytes()).map_err(|e| {
-                VfioPciError::RestoreMigration(anyhow!(
-                    "Failed to base64-decode migration blob: {e}"
-                ))
-            })?;
+            let blob = BASE64_STANDARD
+                .decode(mig.blob.as_bytes())
+                .map_err(VfioPciError::DecodeMigrationBlob)?;
             self.load_migration_data(&blob)
-                .context("Failed to load migration data for restoring VFIO device")
-                .map_err(VfioPciError::RestoreMigration)?;
+                .map_err(VfioPciError::LoadMigrationData)?;
         }
 
         self.patches = state.patches.clone();
@@ -2464,11 +2479,14 @@ impl VfioCommon {
         Ok(())
     }
 
-    fn transition_migration_state(&self, target: VfioMigrationState) -> anyhow::Result<()> {
+    fn transition_migration_state(
+        &self,
+        target: VfioMigrationState,
+    ) -> Result<(), VfioMigrationError> {
         debug!("VFIO migration transition -> {target:?}");
         self.vfio_wrapper
             .set_migration_state(target)
-            .with_context(|| format!("VFIO set_migration_state({target:?}) failed"))
+            .map_err(|e| VfioMigrationError::SetMigrationState(target, e))
     }
 
     fn reset_and_rearm(&self) {
@@ -2491,7 +2509,7 @@ impl VfioCommon {
         &self,
         target: VfioMigrationState,
         recover: Option<VfioMigrationState>,
-    ) -> anyhow::Result<()> {
+    ) -> Result<(), VfioMigrationError> {
         let Err(err) = self.transition_migration_state(target) else {
             return Ok(());
         };
@@ -2512,7 +2530,7 @@ impl VfioCommon {
             VfioMigrationState::StopCopy,
             Some(VfioMigrationState::Stop),
         )
-        .map_err(MigratableError::Snapshot)?;
+        .map_err(|e| MigratableError::Snapshot(e.into()))?;
 
         let data = self.vfio_wrapper.read_migration_data();
 
@@ -2521,11 +2539,11 @@ impl VfioCommon {
         // either way and reset it if even that fails.
         let stop = self
             .transition_migration_state_with_recovery(VfioMigrationState::Stop, None)
-            .map_err(MigratableError::Snapshot);
+            .map_err(|e| MigratableError::Snapshot(e.into()));
 
-        let data = data
-            .context("VFIO migration data read failed")
-            .map_err(MigratableError::Snapshot)?;
+        let data = data.map_err(|e| {
+            MigratableError::Snapshot(VfioMigrationError::ReadMigrationData(e).into())
+        })?;
         stop?;
         Ok(data)
     }
@@ -2536,14 +2554,14 @@ impl VfioCommon {
             VfioMigrationState::Resuming,
             Some(VfioMigrationState::Stop),
         )
-        .map_err(MigratableError::Restore)?;
+        .map_err(|e| MigratableError::Restore(e.into()))?;
 
         // A failed write leaves an incomplete RESUMING session, which the uAPI
         // only allows aborting with a reset, so reset directly.
         if let Err(e) = self.vfio_wrapper.write_migration_data(data) {
             self.reset_and_rearm();
             return Err(MigratableError::Restore(
-                anyhow::Error::new(e).context("VFIO migration data write failed"),
+                VfioMigrationError::WriteMigrationData(e).into(),
             ));
         }
         Ok(())
@@ -2562,8 +2580,9 @@ impl VfioCommon {
         let negotiated = self
             .vfio_wrapper
             .start_dma_logging(page_size, ranges)
-            .context("VFIO start_dma_logging failed")
-            .map_err(MigratableError::StartDirtyLog)?;
+            .map_err(|e| {
+                MigratableError::StartDirtyLog(VfioMigrationError::StartDmaLogging(e).into())
+            })?;
         debug!(
             "VFIO DMA logging started over {} range(s), requested page size {page_size:#x}, device granularity {negotiated:#x}",
             ranges.len()
@@ -2576,10 +2595,9 @@ impl VfioCommon {
         if self.dma_logging_page_size.take().is_none() {
             return Ok(());
         }
-        self.vfio_wrapper
-            .stop_dma_logging()
-            .context("VFIO stop_dma_logging failed")
-            .map_err(MigratableError::StopDirtyLog)
+        self.vfio_wrapper.stop_dma_logging().map_err(|e| {
+            MigratableError::StopDirtyLog(VfioMigrationError::StopDmaLogging(e).into())
+        })
     }
 
     // Reports per range dirty bitmaps from the kernel, merged into a single
@@ -2597,8 +2615,9 @@ impl VfioCommon {
             let range_table = self
                 .vfio_wrapper
                 .report_dma_logging(*range, page_size)
-                .context("VFIO report_dma_logging failed")
-                .map_err(MigratableError::DirtyLog)?;
+                .map_err(|e| {
+                    MigratableError::DirtyLog(VfioMigrationError::ReportDmaLogging(e).into())
+                })?;
             table.extend(range_table);
         }
         Ok(table)
@@ -3183,7 +3202,7 @@ impl Pausable for VfioPciDevice {
         if self.common.migration_flags.is_some() {
             self.common
                 .transition_migration_state_with_recovery(VfioMigrationState::Stop, None)
-                .map_err(MigratableError::Pause)?;
+                .map_err(|e| MigratableError::Pause(e.into()))?;
         }
         Ok(())
     }
@@ -3192,7 +3211,7 @@ impl Pausable for VfioPciDevice {
         if self.common.migration_flags.is_some() {
             self.common
                 .transition_migration_state_with_recovery(VfioMigrationState::Running, None)
-                .map_err(MigratableError::Resume)?;
+                .map_err(|e| MigratableError::Resume(e.into()))?;
         }
         Ok(())
     }
@@ -3220,17 +3239,17 @@ impl Migratable for VfioPciDevice {
         // Reject a device that does not implement migration v2 up front,
         // rather than silently skipping its state and dirty tracking.
         if self.common.migration_flags.is_none() {
-            return Err(MigratableError::MigrateSend(anyhow!(
-                "VFIO device does not support migration"
-            )));
+            return Err(MigratableError::MigrateSend(
+                VfioError::NoMigrationSupport.into(),
+            ));
         }
         // Dirty tracking behind a virtual IOMMU needs IOVA to GPA translation
         // and would have to follow mappings the guest changes mid migration,
         // neither of which is implemented, see issue #8567.
         if self.iommu_attached {
-            return Err(MigratableError::MigrateSend(anyhow!(
-                "VFIO device live migration is not supported behind a virtual IOMMU"
-            )));
+            return Err(MigratableError::MigrateSend(
+                VfioMigrationError::BehindVirtualIommu.into(),
+            ));
         }
         Ok(())
     }
@@ -4410,7 +4429,7 @@ mod tests {
             blob: String::new(),
         };
         let err = common.set_state(&state, None, None, Some(mig)).unwrap_err();
-        assert_matches!(err, VfioPciError::RestoreMigration(_));
+        assert_matches!(err, VfioPciError::MigrationStateWithoutSupport);
     }
 
     // A guest write to a non BAR, non MSI config register must mirror into
