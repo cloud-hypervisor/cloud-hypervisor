@@ -29,8 +29,7 @@ fn error_chain<'a, 'e>(
 pub fn error_chain_messages(top_error: &dyn StdError) -> Vec<String> {
     error_chain(top_error)
         // Use the plain Display output of each level: the error messages
-        // are self-explanatory across the code base, and the alternate format
-        // of anyhow errors would repeat their sources.
+        // are self-explanatory across the code base.
         .map(|e| format!("{e}"))
         .collect()
 }
