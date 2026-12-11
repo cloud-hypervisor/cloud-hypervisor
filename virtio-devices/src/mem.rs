@@ -20,7 +20,7 @@ use std::os::unix::io::{AsRawFd, RawFd};
 use std::sync::{Arc, Mutex, Weak};
 use std::{io, result};
 
-use anyhow::{Context, anyhow};
+use anyhow::Context;
 use event_monitor::event;
 use log::{error, info, warn};
 use seccompiler::SeccompAction;
@@ -720,9 +720,7 @@ impl EpollHelperHandler for MemEpollHandler {
                 }
             }
             _ => {
-                return Err(EpollHelperError::HandleEvent(anyhow!(
-                    "Unexpected event: {ev_type}"
-                )));
+                return Err(EpollHelperError::UnexpectedEvent(ev_type));
             }
         }
         Ok(())

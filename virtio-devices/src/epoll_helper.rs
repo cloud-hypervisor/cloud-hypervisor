@@ -38,6 +38,8 @@ pub enum EpollHelperError {
     HandleEvent(#[source] anyhow::Error),
     #[error("Failed to handle timeout")]
     HandleTimeout(#[source] anyhow::Error),
+    #[error("Unexpected event {0}")]
+    UnexpectedEvent(u16),
 }
 
 pub const EPOLL_HELPER_EVENT_PAUSE: u16 = 0;
