@@ -1948,7 +1948,7 @@ impl Vmm {
                     "migration context should transition to VmPaused for memfds/postcopy migration",
                 );
             }
-            (socket, mode) => {
+            (mode, socket) => {
                 return Err(MigratableError::MigrateSend(anyhow!(
                     "Unexpected memory transfer configuration: socket:{socket:?}, mode:{mode:?}",
                 )));
