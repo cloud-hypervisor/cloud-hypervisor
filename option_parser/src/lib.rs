@@ -77,7 +77,7 @@ pub enum OptionParserError {
     #[error("Invalid syntax: {0}")]
     InvalidSyntax(String),
     /// A value could not be converted to the requested type.
-    #[error("Unable to convert {value:?} for {option}")]
+    #[error("Invalid value {value:?} for option {option}")]
     Conversion {
         option: String,
         value: String,
