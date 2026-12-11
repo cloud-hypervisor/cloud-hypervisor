@@ -196,15 +196,7 @@ mod tests {
 
     fn assert_async_io_from_dyn(disk: &dyn AsyncDiskFile, expect_backend: RawBackend) {
         let io: Box<dyn AsyncIo> = disk.create_async_io(128).unwrap();
-        cfg_select! {
-            feature = "io_uring" => {
-                let expected_batch_requests = expect_backend == RawBackend::IoUring;
-            }
-            _ => {
-                let _ = expect_backend;
-                let expected_batch_requests = false;
-            }
-        }
+        let expected_batch_requests = expect_backend != RawBackend::Sync;
         assert_eq!(io.batch_requests_enabled(), expected_batch_requests);
     }
 
@@ -232,7 +224,7 @@ mod tests {
     }
 
     #[test]
-    fn aio_backend_disables_batch_requests() {
+    fn aio_backend_enables_batch_requests() {
         let file = make_raw_file();
         let disk = RawDisk::new(file, RawBackend::Aio, false);
         assert_aio_backend(&disk);
