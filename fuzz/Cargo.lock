@@ -18,12 +18,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
-name = "anyhow"
-version = "1.0.105"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
-
-[[package]]
 name = "arbitrary"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -275,7 +269,6 @@ name = "devices"
 version = "0.1.0"
 dependencies = [
  "acpi_tables",
- "anyhow",
  "arch",
  "bitflags 2.13.2",
  "event_monitor",
@@ -433,7 +426,6 @@ dependencies = [
 name = "hypervisor"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "arc-swap",
  "bitfield-struct",
  "concat-idents",
@@ -728,7 +720,6 @@ checksum = "2ee67f1008b1ba2321834326597b8e186293b049a023cdef258527550b9935b4"
 name = "pci"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "base64",
  "hypervisor",
  "iommufd-ioctls",
@@ -1170,7 +1161,6 @@ checksum = "091f1f09cfbf2a78563b562e7a949465cce1aef63b6065645188d995162f8868"
 name = "virtio-devices"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "block",
  "epoll",
  "event_monitor",
@@ -1257,7 +1247,6 @@ dependencies = [
 name = "vm-migration"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "log",
  "rustls",
  "serde",
@@ -1282,7 +1271,6 @@ name = "vmm"
 version = "0.1.0"
 dependencies = [
  "acpi_tables",
- "anyhow",
  "arch",
  "bitflags 2.13.2",
  "block",
