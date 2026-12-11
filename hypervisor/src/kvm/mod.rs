@@ -31,7 +31,6 @@ use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{fs, io, result};
 
-use anyhow::{Context, anyhow};
 #[cfg(feature = "sev_snp")]
 use igvm::snp_defs::{SevSelector, SevVmsa};
 use kvm_bindings::fam_wrappers::KvmIrqRouting;
@@ -142,7 +141,10 @@ use vfio_ioctls::VfioDeviceFd;
 #[cfg(target_arch = "x86_64")]
 use vmm_sys_util::ioctl::ioctl_with_ref;
 #[cfg(target_arch = "x86_64")]
-use vmm_sys_util::{fam::FamStruct, ioctl_io_nr, ioctl_iow_nr};
+use vmm_sys_util::{
+    fam::{self, FamStruct},
+    ioctl_io_nr, ioctl_iow_nr,
+};
 
 #[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
 use crate::RegList;
@@ -743,7 +745,7 @@ impl vm::Vm for KvmVm {
             fd.set_one_reg(sstateen0_id, &sstateen0.to_le_bytes())
                 .map_err(|e| vm::HypervisorVmError::CreateVcpu {
                     id,
-                    source: anyhow!("Failed to enable RISC-V sstateen0: {e}"),
+                    source: KvmError::EnableSstateen0(e).into(),
                 })?;
         }
 
@@ -782,10 +784,7 @@ impl vm::Vm for KvmVm {
             if size < min_size {
                 return Err(vm::HypervisorVmError::CreateVcpu {
                     id,
-                    source: anyhow!(
-                        "KVM_CAP_XSAVE2 reports {size} bytes, less than the \
-                         {min_size} bytes of kvm_xsave"
-                    ),
+                    source: KvmError::Xsave2SizeTooSmall { size, min_size }.into(),
                 });
             }
             size
@@ -1427,6 +1426,37 @@ pub enum KvmError {
         "Memory attributes {0:#b} do not include required private attribute ({KVM_MEMORY_ATTRIBUTE_PRIVATE:#b})"
     )]
     MemoryAttributePrivateMissing(u32),
+    #[error("Failed to open /dev/kvm")]
+    OpenKvm(#[source] kvm_ioctls::Error),
+    #[cfg(target_arch = "riscv64")]
+    #[error("Failed to enable RISC-V sstateen0")]
+    EnableSstateen0(#[source] kvm_ioctls::Error),
+    #[cfg(target_arch = "x86_64")]
+    #[error("KVM_CAP_XSAVE2 reports {size} bytes, less than the {min_size} bytes of kvm_xsave")]
+    Xsave2SizeTooSmall { size: i32, min_size: i32 },
+    #[cfg(target_arch = "x86_64")]
+    #[error("Failed to create CpuId")]
+    CreateCpuId(#[source] fam::Error),
+    #[cfg(target_arch = "x86_64")]
+    #[error("Invalid GVA {0:#x}")]
+    InvalidGva(u64),
+    #[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
+    #[error("Unexpected system event with type {event_type:#x}, flags {flags:#x?}")]
+    UnexpectedSystemEvent { event_type: u32, flags: Vec<u64> },
+    #[cfg(feature = "sev_snp")]
+    #[error("Cannot convert {num_pages} pages at {gpa:#x} without guest_memfd backing to private")]
+    ConvertToPrivateWithoutGuestMemfd { gpa: u64, num_pages: u64 },
+    #[cfg(feature = "sev_snp")]
+    #[error("Unknown memory fault exit flags {0:#x}")]
+    UnknownMemoryFaultFlags(u64),
+    #[error("Unexpected exit reason on vCPU run: {0}")]
+    UnexpectedExit(String),
+    #[cfg(target_arch = "aarch64")]
+    #[error("Unsupported register family")]
+    UnsupportedRegisterFamily,
+    #[cfg(feature = "sev_snp")]
+    #[error("KVM_SET_MSRS did not set EFER")]
+    SetEfer,
 }
 
 pub type KvmResult<T> = result::Result<T, KvmError>;
@@ -1435,11 +1465,9 @@ impl KvmHypervisor {
     /// Create a hypervisor based on Kvm
     #[expect(clippy::new_ret_no_self)]
     pub fn new() -> hypervisor::Result<Arc<dyn hypervisor::Hypervisor>> {
-        let kvm_obj = Kvm::new().context("Failed to open /dev/kvm").map_err(|e| {
-            hypervisor::HypervisorError::HypervisorCreate {
-                backend: HypervisorType::Kvm,
-                source: e,
-            }
+        let kvm_obj = Kvm::new().map_err(|e| hypervisor::HypervisorError::HypervisorCreate {
+            backend: HypervisorType::Kvm,
+            source: KvmError::OpenKvm(e).into(),
         })?;
         let api_version = kvm_obj.get_api_version();
 
@@ -2283,8 +2311,8 @@ impl cpu::Vcpu for KvmVcpu {
         let cpuid: Vec<kvm_bindings::kvm_cpuid_entry2> =
             cpuid.iter().map(|e| (*e).into()).collect();
         let kvm_cpuid = <CpuId>::from_entries(&cpuid)
-            .context("failed to create CpuId")
-            .map_err(cpu::HypervisorCpuError::SetCpuid)?;
+            .map_err(KvmError::CreateCpuId)
+            .map_err(|e| cpu::HypervisorCpuError::SetCpuid(e.into()))?;
 
         self.fd
             .set_cpuid2(&kvm_cpuid)
@@ -2395,9 +2423,9 @@ impl cpu::Vcpu for KvmVcpu {
             .map_err(|e| cpu::HypervisorCpuError::TranslateVirtualAddress(e.into()))?;
         // tr.valid is set if the GVA is mapped to valid GPA.
         match tr.valid {
-            0 => Err(cpu::HypervisorCpuError::TranslateVirtualAddress(anyhow!(
-                "Invalid GVA: {gva:#x}"
-            ))),
+            0 => Err(cpu::HypervisorCpuError::TranslateVirtualAddress(
+                KvmError::InvalidGva(gva).into(),
+            )),
             _ => Ok((tr.physical_address, 0)),
         }
     }
@@ -2449,9 +2477,13 @@ impl cpu::Vcpu for KvmVcpu {
                     } else if event_type == KVM_SYSTEM_EVENT_SHUTDOWN {
                         Ok(cpu::VmExit::Shutdown)
                     } else {
-                        Err(cpu::HypervisorCpuError::RunVcpu(anyhow!(
-                            "Unexpected system event with type 0x{event_type:x}, flags 0x{flags:x?}",
-                        )))
+                        Err(cpu::HypervisorCpuError::RunVcpu(
+                            KvmError::UnexpectedSystemEvent {
+                                event_type,
+                                flags: flags.to_vec(),
+                            }
+                            .into(),
+                        ))
                     }
                 }
 
@@ -2511,9 +2543,13 @@ impl cpu::Vcpu for KvmVcpu {
                             let Some(size) = validated else {
                                 // Converting a shared MMIO region to shared is a no-op, otherwise its illegal.
                                 if set_private_attr != 0 {
-                                    return Err(cpu::HypervisorCpuError::RunVcpu(anyhow!(
-                                        "Cannot convert a range without guest_memfd backing to private"
-                                    )));
+                                    return Err(cpu::HypervisorCpuError::RunVcpu(
+                                        KvmError::ConvertToPrivateWithoutGuestMemfd {
+                                            gpa: address,
+                                            num_pages,
+                                        }
+                                        .into(),
+                                    ));
                                 }
                                 return Ok(cpu::VmExit::Ignore);
                             };
@@ -2554,9 +2590,9 @@ impl cpu::Vcpu for KvmVcpu {
                         kvm_bindings::KVM_MEMORY_EXIT_FLAG_PRIVATE as u64;
 
                     if flags & !KVM_MEMORY_EXIT_FLAG_PRIVATE != 0 {
-                        return Err(cpu::HypervisorCpuError::RunVcpu(anyhow!(
-                            "VcpuExit::MemoryFault: unknown flags {flags:#x}"
-                        )));
+                        return Err(cpu::HypervisorCpuError::RunVcpu(
+                            KvmError::UnknownMemoryFaultFlags(flags).into(),
+                        ));
                     }
 
                     let attributes = if flags & KVM_MEMORY_EXIT_FLAG_PRIVATE != 0 {
@@ -2589,9 +2625,9 @@ impl cpu::Vcpu for KvmVcpu {
                     Ok(cpu::VmExit::Ignore)
                 }
 
-                r => Err(cpu::HypervisorCpuError::RunVcpu(anyhow!(
-                    "Unexpected exit reason on vcpu run: {r:?}"
-                ))),
+                r => Err(cpu::HypervisorCpuError::RunVcpu(
+                    KvmError::UnexpectedExit(format!("{r:?}")).into(),
+                )),
             },
 
             Err(e) => match e.errno() {
@@ -3136,7 +3172,7 @@ impl cpu::Vcpu for KvmVcpu {
             } else {
                 return Err(cpu::HypervisorCpuError::GetExtendedRegister {
                     id: regid,
-                    source: anyhow!("Unsupported register family"),
+                    source: KvmError::UnsupportedRegisterFamily.into(),
                 });
             }
         }
@@ -3550,17 +3586,13 @@ impl cpu::Vcpu for KvmVcpu {
             .idtr
             .limit
             .try_into()
-            .map_err(|e: num::TryFromIntError| {
-                cpu::HypervisorCpuError::SetSpecialRegs(anyhow!(e))
-            })?;
+            .map_err(|e: num::TryFromIntError| cpu::HypervisorCpuError::SetSpecialRegs(e.into()))?;
         sregs.gdt.base = vmsa.gdtr.base;
         sregs.gdt.limit = vmsa
             .gdtr
             .limit
             .try_into()
-            .map_err(|e: num::TryFromIntError| {
-                cpu::HypervisorCpuError::SetSpecialRegs(anyhow!(e))
-            })?;
+            .map_err(|e: num::TryFromIntError| cpu::HypervisorCpuError::SetSpecialRegs(e.into()))?;
         self.fd
             .set_sregs(&sregs)
             .map_err(|e: kvm_ioctls::Error| cpu::HypervisorCpuError::SetSpecialRegs(e.into()))?;
@@ -3571,9 +3603,9 @@ impl cpu::Vcpu for KvmVcpu {
                 data: vmsa.efer,
             };
             if self.set_msrs(&[efer_entry])? != 1 {
-                return Err(cpu::HypervisorCpuError::SetMsrEntries(anyhow!(
-                    "KVM_SET_MSRS did not set EFER"
-                )));
+                return Err(cpu::HypervisorCpuError::SetMsrEntries(
+                    KvmError::SetEfer.into(),
+                ));
             }
         }
 
