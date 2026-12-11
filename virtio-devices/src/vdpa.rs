@@ -12,6 +12,7 @@ use event_monitor::event;
 use log::{debug, error, info, warn};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use util::flatten_error_chain_to_string;
 use vhost::vdpa::{VhostVdpa, VhostVdpaIovaRange};
 use vhost::vhost_kern::VhostKernFeatures;
 use vhost::vhost_kern::vdpa::VhostKernVdpa;
@@ -672,14 +673,14 @@ where
     fn region_added(&self, region: &GuestRegion) {
         let gpa = region.start_addr().raw_value();
         if let Err(e) = self.map(gpa, gpa, region.len()) {
-            error!("FATAL: vDPA: {e}");
+            error!("FATAL: vDPA: {}", flatten_error_chain_to_string(&e));
             process::exit(1);
         }
     }
 
     fn region_removed(&self, region: &GuestRegion) {
         if let Err(e) = self.unmap(region.start_addr().raw_value(), region.len()) {
-            error!("FATAL: vDPA: {e}");
+            error!("FATAL: vDPA: {}", flatten_error_chain_to_string(&e));
             process::exit(1);
         }
     }

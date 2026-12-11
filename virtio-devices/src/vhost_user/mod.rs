@@ -16,6 +16,7 @@ use log::{error, info, warn};
 use seccompiler::SeccompAction;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use util::flatten_error_chain_to_string;
 use vhost::Error as VhostError;
 use vhost::vhost_user::message::{VhostUserInflight, VhostUserProtocolFeatures};
 use vhost::vhost_user::{Error as VhostUserError, FrontendReqHandler, VhostUserFrontendReqHandler};
@@ -579,8 +580,9 @@ impl VhostUserMemoryNotifier {
                 self.disconnected.store(true, Ordering::Relaxed);
             } else {
                 error!(
-                    "FATAL: Failed updating vhost-user memory for {}: {e}",
-                    self.socket_path
+                    "FATAL: Failed updating vhost-user memory for {}: {}",
+                    self.socket_path,
+                    flatten_error_chain_to_string(&e)
                 );
                 process::exit(1);
             }
