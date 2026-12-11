@@ -4,10 +4,7 @@
 
 pub mod aia;
 
-use kvm_bindings::{
-    KVM_REG_RISCV_CORE, KVM_REG_RISCV_TYPE_MASK, KVM_REG_SIZE_MASK, KVM_REG_SIZE_U64, kvm_mp_state,
-    kvm_one_reg, kvm_riscv_core,
-};
+use kvm_bindings::{KVM_REG_RISCV_CORE, KVM_REG_RISCV_TYPE_MASK, kvm_mp_state, kvm_riscv_core};
 pub use kvm_ioctls::{Cap, Kvm};
 use serde::{Deserialize, Serialize};
 
@@ -84,18 +81,7 @@ macro_rules! riscv64_reg_id {
 ///
 /// * `regid` - The index of the register we are checking.
 pub fn is_non_core_register(regid: u64) -> bool {
-    if (regid & KVM_REG_RISCV_TYPE_MASK as u64) == KVM_REG_RISCV_CORE as u64 {
-        return false;
-    }
-
-    let size = regid & KVM_REG_SIZE_MASK;
-
-    assert!(
-        size == KVM_REG_SIZE_U64,
-        "Unexpected register size for system register {size}"
-    );
-
-    true
+    (regid & KVM_REG_RISCV_TYPE_MASK as u64) != KVM_REG_RISCV_CORE as u64
 }
 
 pub fn check_required_kvm_extensions(kvm: &Kvm) -> KvmResult<()> {
@@ -119,9 +105,32 @@ pub fn check_required_kvm_extensions(kvm: &Kvm) -> KvmResult<()> {
     Ok(())
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct RiscvReg {
+    pub id: u64,
+    pub data: Vec<u8>,
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct VcpuKvmState {
     pub mp_state: kvm_mp_state,
     pub core_regs: kvm_riscv_core,
-    pub non_core_regs: Vec<kvm_one_reg>,
+    pub non_core_regs: Vec<RiscvReg>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_non_core_registers_allow_native_sizes() {
+        let fp_f0 = kvm_bindings::KVM_REG_RISCV as u64
+            | kvm_bindings::KVM_REG_SIZE_U32
+            | kvm_bindings::KVM_REG_RISCV_FP_F as u64;
+        let v0 = kvm_bindings::KVM_REG_RISCV as u64
+            | kvm_bindings::KVM_REG_SIZE_U128
+            | kvm_bindings::KVM_REG_RISCV_VECTOR as u64;
+        assert!(is_non_core_register(fp_f0));
+        assert!(is_non_core_register(v0));
+    }
 }
