@@ -85,6 +85,16 @@ impl AsyncIo for RawAio {
         self.data_io.next_completion()
     }
 
+    fn batch_requests_enabled(&self) -> bool {
+        true
+    }
+
+    fn submit_batch_requests(&mut self, batch_request: Vec<AsyncIoOperation>) -> AsyncIoResult<()> {
+        self.data_io
+            .submit_batch(self.raw_file.as_raw_fd(), batch_request)
+            .map_err(AsyncIoError::SubmitBatchRequests)
+    }
+
     fn punch_hole(&mut self, offset: u64, length: u64, user_data: u64) -> AsyncIoResult<()> {
         // Linux AIO has no IOCB command for fallocate, so perform the
         // operation synchronously and signal completion via the completion
@@ -137,5 +147,57 @@ mod tests {
         let mut file = temp_file.into_file();
         let mut async_io = RawAio::new(file.try_clone().unwrap(), false, 128).unwrap();
         test_helpers::test_punch_hole_multiple_operations(&mut async_io, &mut file);
+    }
+
+    #[test]
+    fn test_batch_requests_write_and_read_back() {
+        use std::io::{Read, Seek, SeekFrom};
+        use std::thread::sleep;
+        use std::time::Duration;
+
+        use crate::async_io::OwnedIoBuffer;
+
+        let temp_file = TempFile::new().unwrap();
+        let mut file = temp_file.into_file();
+        file.set_len(4096).unwrap();
+        let mut async_io = RawAio::new(file.try_clone().unwrap(), false, 128).unwrap();
+        assert!(async_io.batch_requests_enabled());
+
+        let batch = (0..4u64)
+            .map(|i| {
+                let mut buf = OwnedIoBuffer::new(512, 512).unwrap();
+                buf.as_mut_slice().fill((0x10 + i) as u8);
+                AsyncIoOperation::write_from_vec((i * 512) as libc::off_t, buf, i + 1)
+            })
+            .collect();
+        async_io.submit_batch_requests(batch).unwrap();
+
+        let mut completed = Vec::new();
+        for _ in 0..4 {
+            let c = (0..1000)
+                .find_map(|_| {
+                    let next = async_io.next_completed_request();
+                    if next.is_none() {
+                        sleep(Duration::from_millis(1));
+                    }
+                    next
+                })
+                .expect("timed out waiting for batched RawAio completion");
+            assert_eq!(c.result, 512);
+            completed.push(c.user_data);
+        }
+        completed.sort_unstable();
+        assert_eq!(completed, vec![1, 2, 3, 4]);
+
+        file.seek(SeekFrom::Start(0)).unwrap();
+        let mut on_disk = [0u8; 2048];
+        file.read_exact(&mut on_disk).unwrap();
+        for i in 0..4 {
+            assert!(
+                on_disk[i * 512..(i + 1) * 512]
+                    .iter()
+                    .all(|&b| b == (0x10 + i) as u8)
+            );
+        }
     }
 }
