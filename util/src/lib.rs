@@ -10,20 +10,29 @@ use std::iter;
 
 use log::error;
 
+fn error_chain<'a, 'e>(
+    top_error: &'a (dyn StdError + 'e),
+) -> impl Iterator<Item = &'a (dyn StdError + 'e)> {
+    iter::successors(Some(top_error), |sub_error| {
+        // Dereference necessary to mitigate rustc compiler bug.
+        // See <https://github.com/rust-lang/rust/issues/141673>
+        (*sub_error)
+            .source()
+            .map(|source| source as &(dyn StdError + 'e))
+    })
+}
+
 /// Creates in iterator over the [`Display`]-formatted representations of
 /// the chain of errors of a [`StdError`].
 ///
 /// The first index is the top error, the last index is the root cause.
 pub fn error_chain_messages(top_error: &dyn StdError) -> Vec<String> {
-    iter::successors(Some(top_error), |sub_error| {
-        // Dereference necessary to mitigate rustc compiler bug.
-        // See <https://github.com/rust-lang/rust/issues/141673>
-        (*sub_error).source()
-    })
-    // Important to use the plain Display impl to not interfere
-    // with anyhow's "smart" printing
-    .map(|e| format!("{e}"))
-    .collect()
+    error_chain(top_error)
+        // Use the plain Display output of each level: the error messages
+        // are self-explanatory across the code base, and the alternate format
+        // of anyhow errors would repeat their sources.
+        .map(|e| format!("{e}"))
+        .collect()
 }
 
 /// Flattens the chain of errors of a [`StdError`] into a single printable
@@ -33,9 +42,7 @@ pub fn flatten_error_chain_to_string(top_error: &dyn StdError) -> String {
     error_chain_messages(top_error).join(": ")
 }
 
-/// Prints a chain of errors to the user in a consistent manner.
-/// The user will see a clear chain of errors, followed by debug output
-/// for opening issues.
+/// Prints a fatal error and its sources to stderr, one per line.
 pub fn cli_print_error_chain<'a>(
     top_error: &'a (dyn StdError + 'static),
     component: &str,
@@ -55,19 +62,15 @@ pub fn cli_print_error_chain<'a>(
         eprintln!("  {top_error}");
     } else {
         eprintln!("chain of errors:");
-        iter::successors(Some(top_error), |sub_error| {
-            // Dereference necessary to mitigate rustc compiler bug.
-            // See <https://github.com/rust-lang/rust/issues/141673>
-            (*sub_error).source()
-        })
-        .enumerate()
-        .for_each(|(level, error)| {
-            // Special case: handling of HTTP Server responses in ch-remote
-            if let Some(message) = display_modifier(level, 2, error) {
-                eprintln!("{message}");
-            } else {
-                eprintln!("  {level}: {error}");
-            }
-        });
+        error_chain(top_error)
+            .enumerate()
+            .for_each(|(level, error)| {
+                // Special case: handling of HTTP Server responses in ch-remote
+                if let Some(message) = display_modifier(level, 2, error) {
+                    eprintln!("{message}");
+                } else {
+                    eprintln!("  {level}: {error}");
+                }
+            });
     }
 }
