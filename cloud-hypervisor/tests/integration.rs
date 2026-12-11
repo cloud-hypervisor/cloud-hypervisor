@@ -6624,16 +6624,19 @@ mod common_parallel {
     }
 
     #[test]
-    #[cfg_attr(target_arch = "aarch64", ignore = "See #5443")]
     fn test_macvtap() {
         let guest = basic_regular_guest!(JAMMY_IMAGE_NAME).with_cpu(2);
         _test_macvtap(&guest, false, "guestmacvtap0", "hostmacvtap0");
     }
 
     #[test]
-    #[cfg_attr(target_arch = "aarch64", ignore = "See #5443")]
     fn test_macvtap_hotplug() {
-        let guest = basic_regular_guest!(JAMMY_IMAGE_NAME).with_cpu(2);
+        #[cfg_attr(not(target_arch = "aarch64"), expect(unused_mut))]
+        let mut guest = basic_regular_guest!(JAMMY_IMAGE_NAME).with_cpu(2);
+        #[cfg(target_arch = "aarch64")]
+        {
+            guest.kernel_cmdline = Some(format!("{DIRECT_KERNEL_BOOT_CMDLINE} acpi=on"));
+        }
         _test_macvtap(&guest, true, "guestmacvtap1", "hostmacvtap1");
     }
 

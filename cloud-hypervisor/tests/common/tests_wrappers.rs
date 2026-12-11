@@ -3596,15 +3596,10 @@ pub(crate) fn _test_macvtap(
         let (cmd_success, cmd_output, _) =
             remote_command_w_output(&api_socket, "add-net", Some(&net_params));
         assert!(cmd_success);
-        #[cfg(target_arch = "x86_64")]
+        let cmd_output = String::from_utf8_lossy(&cmd_output);
         assert!(
-            String::from_utf8_lossy(&cmd_output)
-                .contains("{\"id\":\"_net2\",\"bdf\":\"0000:00:05.0\"}")
-        );
-        #[cfg(target_arch = "aarch64")]
-        assert!(
-            String::from_utf8_lossy(&cmd_output)
-                .contains("{\"id\":\"_net0\",\"bdf\":\"0000:00:05.0\"}")
+            cmd_output.contains("{\"id\":\"_net2\",\"bdf\":\"0000:00:05.0\"}"),
+            "unexpected add-net output: {cmd_output}"
         );
     }
 
