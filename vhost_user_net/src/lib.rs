@@ -20,8 +20,8 @@ use net_util::{
 };
 use option_parser::{OptionParser, OptionParserError, Toggle};
 use thiserror::Error;
-use vhost::vhost_user::Listener;
 use vhost::vhost_user::message::*;
+use vhost::vhost_user::{Error as VhostUserError, Listener};
 use vhost_user_backend::bitmap::BitmapMmapRegion;
 use vhost_user_backend::{VhostUserBackendMut, VhostUserDaemon, VringRwLock, VringT};
 use virtio_bindings::virtio_config::{VIRTIO_F_NOTIFY_ON_EMPTY, VIRTIO_F_VERSION_1};
@@ -70,6 +70,34 @@ pub enum Error {
     /// Failed to unregister the TAP listener.
     #[error("Failed to unregister the TAP listener")]
     UnregisterTapListener(#[source] io::Error),
+}
+
+/// Errors that prevent the backend from starting.
+#[derive(Error, Debug)]
+enum StartError {
+    #[error("Failed parsing parameters")]
+    ParseParameters(#[source] Error),
+    #[error("Failed to create vhost-user-net backend")]
+    CreateBackend(#[source] Error),
+    #[error("Failed to listen on vhost-user-net socket {path:?}")]
+    Listen {
+        path: String,
+        #[source]
+        source: VhostUserError,
+    },
+    // vhost_user_backend::Error does not implement std::error::Error, but
+    // its Display output already includes the inner error.
+    #[error("Failed to create vhost-user-net daemon: {0}")]
+    CreateDaemon(vhost_user_backend::Error),
+    #[error("Failed to start daemon for vhost-user-net on socket {path:?}: {error}")]
+    StartDaemon {
+        path: String,
+        error: vhost_user_backend::Error,
+    },
+    #[error(
+        "Number of vring workers {workers} must be identical to the number of backend threads {threads}"
+    )]
+    WorkerCountMismatch { workers: usize, threads: usize },
 }
 
 pub const SYNTAX: &str = "vhost-user-net backend parameters \
@@ -489,19 +517,21 @@ impl VhostUserNetBackendConfig {
 }
 
 pub fn start_net_backend(backend_command: &str) {
-    let backend_config = match VhostUserNetBackendConfig::parse(backend_command) {
-        Ok(config) => config,
-        Err(e) => {
-            error!("Failed parsing parameters: {e}");
-            process::exit(1);
-        }
-    };
+    if let Err(e) = run_net_backend(backend_command) {
+        util::cli_print_error_chain(&e, "vhost_user_net", |_, _, _| None);
+        process::exit(1);
+    }
+}
+
+fn run_net_backend(backend_command: &str) -> result::Result<(), StartError> {
+    let backend_config =
+        VhostUserNetBackendConfig::parse(backend_command).map_err(StartError::ParseParameters)?;
 
     let tap = backend_config.tap.as_deref();
 
     let mem = GuestMemoryAtomic::new(GuestMemoryMmap::new());
 
-    let net_backend = match VhostUserNetBackend::new(
+    let net_backend = VhostUserNetBackend::new(
         backend_config.ip,
         backend_config.host_mac,
         backend_config.mac,
@@ -511,32 +541,25 @@ pub fn start_net_backend(backend_command: &str) {
         backend_config.queue_size,
         tap,
         mem.clone(),
-    ) {
-        Ok(backend) => Arc::new(RwLock::new(backend)),
-        Err(e) => {
-            error!("Failed to create vhost-user-net backend: {e}");
-            process::exit(1);
-        }
-    };
+    )
+    .map_err(StartError::CreateBackend)?;
+    let net_backend = Arc::new(RwLock::new(net_backend));
 
-    let mut net_daemon = match VhostUserDaemon::new(
+    let mut net_daemon = VhostUserDaemon::new(
         "vhost-user-net-backend".to_string(),
         Arc::clone(&net_backend),
         mem,
-    ) {
-        Ok(daemon) => daemon,
-        Err(e) => {
-            error!("Failed to create vhost-user-net daemon: {e}");
-            process::exit(1);
-        }
-    };
+    )
+    .map_err(StartError::CreateDaemon)?;
 
     let epoll_handlers = net_daemon.get_epoll_handlers();
     {
         let net_backend = net_backend.read().unwrap();
         if epoll_handlers.len() != net_backend.threads.len() {
-            error!("Number of vring workers must be identical to the number of backend threads");
-            process::exit(1);
+            return Err(StartError::WorkerCountMismatch {
+                workers: epoll_handlers.len(),
+                threads: net_backend.threads.len(),
+            });
         }
 
         for (index, thread) in net_backend.threads.iter().enumerate() {
@@ -547,19 +570,25 @@ pub fn start_net_backend(backend_command: &str) {
         }
     }
 
-    if let Err(e) = if backend_config.client {
-        net_daemon.start_client(&backend_config.socket)
+    if backend_config.client {
+        net_daemon
+            .start_client(&backend_config.socket)
+            .map_err(|e| StartError::StartDaemon {
+                path: backend_config.socket.clone(),
+                error: e,
+            })?;
     } else {
-        match Listener::new(&backend_config.socket, true) {
-            Ok(mut listener) => net_daemon.start(&mut listener),
-            Err(e) => {
-                error!("Failed to listen on vhost-user-net socket: {e}");
-                process::exit(1);
-            }
-        }
-    } {
-        error!("failed to start daemon for vhost-user-net with error: {e}");
-        process::exit(1);
+        let mut listener =
+            Listener::new(&backend_config.socket, true).map_err(|e| StartError::Listen {
+                path: backend_config.socket.clone(),
+                source: e,
+            })?;
+        net_daemon
+            .start(&mut listener)
+            .map_err(|e| StartError::StartDaemon {
+                path: backend_config.socket.clone(),
+                error: e,
+            })?;
     }
 
     if let Err(e) = net_daemon.wait() {
@@ -571,4 +600,6 @@ pub fn start_net_backend(backend_command: &str) {
             error!("Error shutting down worker thread: {e}");
         }
     }
+
+    Ok(())
 }

@@ -2446,6 +2446,7 @@ dependencies = [
  "net_util",
  "option_parser",
  "thiserror",
+ "util",
  "vhost",
  "vhost-user-backend",
  "virtio-bindings",
