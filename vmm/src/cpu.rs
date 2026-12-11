@@ -24,7 +24,6 @@ use std::{cmp, hint, io, panic, result, thread, time};
 use acpi_tables::pptt::{CacheNodeBuilder, CacheType, PPTT, ProcessorNode};
 use acpi_tables::sdt::Sdt;
 use acpi_tables::{Aml, aml};
-use anyhow::Context;
 #[cfg(all(target_arch = "x86_64", feature = "guest_debug"))]
 use anyhow::anyhow;
 #[cfg(target_arch = "aarch64")]
@@ -262,6 +261,30 @@ pub enum Error {
     EventFdClone(#[source] io::Error),
 }
 pub type Result<T> = result::Result<T, Error>;
+
+/// Errors of the vCPU snapshot, restore, pause, and resume operations
+#[derive(Debug, Error)]
+enum MigratableCpuError {
+    #[error("Could not get vCPU state")]
+    GetVcpuState(#[source] HypervisorCpuError),
+
+    #[error("Could not get vCPU state from snapshot")]
+    LoadVcpuState(#[source] MigratableError),
+
+    #[cfg(target_arch = "aarch64")]
+    #[error("Could not finalize vCPU state")]
+    FinalizeVcpu(#[source] Error),
+
+    #[error("Error signalling vCPUs")]
+    SignalVcpus(#[source] Error),
+
+    #[error("Could not set the vCPU state")]
+    SetVcpuState(#[source] HypervisorCpuError),
+
+    #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
+    #[error("Could not notify guest it has been paused")]
+    NotifyGuestClockPaused(#[source] HypervisorCpuError),
+}
 
 const PR_SCHED_CORE: libc::c_int = 62;
 const PR_SCHED_CORE_GET: libc::c_int = 0;
@@ -734,8 +757,8 @@ impl Snapshottable for Vcpu {
         let saved_state = self
             .vcpu
             .state()
-            .context("Could not get vCPU state")
-            .map_err(MigratableError::Snapshot)?;
+            .map_err(MigratableCpuError::GetVcpuState)
+            .map_err(|e| MigratableError::Snapshot(e.into()))?;
 
         Ok(Snapshot::from_data(SnapshotData::new_from_state(
             &saved_state,
@@ -747,18 +770,18 @@ impl Vcpu {
     fn restore(&self, snapshot: &Snapshot) -> result::Result<(), MigratableError> {
         let state: CpuState = snapshot
             .to_state()
-            .context("Could not get vCPU state from snapshot")
-            .map_err(MigratableError::Restore)?;
+            .map_err(MigratableCpuError::LoadVcpuState)
+            .map_err(|e| MigratableError::Restore(e.into()))?;
 
         #[cfg(target_arch = "aarch64")]
         self.finalize(state.pre_finalize_regs())
-            .context("Could not finalize vCPU state")
-            .map_err(MigratableError::Restore)?;
+            .map_err(MigratableCpuError::FinalizeVcpu)
+            .map_err(|e| MigratableError::Restore(e.into()))?;
 
         self.vcpu
             .set_state(&state)
-            .context("Could not set the vCPU state")
-            .map_err(MigratableError::Restore)
+            .map_err(MigratableCpuError::SetVcpuState)
+            .map_err(|e| MigratableError::Restore(e.into()))
     }
 }
 
@@ -2847,8 +2870,8 @@ impl Pausable for CpuManager {
         self.vcpus_pause_signalled.store(true, Ordering::SeqCst);
 
         self.signal_vcpus()
-            .context("Error signalling vCPUs")
-            .map_err(MigratableError::Pause)?;
+            .map_err(MigratableCpuError::SignalVcpus)
+            .map_err(|e| MigratableError::Pause(e.into()))?;
 
         // The vCPU thread will change its paused state before parking, wait here for each
         // activated vCPU change their state to ensure they have parked.
@@ -2873,8 +2896,8 @@ impl Pausable for CpuManager {
             let vcpu = vcpu.lock().unwrap();
             vcpu.vcpu
                 .notify_guest_clock_paused()
-                .context("Could not notify guest it has been paused")
-                .map_err(MigratableError::Resume)?;
+                .map_err(MigratableCpuError::NotifyGuestClockPaused)
+                .map_err(|e| MigratableError::Resume(e.into()))?;
         }
 
         // Ensure that vCPUs keep running after being unpark() in
@@ -3616,10 +3639,9 @@ impl BusDevice for AcpiCpuHotplugController {
 #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
 #[cfg(test)]
 mod tests {
-    use std::assert_matches;
     use std::convert::Infallible;
+    use std::{assert_matches, io};
 
-    use anyhow::anyhow;
     use arch::layout;
     use arch::layout::{BOOT_STACK_POINTER, ZERO_PAGE_START};
     use arch::x86_64::interrupts::*;
@@ -3808,7 +3830,9 @@ mod tests {
         let result = parallel_map(
             &items,
             |&i| match i % 30 {
-                29 => Err(MigratableError::Snapshot(anyhow!("{i}"))),
+                29 => Err(MigratableError::Snapshot(
+                    io::Error::other(i.to_string()).into(),
+                )),
                 _ => Ok(i),
             },
             10,
