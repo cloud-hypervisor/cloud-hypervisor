@@ -110,6 +110,25 @@ pub(crate) fn check_vm_state_origin(
              does not know. Only restore or migrate to the same or a newer release"
         ),
     }
+
+    let Some(source) = source_metadata else {
+        return Ok(());
+    };
+    let target = &target_metadata.compat;
+    if source.compat.arch != target.arch {
+        return Err(MigratableError::Restore(anyhow!(
+            "VM state was created on architecture {:?} and cannot be restored on {}",
+            source.compat.arch,
+            target.arch
+        )));
+    }
+    if source.compat.hypervisor != target.hypervisor {
+        return Err(MigratableError::Restore(anyhow!(
+            "VM state was created with hypervisor {:?} and cannot be restored with {}",
+            source.compat.hypervisor,
+            target.hypervisor
+        )));
+    }
     Ok(())
 }
 
@@ -232,6 +251,8 @@ mod tests {
         SnapshotMetadata {
             compat: SnapshotCompat {
                 version: version.to_owned(),
+                arch: "x86_64".to_owned(),
+                hypervisor: "KVM".to_owned(),
             },
             ..Default::default()
         }
@@ -251,11 +272,27 @@ mod tests {
     }
 
     #[test]
+    fn check_vm_state_origin_rejects_other_arch_or_hypervisor() {
+        let target = metadata("56.0.0");
+        let mut source = metadata("56.0.0");
+        source.compat.arch = "aarch64".to_owned();
+        check_vm_state_origin(Some(&source), &target).expect_err("should reject another arch");
+        let mut source = metadata("56.0.0");
+        source.compat.hypervisor = "MSHV".to_owned();
+        check_vm_state_origin(Some(&source), &target)
+            .expect_err("should reject another hypervisor");
+    }
+
+    #[test]
     fn snapshot_metadata_requires_only_compat_fields() {
-        serde_json::from_str::<SnapshotMetadata>(r#"{"compat":{"version":"56.0.0"}}"#)
-            .expect("info should be optional");
-        serde_json::from_str::<SnapshotMetadata>(r#"{"compat":{"version":"56.0.0"},"info":{}}"#)
-            .expect("info fields should be optional");
+        serde_json::from_str::<SnapshotMetadata>(
+            r#"{"compat":{"version":"56.0.0","arch":"x86_64","hypervisor":"KVM"}}"#,
+        )
+        .expect("info should be optional");
+        serde_json::from_str::<SnapshotMetadata>(
+            r#"{"compat":{"version":"56.0.0","arch":"x86_64","hypervisor":"KVM"},"info":{}}"#,
+        )
+        .expect("info fields should be optional");
         serde_json::from_str::<SnapshotMetadata>(r#"{"compat":{}}"#)
             .expect_err("compat fields should be required");
     }
