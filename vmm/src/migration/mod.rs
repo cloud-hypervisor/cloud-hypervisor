@@ -3,12 +3,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::fs::File;
-use std::io::Read;
+use std::io::{self, Read};
 use std::path::PathBuf;
 use std::result;
 
-use anyhow::{Context, anyhow};
 use log::{info, warn};
+use thiserror::Error;
 use vm_migration::{MigratableError, Snapshot};
 
 #[cfg(all(target_arch = "x86_64", feature = "guest_debug"))]
@@ -21,6 +21,65 @@ pub(crate) mod worker;
 
 pub const SNAPSHOT_STATE_FILE: &str = "state.json";
 pub const SNAPSHOT_CONFIG_FILE: &str = "config.json";
+
+#[derive(Debug, Error)]
+pub(crate) enum Error {
+    #[error("Snapshot URL {0:?} does not start with file://")]
+    SnapshotUrlScheme(String),
+
+    #[error("Snapshot path {0:?} is not an existing directory")]
+    SnapshotPathNotDirectory(PathBuf),
+
+    #[cfg(all(target_arch = "x86_64", feature = "guest_debug"))]
+    #[error("Could not extract file from URL {0:?}")]
+    CoredumpUrlScheme(String),
+
+    #[error("Error opening VM config snapshot file {path:?}")]
+    OpenConfig {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+
+    #[error("Error reading VM config snapshot file {path:?}")]
+    ReadConfig {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+
+    #[error("Error deserialising VM config snapshot")]
+    DeserializeConfig(#[source] serde_json::Error),
+
+    #[error("Error opening VM state snapshot file {path:?}")]
+    OpenState {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+
+    #[error("Error reading VM state snapshot file {path:?}")]
+    ReadState {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+
+    #[error("Error deserialising VM state snapshot")]
+    DeserializeState(#[source] serde_json::Error),
+
+    #[error("Could not find VM config snapshot section")]
+    MissingVmSnapshot,
+
+    #[error("Invalid Cloud Hypervisor version {0:?} in the VM state")]
+    InvalidStateVersion(String),
+
+    #[error("VM state was created on architecture {state:?} and cannot be restored on {host}")]
+    StateArchitectureMismatch { state: String, host: String },
+
+    #[error("VM state was created with hypervisor {state:?} and cannot be restored with {host}")]
+    StateHypervisorMismatch { state: String, host: String },
+}
 
 const GUARANTEED_PREVIOUS_RELEASES: u32 = 2;
 
@@ -67,10 +126,9 @@ pub(crate) fn check_vm_state_origin(
     let source_major = source_metadata
         .map(|source| {
             major_version(&source.compat.version).ok_or_else(|| {
-                MigratableError::Restore(anyhow!(
-                    "Invalid Cloud Hypervisor version {:?} in the VM state",
-                    source.compat.version
-                ))
+                MigratableError::Restore(
+                    Error::InvalidStateVersion(source.compat.version.clone()).into(),
+                )
             })
         })
         .transpose()?;
@@ -116,18 +174,22 @@ pub(crate) fn check_vm_state_origin(
     };
     let target = &target_metadata.compat;
     if source.compat.arch != target.arch {
-        return Err(MigratableError::Restore(anyhow!(
-            "VM state was created on architecture {:?} and cannot be restored on {}",
-            source.compat.arch,
-            target.arch
-        )));
+        return Err(MigratableError::Restore(
+            Error::StateArchitectureMismatch {
+                state: source.compat.arch.clone(),
+                host: target.arch.clone(),
+            }
+            .into(),
+        ));
     }
     if source.compat.hypervisor != target.hypervisor {
-        return Err(MigratableError::Restore(anyhow!(
-            "VM state was created with hypervisor {:?} and cannot be restored with {}",
-            source.compat.hypervisor,
-            target.hypervisor
-        )));
+        return Err(MigratableError::Restore(
+            Error::StateHypervisorMismatch {
+                state: source.compat.hypervisor.clone(),
+                host: target.hypervisor.clone(),
+            }
+            .into(),
+        ));
     }
     Ok(())
 }
@@ -136,14 +198,14 @@ pub fn url_to_path(url: &str) -> result::Result<PathBuf, MigratableError> {
     let path: PathBuf = url
         .strip_prefix("file://")
         .ok_or_else(|| {
-            MigratableError::MigrateSend(anyhow!("Snapshot URL {url} does not start with file://"))
+            MigratableError::MigrateSend(Error::SnapshotUrlScheme(url.to_owned()).into())
         })
         .map(|s| s.into())?;
 
     if !path.is_dir() {
-        return Err(MigratableError::MigrateSend(anyhow!(
-            "Snapshot path {path:?} is not an existing directory"
-        )));
+        return Err(MigratableError::MigrateSend(
+            Error::SnapshotPathNotDirectory(path).into(),
+        ));
     }
 
     Ok(path)
@@ -154,7 +216,7 @@ pub fn url_to_file(url: &str) -> result::Result<PathBuf, GuestDebuggableError> {
     let file: PathBuf = url
         .strip_prefix("file://")
         .ok_or_else(|| {
-            GuestDebuggableError::Coredump(anyhow!("Could not extract file from URL: {url}"))
+            GuestDebuggableError::Coredump(Error::CoredumpUrlScheme(url.to_owned()).into())
         })
         .map(|s| s.into())?;
 
@@ -168,17 +230,23 @@ pub fn recv_vm_config(source_url: &str) -> result::Result<VmConfig, MigratableEr
 
     // Try opening the snapshot file
     let mut vm_config_file = File::open(&vm_config_path)
-        .with_context(|| format!("Error opening VM config snapshot file {vm_config_path:?}"))
-        .map_err(MigratableError::MigrateReceive)?;
+        .map_err(|source| Error::OpenConfig {
+            path: vm_config_path.clone(),
+            source,
+        })
+        .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
     let mut bytes = Vec::new();
     vm_config_file
         .read_to_end(&mut bytes)
-        .with_context(|| format!("Error reading VM config snapshot file {vm_config_path:?}"))
-        .map_err(MigratableError::MigrateReceive)?;
+        .map_err(|source| Error::ReadConfig {
+            path: vm_config_path.clone(),
+            source,
+        })
+        .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
 
     let mut config: VmConfig = serde_json::from_slice(&bytes)
-        .context("Error deserialising VM config snapshot")
-        .map_err(MigratableError::MigrateReceive)?;
+        .map_err(Error::DeserializeConfig)
+        .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
     // Device paths are invalid on the target host.
     config
         .devices
@@ -194,17 +262,23 @@ pub fn recv_vm_state(source_url: &str) -> result::Result<Snapshot, MigratableErr
 
     // Try opening the snapshot file
     let mut vm_state_file = File::open(&vm_state_path)
-        .with_context(|| format!("Error opening VM state snapshot file {vm_state_path:?}"))
-        .map_err(MigratableError::MigrateReceive)?;
+        .map_err(|source| Error::OpenState {
+            path: vm_state_path.clone(),
+            source,
+        })
+        .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
     let mut bytes = Vec::new();
     vm_state_file
         .read_to_end(&mut bytes)
-        .with_context(|| format!("Error reading VM state snapshot file {vm_state_path:?}"))
-        .map_err(MigratableError::MigrateReceive)?;
+        .map_err(|source| Error::ReadState {
+            path: vm_state_path.clone(),
+            source,
+        })
+        .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
 
     serde_json::from_slice(&bytes)
-        .context("Error deserialising VM state snapshot")
-        .map_err(MigratableError::MigrateReceive)
+        .map_err(Error::DeserializeState)
+        .map_err(|e| MigratableError::MigrateReceive(e.into()))
 }
 
 pub fn get_vm_snapshot(snapshot: &Snapshot) -> result::Result<VmSnapshot, MigratableError> {
@@ -212,9 +286,7 @@ pub fn get_vm_snapshot(snapshot: &Snapshot) -> result::Result<VmSnapshot, Migrat
         return snapshot_data.to_state();
     }
 
-    Err(MigratableError::Restore(anyhow!(
-        "Could not find VM config snapshot section"
-    )))
+    Err(MigratableError::Restore(Error::MissingVmSnapshot.into()))
 }
 
 #[cfg(test)]
