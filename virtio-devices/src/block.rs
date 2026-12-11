@@ -21,7 +21,6 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use std::{io, mem, result, thread};
 
-use anyhow::{Context, anyhow};
 use block::async_io::AsyncIo;
 use block::disk_file::AsyncFullDiskFile;
 use block::error::BlockError;
@@ -35,7 +34,9 @@ use block::{
 use event_monitor::event;
 use log::{debug, error, info, warn};
 use rate_limiter::TokenType;
-use rate_limiter::group::{RateLimiterGroup, RateLimiterGroupHandle};
+use rate_limiter::group::{
+    Error as RateLimiterGroupError, RateLimiterGroup, RateLimiterGroupHandle,
+};
 use seccompiler::SeccompAction;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -121,6 +122,20 @@ pub enum Error {
     ConfigChange(#[source] io::Error),
     #[error("Disk resize failed")]
     DiskResize(#[source] BlockError),
+    #[error("Failed to get queue event")]
+    ReadQueueEvent(#[source] io::Error),
+    #[error("Failed to check needs_notification")]
+    QueueNeedsNotification(#[source] virtio_queue::Error),
+    #[error("Failed to signal used queue")]
+    SignalUsedQueue(#[source] DeviceError),
+    #[error("Failed to process rate limiter event")]
+    HandleRateLimiterEvent(#[source] RateLimiterGroupError),
+    #[error("Unexpected rate limiter event when the rate limiter is not enabled")]
+    UnexpectedRateLimiterEvent,
+    #[error("Timed out draining block requests")]
+    DrainRequestsTimeout,
+    #[error("Failed to sync disk metadata")]
+    SyncDiskMetadata(#[source] BlockError),
 }
 
 pub type Result<T> = result::Result<T, Error>;
@@ -467,12 +482,12 @@ impl BlockEpollHandler {
         if self
             .queue
             .needs_notification(self.mem.memory().deref())
-            .context("Failed to check needs_notification")
-            .map_err(EpollHelperError::HandleEvent)?
+            .map_err(Error::QueueNeedsNotification)
+            .map_err(|e| EpollHelperError::HandleEvent(e.into()))?
         {
             self.signal_used_queue()
-                .context("Failed to signal used queue")
-                .map_err(EpollHelperError::HandleEvent)?;
+                .map_err(Error::SignalUsedQueue)
+                .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
         }
 
         Ok(())
@@ -484,9 +499,7 @@ impl BlockEpollHandler {
             Err(e @ (Error::QueueIterator(_) | Error::QueueDuplicatedHeadIndex)) => {
                 // Virtqueue is corrupted or guest driver is misbehaving; exit
                 // the worker so spawn_worker marks the device NEEDS_RESET.
-                return Err(EpollHelperError::HandleEvent(
-                    anyhow::Error::new(e).context("Failed to process queue (submit)"),
-                ));
+                return Err(EpollHelperError::ProcessQueue(e.into()));
             }
             Err(e) => {
                 // Per-request errors are logged but non-device fatal.
@@ -754,8 +767,8 @@ impl EpollHelperHandler for BlockEpollHandler {
             QUEUE_AVAIL_EVENT => {
                 self.queue_evt
                     .read()
-                    .context("Failed to get queue event")
-                    .map_err(EpollHelperError::HandleEvent)?;
+                    .map_err(Error::ReadQueueEvent)
+                    .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
 
                 let rate_limit_reached = self.rate_limiter.as_ref().is_some_and(|r| r.is_blocked());
 
@@ -768,8 +781,8 @@ impl EpollHelperHandler for BlockEpollHandler {
                 self.disk_image
                     .notifier()
                     .read()
-                    .context("Failed to get queue event")
-                    .map_err(EpollHelperError::HandleEvent)?;
+                    .map_err(Error::ReadQueueEvent)
+                    .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
 
                 if let Err(e) = self.process_queue_complete() {
                     warn!(
@@ -793,14 +806,14 @@ impl EpollHelperHandler for BlockEpollHandler {
                     // and restart processing the queue.
                     rate_limiter
                         .event_handler()
-                        .context("Failed to process rate limiter event")
-                        .map_err(EpollHelperError::HandleEvent)?;
+                        .map_err(Error::HandleRateLimiterEvent)
+                        .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
 
                     self.process_queue_submit_and_signal()?;
                 } else {
-                    return Err(EpollHelperError::HandleEvent(anyhow!(
-                        "Unexpected 'RATE_LIMITER_EVENT' when rate_limiter is not enabled."
-                    )));
+                    return Err(EpollHelperError::HandleEvent(
+                        Error::UnexpectedRateLimiterEvent.into(),
+                    ));
                 }
             }
             _ => {
@@ -998,7 +1011,7 @@ impl Block {
         })
     }
 
-    fn wait_for_active_requests(&self) -> result::Result<(), anyhow::Error> {
+    fn wait_for_active_requests(&self) -> Result<()> {
         const BLOCK_PAUSE_DRAIN_TIMEOUT: Duration = Duration::from_secs(30);
         const BLOCK_PAUSE_FIRST_DRAIN_WARNING: Duration = Duration::from_secs(1);
         const BLOCK_PAUSE_DRAIN_WARNING_INTERVAL: Duration = Duration::from_secs(5);
@@ -1014,7 +1027,7 @@ impl Block {
 
             let elapsed = started.elapsed();
             if elapsed >= BLOCK_PAUSE_DRAIN_TIMEOUT {
-                return Err(anyhow!("timed out draining block requests"));
+                return Err(Error::DrainRequestsTimeout);
             }
 
             if elapsed >= next_warning {
@@ -1396,14 +1409,15 @@ impl Pausable for Block {
         // reaches zero. Roll back the drain flag if any step fails.
         let result = self
             .wait_for_active_requests()
-            .map_err(MigratableError::Pause)
+            .map_err(|e| MigratableError::Pause(e.into()))
             .and_then(|()| {
                 // Flush cached format metadata (e.g. qcow2 L2/refcount tables) so
                 // the on-disk image is self-consistent while paused: snapshot
                 // copies and migration disk-lock handoff read the file directly.
-                self.disk_image.sync_metadata().map_err(|e| {
-                    MigratableError::Pause(anyhow::Error::new(e).context("sync disk metadata"))
-                })
+                self.disk_image
+                    .sync_metadata()
+                    .map_err(Error::SyncDiskMetadata)
+                    .map_err(|e| MigratableError::Pause(e.into()))
             })
             .and_then(|()| self.common.pause());
 
