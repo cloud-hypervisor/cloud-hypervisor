@@ -22,7 +22,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{cmp, mem, result};
 
-use anyhow::{Context, anyhow};
 use event_monitor::event;
 use log::{error, info, warn};
 use seccompiler::SeccompAction;
@@ -217,6 +216,22 @@ pub enum Error {
     StatsWorkerUnavailable,
     #[error("Failed to signal balloon statistics request")]
     StatsRequestSignal(#[source] io::Error),
+    #[error("Failed to get inflate queue event")]
+    ReadInflateQueueEvent(#[source] io::Error),
+    #[error("Failed to get deflate queue event")]
+    ReadDeflateQueueEvent(#[source] io::Error),
+    #[error("Failed to get stats queue event")]
+    ReadStatsQueueEvent(#[source] io::Error),
+    #[error("Failed to get stats request event")]
+    ReadStatsRequestEvent(#[source] io::Error),
+    #[error("Failed to get reporting queue event")]
+    ReadReportingQueueEvent(#[source] io::Error),
+    #[error("Invalid stats queue event as no eventfd registered")]
+    UnregisteredStatsQueueEvent,
+    #[error("Invalid stats request event as no eventfd registered")]
+    UnregisteredStatsRequestEvent,
+    #[error("Invalid reporting queue event as no eventfd registered")]
+    UnregisteredReportingQueueEvent,
 }
 
 // Got from include/uapi/linux/virtio_balloon.h
@@ -669,7 +684,7 @@ impl BalloonEpollHandler {
         // but its original queue kick is not. Recover it before waiting on epoll.
         if self.stats_handler.is_some() {
             self.process_stats_queue()
-                .map_err(|e| EpollHelperError::HandleEvent(anyhow!(e)))?;
+                .map_err(|e| EpollHelperError::ProcessQueue(e.into()))?;
         }
         helper.run(pause_common, self)?;
 
@@ -688,47 +703,40 @@ impl EpollHelperHandler for BalloonEpollHandler {
             INFLATE_QUEUE_EVENT => {
                 self.inflate_queue_evt
                     .read()
-                    .context("Failed to get inflate queue event")
-                    .map_err(EpollHelperError::HandleEvent)?;
+                    .map_err(Error::ReadInflateQueueEvent)
+                    .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
                 self.process_queue(INFLATE_QUEUE)
-                    .context("Failed to signal used inflate queue")
-                    .map_err(EpollHelperError::HandleEvent)?;
+                    .map_err(|e| EpollHelperError::ProcessQueue(e.into()))?;
             }
             DEFLATE_QUEUE_EVENT => {
                 self.deflate_queue_evt
                     .read()
-                    .context("Failed to get deflate queue event")
-                    .map_err(EpollHelperError::HandleEvent)?;
+                    .map_err(Error::ReadDeflateQueueEvent)
+                    .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
                 self.process_queue(DEFLATE_QUEUE)
-                    .context("Failed to signal used deflate queue")
-                    .map_err(EpollHelperError::HandleEvent)?;
+                    .map_err(|e| EpollHelperError::ProcessQueue(e.into()))?;
             }
             STATS_QUEUE_EVENT => {
                 let stats_handler = self.stats_handler.as_ref().ok_or_else(|| {
-                    EpollHelperError::HandleEvent(anyhow!(
-                        "Invalid stats queue event as no eventfd registered"
-                    ))
+                    EpollHelperError::HandleEvent(Error::UnregisteredStatsQueueEvent.into())
                 })?;
                 stats_handler
                     .queue_evt
                     .read()
-                    .context("Failed to get stats queue event")
-                    .map_err(EpollHelperError::HandleEvent)?;
+                    .map_err(Error::ReadStatsQueueEvent)
+                    .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
                 self.process_stats_queue()
-                    .context("Failed to process stats queue")
-                    .map_err(EpollHelperError::HandleEvent)?;
+                    .map_err(|e| EpollHelperError::ProcessQueue(e.into()))?;
             }
             STATS_REQUEST_EVENT => {
                 let stats_handler = self.stats_handler.as_ref().ok_or_else(|| {
-                    EpollHelperError::HandleEvent(anyhow!(
-                        "Invalid stats request event as no eventfd registered"
-                    ))
+                    EpollHelperError::HandleEvent(Error::UnregisteredStatsRequestEvent.into())
                 })?;
                 stats_handler
                     .request_evt
                     .read()
-                    .context("Failed to get stats request event")
-                    .map_err(EpollHelperError::HandleEvent)?;
+                    .map_err(Error::ReadStatsRequestEvent)
+                    .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
 
                 while self
                     .stats_handler
@@ -739,23 +747,21 @@ impl EpollHelperHandler for BalloonEpollHandler {
                     .is_ok()
                 {}
                 self.process_stats_request()
-                    .context("Failed to request balloon statistics")
-                    .map_err(EpollHelperError::HandleEvent)?;
+                    .map_err(|e| EpollHelperError::ProcessQueue(e.into()))?;
             }
             REPORTING_QUEUE_EVENT => {
                 if let Some(reporting_queue_evt) = self.reporting_queue_evt.as_ref() {
                     reporting_queue_evt
                         .read()
-                        .context("Failed to get reporting queue event")
-                        .map_err(EpollHelperError::HandleEvent)?;
+                        .map_err(Error::ReadReportingQueueEvent)
+                        .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
                     let (qi, interrupt_index) = self.reporting_queue_index.unwrap();
                     self.process_reporting_queue(qi, interrupt_index)
-                        .context("Failed to signal used reporting queue")
-                        .map_err(EpollHelperError::HandleEvent)?;
+                        .map_err(|e| EpollHelperError::ProcessQueue(e.into()))?;
                 } else {
-                    return Err(EpollHelperError::HandleEvent(anyhow!(
-                        "Invalid reporting queue event as no eventfd registered"
-                    )));
+                    return Err(EpollHelperError::HandleEvent(
+                        Error::UnregisteredReportingQueueEvent.into(),
+                    ));
                 }
             }
             _ => {
