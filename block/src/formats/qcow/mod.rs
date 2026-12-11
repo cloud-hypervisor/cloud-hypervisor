@@ -307,6 +307,10 @@ impl disk_file::SparseCapable for QcowDisk {
     fn supports_sparse_operations(&self) -> bool {
         true
     }
+
+    fn punch_hole_zeroes_data(&self) -> bool {
+        true
+    }
 }
 
 impl disk_file::Resizable for QcowDisk {
