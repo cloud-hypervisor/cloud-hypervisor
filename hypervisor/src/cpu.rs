@@ -16,7 +16,7 @@ use std::result;
 use igvm::snp_defs::SevVmsa;
 use thiserror::Error;
 #[cfg(not(target_arch = "riscv64"))]
-use {anyhow::anyhow, vm_memory::GuestAddress};
+use vm_memory::GuestAddress;
 
 #[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
 use crate::RegList;
@@ -136,6 +136,10 @@ pub enum HypervisorCpuError {
     /// Setting debug register error
     #[error("Failed to set debug registers")]
     SetDebugRegs(#[source] anyhow::Error),
+    /// Setting debug registers is not implemented by the hypervisor
+    #[cfg(not(target_arch = "riscv64"))]
+    #[error("Setting debug registers is not implemented")]
+    SetDebugRegsUnimplemented,
     /// Getting debug register error
     #[error("Failed to get debug registers")]
     GetDebugRegs(#[source] anyhow::Error),
@@ -253,7 +257,7 @@ pub enum VmExit {
 }
 
 /// Result type for returning from a function
-pub(crate) type Result<T> = anyhow::Result<T, HypervisorCpuError>;
+pub(crate) type Result<T> = result::Result<T, HypervisorCpuError>;
 /// Trait to represent a generic Vcpu
 pub trait Vcpu: Send + Sync {
     /// Returns StandardRegisters with default value set
@@ -310,7 +314,7 @@ pub trait Vcpu: Send + Sync {
     /// Sets debug registers to set hardware breakpoints and/or enable single step.
     #[cfg(not(target_arch = "riscv64"))]
     fn set_guest_debug(&self, _addrs: &[GuestAddress], _singlestep: bool) -> Result<()> {
-        Err(HypervisorCpuError::SetDebugRegs(anyhow!("unimplemented")))
+        Err(HypervisorCpuError::SetDebugRegsUnimplemented)
     }
     /// Sets the type of CPU to be exposed to the guest and optional features.
     #[cfg(target_arch = "aarch64")]
