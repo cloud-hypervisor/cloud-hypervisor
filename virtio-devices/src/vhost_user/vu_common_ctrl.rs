@@ -11,7 +11,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use std::{ffi, fs, io};
 
-use log::{error, info};
+use log::info;
 use vhost::vhost_kern::vhost_binding::VHOST_VRING_F_LOG;
 use vhost::vhost_user::message::{
     FrontendReq, VhostTransferStateDirection, VhostTransferStatePhase, VhostUserHeaderFlag,
@@ -683,25 +683,23 @@ impl VhostUserHandle {
             let mut events = [EpollEvent::default(); 1];
 
             loop {
-                let connection = Frontend::connect(socket_path, num_queues as u64)
-                    .map(|vu| Self {
-                        vu,
-                        backend_features: 0,
-                        ready: false,
-                        supports_migration: false,
-                        supports_device_state: false,
-                        shm_log: None,
-                        acked_features: 0,
-                        vrings_info: None,
-                        queue_indexes: Vec::new(),
-                        vring_bases: None,
-                        backend_state: None,
-                        mapped_regions: None,
-                        postcopy_ctx: None,
-                        reconnect: true,
-                        unlink_socket: false,
-                    })
-                    .map_err(Error::VhostUserConnect);
+                let connection = Frontend::connect(socket_path, num_queues as u64).map(|vu| Self {
+                    vu,
+                    backend_features: 0,
+                    ready: false,
+                    supports_migration: false,
+                    supports_device_state: false,
+                    shm_log: None,
+                    acked_features: 0,
+                    vrings_info: None,
+                    queue_indexes: Vec::new(),
+                    vring_bases: None,
+                    backend_state: None,
+                    mapped_regions: None,
+                    postcopy_ctx: None,
+                    reconnect: true,
+                    unlink_socket: false,
+                });
 
                 let (err, connect_failed) = match connection {
                     Ok(mut vhost_user) => match vhost_user
@@ -716,8 +714,8 @@ impl VhostUserHandle {
                         Err(e) if e.is_transport_lost() => (e, false),
                         Err(e) => return Err(e),
                     },
-                    Err(Error::VhostUserConnect(err)) => {
-                        let retryable = match &err {
+                    Err(source) => {
+                        let retryable = match &source {
                             VhostError::VhostUserProtocol(VhostUserError::SocketConnect(
                                 io_err,
                             )) => {
@@ -731,16 +729,16 @@ impl VhostUserHandle {
                             _ => false,
                         };
 
+                        let err = Error::VhostUserConnect {
+                            path: socket_path.to_owned(),
+                            source,
+                        };
                         if !retryable {
-                            error!(
-                                "Failed connecting to vhost-user backend for socket {socket_path}: {err}"
-                            );
-                            return Err(Error::VhostUserConnect(err));
+                            return Err(err);
                         }
 
-                        (Error::VhostUserConnect(err), true)
+                        (err, true)
                     }
-                    Err(e) => return Err(e),
                 };
 
                 if let Some(pause) = reconnect {
