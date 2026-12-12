@@ -45,6 +45,11 @@ pub const EPOLL_HELPER_EVENT_KILL: u16 = 1;
 pub const EPOLL_HELPER_EVENT_LAST: u16 = 15;
 
 pub trait EpollHelperHandler {
+    /// Maximum number of events to retrieve in one epoll_wait call.
+    fn max_events(&self) -> usize {
+        100
+    }
+
     // Handle one event at a time. The EpollHelper iterates over a list of
     // events that have been returned by epoll_wait(). For each event, the
     // current method is invoked to let the implementation decide how to process
@@ -160,8 +165,7 @@ impl EpollHelper {
         timeout: i32,
         enable_event_list: bool,
     ) -> result::Result<(), EpollHelperError> {
-        const EPOLL_EVENTS_LEN: usize = 100;
-        let mut events = vec![epoll::Event::new(epoll::Events::empty(), 0); EPOLL_EVENTS_LEN];
+        let mut events = vec![epoll::Event::new(epoll::Events::empty(), 0); handler.max_events()];
 
         pause_common.wait_if_paused();
 
@@ -226,8 +230,7 @@ impl EpollHelper {
         _timeout: i32,
         _enable_event_list: bool,
     ) -> result::Result<(), EpollHelperError> {
-        const EPOLL_EVENTS_LEN: usize = 100;
-        let mut events = vec![epoll::Event::new(epoll::Events::empty(), 0); EPOLL_EVENTS_LEN];
+        let mut events = vec![epoll::Event::new(epoll::Events::empty(), 0); handler.max_events()];
 
         loop {
             let num_events = match epoll::wait(self.epoll_file.as_raw_fd(), 0, &mut events[..]) {
