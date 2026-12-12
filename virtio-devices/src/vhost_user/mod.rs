@@ -312,6 +312,10 @@ pub struct VhostUserEpollHandler<S: VhostUserFrontendReqHandler> {
 
 impl<S: VhostUserFrontendReqHandler> VhostUserEpollHandler<S> {
     pub fn run(&mut self, pause_common: &PauseCommon) -> result::Result<(), EpollHelperError> {
+        self.epoll_helper()?.run(pause_common, self)
+    }
+
+    fn epoll_helper(&self) -> result::Result<EpollHelper, EpollHelperError> {
         let mut helper = EpollHelper::new(&self.kill_evt, &self.pause_evt)?;
         helper.add_event_custom(
             self.vu.lock().unwrap().socket_handle().as_raw_fd(),
@@ -335,18 +339,22 @@ impl<S: VhostUserFrontendReqHandler> VhostUserEpollHandler<S> {
             )?;
         }
 
-        helper.run(pause_common, self)?;
-
-        Ok(())
+        Ok(helper)
     }
 
     fn reconnect(&mut self, helper: &mut EpollHelper) -> result::Result<(), EpollHelperError> {
-        let result = self.reconnect_inner(helper);
-        if result.is_err() {
-            // If reconnect fails, mark disconnected to avoid repeated failed socket calls.
-            self.disconnected.store(true, Ordering::Relaxed);
-        }
-        result
+        info!(
+            "vhost-user backend for socket {} disconnected, attempting reconnection",
+            self.socket_path
+        );
+        self.reconnect_inner(helper)
+            .with_context(|| {
+                format!(
+                    "Failed to reconnect vhost-user backend for socket {}",
+                    self.socket_path
+                )
+            })
+            .map_err(EpollHelperError::HandleEvent)
     }
 
     fn reconnect_inner(
@@ -427,6 +435,12 @@ impl<S: VhostUserFrontendReqHandler> VhostUserEpollHandler<S> {
 }
 
 impl<S: VhostUserFrontendReqHandler> EpollHelperHandler for VhostUserEpollHandler<S> {
+    // Reconnecting on resume removes the old socket from epoll. Leave any
+    // pending hangup in the kernel so it is removed with the socket.
+    fn max_events(&self) -> usize {
+        1
+    }
+
     fn handle_event(
         &mut self,
         helper: &mut EpollHelper,
@@ -434,20 +448,7 @@ impl<S: VhostUserFrontendReqHandler> EpollHelperHandler for VhostUserEpollHandle
     ) -> result::Result<(), EpollHelperError> {
         let ev_type = event.data as u16;
         let result = match ev_type {
-            HUP_CONNECTION_EVENT => {
-                info!(
-                    "vhost-user backend for socket {} disconnected, attempting reconnection",
-                    self.socket_path
-                );
-                self.reconnect(helper)
-                    .with_context(|| {
-                        format!(
-                            "Failed to reconnect vhost-user backend for socket {}",
-                            self.socket_path
-                        )
-                    })
-                    .map_err(EpollHelperError::HandleEvent)
-            }
+            HUP_CONNECTION_EVENT => self.reconnect(helper),
             BACKEND_REQ_EVENT => {
                 if let Some(backend_req_handler) = self.backend_req_handler.as_mut() {
                     match backend_req_handler.handle_request() {
@@ -470,24 +471,28 @@ impl<S: VhostUserFrontendReqHandler> EpollHelperHandler for VhostUserEpollHandle
             }
             RESUME_EVENT => {
                 let _ = self.resume_evt.read();
-                self.vu
-                    .lock()
-                    .unwrap()
-                    .resume(
-                        self.mem.memory().deref(),
-                        &self.queues,
-                        self.virtio_interrupt.as_ref(),
-                        self.acked_features,
-                        &self.backend_req_handler,
-                        self.inflight.as_mut(),
-                    )
-                    .with_context(|| {
-                        format!(
-                            "Failed to resume vhost-user backend for socket {}",
-                            self.socket_path
-                        )
-                    })
-                    .map_err(EpollHelperError::HandleEvent)
+                let mut vu = self.vu.lock().unwrap();
+                match vu.resume(
+                    self.mem.memory().deref(),
+                    &self.queues,
+                    self.virtio_interrupt.as_ref(),
+                    self.acked_features,
+                    &self.backend_req_handler,
+                    self.inflight.as_mut(),
+                ) {
+                    Err(e) if vu.reconnect && e.is_transport_lost() => {
+                        drop(vu);
+                        self.reconnect(helper)
+                    }
+                    result => result
+                        .with_context(|| {
+                            format!(
+                                "Failed to resume vhost-user backend for socket {}",
+                                self.socket_path
+                            )
+                        })
+                        .map_err(EpollHelperError::HandleEvent),
+                }
             }
             POSTCOPY_DONE_EVENT => self
                 .vu
@@ -506,7 +511,7 @@ impl<S: VhostUserFrontendReqHandler> EpollHelperHandler for VhostUserEpollHandle
             ))),
         };
 
-        // If the backend hits and error it is unusable from this point on.
+        // If the backend hits an error it is unusable from this point on.
         if result.is_err() {
             self.disconnected.store(true, Ordering::Relaxed);
         }
@@ -1076,18 +1081,20 @@ mod tests {
         stream.write_all(&reply).unwrap();
     }
 
+    fn accept_backend(listener: &UnixListener, features: u64) -> UnixStream {
+        let (mut stream, _) = listener.accept().unwrap();
+        assert!(read_request(&mut stream, FrontendReq::SET_OWNER).is_empty());
+        assert!(read_request(&mut stream, FrontendReq::GET_FEATURES).is_empty());
+        write_reply(&mut stream, FrontendReq::GET_FEATURES, features);
+        stream
+    }
+
     // Connects a handle to a fake backend that offers the given features.
     fn connect_handle(features: u64) -> (VhostUserHandle, UnixStream) {
         let temp_dir = TempDir::new_with_prefix("/tmp/vhost-user-handle-").unwrap();
         let socket_path = temp_dir.as_path().join("backend.sock");
         let listener = UnixListener::bind(&socket_path).unwrap();
-        let backend = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            assert!(read_request(&mut stream, FrontendReq::SET_OWNER).is_empty());
-            assert!(read_request(&mut stream, FrontendReq::GET_FEATURES).is_empty());
-            write_reply(&mut stream, FrontendReq::GET_FEATURES, features);
-            stream
-        });
+        let backend = thread::spawn(move || accept_backend(&listener, features));
 
         let kill_evt = EventFd::new(libc::EFD_NONBLOCK).unwrap();
         let vu = VhostUserHandle::connect(
@@ -1322,6 +1329,63 @@ mod tests {
             assert_matches!(common.pause(), Err(MigratableError::Pause(_)));
         }
         peer.join().unwrap();
+    }
+
+    #[test]
+    fn resume_after_backend_disconnect() {
+        use std::net::Shutdown;
+
+        // Shutting down only the read side makes resume fail without a hangup.
+        for shutdown in [Shutdown::Read, Shutdown::Both] {
+            let dir = TempDir::new_with_prefix("/tmp/ch-vu-").unwrap();
+            let path = dir.as_path().join("backend.sock");
+            let listener = UnixListener::bind(&path).unwrap();
+            let (mut common, mut handler, backend) = activate_queue(3, false, None);
+            handler.socket_path = path.to_str().unwrap().to_owned();
+            let mut helper = handler.epoll_helper().unwrap();
+            common.pause().unwrap();
+            handler.vu.lock().unwrap().vring_bases = Some(vec![2]);
+            backend.shutdown(shutdown).unwrap();
+            common.virtio_common.resume().unwrap();
+            common.resume().unwrap();
+
+            let replacement = thread::spawn(move || {
+                let mut stream =
+                    accept_backend(&listener, VhostUserVirtioFeatures::PROTOCOL_FEATURES.bits());
+                reply_protocol_features(&mut stream, 0);
+                stream
+            });
+
+            let mut events =
+                vec![epoll::Event::new(epoll::Events::empty(), 0); handler.max_events()];
+            assert_eq!(epoll::wait(helper.as_raw_fd(), 0, &mut events).unwrap(), 1);
+            let first = events[0].data as u16;
+            handler.handle_event(&mut helper, &events[0]).unwrap();
+            assert!(handler.vu.lock().unwrap().vring_bases.is_none());
+
+            let mut stream = replacement.join().unwrap();
+            stream.set_nonblocking(true).unwrap();
+            assert_eq!(read_vring_setup(&mut stream), 2);
+
+            // Only a resume can still be pending after the socket was replaced.
+            let pending = epoll::wait(helper.as_raw_fd(), 0, &mut events).unwrap();
+            assert_eq!(pending, usize::from(first == HUP_CONNECTION_EVENT));
+            if pending != 0 {
+                assert_eq!(events[0].data as u16, RESUME_EVENT);
+                handler.handle_event(&mut helper, &events[0]).unwrap();
+            }
+
+            // A late resume must not send a second enable before the next pause.
+            common.pause().unwrap();
+            expect_vring_enable(&mut stream, false);
+
+            common.virtio_common.resume().unwrap();
+            common.resume().unwrap();
+            assert_eq!(epoll::wait(helper.as_raw_fd(), 0, &mut events).unwrap(), 1);
+            assert_eq!(events[0].data as u16, RESUME_EVENT);
+            handler.handle_event(&mut helper, &events[0]).unwrap();
+            expect_vring_enable(&mut stream, true);
+        }
     }
 
     #[test]

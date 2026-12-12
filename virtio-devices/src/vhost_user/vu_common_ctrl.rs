@@ -866,7 +866,6 @@ impl VhostUserHandle {
         backend_req_handler: &Option<FrontendReqHandler<S>>,
         inflight: Option<&mut Inflight>,
     ) -> Result<()> {
-        self.backend_state = None;
         let Some(vring_bases) = self.vring_bases.take() else {
             // A reconnect may have already started the vrings.
             if !self.ready {
@@ -885,6 +884,9 @@ impl VhostUserHandle {
             inflight,
             Some(&vring_bases),
         )
+        .inspect_err(|_| self.vring_bases = Some(vring_bases))?;
+        self.backend_state = None;
+        Ok(())
     }
 
     pub fn restore_state<C>(&mut self, state: &VhostUserState<C>) -> Result<()> {
