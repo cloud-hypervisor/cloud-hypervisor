@@ -1946,7 +1946,7 @@ impl DiskConfig {
         }
 
         if let Some(guest_block_size) = self.guest_block_size
-            && (!guest_block_size.is_power_of_two() || !(512..=65536).contains(&guest_block_size))
+            && !block::is_valid_guest_block_size(u64::from(guest_block_size))
         {
             return Err(ValidationError::InvalidGuestBlockSize(guest_block_size));
         }

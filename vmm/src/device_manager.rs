@@ -229,14 +229,12 @@ pub enum DeviceManagerError {
     #[error("Cannot create virtio-blk device")]
     CreateVirtioBlock(#[source] io::Error),
 
-    /// Unsupported under direct I/O
-    #[error(
-        "Disk guest_block_size {guest_block_size} of {path:?} is below the required backend block size {backend_block_size}"
-    )]
-    GuestBlockSizeBelowBackend {
+    /// Block size the guest cannot use with the disk
+    #[error("Invalid block size for disk {path:?}")]
+    InvalidDiskBlockSize {
         path: PathBuf,
-        guest_block_size: u32,
-        backend_block_size: u64,
+        #[source]
+        source: block::GuestBlockSizeError,
     },
 
     /// Cannot create virtio-net device
@@ -3077,32 +3075,34 @@ impl DeviceManager {
                 .as_ref()
                 .ok_or(DeviceManagerError::NoDiskPath)?;
 
-            let disk = open_disk(
-                &DiskOpenOptions {
-                    path: disk_path,
-                    readonly: disk_cfg.readonly,
-                    direct: disk_cfg.direct,
-                    sparse: disk_cfg.sparse,
-                    backing_files: disk_cfg.backing_files,
-                    disable_io_uring: disk_cfg.disable_io_uring,
-                    disable_aio: disk_cfg.disable_aio,
-                },
-                disk_cfg.image_type,
-            )
-            .map_err(DeviceManagerError::Disk)?;
+            let options = DiskOpenOptions {
+                path: disk_path,
+                readonly: disk_cfg.readonly,
+                direct: disk_cfg.direct,
+                sparse: disk_cfg.sparse,
+                backing_files: disk_cfg.backing_files,
+                disable_io_uring: disk_cfg.disable_io_uring,
+                disable_aio: disk_cfg.disable_aio,
+            };
+            let disk =
+                open_disk(&options, disk_cfg.image_type).map_err(DeviceManagerError::Disk)?;
 
-            if let Some(guest_block_size) = disk_cfg.guest_block_size
-                && disk_cfg.direct
-                && (!disk_cfg.readonly
-                    || matches!(disk_cfg.image_type, ImageType::Raw | ImageType::FixedVhd))
-                && u64::from(guest_block_size) < disk.topology().logical_block_size
-            {
-                return Err(DeviceManagerError::GuestBlockSizeBelowBackend {
+            // A restored guest keeps the block size saved in its state.
+            let state = state_from_id::<virtio_devices::BlockState>(snapshot, id.as_str())
+                .map_err(DeviceManagerError::RestoreGetState)?;
+            let guest_block_size = state.as_ref().map_or(disk_cfg.guest_block_size, |state| {
+                Some(state.config.blk_size)
+            });
+            disk.topology()
+                .validate_guest_block_size(
+                    &options,
+                    disk_cfg.image_type,
+                    guest_block_size.map(u64::from),
+                )
+                .map_err(|source| DeviceManagerError::InvalidDiskBlockSize {
                     path: disk_path.clone(),
-                    guest_block_size,
-                    backend_block_size: disk.topology().logical_block_size,
-                });
-            }
+                    source,
+                })?;
 
             if disk_cfg.backing_files
                 && !matches!(disk_cfg.image_type, ImageType::Qcow2 | ImageType::FlatVmdk)
@@ -3160,8 +3160,7 @@ impl DeviceManager {
                 self.exit_evt
                     .try_clone()
                     .map_err(DeviceManagerError::EventFd)?,
-                state_from_id(snapshot, id.as_str())
-                    .map_err(DeviceManagerError::RestoreGetState)?,
+                state,
                 queue_affinity,
                 disk_cfg.sparse,
                 disk_cfg.lock_granularity,

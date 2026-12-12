@@ -131,7 +131,9 @@ must be a power of 2 between 512 and 64KiB.
 
 With buffered I/O the host page cache absorbs any alignment difference. Under
 `direct=on`, overrides below the backing block size are rejected for writable
-disks and for read-only raw and fixed VHD disks.
+disks and for read-only raw and fixed VHD disks. On restore and migration, the
+block size saved with the device is checked the same way. Without an override,
+a backing block size above 64KiB is rejected, as guests cannot use such a disk.
 
 Raw and fixed VHD data requests under `direct=on` must have offsets and total
 lengths aligned to the backing file's direct I/O requirement. Unaligned requests
