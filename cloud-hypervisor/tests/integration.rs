@@ -11899,6 +11899,105 @@ mod common_parallel {
     }
 
     #[test]
+    fn test_snapshot_restore_prefault_virtio_mem() {
+        let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
+        let guest = Guest::new(Box::new(disk_config));
+        let api_socket = temp_api_path(&guest.tmp_dir);
+        let source_api_socket = format!("{api_socket}.1");
+        let restore_api_socket = format!("{api_socket}.2");
+        let snapshot_url = format!("file://{}", temp_snapshot_dir_path(&guest.tmp_dir));
+
+        let mut child = GuestCommand::new(&guest)
+            .args(["--api-socket", &source_api_socket])
+            .args(["--cpus", "boot=2"])
+            .args([
+                "--memory",
+                "size=512M,hotplug_method=virtio-mem,hotplug_size=2G,thp=off",
+            ])
+            .default_kernel_cmdline()
+            .default_disks()
+            .default_net()
+            .capture_output()
+            .spawn()
+            .unwrap();
+
+        let r = panic::catch_unwind(|| {
+            guest.wait_vm_boot().unwrap();
+            guest.enable_memory_hotplug();
+            assert!(resize_command(
+                &source_api_socket,
+                None,
+                Some(1 << 30),
+                None,
+                None,
+            ));
+            assert!(
+                wait_until(Duration::from_secs(10), || {
+                    guest.get_total_memory().unwrap_or_default() > 900_000
+                }),
+                "virtio-mem hotplug did not complete"
+            );
+            assert!(remote_command(&source_api_socket, "pause", None));
+            assert!(remote_command(
+                &source_api_socket,
+                "snapshot",
+                Some(&snapshot_url),
+            ));
+        });
+        kill_child(&mut child);
+        handle_child_output(r, &child.wait_with_output().unwrap());
+
+        let mut child = GuestCommand::new(&guest)
+            .args(["--api-socket", &restore_api_socket])
+            .args([
+                "--restore",
+                &format!("source_url={snapshot_url},prefault=on"),
+            ])
+            .capture_output()
+            .spawn()
+            .unwrap();
+
+        let r = panic::catch_unwind(|| {
+            assert!(
+                wait_until(Duration::from_secs(30), || {
+                    let (success, output, _) =
+                        remote_command_w_output(&restore_api_socket, "info", None);
+                    success
+                        && serde_json::from_slice::<serde_json::Value>(&output)
+                            .is_ok_and(|info| info["state"] == "Paused")
+                }),
+                "restored guest did not reach the paused state"
+            );
+
+            // The peak includes memory discarded before the restore finishes.
+            let status = fs::read_to_string(format!("/proc/{}/status", child.id())).unwrap();
+            let peak_rss_kib: u64 = status
+                .lines()
+                .find_map(|line| line.strip_prefix("VmHWM:"))
+                .and_then(|value| value.split_whitespace().next())
+                .expect("Missing peak RSS in VMM process status")
+                .parse()
+                .unwrap();
+            // Allow 512 MiB of VMM overhead on top of the guest's 1 GiB of RAM.
+            let max_peak_rss_kib = 1536 * 1024;
+            assert!(
+                peak_rss_kib < max_peak_rss_kib,
+                "Restore used {peak_rss_kib} KiB of host RAM at peak, expected less than {max_peak_rss_kib} KiB"
+            );
+
+            assert!(remote_command(&restore_api_socket, "resume", None));
+            assert!(
+                wait_until(Duration::from_secs(10), || {
+                    guest.get_total_memory().unwrap_or_default() > 900_000
+                }),
+                "restored guest lost hotplugged RAM"
+            );
+        });
+        kill_child(&mut child);
+        handle_child_output(r, &child.wait_with_output().unwrap());
+    }
+
+    #[test]
     fn test_snapshot_restore_vmgenid() {
         snapshot_restore_common::_test_snapshot_restore(
             snapshot_restore_common::SnapshotRestoreTest {
