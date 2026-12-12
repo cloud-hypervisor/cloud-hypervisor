@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tracer::trace_scoped;
 use virtio_devices::BlocksState;
-use virtio_devices::mem::{Error as VirtioMemError, VIRTIO_MEM_ALIGNMENT};
+use virtio_devices::mem::{Error as VirtioMemError, MemState, VIRTIO_MEM_ALIGNMENT};
 use virtio_devices::vhost_user::{PostcopyHandler, PostcopyRegion};
 #[cfg(target_arch = "x86_64")]
 use vm_allocator::GsiApic;
@@ -46,7 +46,7 @@ use vm_memory::{
 use vm_migration::protocol::{MemoryRange, MemoryRangeTable};
 use vm_migration::{
     Migratable, MigratableError, Pausable, Snapshot, SnapshotData, Snapshottable, Transportable,
-    UffdError,
+    UffdError, state_from_id,
 };
 use vmm_sys_util::eventfd::EventFd;
 
@@ -1153,11 +1153,12 @@ impl MemoryManager {
     fn prefault_regions_from_zones(
         zones: &[MemoryZoneConfig],
         memory_zones: &MemoryZones,
-        prefault: Option<bool>,
+        restore_prefault: Option<bool>,
+        device_snapshot: Option<&Snapshot>,
     ) -> Result<Vec<prefault::PrefaultRegion>, Error> {
         let mut prefault_regions = Vec::new();
         for zone in zones {
-            if !prefault.unwrap_or(zone.prefault) {
+            if !restore_prefault.unwrap_or(zone.prefault) {
                 continue;
             }
             let Some(memory_zone) = memory_zones.get(&zone.id) else {
@@ -1178,14 +1179,41 @@ impl MemoryManager {
 
             if let Some(virtio_mem_zone) = &memory_zone.virtio_mem_zone {
                 let page_size =
-                    Self::get_prefault_align_size(&None, zone.hugepages, zone.hugepage_size)?
-                        as usize;
-                prefault_regions.push(prefault::PrefaultRegion {
-                    addr: virtio_mem_zone.region.as_ptr() as usize,
-                    size: virtio_mem_zone.region.len() as usize,
-                    page_size,
-                    host_numa_node: zone.host_numa_node,
-                });
+                    Self::get_prefault_align_size(&None, zone.hugepages, zone.hugepage_size)?;
+                let region = &virtio_mem_zone.region;
+                if restore_prefault.is_some() {
+                    let Some(state) = state_from_id::<MemState>(device_snapshot, &zone.id)
+                        .map_err(Error::Restore)?
+                    else {
+                        continue;
+                    };
+
+                    // Multiple virtio-mem blocks can share a backing hugepage.
+                    let region_end = align_down(region.len(), page_size);
+                    let mut planned_end = 0;
+                    for range in state.blocks_state.memory_ranges(0, true).ranges() {
+                        let start = align_down(range.gpa, page_size).max(planned_end);
+                        let end = (range.gpa + range.length)
+                            .next_multiple_of(page_size)
+                            .min(region_end);
+                        if start < end {
+                            prefault_regions.push(prefault::PrefaultRegion {
+                                addr: region.as_ptr() as usize + start as usize,
+                                size: (end - start) as usize,
+                                page_size: page_size as usize,
+                                host_numa_node: zone.host_numa_node,
+                            });
+                            planned_end = end;
+                        }
+                    }
+                } else {
+                    prefault_regions.push(prefault::PrefaultRegion {
+                        addr: region.as_ptr() as usize,
+                        size: region.len() as usize,
+                        page_size: page_size as usize,
+                        host_numa_node: zone.host_numa_node,
+                    });
+                }
             }
         }
         Ok(prefault_regions)
@@ -2455,13 +2483,15 @@ impl MemoryManager {
         Ok(())
     }
 
+    #[cfg_attr(feature = "sev_snp", expect(clippy::too_many_arguments))]
     pub fn new(
         vm: Arc<dyn hypervisor::Vm>,
         config: &MemoryConfig,
-        prefault: Option<bool>,
+        restore_prefault: Option<bool>,
         phys_bits: u8,
         #[cfg(feature = "sev_snp")] sev_snp_enabled: bool,
         restore_data: Option<&MemoryManagerSnapshotData>,
+        device_snapshot: Option<&Snapshot>,
         existing_memory_files: HashMap<u32, File>,
     ) -> Result<Arc<Mutex<MemoryManager>>, Error> {
         trace_scoped!("MemoryManager::new");
@@ -2667,7 +2697,8 @@ impl MemoryManager {
         prefault::prefault_regions(&Self::prefault_regions_from_zones(
             &zones,
             &memory_zones,
-            prefault,
+            restore_prefault,
+            device_snapshot,
         )?)?;
 
         let allocator = Arc::new(Mutex::new(
@@ -2753,6 +2784,7 @@ impl MemoryManager {
     #[expect(clippy::too_many_arguments)]
     pub fn new_from_snapshot(
         snapshot: &Snapshot,
+        device_snapshot: Option<&Snapshot>,
         vm: Arc<dyn hypervisor::Vm>,
         config: &MemoryConfig,
         source_url: Option<&str>,
@@ -2791,6 +2823,7 @@ impl MemoryManager {
                 #[cfg(feature = "sev_snp")]
                 sev_snp_enabled,
                 Some(&mem_snapshot),
+                device_snapshot,
                 Default::default(),
             )?;
 
@@ -4820,6 +4853,65 @@ mod tests {
         json.as_object_mut().unwrap().remove("snapshot_mode");
         let old: MemoryManagerSnapshotData = serde_json::from_value(json).unwrap();
         assert_eq!(old.snapshot_mode, SnapshotMode::Full);
+    }
+
+    #[test]
+    fn restore_prefault_uses_plugged_virtio_mem_blocks() {
+        let block_size = 2 << 20;
+        let hugepage_size = 4 * block_size;
+        // The saved bitmap marks two nonadjacent blocks in the second
+        // hugepage as plugged. Prefault should select that page exactly once.
+        let bitmap = [false, false, false, false, false, true, false, true];
+        let hotplug_size = bitmap.len() as u64 * block_size;
+        let region: GuestRegion =
+            vm_memory::GuestRegionMmap::from_range(GuestAddress(0), hotplug_size as usize, None)
+                .unwrap()
+                .into();
+        let region_addr = region.as_ptr() as usize;
+
+        let config = MemoryZoneConfig {
+            id: "mem0".to_string(),
+            hugepages: true,
+            hugepage_size: Some(hugepage_size),
+            ..Default::default()
+        };
+        let mut zone = MemoryZone::new(false, true, hugepage_size, false, config.snapshot_policy);
+        zone.virtio_mem_zone = Some(VirtioMemZone {
+            region: Arc::new(region),
+            virtio_device: None,
+            hotplugged_size: 2 * block_size,
+            hugepages: true,
+            // The live bitmap starts with all blocks unplugged, as it does
+            // before the device restores its saved state.
+            blocks_state: Arc::new(Mutex::new(BlocksState::new(hotplug_size))),
+        });
+        let zones = MemoryZones::from([(config.id.clone(), zone)]);
+
+        let mem_state = MemState {
+            avail_features: 0,
+            acked_features: 0,
+            config: Default::default(),
+            blocks_state: serde_json::from_value(serde_json::json!({ "bitmap": bitmap })).unwrap(),
+        };
+        let mut devices = Snapshot::default();
+        devices.add_snapshot(
+            config.id.clone(),
+            Snapshot::new_from_state(&mem_state).unwrap(),
+        );
+
+        let regions = MemoryManager::prefault_regions_from_zones(
+            &[config],
+            &zones,
+            Some(true),
+            Some(&devices),
+        )
+        .unwrap();
+        let [range] = regions.as_slice() else {
+            panic!("Expected one prefault range for the shared hugepage");
+        };
+        assert_eq!(range.addr, region_addr + hugepage_size as usize);
+        assert_eq!(range.size, hugepage_size as usize);
+        assert_eq!(range.page_size, hugepage_size as usize);
     }
 
     #[test]
