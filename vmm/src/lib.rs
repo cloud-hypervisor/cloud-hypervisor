@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(feature = "guest_debug")]
 use std::sync::mpsc;
-use std::sync::mpsc::{Receiver, RecvError, SendError, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvError, RecvTimeoutError, SendError, Sender, channel};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 use std::{any, io, mem, panic, path, process, result, thread};
@@ -25,7 +25,7 @@ use anyhow::{Context, anyhow};
 #[cfg(feature = "dbus_api")]
 use api::dbus::{DBusApiOptions, DBusApiShutdownChannels};
 use api::http::HttpApiHandle;
-use console_devices::{ConsoleInfo, pre_create_console_devices};
+use console_devices::{ConsoleDeviceError, ConsoleInfo, pre_create_console_devices};
 use event_monitor::event;
 #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
 use hypervisor::arch::x86;
@@ -48,21 +48,25 @@ use vm_migration::{
     MemoryMigrationContext, Migratable, MigratableError, OngoingMigrationContext, Pausable,
     Snapshot, Snapshottable, Transportable,
 };
+use vmm_sys_util::errno;
 use vmm_sys_util::eventfd::EventFd;
 use vmm_sys_util::signal::unblock_signal;
 use vmm_sys_util::sock_ctrl_msg::ScmSocket;
 
 use crate::api::{
     ApiRequest, ApiResponse, BalloonStatsResponse, MigrationMode, RequestHandler, TimeoutStrategy,
-    VmInfoResponse, VmReceiveMigrationData, VmSendMigrationData, VmmPingResponse,
+    VmInfoResponse, VmReceiveMigrationConfigError, VmReceiveMigrationData, VmSendMigrationData,
+    VmmPingResponse,
 };
-use crate::config::{MemoryRestoreMode, RestoreConfig, VmMemoryZoneUpdateData, VmSnapshotConfig};
+use crate::config::{
+    MemoryRestoreMode, RestoreConfig, ValidationError, VmMemoryZoneUpdateData, VmSnapshotConfig,
+};
 #[cfg(all(target_arch = "x86_64", feature = "guest_debug"))]
 use crate::coredump::GuestDebuggable;
 use crate::device_manager::DeviceManager;
 use crate::landlock::Landlock;
 use crate::locked_unix_listener::LockedUnixListener;
-use crate::memory_manager::{MemoryManager, MemoryRangePolicy};
+use crate::memory_manager::{Error as MemoryManagerError, MemoryManager, MemoryRangePolicy};
 use crate::migration::transport::{
     self, CONNECTION_SETUP_TIMEOUT, ReceiveAdditionalConnections, ReceiveListener,
     SendAdditionalConnections, SocketStream,
@@ -253,6 +257,125 @@ pub enum MemoryZoneUpdateError {
     /// rejected because no assumptions can be made about which update is the correct one.
     #[error("Multiple updates were specified for memory zone with ID \"{0}\"")]
     MultipleUpdates(String),
+}
+
+#[derive(Debug, Error)]
+enum MigrationReceiveError {
+    #[error("Invalid receive migration configuration")]
+    InvalidConfig(#[source] VmReceiveMigrationConfigError),
+
+    #[error("Error receiving slot from socket")]
+    ReceiveMemoryFd(#[source] errno::Error),
+
+    #[error("Failed to receive socket")]
+    MissingMemoryFd,
+
+    #[error("Unsupported socket type")]
+    UnsupportedSocketType,
+
+    #[error("Can't handle command {command:?} in current receive state {state}")]
+    InvalidCommand {
+        command: Command,
+        /// See [`ReceiveMigrationState::variant_name()`].
+        state: &'static str,
+    },
+
+    #[error("Failed to read migration request in state {state}{hint}")]
+    ReadRequest {
+        /// See [`ReceiveMigrationState::variant_name()`].
+        state: &'static str,
+        hint: &'static str,
+        #[source]
+        source: MigratableError,
+    },
+
+    #[error("Migration command {command:?} failed")]
+    HandleCommand {
+        command: Command,
+        #[source]
+        source: MigratableError,
+    },
+
+    #[error("Failed to acknowledge command {command:?}")]
+    AcknowledgeCommand {
+        command: Command,
+        #[source]
+        source: MigratableError,
+    },
+
+    #[error("Error deserialising config")]
+    DeserializeConfig(#[source] serde_json::Error),
+
+    #[error("Error deserialising snapshot")]
+    DeserializeSnapshot(#[source] serde_json::Error),
+}
+
+#[derive(Debug, Error)]
+enum VmSetupError {
+    #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
+    #[error("Error generating common cpuid")]
+    GenerateCommonCpuid(#[source] arch::Error),
+
+    #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
+    #[error("Error checking cpu feature compatibility")]
+    CheckCpuidCompatibility(#[source] arch::x86_64::Error),
+
+    #[error("Error updating memory zones")]
+    UpdateMemoryZones(#[source] MemoryZoneUpdateError),
+
+    #[error("Error updating console outputs")]
+    UpdateConsoleOutputs(#[source] ValidationError),
+
+    #[error("Error creating console devices")]
+    CreateConsoleDevices(#[source] ConsoleDeviceError),
+
+    #[error("Error applying landlock")]
+    ApplyLandlock(#[source] LandlockError),
+
+    #[error("Error creating hypervisor VM from snapshot")]
+    CreateHypervisorVm(#[source] VmError),
+
+    #[error("Error creating VM from snapshot")]
+    CreateVm(#[source] VmError),
+
+    #[error("Failed restoring the VM")]
+    RestoreVm(#[source] VmError),
+
+    #[error("Error creating MemoryManager from snapshot")]
+    CreateMemoryManager(#[source] MemoryManagerError),
+
+    #[error("Error cloning exit EventFd")]
+    CloneExitEvent(#[source] io::Error),
+
+    #[error("Error cloning reset EventFd")]
+    CloneResetEvent(#[source] io::Error),
+
+    #[error("Error cloning guest exit EventFd")]
+    CloneGuestExitEvent(#[source] io::Error),
+
+    #[cfg(feature = "guest_debug")]
+    #[error("Error cloning debug EventFd")]
+    CloneDebugEvent(#[source] io::Error),
+
+    #[error("Error cloning activate EventFd")]
+    CloneActivateEvent(#[source] io::Error),
+}
+
+#[derive(Debug, Error)]
+enum PostcopyError {
+    #[error("Timed out waiting for postcopy fault connection")]
+    WaitForFaultConnection(#[source] RecvTimeoutError),
+
+    #[error("Failed to start postcopy serving")]
+    StartServing(#[source] MemoryManagerError),
+
+    #[error("Postcopy fault connections must not exceed {0}")]
+    TooManyFaultConnections(u32),
+
+    #[error(
+        "Postcopy migration is incompatible with memory prefault: the source VM must not be configured with prefault=on"
+    )]
+    IncompatibleWithPrefault,
 }
 
 impl From<&VmConfig> for hypervisor::HypervisorVmConfig {
@@ -1052,15 +1175,17 @@ impl Vmm {
             let mut buf = [0u8; 4];
             let (_, file) = unix_socket
                 .recv_with_fd(&mut buf)
-                .context("Error receiving slot from socket")
-                .map_err(MigratableError::MigrateReceive)?;
+                .map_err(MigrationReceiveError::ReceiveMemoryFd)
+                .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
 
-            file.ok_or_else(|| MigratableError::MigrateReceive(anyhow!("Failed to receive socket")))
-                .map(|file| (u32::from_le_bytes(buf), file))
+            file.ok_or_else(|| {
+                MigratableError::MigrateReceive(MigrationReceiveError::MissingMemoryFd.into())
+            })
+            .map(|file| (u32::from_le_bytes(buf), file))
         } else {
-            Err(MigratableError::MigrateReceive(anyhow!(
-                "Unsupported socket type"
-            )))
+            Err(MigratableError::MigrateReceive(
+                MigrationReceiveError::UnsupportedSocketType.into(),
+            ))
         }
     }
 
@@ -1078,10 +1203,10 @@ impl Vmm {
     ) -> result::Result<ReceiveMigrationState, MigratableError> {
         use ReceiveMigrationState::*;
 
-        let invalid_command = |state: &str, cmd: Command| {
-            Err(MigratableError::MigrateReceive(anyhow!(
-                "Can't handle command {cmd:?} in current receive state {state}"
-            )))
+        let invalid_command = |state: &'static str, command: Command| {
+            Err(MigratableError::MigrateReceive(
+                MigrationReceiveError::InvalidCommand { command, state }.into(),
+            ))
         };
 
         let mut configure_vm =
@@ -1241,10 +1366,14 @@ impl Vmm {
                     }
                     _ => "",
                 };
-                MigratableError::MigrateReceive(anyhow::Error::new(e).context(format!(
-                    "Failed to read migration request in state {}{hint}",
-                    state.variant_name()
-                )))
+                MigratableError::MigrateReceive(
+                    MigrationReceiveError::ReadRequest {
+                        state: state.variant_name(),
+                        hint,
+                        source: e,
+                    }
+                    .into(),
+                )
             })?;
             debug!("Command '{:?}' received", req.command());
 
@@ -1272,13 +1401,19 @@ impl Vmm {
                         );
                     }
                 })
-                .with_context(|| format!("Migration command {:?} failed", req.command()))
-                .map_err(MigratableError::MigrateReceive)?;
+                .map_err(|source| MigrationReceiveError::HandleCommand {
+                    command: req.command(),
+                    source,
+                })
+                .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
 
             Response::ok()
                 .write_to(&mut socket)
-                .with_context(|| format!("Failed to acknowledge command {:?}", req.command()))
-                .map_err(MigratableError::MigrateReceive)?;
+                .map_err(|source| MigrationReceiveError::AcknowledgeCommand {
+                    command: req.command(),
+                    source,
+                })
+                .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
 
             // Connection and handshake established
             if matches!(state, ReceiveMigrationState::Started) {
@@ -1312,9 +1447,9 @@ impl Vmm {
                     .recv_timeout(deadline.saturating_duration_since(Instant::now()))
                     .map_err(|e| {
                         config_data.connections.cleanup().ok();
-                        MigratableError::MigrateReceive(anyhow!(
-                            "Timed out waiting for postcopy fault connection: {e}"
-                        ))
+                        MigratableError::MigrateReceive(
+                            PostcopyError::WaitForFaultConnection(e).into(),
+                        )
                     })?;
                 fault_streams.push(fault_stream);
             }
@@ -1330,8 +1465,8 @@ impl Vmm {
             .inspect_err(|_| {
                 config_data.connections.cleanup().ok();
             })
-            .context("Failed to start postcopy serving")
-            .map_err(MigratableError::MigrateReceive)?;
+            .map_err(PostcopyError::StartServing)
+            .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
         }
 
         // The fault connection is in hand, so stop the accept thread.
@@ -1370,8 +1505,8 @@ impl Vmm {
             .map_err(MigratableError::MigrateSocket)?;
 
         let vm_migration_config: VmMigrationConfig = serde_json::from_slice(&data)
-            .context("Error deserialising config")
-            .map_err(MigratableError::MigrateReceive)?;
+            .map_err(MigrationReceiveError::DeserializeConfig)
+            .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
 
         {
             let mut vm_config = vm_migration_config.vm_config.lock().unwrap();
@@ -1389,10 +1524,9 @@ impl Vmm {
         let mode = vm_migration_config.memory_mode();
         let postcopy_connections = vm_migration_config.postcopy_connections;
         if postcopy_connections.get() > transport::MAX_MIGRATION_CONNECTIONS {
-            return Err(MigratableError::MigrateReceive(anyhow!(
-                "Postcopy fault connections must not exceed {}",
-                transport::MAX_MIGRATION_CONNECTIONS
-            )));
+            return Err(MigratableError::MigrateReceive(
+                PostcopyError::TooManyFaultConnections(transport::MAX_MIGRATION_CONNECTIONS).into(),
+            ));
         }
 
         // Eager prefault populates memory before UFFD is registered, so those
@@ -1406,10 +1540,9 @@ impl Vmm {
             let memory = &vm_config.memory;
             let prefault_enabled = memory.prefault || memory.zones.iter().any(|zone| zone.prefault);
             if prefault_enabled {
-                return Err(MigratableError::MigrateReceive(anyhow!(
-                    "postcopy migration is incompatible with memory prefault; \
-                     the source VM must not be configured with prefault=on"
-                )));
+                return Err(MigratableError::MigrateReceive(
+                    PostcopyError::IncompatibleWithPrefault.into(),
+                ));
             }
         }
 
@@ -1420,8 +1553,8 @@ impl Vmm {
         )?;
 
         update_memory_zones(zone_updates, &vm_migration_config.vm_config)
-            .context("Error updating memory zones")
-            .map_err(MigratableError::MigrateReceive)?;
+            .map_err(VmSetupError::UpdateMemoryZones)
+            .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
 
         let config = Arc::clone(&vm_migration_config.vm_config);
         self.vm_config = Some(vm_migration_config.vm_config);
@@ -1435,13 +1568,13 @@ impl Vmm {
                     receive_data_migration.serial.as_ref(),
                     receive_data_migration.console.as_ref(),
                 )
-                .context("Error updating console outputs")
-                .map_err(MigratableError::MigrateReceive)?;
+                .map_err(VmSetupError::UpdateConsoleOutputs)
+                .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
 
             self.console_info = Some(
                 pre_create_console_devices(self)
-                    .context("Error creating console devices")
-                    .map_err(MigratableError::MigrateReceive)?,
+                    .map_err(VmSetupError::CreateConsoleDevices)
+                    .map_err(|e| MigratableError::MigrateReceive(e.into()))?,
             );
         }
 
@@ -1449,13 +1582,13 @@ impl Vmm {
 
         if vm_config.landlock_enable {
             apply_landlock(&mut vm_config)
-                .context("Error applying landlock")
-                .map_err(MigratableError::MigrateReceive)?;
+                .map_err(VmSetupError::ApplyLandlock)
+                .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
         }
 
-        let vm = Vm::create_hypervisor_vm(self.hypervisor.as_ref(), (&*vm_config).into())
-            .context("Error creating hypervisor VM from snapshot")
-            .map_err(MigratableError::MigrateReceive)?;
+        let vm = Vm::create_hypervisor_vm(self.hypervisor.as_ref(), (&*vm_config).into()).map_err(
+            |e| MigratableError::MigrateReceive(VmSetupError::CreateHypervisorVm(e).into()),
+        )?;
 
         #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
         if vm_config.max_apic_id() > arch::x86_64::MAX_SUPPORTED_CPUS_LEGACY {
@@ -1475,8 +1608,8 @@ impl Vmm {
             None,
             existing_memory_files,
         )
-        .context("Error creating MemoryManager from snapshot")
-        .map_err(MigratableError::MigrateReceive)?;
+        .map_err(VmSetupError::CreateMemoryManager)
+        .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
 
         Ok((memory_manager, mode, postcopy_connections))
     }
@@ -1507,8 +1640,8 @@ impl Vmm {
                 .read_exact(&mut data)
                 .map_err(MigratableError::MigrateSocket)?;
             serde_json::from_slice(&data)
-                .context("Error deserialising snapshot")
-                .map_err(MigratableError::MigrateReceive)
+                .map_err(MigrationReceiveError::DeserializeSnapshot)
+                .map_err(|e| MigratableError::MigrateReceive(e.into()))
         })?;
         check_vm_state_origin(
             get_vm_snapshot(&snapshot)?.metadata.as_ref(),
@@ -1522,29 +1655,29 @@ impl Vmm {
         let exit_evt = self
             .exit_evt
             .try_clone()
-            .context("Error cloning exit EventFd")
-            .map_err(MigratableError::MigrateReceive)?;
+            .map_err(VmSetupError::CloneExitEvent)
+            .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
         let reset_evt = self
             .reset_evt
             .try_clone()
-            .context("Error cloning reset EventFd")
-            .map_err(MigratableError::MigrateReceive)?;
+            .map_err(VmSetupError::CloneResetEvent)
+            .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
         let guest_exit_evt = self
             .guest_exit_evt
             .try_clone()
-            .context("Error cloning guest exit EventFd")
-            .map_err(MigratableError::MigrateReceive)?;
+            .map_err(VmSetupError::CloneGuestExitEvent)
+            .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
         #[cfg(feature = "guest_debug")]
         let debug_evt = self
             .vm_debug_evt
             .try_clone()
-            .context("Error cloning debug EventFd")
-            .map_err(MigratableError::MigrateReceive)?;
+            .map_err(VmSetupError::CloneDebugEvent)
+            .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
         let activate_evt = self
             .activate_evt
             .try_clone()
-            .context("Error cloning activate EventFd")
-            .map_err(MigratableError::MigrateReceive)?;
+            .map_err(VmSetupError::CloneActivateEvent)
+            .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
 
         let (vm, restore_duration) = measure_ok(|| {
             #[cfg(not(target_arch = "riscv64"))]
@@ -1573,13 +1706,13 @@ impl Vmm {
                 #[cfg(feature = "igvm")]
                 None,
             )
-            .context("Error creating VM from snapshot")
-            .map_err(MigratableError::MigrateReceive)?;
+            .map_err(VmSetupError::CreateVm)
+            .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
 
             // Create VM
             vm.restore(&snapshot, clock_restore_mode)
-                .context("Failed restoring the VM")
-                .map_err(MigratableError::MigrateReceive)?;
+                .map_err(VmSetupError::RestoreVm)
+                .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
 
             Ok(vm)
         })?;
@@ -2152,14 +2285,14 @@ impl Vmm {
                     },
                     None,
                 )
-                .context("Error generating common cpuid")
-                .map_err(MigratableError::MigrateReceive)?,
+                .map_err(VmSetupError::GenerateCommonCpuid)
+                .map_err(|e| MigratableError::MigrateReceive(e.into()))?,
                 nested,
             )
         };
         arch::CpuidFeatureEntry::check_cpuid_compatibility(src_vm_cpuid, &dest_cpuid, nested)
-            .context("Error checking cpu feature compatibility")
-            .map_err(MigratableError::MigrateReceive)
+            .map_err(VmSetupError::CheckCpuidCompatibility)
+            .map_err(|e| MigratableError::MigrateReceive(e.into()))
     }
 
     fn vm_restore(
@@ -3465,8 +3598,8 @@ impl RequestHandler for Vmm {
 
         receive_data_migration
             .validate()
-            .context("Invalid receive migration configuration")
-            .map_err(MigratableError::MigrateReceive)?;
+            .map_err(MigrationReceiveError::InvalidConfig)
+            .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
 
         info!(
             "Receiving migration: receiver_url={},tls={},zone_updates={:?}",
