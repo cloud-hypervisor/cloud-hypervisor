@@ -1057,6 +1057,11 @@ impl PciConfiguration {
         Some((self.get_bar_addr(bar_idx), len, region_type))
     }
 
+    /// Returns the type of the given BAR region, if it is in use.
+    pub fn get_bar_type(&self, bar_num: usize) -> Option<PciBarRegionType> {
+        self.bars.get(bar_num).and_then(|bar| bar.r#type)
+    }
+
     /// Adds the capability `cap_data` to the list of capabilities.
     /// `cap_data` should include the two-byte PCI capability header (type, next),
     /// but not populate it. Correct values will be generated automatically based
