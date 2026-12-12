@@ -28,6 +28,7 @@ use vmm::api::dbus::{DBusApiOptions, dbus_api_graceful_shutdown};
 use vmm::api::http::http_api_graceful_shutdown;
 use vmm::api::{self, ApiAction};
 use vmm::config::{self, RestoreConfig, VmParams};
+use vmm::cpu::{self, set_core_scheduling_pid};
 use vmm::landlock::{Landlock, LandlockError};
 use vmm::seccomp_filters::{Thread, get_seccomp_filter};
 use vmm::vm::Vm;
@@ -204,6 +205,8 @@ enum Error {
         #[source]
         source: io::Error,
     },
+    #[error("Error setting up core scheduling from --core-scheduling-pid")]
+    CoreSchedulingPid(#[source] cpu::Error),
     #[error("Error parsing --log-format")]
     LoggerFormat(#[source] logger::Error),
     #[error("Error setting up logger")]
@@ -337,6 +340,14 @@ struct Cli {
         group = "vm-config",
     )]
     console: String,
+    #[arg(
+        long,
+        help = "PID of a process, or TID of a thread, whose core scheduling \
+                cookie is shared by vCPU threads with --cpus core_scheduling=pid",
+        value_parser = clap::value_parser!(i32).range(1..),
+        group = "vmm-config"
+    )]
+    core_scheduling_pid: Option<i32>,
     #[arg(
         long,
         help = CpusConfig::SYNTAX,
@@ -835,6 +846,10 @@ fn start_vmm(
     }
 
     info!("{} starting", env!("BUILD_VERSION"));
+
+    if let Some(pid) = cmd_arguments.core_scheduling_pid {
+        set_core_scheduling_pid(pid, &seccomp_action).map_err(Error::CoreSchedulingPid)?;
+    }
 
     let hypervisor = hypervisor::new().map_err(Error::CreateHypervisor)?;
     let main_seccomp_filter = get_seccomp_filter(&seccomp_action, Thread::Main, None)

@@ -724,7 +724,13 @@ impl FromStr for HotplugMethod {
 
 impl CoreScheduling {
     fn selectable() -> impl Iterator<Item = (&'static str, Self)> {
-        [("vm", Self::Vm), ("vcpu", Self::Vcpu), ("off", Self::Off)].into_iter()
+        [
+            ("vm", Self::Vm),
+            ("vcpu", Self::Vcpu),
+            ("pid", Self::Pid),
+            ("off", Self::Off),
+        ]
+        .into_iter()
     }
 }
 
@@ -874,7 +880,7 @@ impl CpusConfig {
         max_phys_bits=<maximum_number_of_physical_bits>,\
         affinity=<list_of_vcpus_with_their_associated_cpuset>,\
         features=<list_of_features_to_enable>,\
-        nested=on|off,core_scheduling=vm|vcpu|off,\
+        nested=on|off,core_scheduling=vm|vcpu|pid|off,\
         profile=host|path:<file>,\
         x-cpuid-overrides=[[<leaf>,<subleaf>,<eax>,<ebx>,<ecx>,<edx>],...]\"";
 
@@ -4843,6 +4849,15 @@ pub(crate) mod tests {
                 boot_vcpus: 1,
                 max_vcpus: 1,
                 core_scheduling: CoreScheduling::Vcpu,
+                ..Default::default()
+            }
+        );
+        assert_eq!(
+            CpusConfig::parse("boot=1,core_scheduling=pid")?,
+            CpusConfig {
+                boot_vcpus: 1,
+                max_vcpus: 1,
+                core_scheduling: CoreScheduling::Pid,
                 ..Default::default()
             }
         );

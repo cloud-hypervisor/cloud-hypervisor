@@ -52,6 +52,8 @@ pub enum Thread {
     PtyForeground,
     SerialManager,
     MigrateSendPostcopy,
+    /// Thread holding the core scheduling cookie of vCPU threads.
+    CoreSchedulingHolder,
 }
 
 /// Shorthand for chaining `SeccompCondition`s with the `and` operator  in a `SeccompRule`.
@@ -614,6 +616,13 @@ fn create_signal_handler_ioctl_seccomp_rule() -> Result<Vec<SeccompRule>, Backen
         and![Cond::new(1, ArgLen::Dword, Eq, TCSETS as _)?],
         and![Cond::new(1, ArgLen::Dword, Eq, TCSETS2 as _)?],
         and![Cond::new(1, ArgLen::Dword, Eq, TIOCGWINSZ as _)?],
+    ])
+}
+
+fn core_scheduling_holder_thread_rules() -> Result<Vec<(i64, Vec<SeccompRule>)>, BackendError> {
+    Ok(vec![
+        (libc::SYS_futex, vec![]),
+        (libc::SYS_sched_yield, vec![]),
     ])
 }
 
@@ -1341,6 +1350,7 @@ fn get_seccomp_rules(
         }
         Thread::PtyForeground => pty_foreground_thread_rules()?,
         Thread::MigrateSendPostcopy => migrate_send_postcopy_thread_rules()?,
+        Thread::CoreSchedulingHolder => core_scheduling_holder_thread_rules()?,
     };
     if !rules
         .iter()
