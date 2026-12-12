@@ -2857,22 +2857,44 @@ impl Vm {
             .context("Could not capture guest clock")
             .map_err(MigratableError::Pause)?
             .map(|state| SavedClock {
-                mode: hypervisor::ClockRestoreMode::SameHostResume,
+                mode: hypervisor::ClockRestoreMode::SameHostResume(
+                    hypervisor::SnapshotClockMode::Advance,
+                ),
                 state,
             }))
     }
 
     /// Re-establish the guest clock before the vCPUs resume. No-op if none captured.
-    fn restore_guest_clock(&self) -> result::Result<(), MigratableError> {
+    /// `clock_mode` overrides the mode chosen when the clock was captured.
+    fn restore_guest_clock(
+        &self,
+        clock_mode: Option<hypervisor::SnapshotClockMode>,
+    ) -> result::Result<(), MigratableError> {
         let Some(saved) = &self.saved_clock else {
+            // Without a saved clock (riscv64, MSHV on aarch64, a snapshot
+            // without one) Preserve would do nothing.
+            if clock_mode == Some(hypervisor::SnapshotClockMode::Preserve) {
+                return Err(MigratableError::Resume(anyhow!(
+                    "Cannot preserve the guest clock: no clock was saved for this VM"
+                )));
+            }
             return Ok(());
+        };
+        let mode = match (saved.mode, clock_mode) {
+            (mode, None) => mode,
+            (hypervisor::ClockRestoreMode::SameHostResume(_), Some(clock_mode)) => {
+                hypervisor::ClockRestoreMode::SameHostResume(clock_mode)
+            }
+            (hypervisor::ClockRestoreMode::SnapshotRestore(_), Some(clock_mode)) => {
+                hypervisor::ClockRestoreMode::SnapshotRestore(clock_mode)
+            }
         };
         let vcpus = self.cpu_manager.lock().unwrap().vcpus();
         let guards: Vec<_> = vcpus.iter().map(|v| v.lock().unwrap()).collect();
         let hv_vcpus: Vec<&dyn hypervisor::Vcpu> =
             guards.iter().map(|g| g.hypervisor_vcpu()).collect();
         self.vm
-            .restore_clock(&hv_vcpus, &saved.state, saved.mode)
+            .restore_clock(&hv_vcpus, &saved.state, mode)
             .context("Could not restore guest clock")
             .map_err(MigratableError::Resume)
     }
@@ -2883,6 +2905,38 @@ impl Vm {
 
     pub fn device_manager(&self) -> &Arc<Mutex<DeviceManager>> {
         &self.device_manager
+    }
+
+    /// Resume the VM. `clock_mode` overrides how the guest clock is restored:
+    /// for a same-host pause, `Preserve` hides the time spent paused.
+    pub fn resume_with_clock(
+        &mut self,
+        clock_mode: Option<hypervisor::SnapshotClockMode>,
+    ) -> result::Result<(), MigratableError> {
+        event!("vm", "resuming");
+        let current_state = self.get_state();
+        let new_state = VmState::Running;
+
+        self.state
+            .valid_transition(new_state)
+            .map_err(|e| MigratableError::Resume(anyhow!("Invalid transition: {e}")))?;
+
+        if current_state == VmState::Paused {
+            self.vm
+                .resume()
+                .context("Could not resume the VM")
+                .map_err(MigratableError::Resume)?;
+        }
+
+        self.device_manager.lock().unwrap().resume()?;
+        // Restore the guest clock as late as possible before the vCPUs run.
+        self.restore_guest_clock(clock_mode)?;
+        self.cpu_manager.lock().unwrap().resume()?;
+
+        // And we're back to the Running state.
+        self.state = new_state;
+        event!("vm", "resumed");
+        Ok(())
     }
 }
 
@@ -2922,31 +2976,7 @@ impl Pausable for Vm {
     }
 
     fn resume(&mut self) -> result::Result<(), MigratableError> {
-        event!("vm", "resuming");
-        let current_state = self.get_state();
-        let new_state = VmState::Running;
-
-        self.state
-            .valid_transition(new_state)
-            .map_err(|e| MigratableError::Resume(anyhow!("Invalid transition: {e}")))?;
-
-        // Restore the guest clock before the vCPUs start running.
-        self.restore_guest_clock()?;
-
-        if current_state == VmState::Paused {
-            self.vm
-                .resume()
-                .context("Could not resume the VM")
-                .map_err(MigratableError::Resume)?;
-        }
-
-        self.device_manager.lock().unwrap().resume()?;
-        self.cpu_manager.lock().unwrap().resume()?;
-
-        // And we're back to the Running state.
-        self.state = new_state;
-        event!("vm", "resumed");
-        Ok(())
+        self.resume_with_clock(None)
     }
 }
 

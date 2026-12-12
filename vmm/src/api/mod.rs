@@ -268,6 +268,16 @@ pub struct VmRemoveDeviceData {
     pub id: String,
 }
 
+/// Optional body of a `vm.resume` request.
+#[derive(Clone, Deserialize, Serialize, Default, Debug)]
+// A misspelled field would otherwise resume with the default clock.
+#[serde(deny_unknown_fields)]
+pub struct VmResumeData {
+    /// How to restore the guest clock.
+    #[serde(default)]
+    pub clock_restore_mode: Option<hypervisor::SnapshotClockMode>,
+}
+
 #[derive(Clone, Deserialize, Serialize, Default, Debug)]
 pub struct VmCoredumpData {
     /// The coredump destination file
@@ -858,7 +868,10 @@ pub trait RequestHandler {
 
     fn vm_pause(&mut self) -> Result<(), VmError>;
 
-    fn vm_resume(&mut self) -> Result<(), VmError>;
+    fn vm_resume(
+        &mut self,
+        clock_mode: Option<hypervisor::SnapshotClockMode>,
+    ) -> Result<(), VmError>;
 
     fn vm_snapshot(&mut self, config: &VmSnapshotConfig) -> Result<(), VmError>;
 
@@ -1940,15 +1953,15 @@ impl ApiAction for VmRestore {
 pub struct VmResume;
 
 impl ApiAction for VmResume {
-    type RequestBody = ();
+    type RequestBody = VmResumeData;
     type ResponseBody = Option<Body>;
 
-    fn request(&self, _: Self::RequestBody, response_sender: Sender<ApiResponse>) -> ApiRequest {
+    fn request(&self, data: Self::RequestBody, response_sender: Sender<ApiResponse>) -> ApiRequest {
         Box::new(move |vmm| {
-            info!("API request event: VmResume");
+            info!("API request event: VmResume {data:?}");
 
             let response = vmm
-                .vm_resume()
+                .vm_resume(data.clock_restore_mode)
                 .map_err(ApiError::VmResume)
                 .map(|_| ApiResponsePayload::Empty);
 

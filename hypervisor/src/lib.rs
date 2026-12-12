@@ -304,13 +304,15 @@ impl FromStr for SnapshotClockMode {
     }
 }
 
-/// How the guest clock is re-established when the vCPUs resume: a same-host
-/// pause leaves it running, whereas snapshot restore and incoming migration
-/// use [`SnapshotClockMode`] to decide whether to add elapsed wall time.
+/// How the guest clock is re-established when the vCPUs resume. Both a
+/// same-host pause and a snapshot restore or incoming migration use
+/// [`SnapshotClockMode`] to decide whether the guest sees the time it spent
+/// paused or off host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClockRestoreMode {
-    /// Same-host pause -> resume; the clock kept running, nothing to advance.
-    SameHostResume,
+    /// Same-host pause -> resume. `Advance` leaves the clock running across
+    /// the pause; `Preserve` moves it back to the instant of the pause.
+    SameHostResume(SnapshotClockMode),
     /// Resume from a snapshot or incoming migration using the specified clock mode.
     SnapshotRestore(SnapshotClockMode),
 }

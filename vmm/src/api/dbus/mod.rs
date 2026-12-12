@@ -27,7 +27,7 @@ use crate::api::{
     VmAddUserDevice, VmAddVdpa, VmAddVsock, VmBalloonStats, VmBoot, VmCancelMigration, VmCounters,
     VmCreate, VmDelete, VmInfo, VmNmi, VmPause, VmPowerButton, VmReboot, VmReceiveMigration,
     VmReceiveMigrationData, VmRemoveDevice, VmResize, VmResizeDisk, VmResizeZone, VmRestore,
-    VmResume, VmSendMigration, VmShutdown, VmSnapshot, VmmPing, VmmShutdown,
+    VmResume, VmResumeData, VmSendMigration, VmShutdown, VmSnapshot, VmmPing, VmmShutdown,
 };
 use crate::config::RestoreConfig;
 use crate::external_fds::{ExternalFds, ScmRights, UpdateFdsComponent};
@@ -321,7 +321,9 @@ impl DBusApi {
     }
 
     async fn vm_resume(&self) -> Result<()> {
-        self.vm_action(&VmResume, ()).await.map(|_| ())
+        self.vm_action(&VmResume, VmResumeData::default())
+            .await
+            .map(|_| ())
     }
 
     async fn vm_shutdown(&self) -> Result<()> {

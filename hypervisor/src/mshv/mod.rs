@@ -82,7 +82,7 @@ use crate::arch::aarch64::regs;
 #[cfg(target_arch = "x86_64")]
 use crate::arch::x86::{CpuIdEntry, FpuState, MsrEntry};
 #[cfg(target_arch = "x86_64")]
-use crate::{ClockData, ClockRestoreMode, ClockState};
+use crate::{ClockData, ClockRestoreMode, ClockState, SnapshotClockMode};
 use crate::{CpuState, IoEventAddress, IrqRoutingEntry, MpState};
 
 pub const PAGE_SHIFT: usize = 12;
@@ -2196,8 +2196,13 @@ impl vm::Vm for MshvVm {
         &self,
         _vcpus: &[&dyn cpu::Vcpu],
         state: &ClockState,
-        _mode: ClockRestoreMode,
+        mode: ClockRestoreMode,
     ) -> vm::Result<()> {
+        if mode == ClockRestoreMode::SameHostResume(SnapshotClockMode::Preserve) {
+            return Err(vm::HypervisorVmError::SetClock(anyhow!(
+                "Preserving the guest clock across a pause is not supported on MSHV"
+            )));
+        }
         self.set_clock(&state.data)
     }
 

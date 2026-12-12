@@ -12199,6 +12199,64 @@ mod common_parallel {
         handle_child_output(r, &output);
     }
 
+    // A same-host resume with clock_restore_mode Preserve hides the pause from
+    // the guest: its wall clock lags the host by the time spent paused.
+    #[test]
+    #[cfg(not(feature = "mshv"))]
+    fn test_pause_resume_guest_time_preserve() {
+        let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
+        let guest = Guest::new(Box::new(disk_config));
+        let api_socket = temp_api_path(&guest.tmp_dir);
+        let kernel_path = direct_kernel_boot_path();
+
+        let mut child = GuestCommand::new(&guest)
+            .args(["--api-socket", &api_socket])
+            .args(["--cpus", "boot=2"])
+            .args(["--memory", "size=1G"])
+            .args(["--kernel", kernel_path.to_str().unwrap()])
+            .default_disks()
+            .args(["--net", guest.default_net_string().as_str()])
+            .args(["--cmdline", DIRECT_KERNEL_BOOT_CMDLINE])
+            .capture_output()
+            .spawn()
+            .unwrap();
+
+        let r = panic::catch_unwind(|| {
+            guest.wait_vm_boot().unwrap();
+
+            assert!(remote_command(&api_socket, "pause", None));
+            thread::sleep(Duration::from_secs(
+                snapshot_restore_common::CLOCK_DOWNTIME_SECS,
+            ));
+            let body = serde_json::json!({ "clock_restore_mode": "Preserve" });
+            let mut socket = UnixStream::connect(&api_socket).unwrap();
+            api_client::simple_api_command(&mut socket, "PUT", "resume", Some(&body.to_string()))
+                .unwrap();
+
+            let host_secs = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_secs() as i64;
+            let guest_secs = guest
+                .ssh_command("date -u +%s")
+                .unwrap()
+                .trim()
+                .parse::<i64>()
+                .unwrap();
+            // The deliberate sleep is a lower bound on time spent paused.
+            let min_lag = snapshot_restore_common::CLOCK_DOWNTIME_SECS as i64
+                - snapshot_restore_common::CLOCK_SKEW_TOLERANCE_SECS;
+            assert!(
+                host_secs - guest_secs >= min_lag,
+                "expected guest time {guest_secs} to lag host time {host_secs} by at least {min_lag}s"
+            );
+        });
+
+        kill_child(&mut child);
+        let output = child.wait_with_output().unwrap();
+        handle_child_output(r, &output);
+    }
+
     #[test]
     #[cfg(not(feature = "mshv"))]
     fn test_snapshot_restore_uffd() {

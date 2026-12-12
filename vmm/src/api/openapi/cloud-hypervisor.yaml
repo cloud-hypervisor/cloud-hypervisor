@@ -130,6 +130,13 @@ paths:
     put:
       summary: Resume a previously paused VM instance.
       operationId: resumeVM
+      requestBody:
+        description: How to restore the guest clock
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VmResumeData"
+        required: false
       responses:
         204:
           description: The VM instance successfully resumed.
@@ -1873,6 +1880,17 @@ components:
       properties:
         destination_url:
           type: string
+
+    VmResumeData:
+      type: object
+      description: >
+        clock_restore_mode overrides how the guest clock is restored. Without
+        it, the clock advances by the time spent paused, or follows the
+        restore that left the VM paused. Preserve after vm.pause hides the
+        pause from the guest.
+      properties:
+        clock_restore_mode:
+          $ref: "#/components/schemas/SnapshotClockMode"
 
     SnapshotClockMode:
       type: string

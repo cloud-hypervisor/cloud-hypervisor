@@ -2679,9 +2679,14 @@ impl RequestHandler for Vmm {
         }
     }
 
-    fn vm_resume(&mut self) -> result::Result<(), VmError> {
+    fn vm_resume(
+        &mut self,
+        clock_mode: Option<hypervisor::SnapshotClockMode>,
+    ) -> result::Result<(), VmError> {
         match self.vm {
-            VmOwnership::Owned(ref mut vm) => vm.resume().map_err(VmError::Resume),
+            VmOwnership::Owned(ref mut vm) => {
+                vm.resume_with_clock(clock_mode).map_err(VmError::Resume)
+            }
             VmOwnership::Migration { .. } => Err(VmError::VmMigrating),
             VmOwnership::None => {
                 if self.vm_config.is_none() {
@@ -2763,7 +2768,7 @@ impl RequestHandler for Vmm {
                 )
                 .and_then(|()| {
                     if restore_cfg.resume {
-                        self.vm_resume()
+                        self.vm_resume(None)
                     } else {
                         Ok(())
                     }
@@ -3887,14 +3892,14 @@ pub(crate) mod tests {
         let mut vmm = create_dummy_vmm();
 
         assert_matches!(vmm.vm_pause(), Err(VmError::VmNotCreated));
-        assert_matches!(vmm.vm_resume(), Err(VmError::VmNotCreated));
+        assert_matches!(vmm.vm_resume(None), Err(VmError::VmNotCreated));
         assert_matches!(vmm.vm_power_button(), Err(VmError::VmNotCreated));
         assert_matches!(vmm.vm_shutdown(), Err(VmError::VmNotCreated));
 
         vmm.vm_create(create_dummy_vm_config()).unwrap();
 
         assert_matches!(vmm.vm_pause(), Err(VmError::VmNotRunning));
-        assert_matches!(vmm.vm_resume(), Err(VmError::VmNotRunning));
+        assert_matches!(vmm.vm_resume(None), Err(VmError::VmNotRunning));
         assert_matches!(vmm.vm_power_button(), Err(VmError::VmNotRunning));
         assert_matches!(vmm.vm_shutdown(), Err(VmError::VmNotRunning));
     }

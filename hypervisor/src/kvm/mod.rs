@@ -479,6 +479,71 @@ pub struct KvmVm {
 }
 
 impl KvmVm {
+    /// Puts kvmclock and the TSC of every vCPU back to their values at the
+    /// pause, so the guest sees no time pass while it was paused or waiting
+    /// to resume after a restore, whether it reads kvm-clock or the TSC.
+    #[cfg(target_arch = "x86_64")]
+    fn restore_clock_at_pause(
+        &self,
+        vcpus: &[&dyn cpu::Vcpu],
+        state: &ClockState,
+    ) -> vm::Result<()> {
+        // KVM_SET_CLOCK adds elapsed wall time when KVM_CLOCK_REALTIME is set.
+        let mut data = kvm_clock_data::from(state.data);
+        data.flags &= !kvm_bindings::KVM_CLOCK_REALTIME;
+        let (Some(paused_tsc), Some(boot_vcpu)) = (state.tsc, vcpus.first()) else {
+            return Err(vm::HypervisorVmError::SetClock(anyhow!(
+                "Cannot preserve the guest clock: no TSC was saved at the pause"
+            )));
+        };
+        // Read the TSC offsets before KVM_SET_CLOCK, so a kernel without
+        // KVM_VCPU_TSC_OFFSET (before 5.16) fails with the VM untouched.
+        let offsets = vcpus
+            .iter()
+            .map(|vcpu| {
+                vcpu.tsc_offset()
+                    .map_err(|e| vm::HypervisorVmError::SetClock(e.into()))?
+                    .ok_or_else(|| {
+                        vm::HypervisorVmError::SetClock(anyhow!("KVM cannot set the TSC offset"))
+                    })
+            })
+            .collect::<vm::Result<Vec<u64>>>()?;
+        vm::Vm::set_clock(self, &data.into())?;
+        // The TSC kept counting while the vCPUs were paused.
+        let mut tsc = vec![MsrEntry {
+            index: msr_index::MSR_IA32_TSC,
+            data: 0,
+        }];
+        let read = boot_vcpu
+            .get_msrs(&mut tsc)
+            .map_err(|e| vm::HypervisorVmError::SetClock(e.into()))?;
+        if read != 1 {
+            return Err(vm::HypervisorVmError::SetClock(anyhow!(
+                "KVM did not return MSR_IA32_TSC"
+            )));
+        }
+        // All vCPUs count at the same TSC frequency, so the ticks elapsed on
+        // the boot vCPU apply to each of them.
+        let elapsed = tsc[0].data.wrapping_sub(paused_tsc);
+        for (vcpu, offset) in vcpus.iter().zip(offsets) {
+            vcpu.set_tsc_offset(offset.wrapping_sub(elapsed))
+                .map_err(|e| vm::HypervisorVmError::SetClock(e.into()))?;
+            // A pending TSC deadline was armed against the old TSC; writing it re-arms it.
+            let mut deadline = vec![MsrEntry {
+                index: msr_index::MSR_IA32_TSC_DEADLINE,
+                data: 0,
+            }];
+            let read = vcpu
+                .get_msrs(&mut deadline)
+                .map_err(|e| vm::HypervisorVmError::SetClock(e.into()))?;
+            if read == 1 && deadline[0].data != 0 {
+                vcpu.set_msrs(&deadline)
+                    .map_err(|e| vm::HypervisorVmError::SetClock(e.into()))?;
+            }
+        }
+        Ok(())
+    }
+
     // SAFETY: The arguments must identify a live slot registered for dirty logging.
     unsafe fn set_dirty_log_region(
         &self,
@@ -1236,7 +1301,22 @@ impl vm::Vm for KvmVm {
         state: &ClockState,
         mode: ClockRestoreMode,
     ) -> vm::Result<()> {
+        if mode == ClockRestoreMode::SameHostResume(SnapshotClockMode::Preserve) {
+            return self.restore_clock_at_pause(vcpus, state);
+        }
         if mode == ClockRestoreMode::SnapshotRestore(SnapshotClockMode::Preserve) {
+            // The TSC was loaded at restore and has counted since; rewind it
+            // like a pause. Older snapshots and kernels only reset kvmclock.
+            let tsc_offset_supported = match vcpus.first() {
+                Some(vcpu) => vcpu
+                    .tsc_offset()
+                    .map_err(|e| vm::HypervisorVmError::SetClock(e.into()))?
+                    .is_some(),
+                None => false,
+            };
+            if state.tsc.is_some() && tsc_offset_supported {
+                return self.restore_clock_at_pause(vcpus, state);
+            }
             // KVM_SET_CLOCK adds elapsed wall time when KVM_CLOCK_REALTIME is set.
             let mut data = kvm_clock_data::from(state.data);
             data.flags &= !kvm_bindings::KVM_CLOCK_REALTIME;
@@ -1309,8 +1389,17 @@ impl vm::Vm for KvmVm {
         saved: &ClockState,
         mode: ClockRestoreMode,
     ) -> vm::Result<()> {
-        let ClockRestoreMode::SnapshotRestore(clock_mode) = mode else {
-            return Ok(());
+        let clock_mode = match mode {
+            ClockRestoreMode::SameHostResume(SnapshotClockMode::Advance) => return Ok(()),
+            ClockRestoreMode::SameHostResume(SnapshotClockMode::Preserve) => {
+                let vcpu = vcpus.first().ok_or_else(|| {
+                    vm::HypervisorVmError::RestoreTimerState(anyhow!("The VM has no vCPU"))
+                })?;
+                return vcpu
+                    .set_cntvct(saved.cntvct)
+                    .map_err(|e| vm::HypervisorVmError::RestoreTimerState(e.into()));
+            }
+            ClockRestoreMode::SnapshotRestore(clock_mode) => clock_mode,
         };
         // KVM does not rescale the counter frequency across hosts (unlike x86
         // TSC), so a differing destination frequency would scale the elapsed
@@ -3804,6 +3893,11 @@ impl KvmVcpu {
 #[cfg(test)]
 mod tests {
     #[cfg(target_arch = "x86_64")]
+    use std::thread;
+    #[cfg(target_arch = "x86_64")]
+    use std::time::Duration;
+
+    #[cfg(target_arch = "x86_64")]
     use super::*;
 
     #[cfg(target_arch = "x86_64")]
@@ -3908,6 +4002,54 @@ mod tests {
         let restored = kvm_clock_data::from(vm.vm.get_clock().unwrap()).clock;
         assert!((saved..saved + 1_800_000_000_000).contains(&restored));
         assert!(vm.read_msr(msr_index::MSR_IA32_TSC) < deadline);
+        assert_eq!(vm.read_msr(msr_index::MSR_IA32_TSC_DEADLINE), deadline);
+    }
+
+    /// After a restore, SnapshotRestore(Preserve) also takes back the time
+    /// the TSC counted while the VM waited to resume.
+    #[test]
+    #[cfg(target_arch = "x86_64")]
+    fn test_restore_clock_preserve_rewinds_tsc() {
+        let vm = TscDeadlineVm::new();
+        let state = vm.vm.snapshot_clock(vm.vcpu.as_ref()).unwrap().unwrap();
+        let saved_tsc = state.tsc.unwrap();
+        thread::sleep(Duration::from_secs(1));
+
+        vm.vm
+            .restore_clock(
+                &[vm.vcpu.as_ref()],
+                &state,
+                ClockRestoreMode::SnapshotRestore(SnapshotClockMode::Preserve),
+            )
+            .unwrap();
+
+        let tsc = vm.read_msr(msr_index::MSR_IA32_TSC);
+        assert!((saved_tsc..saved_tsc + vm.tsc_hz / 10).contains(&tsc));
+    }
+
+    #[test]
+    #[cfg(target_arch = "x86_64")]
+    fn test_restore_clock_preserves_clock_across_pause() {
+        let vm = TscDeadlineVm::new();
+        let state = vm.vm.snapshot_clock(vm.vcpu.as_ref()).unwrap().unwrap();
+        let paused_tsc = state.tsc.unwrap();
+        let deadline = vm.arm_deadline_after_secs(100);
+        thread::sleep(Duration::from_secs(1));
+
+        vm.vm
+            .restore_clock(
+                &[vm.vcpu.as_ref()],
+                &state,
+                ClockRestoreMode::SameHostResume(SnapshotClockMode::Preserve),
+            )
+            .unwrap();
+
+        // Less than 100 ms of the 1 s pause shows on kvmclock and the TSC.
+        let saved = kvm_clock_data::from(state.data).clock;
+        let restored = kvm_clock_data::from(vm.vm.get_clock().unwrap()).clock;
+        assert!((saved..saved + 100_000_000).contains(&restored));
+        let tsc = vm.read_msr(msr_index::MSR_IA32_TSC);
+        assert!((paused_tsc..paused_tsc + vm.tsc_hz / 10).contains(&tsc));
         assert_eq!(vm.read_msr(msr_index::MSR_IA32_TSC_DEADLINE), deadline);
     }
 
