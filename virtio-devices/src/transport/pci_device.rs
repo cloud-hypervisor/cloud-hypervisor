@@ -1094,7 +1094,7 @@ impl PciDevice for VirtioPciDevice {
             } else {
                 UNASSIGNED_BAR_ADDRESS
             };
-            let size = shm_list.mapping.lock().unwrap().len();
+            let size = shm_list.len();
             let bar = PciBarConfiguration::default()
                 .set_index(VIRTIO_SHM_BAR_INDEX)
                 .set_address(shm_bar_address)
@@ -1105,7 +1105,10 @@ impl PciDevice for VirtioPciDevice {
                     .add_pci_bar(&bar)
                     .map_err(|e| PciDeviceError::IoRegistrationFailed(shm_bar_address, e))?;
 
-                for (idx, shm) in shm_list.region_list.iter().enumerate() {
+                for (idx, shm) in shm_list.region_list().iter().enumerate() {
+                    if shm.len == 0 {
+                        continue;
+                    }
                     let shm_cap = VirtioPciCap64::new(
                         PciCapabilityType::SharedMemory,
                         VIRTIO_SHM_BAR_INDEX as u8,
@@ -1146,13 +1149,10 @@ impl PciDevice for VirtioPciDevice {
         if bar_idx == VIRTIO_SHM_BAR_INDEX
             && let Some(shm_list) = self.device.lock().unwrap().get_shm_regions()
         {
-            let mut mapping = shm_list.mapping.lock().unwrap();
             if new_base == UNASSIGNED_BAR_ADDRESS {
-                mapping.unassign().map_err(io::Error::other)?;
+                shm_list.unassign()?;
             } else {
-                mapping
-                    .assign(GuestAddress(new_base))
-                    .map_err(io::Error::other)?;
+                shm_list.assign(GuestAddress(new_base))?;
             }
         }
 

@@ -460,13 +460,13 @@ impl VirtioDevice for Pmem {
         if !self.bar_backed {
             return None;
         }
-        Some(VirtioSharedMemoryList {
-            mapping: Arc::clone(&self.mapping),
-            region_list: vec![VirtioSharedMemory {
+        Some(VirtioSharedMemoryList::from_static(
+            Arc::clone(&self.mapping),
+            vec![VirtioSharedMemory {
                 offset: 0,
                 len: u64::from_le(self.config.size),
             }],
-        })
+        ))
     }
 }
 

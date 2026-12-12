@@ -122,7 +122,7 @@ use virtio_devices::{
     AccessPlatformMapping, Block, Endpoint, IommuMapping, VdpaDmaMapping, VirtioMemMappingSource,
     balloon, mem, net, transport, vdpa, vhost_user, vsock,
 };
-use vm_allocator::page_size::get_page_size;
+use vm_allocator::page_size::{get_page_size, is_page_size_aligned};
 use vm_allocator::{
     GuestMemoryNotification, GuestRegionError, InterruptAllocError, SystemAllocator,
 };
@@ -370,6 +370,10 @@ pub enum DeviceManagerError {
         #[source]
         source: io::Error,
     },
+
+    /// Cannot initialize shared memory BAR
+    #[error("Cannot initialize shared memory BAR")]
+    ShmemRangeAllocation,
 
     /// Cannot create iommufd
     #[cfg(feature = "kvm")]
@@ -3526,24 +3530,64 @@ impl DeviceManager {
         let mut node = device_node!(id);
 
         if let Some(generic_vhost_user_socket) = generic_vhost_user_cfg.socket.to_str() {
-            let generic_vhost_user_device = Arc::new(Mutex::new(
-                vhost_user::GenericVhostUser::new(
-                    id.clone(),
-                    generic_vhost_user_socket,
-                    generic_vhost_user_cfg.queue_sizes.to_vec(),
-                    generic_vhost_user_cfg.device_type,
-                    None,
-                    self.seccomp_action.clone(),
-                    self.exit_evt
-                        .try_clone()
-                        .map_err(DeviceManagerError::EventFd)?,
-                    self.force_access_platform,
-                    state_from_id(snapshot, id.as_str())
-                        .map_err(DeviceManagerError::RestoreGetState)?,
-                    self.postcopy_handler(),
+            let (mut vhost_user_device, shmem_sizes) = vhost_user::GenericVhostUser::new(
+                id.clone(),
+                generic_vhost_user_socket,
+                generic_vhost_user_cfg.queue_sizes.to_vec(),
+                generic_vhost_user_cfg.device_type,
+                self.seccomp_action.clone(),
+                self.exit_evt
+                    .try_clone()
+                    .map_err(DeviceManagerError::EventFd)?,
+                self.force_access_platform,
+                state_from_id(snapshot, id.as_str())
+                    .map_err(DeviceManagerError::RestoreGetState)?,
+                self.postcopy_handler(),
+            )
+            .map_err(DeviceManagerError::CreateGenericVhostUser)?;
+
+            let mut total_size = 0u64;
+            let mut region_list = Vec::with_capacity(shmem_sizes.len());
+            for len in shmem_sizes {
+                let offset = if len == 0 {
+                    total_size
+                } else {
+                    if !is_page_size_aligned(len) {
+                        return Err(DeviceManagerError::ShmemRangeAllocation);
+                    }
+                    let offset = total_size;
+                    total_size = total_size
+                        .checked_add(len)
+                        .ok_or(DeviceManagerError::ShmemRangeAllocation)?;
+                    offset
+                };
+                region_list.push(virtio_devices::VirtioSharedMemory { offset, len });
+            }
+
+            if total_size > 0 {
+                // Ensure VirtioPciDevice::configure_bars can round the BAR size
+                // up to a power of two without overflowing u64.
+                total_size
+                    .checked_next_power_of_two()
+                    .ok_or(DeviceManagerError::ShmemRangeAllocation)?;
+                let slot_allocator =
+                    Arc::clone(self.memory_manager.lock().unwrap().memory_slot_allocator());
+                let shm_list = virtio_devices::VirtioSharedMemoryList::new(
+                    total_size,
+                    region_list,
+                    Arc::clone(&self.address_manager.vm),
+                    slot_allocator,
                 )
-                .map_err(DeviceManagerError::CreateGenericVhostUser)?,
-            ));
+                .map_err(|err| {
+                    error!("Failed to initialize shared memory BAR for {id}: {err}");
+                    DeviceManagerError::ShmemRangeAllocation
+                })?;
+
+                virtio_devices::VirtioDevice::set_shm_regions(&mut vhost_user_device, shm_list)
+                    .unwrap();
+            }
+
+            let generic_vhost_user_device = Arc::new(Mutex::new(vhost_user_device));
 
             // Update the device tree with the migratable device.
             node.migratable =
