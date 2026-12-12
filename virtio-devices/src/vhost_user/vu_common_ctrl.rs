@@ -401,7 +401,7 @@ impl VhostUserHandle {
             self.queue_indexes.push(*queue_index);
         }
 
-        self.enable_vrings(self.queue_indexes.clone(), true)?;
+        self.set_vrings_enabled(true)?;
 
         if let Some(backend_req_handler) = backend_req_handler {
             self.vu
@@ -419,8 +419,8 @@ impl VhostUserHandle {
         Ok(())
     }
 
-    fn enable_vrings(&mut self, queue_indexes: Vec<u16>, enable: bool) -> Result<()> {
-        for queue_index in queue_indexes {
+    fn set_vrings_enabled(&mut self, enable: bool) -> Result<()> {
+        for &queue_index in &self.queue_indexes {
             self.vu
                 .set_vring_enable(queue_index as usize, enable)
                 .map_err(Error::VhostUserSetVringEnable)?;
@@ -430,6 +430,7 @@ impl VhostUserHandle {
     }
 
     pub fn reset(&mut self) -> Result<()> {
+        self.ready = false;
         for queue_index in self.queue_indexes.drain(..) {
             self.vu
                 .set_vring_enable(queue_index as usize, false)
@@ -779,15 +780,8 @@ impl VhostUserHandle {
 
     pub fn pause(&mut self) -> Result<()> {
         if self.ready {
-            self.enable_vrings(self.queue_indexes.clone(), false)?;
-        }
-
-        Ok(())
-    }
-
-    fn resume_vrings(&mut self) -> Result<()> {
-        if self.ready {
-            self.enable_vrings(self.queue_indexes.clone(), true)?;
+            self.set_vrings_enabled(false)?;
+            self.ready = false;
         }
 
         Ok(())
@@ -874,7 +868,12 @@ impl VhostUserHandle {
     ) -> Result<()> {
         self.backend_state = None;
         let Some(vring_bases) = self.vring_bases.take() else {
-            return self.resume_vrings();
+            // A reconnect may have already started the vrings.
+            if !self.ready {
+                self.set_vrings_enabled(true)?;
+                self.ready = true;
+            }
+            return Ok(());
         };
 
         self.setup(

@@ -1198,12 +1198,20 @@ mod tests {
         }
     }
 
-    fn activated_vring_base(avail_idx: u16, restoring: bool, saved_bases: Option<Vec<u64>>) -> u32 {
+    struct BackendReqHandler;
+    impl VhostUserFrontendReqHandler for BackendReqHandler {}
+
+    fn activate_queue(
+        avail_idx: u16,
+        restoring: bool,
+        saved_bases: Option<Vec<u64>>,
+    ) -> (
+        VhostUserCommon,
+        VhostUserEpollHandler<BackendReqHandler>,
+        UnixStream,
+    ) {
         use vm_memory::Bytes;
         use vmm_sys_util::tempfile::TempFile;
-
-        struct BackendReqHandler;
-        impl VhostUserFrontendReqHandler for BackendReqHandler {}
 
         let backing = TempFile::new().unwrap();
         let file = backing.as_file().try_clone().unwrap();
@@ -1228,11 +1236,12 @@ mod tests {
         let event = || EventFd::new(libc::EFD_NONBLOCK).unwrap();
         let queues = [(0, queue, event())];
 
-        let (vu, mut backend) = connect_handle(VhostUserVirtioFeatures::PROTOCOL_FEATURES.bits());
+        let (vu, backend) = connect_handle(VhostUserVirtioFeatures::PROTOCOL_FEATURES.bits());
         let mut common = VhostUserCommon::new(VirtioCommon::new(restoring).unwrap());
         common.vu = Some(Arc::new(Mutex::new(vu)));
+        common.vu_num_queues = 1;
         common.vring_bases = saved_bases;
-        common
+        let handler = common
             .activate::<BackendReqHandler>(
                 mem,
                 &queues,
@@ -1244,17 +1253,33 @@ mod tests {
                 restoring,
             )
             .unwrap();
+        (common, handler, backend)
+    }
 
+    fn expect_vring_enable(stream: &mut UnixStream, enabled: bool) {
+        let request = read_request(stream, FrontendReq::SET_VRING_ENABLE);
+        assert_eq!(&request[4..], &u32::from(enabled).to_ne_bytes());
+    }
+
+    fn read_vring_setup(backend: &mut UnixStream) -> u32 {
         for request in [
             FrontendReq::SET_FEATURES,
             FrontendReq::SET_MEM_TABLE,
             FrontendReq::SET_VRING_NUM,
             FrontendReq::SET_VRING_ADDR,
         ] {
-            read_request(&mut backend, request);
+            read_request(backend, request);
         }
-        let base = read_request(&mut backend, FrontendReq::SET_VRING_BASE);
+        let base = read_request(backend, FrontendReq::SET_VRING_BASE);
+        read_request(backend, FrontendReq::SET_VRING_KICK);
+        expect_vring_enable(backend, true);
         u32::from_ne_bytes(base[4..].try_into().unwrap())
+    }
+
+    fn activated_vring_base(avail_idx: u16, restoring: bool, saved_bases: Option<Vec<u64>>) -> u32 {
+        let (_common, _handler, mut backend) = activate_queue(avail_idx, restoring, saved_bases);
+        backend.set_nonblocking(true).unwrap();
+        read_vring_setup(&mut backend)
     }
 
     #[test]
@@ -1266,6 +1291,37 @@ mod tests {
         assert_eq!(activated_vring_base(3, true, None), 3);
         // Restoring with saved bases uses the saved index.
         assert_eq!(activated_vring_base(3, true, Some(vec![2])), 2);
+    }
+
+    fn reply_protocol_features(stream: &mut UnixStream, features: u64) {
+        read_request(stream, FrontendReq::GET_PROTOCOL_FEATURES);
+        write_reply(stream, FrontendReq::GET_PROTOCOL_FEATURES, features);
+        read_request(stream, FrontendReq::SET_PROTOCOL_FEATURES);
+    }
+
+    #[test]
+    fn pause_retries_rejected_disable() {
+        let (mut common, handler, mut backend) = activate_queue(0, false, None);
+        let ack = VhostUserProtocolFeatures::REPLY_ACK.bits();
+        let peer = thread::spawn(move || {
+            read_vring_setup(&mut backend);
+            reply_protocol_features(&mut backend, ack);
+            for _ in 0..2 {
+                expect_vring_enable(&mut backend, false);
+                write_reply(&mut backend, FrontendReq::SET_VRING_ENABLE, 1);
+            }
+        });
+
+        handler
+            .vu
+            .lock()
+            .unwrap()
+            .set_protocol_features(ack, false)
+            .unwrap();
+        for _ in 0..2 {
+            assert_matches!(common.pause(), Err(MigratableError::Pause(_)));
+        }
+        peer.join().unwrap();
     }
 
     #[test]
