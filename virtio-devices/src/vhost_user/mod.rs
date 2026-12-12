@@ -102,8 +102,12 @@ pub enum Error {
         #[source]
         source: io::Error,
     },
-    #[error("Connection to socket failed")]
-    VhostUserConnect(#[source] VhostError),
+    #[error("Failed connecting to vhost-user socket {path:?}")]
+    VhostUserConnect {
+        path: String,
+        #[source]
+        source: VhostError,
+    },
     #[error("Get features failed")]
     VhostUserGetFeatures(#[source] VhostError),
     #[error("Get queue max number failed")]
@@ -254,7 +258,7 @@ fn vhost_error_is_transport_lost(error: &VhostError) -> bool {
 impl Error {
     fn is_transport_lost(&self) -> bool {
         match self {
-            Error::VhostUserConnect(_) => true,
+            Error::VhostUserConnect { .. } => true,
             Error::VhostUserGetFeatures(e)
             | Error::VhostUserGetQueueMaxNum(e)
             | Error::VhostUserGetProtocolFeatures(e)

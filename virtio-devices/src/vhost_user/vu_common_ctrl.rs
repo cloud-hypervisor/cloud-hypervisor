@@ -11,7 +11,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use std::{ffi, fs, io};
 
-use log::{error, info};
+use log::info;
 use vhost::vhost_kern::vhost_binding::VHOST_VRING_F_LOG;
 use vhost::vhost_user::message::{
     FrontendReq, VhostTransferStateDirection, VhostTransferStatePhase, VhostUserHeaderFlag,
@@ -701,7 +701,10 @@ impl VhostUserHandle {
                         reconnect: true,
                         unlink_socket: false,
                     })
-                    .map_err(Error::VhostUserConnect);
+                    .map_err(|source| Error::VhostUserConnect {
+                        path: socket_path.to_owned(),
+                        source,
+                    });
 
                 let (err, connect_failed) = match connection {
                     Ok(mut vhost_user) => match vhost_user
@@ -716,8 +719,8 @@ impl VhostUserHandle {
                         Err(e) if e.is_transport_lost() => (e, false),
                         Err(e) => return Err(e),
                     },
-                    Err(Error::VhostUserConnect(err)) => {
-                        let retryable = match &err {
+                    Err(Error::VhostUserConnect { path, source }) => {
+                        let retryable = match &source {
                             VhostError::VhostUserProtocol(VhostUserError::SocketConnect(
                                 io_err,
                             )) => {
@@ -731,14 +734,12 @@ impl VhostUserHandle {
                             _ => false,
                         };
 
+                        let err = Error::VhostUserConnect { path, source };
                         if !retryable {
-                            error!(
-                                "Failed connecting to vhost-user backend for socket {socket_path}: {err}"
-                            );
-                            return Err(Error::VhostUserConnect(err));
+                            return Err(err);
                         }
 
-                        (Error::VhostUserConnect(err), true)
+                        (err, true)
                     }
                     Err(e) => return Err(e),
                 };
