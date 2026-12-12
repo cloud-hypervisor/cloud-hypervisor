@@ -25,14 +25,13 @@ pub use self::bus::{
     PciConfigIoState, PciConfigMmio, PciRoot, PciRootError,
 };
 pub use self::configuration::{
-    NUM_PCI_BARS, PCI_CONFIGURATION_ID, PasidCap, PciBarConfiguration, PciBarPrefetchable,
-    PciBarRegionType, PciCapability, PciCapabilityId, PciClassCode, PciConfiguration,
-    PciExpressCapability, PciExpressCapabilityId, PciHeaderType, PciMassStorageSubclass,
-    PciNetworkControllerSubclass, PciProgrammingInterface, PciSerialBusSubClass, PciSubclass,
+    PCI_CONFIGURATION_ID, PasidCap, PciBarConfiguration, PciBarPrefetchable, PciBarRegionType,
+    PciCapability, PciCapabilityId, PciClassCode, PciConfiguration, PciExpressCapability,
+    PciExpressCapabilityId, PciHeaderType, PciMassStorageSubclass, PciNetworkControllerSubclass,
+    PciProgrammingInterface, PciSerialBusSubClass, PciSubclass,
 };
 pub use self::device::{
-    BarReprogrammingParams, DeviceRelocation, Error as PciDeviceError, PciBarRegion, PciDevice,
-    UNASSIGNED_BAR_ADDRESS,
+    DeviceRelocation, Error as PciDeviceError, PciBarRegion, PciDevice, UNASSIGNED_BAR_ADDRESS,
 };
 pub use self::msi::{MsiCap, MsiConfig, msi_num_capable_vectors, msi_num_enabled_vectors};
 pub use self::msix::{MSIX_CONFIG_ID, MSIX_TABLE_ENTRY_SIZE, MsixCap, MsixConfig, MsixTableEntry};

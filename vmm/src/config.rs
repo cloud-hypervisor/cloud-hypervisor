@@ -31,6 +31,8 @@ use virtio_bindings::virtio_ids::*;
 use virtio_devices::block::MINIMUM_BLOCK_QUEUE_SIZE;
 use virtio_devices::vhost_user::VIRTIO_FS_TAG_LEN;
 use virtio_devices::{RateLimiterConfig, TokenBucketConfig, net, vhost_user};
+#[cfg(feature = "ivshmem")]
+use vm_allocator::page_size::get_page_size;
 
 use crate::external_fds::{ExternalFds, Target, UpdateFdsError};
 use crate::landlock::LandlockAccess;
@@ -566,7 +568,9 @@ pub enum ValidationError {
     PmemReadOnlyWithDiscardWrites,
     #[cfg(feature = "ivshmem")]
     /// Invalid Ivshmem input size
-    #[error("Invalid ivshmem input size: {0}")]
+    #[error(
+        "Invalid ivshmem input size: {0} (must be a power of 2 and a multiple of the host page size)"
+    )]
     InvalidIvshmemInputSize(u64),
     #[cfg(feature = "ivshmem")]
     /// Invalid Ivshmem backend file size
@@ -3577,8 +3581,9 @@ impl IvshmemConfig {
     pub const SYNTAX: &'static str = "Ivshmem device. Specify the backend file path and size \
         for the shared memory: \"path=</path/to/a/file>,size=<file_size>,id=<device_id>,\
         pci_segment=<segment_id>,pci_device_id=<pci_slot>\"\
-        \nThe <file_size> must be a power of 2 (e.g., 2M, 4M, etc.), as it represents the size \
-        of the memory region mapped to the guest. Default size is 128M.";
+        \nThe <file_size> must be a power of 2 and a multiple of the host page size (e.g., 2M, \
+        4M, etc.), as it represents the size of the memory region mapped to the guest. Default \
+        size is 128M.";
     pub fn parse(ivshmem: &str) -> Result<Self> {
         let mut parser = OptionParser::new();
         parser.add("path").add("size");
@@ -3609,8 +3614,8 @@ impl IvshmemConfig {
 
         let size = self.size as u64;
         let path = &self.path;
-        // size must = 2^n
-        if !size.is_power_of_two() {
+        // The data BAR is mapped directly as a hypervisor memory slot.
+        if !size.is_power_of_two() || !size.is_multiple_of(get_page_size()) {
             return Err(ValidationError::InvalidIvshmemInputSize(size));
         }
         let metadata = fs::metadata(path.to_str().unwrap())
@@ -6126,6 +6131,31 @@ pub(crate) mod tests {
         );
 
         Ok(())
+    }
+
+    #[test]
+    #[cfg(feature = "ivshmem")]
+    fn test_validate_ivshmem_sub_page_size() {
+        let vm_config: VmConfig = serde_json::from_str("{}").unwrap();
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let page_size = get_page_size();
+        file.as_file().set_len(page_size).unwrap();
+
+        let sub_page = IvshmemConfig {
+            pci_common: PciDeviceCommonConfig::default(),
+            path: file.path().to_path_buf(),
+            size: (page_size / 2) as usize,
+        };
+        assert_eq!(
+            sub_page.validate(&vm_config),
+            Err(ValidationError::InvalidIvshmemInputSize(page_size / 2))
+        );
+
+        let page_sized = IvshmemConfig {
+            size: page_size as usize,
+            ..sub_page
+        };
+        page_sized.validate(&vm_config).unwrap();
     }
 
     fn fs_fixture() -> FsConfig {

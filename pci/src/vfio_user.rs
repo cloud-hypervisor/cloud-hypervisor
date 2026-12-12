@@ -29,8 +29,8 @@ use crate::vfio::{
     find_alignment,
 };
 use crate::{
-    BarReprogrammingParams, PciBarConfiguration, PciBarRegion, PciBdf, PciDevice, PciDeviceError,
-    PciSubclass, UNASSIGNED_BAR_ADDRESS, VfioPciError,
+    PciBarConfiguration, PciBarRegion, PciBdf, PciDevice, PciDeviceError, PciSubclass,
+    UNASSIGNED_BAR_ADDRESS, VfioPciError,
 };
 
 pub struct VfioUserPciDevice {
@@ -150,6 +150,16 @@ impl VfioUserPciDevice {
             };
 
             if region_flags & VFIO_REGION_INFO_FLAG_MMAP != 0 {
+                if mmio_region.length < page_size {
+                    info!(
+                        "Skipping VFIO-user BAR mmap for device {} region {} \
+                         (size = {:#x} < host page size {page_size:#x}), \
+                         falling back to trapped MMIO",
+                        self.id, mmio_region.index, mmio_region.length
+                    );
+                    continue;
+                }
+
                 let mut prot = 0;
                 if region_flags & VFIO_REGION_INFO_FLAG_READ != 0 {
                     prot |= libc::PROT_READ;
@@ -199,15 +209,21 @@ impl VfioUserPciDevice {
                         }
                     })?;
 
-                    // mmap() needs a page-aligned file offset.
-                    if !offset.is_multiple_of(page_size) {
+                    // mmap() and KVM_SET_USER_MEMORY_REGION require page-aligned
+                    // offsets and non-zero page-multiple sizes.
+                    if !offset.is_multiple_of(page_size)
+                        || !s.offset.is_multiple_of(page_size)
+                        || s.size == 0
+                        || !s.size.is_multiple_of(page_size)
+                    {
                         warn!(
-                            "VFIO-user device {} region {} has an unaligned mmap file offset {offset:#x}. \
-                             Falling back to trapped MMIO.",
-                            self.id, mmio_region.index
+                            "VFIO-user device {} region {} sparse area \
+                             (file offset {offset:#x}, offset {:#x}, size {:#x}) \
+                             is not aligned to host page size {page_size:#x}, \
+                             falling back to trapped MMIO",
+                            self.id, mmio_region.index, s.offset, s.size
                         );
-                        mmio_region.bar_memory_regions.clear();
-                        break;
+                        continue;
                     }
 
                     let mapping = GuestRegion::from_file(
@@ -351,10 +367,6 @@ impl PciDevice for VfioUserPciDevice {
         self.common.configure_bars(resources.as_deref())
     }
 
-    fn restore_bar_addr(&mut self, params: &BarReprogrammingParams) {
-        self.common.configuration.restore_bar_addr(params);
-    }
-
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
     }
@@ -364,12 +376,16 @@ impl PciDevice for VfioUserPciDevice {
         reg_idx: usize,
         offset: u64,
         data: &[u8],
-    ) -> (Vec<BarReprogrammingParams>, Option<Arc<Barrier>>) {
+    ) -> Option<Arc<Barrier>> {
         self.common.write_config_register(reg_idx, offset, data)
     }
 
     fn read_config_register(&mut self, reg_idx: usize) -> u32 {
         self.common.read_config_register(reg_idx)
+    }
+
+    fn bar_address(&self, bar_idx: usize) -> Option<u64> {
+        self.common.configuration.bar_address(bar_idx)
     }
 
     fn read_bar(&mut self, bar_idx: usize, offset: u64, data: &mut [u8]) {

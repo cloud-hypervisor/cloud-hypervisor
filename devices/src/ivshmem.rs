@@ -10,9 +10,9 @@ use std::{io, result};
 
 use log::{debug, error};
 use pci::{
-    BarReprogrammingParams, PCI_CONFIGURATION_ID, PciBarConfiguration, PciBarPrefetchable,
-    PciBarRegion, PciBarRegionType, PciBdf, PciClassCode, PciConfiguration, PciDevice,
-    PciDeviceError, PciHeaderType, PciSubclass, UNASSIGNED_BAR_ADDRESS,
+    PCI_CONFIGURATION_ID, PciBarConfiguration, PciBarPrefetchable, PciBarRegion, PciBarRegionType,
+    PciBdf, PciClassCode, PciConfiguration, PciDevice, PciDeviceError, PciHeaderType, PciSubclass,
+    UNASSIGNED_BAR_ADDRESS,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -230,16 +230,18 @@ impl PciDevice for IvshmemDevice {
         reg_idx: usize,
         offset: u64,
         data: &[u8],
-    ) -> (Vec<BarReprogrammingParams>, Option<Arc<Barrier>>) {
-        (
-            self.configuration
-                .write_config_register(reg_idx, offset, data),
-            None,
-        )
+    ) -> Option<Arc<Barrier>> {
+        self.configuration
+            .write_config_register(reg_idx, offset, data);
+        None
     }
 
     fn read_config_register(&mut self, reg_idx: usize) -> u32 {
         self.configuration.read_reg(reg_idx)
+    }
+
+    fn bar_address(&self, bar_idx: usize) -> Option<u64> {
+        self.configuration.bar_address(bar_idx)
     }
 
     fn read_bar(&mut self, bar_idx: usize, offset: u64, _data: &mut [u8]) {
@@ -271,10 +273,6 @@ impl PciDevice for IvshmemDevice {
         }
 
         Ok(())
-    }
-
-    fn restore_bar_addr(&mut self, params: &BarReprogrammingParams) {
-        self.configuration.restore_bar_addr(params);
     }
 
     fn as_any_mut(&mut self) -> &mut dyn Any {

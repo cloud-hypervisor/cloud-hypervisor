@@ -17,10 +17,9 @@ use hypervisor::IoEventAddress;
 use libc::EFD_NONBLOCK;
 use log::{debug, error, info, warn};
 use pci::{
-    BarReprogrammingParams, MsixCap, MsixConfig, PciBarConfiguration, PciBarRegionType, PciBdf,
-    PciCapability, PciCapabilityId, PciClassCode, PciConfiguration, PciDevice, PciDeviceError,
-    PciHeaderType, PciMassStorageSubclass, PciNetworkControllerSubclass, PciSubclass,
-    UNASSIGNED_BAR_ADDRESS,
+    MsixCap, MsixConfig, PciBarConfiguration, PciBarRegionType, PciBdf, PciCapability,
+    PciCapabilityId, PciClassCode, PciConfiguration, PciDevice, PciDeviceError, PciHeaderType,
+    PciMassStorageSubclass, PciNetworkControllerSubclass, PciSubclass, UNASSIGNED_BAR_ADDRESS,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -988,7 +987,7 @@ impl PciDevice for VirtioPciDevice {
         reg_idx: usize,
         offset: u64,
         data: &[u8],
-    ) -> (Vec<BarReprogrammingParams>, Option<Arc<Barrier>>) {
+    ) -> Option<Arc<Barrier>> {
         // Handle the special case where the capability VIRTIO_PCI_CAP_PCI_CFG
         // is accessed. This capability has a special meaning as it allows the
         // guest to access other capabilities without mapping the PCI BAR.
@@ -998,13 +997,11 @@ impl PciDevice for VirtioPciDevice {
                 <= self.cap_pci_cfg_info.offset + self.cap_pci_cfg_info.cap.bytes().len()
         {
             let offset = base + offset as usize - self.cap_pci_cfg_info.offset;
-            (Vec::new(), self.write_cap_pci_cfg(offset, data))
+            self.write_cap_pci_cfg(offset, data)
         } else {
-            (
-                self.configuration
-                    .write_config_register(reg_idx, offset, data),
-                None,
-            )
+            self.configuration
+                .write_config_register(reg_idx, offset, data);
+            None
         }
     }
 
@@ -1023,6 +1020,10 @@ impl PciDevice for VirtioPciDevice {
         } else {
             self.configuration.read_reg(reg_idx)
         }
+    }
+
+    fn bar_address(&self, bar_idx: usize) -> Option<u64> {
+        self.configuration.bar_address(bar_idx)
     }
 
     fn configure_bars(
@@ -1157,10 +1158,6 @@ impl PciDevice for VirtioPciDevice {
         }
 
         Ok(())
-    }
-
-    fn restore_bar_addr(&mut self, params: &BarReprogrammingParams) {
-        self.configuration.restore_bar_addr(params);
     }
 
     fn read_bar(&mut self, bar_idx: usize, offset: u64, data: &mut [u8]) {

@@ -8,18 +8,14 @@ use std::any::Any;
 use std::sync::{Arc, Barrier};
 use std::{io, result};
 
-use anyhow::anyhow;
 use hypervisor::IoEventAddress;
-use log::error;
-use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use vm_allocator::{GuestRegion, GuestRegionError};
-use vm_device::{BusDeviceSync, Resource};
+use vm_device::Resource;
 use vm_memory::{Address, GuestAddress, GuestMemoryRegion, GuestUsize};
 use vmm_sys_util::eventfd::EventFd;
 
-use crate::configuration::{self, PciBarRegionType};
-use crate::{PciBarConfiguration, PciBdf};
+use crate::{PciBarConfiguration, PciBdf, configuration};
 
 #[derive(Error, Debug)]
 pub enum Error {
@@ -38,16 +34,6 @@ pub enum Error {
 }
 pub(crate) type Result<T> = result::Result<T, Error>;
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-pub struct BarReprogrammingParams {
-    #[serde(default)]
-    pub bar_idx: Option<usize>,
-    pub old_base: u64,
-    pub new_base: u64,
-    pub len: u64,
-    pub region_type: PciBarRegionType,
-}
-
 pub trait PciDevice: Send {
     /// Use the saved BAR addresses on restore. Leave new BARs unassigned.
     fn configure_bars(
@@ -65,10 +51,16 @@ pub trait PciDevice: Send {
         reg_idx: usize,
         offset: u64,
         data: &[u8],
-    ) -> (Vec<BarReprogrammingParams>, Option<Arc<Barrier>>);
+    ) -> Option<Arc<Barrier>>;
     /// Gets a register from the configuration space.
     /// * `reg_idx` - The index of the config register to read.
     fn read_config_register(&mut self, reg_idx: usize) -> u32;
+    /// Returns the decoded guest base address for `bar_idx`, or
+    /// [`UNASSIGNED_BAR_ADDRESS`] when its address space decoding is disabled.
+    /// Returns `None` if the BAR slot is unused.
+    fn bar_address(&self, _bar_idx: usize) -> Option<u64> {
+        None
+    }
     /// Reads from BAR `bar_idx` at `offset`.
     fn read_bar(&mut self, _bar_idx: usize, _offset: u64, _data: &mut [u8]) {}
     /// Writes to BAR `bar_idx` at `offset`.
@@ -84,10 +76,6 @@ pub trait PciDevice: Send {
     fn move_bar(&mut self, _bar_idx: usize, _new_base: u64) -> result::Result<(), io::Error> {
         Ok(())
     }
-    /// Restore BAR address in config space after a failed move_bar.
-    /// This rolls back the address update made by detect_bar_reprogramming()
-    /// so that the config register stays consistent with the MMIO bus mapping.
-    fn restore_bar_addr(&mut self, _params: &BarReprogrammingParams) {}
     /// Provides a mutable reference to the Any trait. This is useful to let
     /// the caller have access to the underlying type behind the trait.
     fn as_any_mut(&mut self) -> &mut dyn Any;
@@ -108,13 +96,14 @@ pub trait PciDevice: Send {
 pub const UNASSIGNED_BAR_ADDRESS: u64 = 0;
 
 pub trait DeviceRelocation: Send + Sync {
-    /// [`UNASSIGNED_BAR_ADDRESS`] for `old_base` or `new_base` in `params`
-    /// denotes an unassigned BAR.
+    /// [`UNASSIGNED_BAR_ADDRESS`] for `old_base` or `new_base` denotes an
+    /// unassigned BAR.
     fn move_bar(
         &self,
-        params: &BarReprogrammingParams,
+        bar_idx: usize,
+        old_base: u64,
+        new_base: u64,
         pci_dev: &mut dyn PciDevice,
-        bar_bus_device: &Arc<dyn BusDeviceSync>,
     ) -> result::Result<(), io::Error>;
 }
 
@@ -171,8 +160,7 @@ impl PciBarRegion {
         self.region.slot()
     }
 
-    /// Map the region at `bar_address + bar_offset`, restoring any previous
-    /// mapping if moving or registering fails.
+    /// Map the region at `bar_address + bar_offset`.
     pub fn assign(&mut self, bar_address: GuestAddress) -> result::Result<(), GuestRegionError> {
         if self.bar_address() == Some(bar_address) {
             return Err(GuestRegionError::AlreadyRegistered);
@@ -184,36 +172,11 @@ impl PciBarRegion {
                 bar_address.raw_value(),
             ))?;
 
-        let old_guest_address = self.region.start_addr();
-        let was_registered = self.region.is_registered();
-        let moved = self
-            .region
-            .move_guest_address(new_guest_address)
-            .and_then(|()| {
-                if self.region.is_registered() {
-                    Ok(())
-                } else {
-                    self.region.register()
-                }
-            });
-        moved.inspect_err(|_| {
-            let restored = self
-                .region
-                .move_guest_address(old_guest_address)
-                .and_then(|()| {
-                    if was_registered && !self.region.is_registered() {
-                        self.region.register()
-                    } else {
-                        Ok(())
-                    }
-                });
-            if let Err(restore_err) = restored {
-                error!(
-                    "Failed to restore BAR memory mapping: {:#}",
-                    anyhow!(restore_err)
-                );
-            }
-        })
+        self.region.move_guest_address(new_guest_address)?;
+        if !self.region.is_registered() {
+            self.region.register()?;
+        }
+        Ok(())
     }
 
     /// Remove the region from guest address space while keeping its host
@@ -335,38 +298,5 @@ mod tests {
         assert_eq!(region.bar_address(), Some(GuestAddress(8 * page_size)));
         assert_eq!(region.guest_address(), Some(GuestAddress(10 * page_size)));
         assert_eq!(region.as_ptr(), host_ptr);
-    }
-
-    #[test]
-    fn bar_region_restores_previous_mapping_after_failed_relocation() {
-        let page_size = get_page_size();
-        let vm = hypervisor::new()
-            .unwrap()
-            .create_vm(hypervisor::HypervisorVmConfig::default())
-            .unwrap();
-        let slot_allocator = Arc::new(MemorySlotAllocator::new(
-            Arc::new(AtomicU32::new(0)),
-            Arc::new(Mutex::new(Vec::new())),
-        ));
-        let mut first = make_bar_region(&vm, &slot_allocator, 0);
-        let mut second = make_bar_region(&vm, &slot_allocator, 0);
-        let mut unassigned = make_bar_region(&vm, &slot_allocator, 0);
-        first.assign(GuestAddress(page_size)).unwrap();
-        second.assign(GuestAddress(2 * page_size)).unwrap();
-        let second_slot = second.slot();
-        let second_ptr = second.as_ptr();
-        let unassigned_slot = unassigned.slot();
-
-        first.assign(GuestAddress(4 * page_size)).unwrap();
-
-        // Colliding with `first` leaves `unassigned` unmapped and `second` at its old address.
-        unassigned.assign(GuestAddress(4 * page_size)).unwrap_err();
-        assert_eq!(unassigned.bar_address(), None);
-        assert_eq!(unassigned.slot(), unassigned_slot);
-
-        second.assign(GuestAddress(4 * page_size)).unwrap_err();
-        assert_eq!(second.bar_address(), Some(GuestAddress(2 * page_size)));
-        assert_eq!(second.slot(), second_slot);
-        assert_eq!(second.as_ptr(), second_ptr);
     }
 }

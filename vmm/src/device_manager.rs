@@ -100,10 +100,9 @@ use libc::{
 use log::{debug, error, info, warn};
 use net_util::MacAddr;
 use pci::{
-    BarReprogrammingParams, DeviceRelocation, NUM_PCI_BARS, PasidCap, PciBarConfiguration,
-    PciBarRegion, PciBarRegionType, PciBdf, PciDevice, PciExpressCapability,
-    UNASSIGNED_BAR_ADDRESS, VfioBar, VfioDmaMapping, VfioPciDevice, VfioUserDmaMapping,
-    VfioUserPciDevice, VfioUserPciDeviceError,
+    DeviceRelocation, PasidCap, PciBarConfiguration, PciBarRegion, PciBdf, PciDevice,
+    PciExpressCapability, UNASSIGNED_BAR_ADDRESS, VfioBar, VfioDmaMapping, VfioPciDevice,
+    VfioUserDmaMapping, VfioUserPciDevice, VfioUserPciDeviceError,
 };
 use rate_limiter::group;
 use rate_limiter::group::RateLimiterGroup;
@@ -130,7 +129,7 @@ use vm_device::dma_mapping::{ExternalDmaMapping, ExternalDmaMappingError};
 use vm_device::interrupt::{
     InterruptIndex, InterruptManager, InterruptRemapping, LegacyIrqGroupConfig, MsiIrqGroupConfig,
 };
-use vm_device::{Bus, BusDevice, BusDeviceSync, PciBarType, Resource};
+use vm_device::{Bus, BusDevice, BusDeviceSync, Resource};
 #[cfg(target_arch = "x86_64")]
 use vm_memory::GuestMemoryBackend;
 use vm_memory::guest_memory::FileOffset;
@@ -331,14 +330,6 @@ pub enum DeviceManagerError {
     #[error("Cannot configure PCI BARs")]
     ConfigureBars(#[source] pci::PciDeviceError),
 
-    /// Cannot map PCI BAR.
-    #[error("Cannot map PCI BAR")]
-    MapPciBar(#[source] io::Error),
-
-    /// Cannot unregister ioevent.
-    #[error("Cannot unregister ioevent")]
-    UnRegisterIoevent(#[source] hypervisor::HypervisorVmError),
-
     /// Cannot create virtio device
     #[error("Cannot create virtio device")]
     VirtioDevice(#[source] transport::VirtioPciDeviceError),
@@ -477,13 +468,9 @@ pub enum DeviceManagerError {
     #[error("Failed to remove a PCI device from the PCI bus")]
     RemoveDeviceFromPciBus(#[source] pci::PciRootError),
 
-    /// Failed to remove a bus device from the IO bus.
-    #[error("Failed to remove a bus device from the IO bus")]
-    RemoveDeviceFromIoBus(#[source] vm_device::BusError),
-
-    /// Failed to remove a bus device from the MMIO bus.
-    #[error("Failed to remove a bus device from the MMIO bus")]
-    RemoveDeviceFromMmioBus(#[source] vm_device::BusError),
+    /// Failed to update PCI BAR mappings.
+    #[error("Failed to update PCI BAR mappings")]
+    UpdatePciBarMappings(#[source] pci::PciRootError),
 
     /// Not allowed to remove this type of device from the VM.
     #[error("Not allowed to remove this type of device from the VM: {0}")]
@@ -521,8 +508,8 @@ pub enum DeviceManagerError {
     #[error("Directory {0:?} cannot be used for non-writable persistent memory")]
     PmemWithDirectoryNotWritable(PathBuf),
 
-    /// Trying to use a size that is not multiple of 2MiB
-    #[error("Size {size:#x} of persistent memory file {path:?} is not a multiple of 2MiB")]
+    /// Trying to use a size that is not a non-zero multiple of 2MiB
+    #[error("Size {size:#x} of persistent memory file {path:?} is not a non-zero multiple of 2MiB")]
     PmemSizeNotAligned { path: PathBuf, size: u64 },
 
     /// Could not find the node in the device tree.
@@ -650,6 +637,11 @@ pub enum DeviceManagerError {
     #[error("Failed retrieving device state from snapshot")]
     RestoreGetState(#[source] MigratableError),
 
+    #[cfg(feature = "pvmemcontrol")]
+    /// Cannot create a pvmemcontrol device
+    #[error("Cannot create a pvmemcontrol device")]
+    PvmemcontrolCreate(#[source] pvmemcontrol::Error),
+
     /// Cannot create a PvPanic device
     #[error("Cannot create a PvPanic device")]
     PvPanicCreate(#[source] pvpanic::PvPanicError),
@@ -711,106 +703,15 @@ pub(crate) struct AddressManager {
     pub(crate) vm: Arc<dyn hypervisor::Vm>,
 }
 
-/// Maps the BARs of PCI devices on the I/O and MMIO buses, and moves them
-/// where the guest programs them.
+/// Updates device mappings, ioeventfds, and the device tree when a PCI BAR moves.
 pub(crate) struct PciBarManager {
-    io_bus: Arc<Bus>,
-    mmio_bus: Arc<Bus>,
     vm: Arc<dyn hypervisor::Vm>,
     device_tree: Arc<Mutex<DeviceTree>>,
 }
 
 impl PciBarManager {
-    /// Maps the BARs of a device added to a PCI bus.
-    pub(crate) fn add_device(
-        &self,
-        device: &mut dyn PciDevice,
-        bar_bus_devices: &[Arc<dyn BusDeviceSync>; NUM_PCI_BARS],
-        bars: &[PciBarConfiguration],
-    ) -> DeviceManagerResult<()> {
-        for bar in bars
-            .iter()
-            .filter(|bar| bar.addr() != UNASSIGNED_BAR_ADDRESS)
-        {
-            let bus = if bar.region_type() == PciBarRegionType::IoRegion {
-                &self.io_bus
-            } else {
-                &self.mmio_bus
-            };
-            let bar_bus_device = &bar_bus_devices[bar.idx()];
-            self.update_bus_range(
-                bus,
-                bar_bus_device,
-                UNASSIGNED_BAR_ADDRESS,
-                bar.addr(),
-                bar.size(),
-            )
-            .map_err(DeviceManagerError::MapPciBar)?;
-            if let Err(e) =
-                self.update_device(device, bar.idx(), UNASSIGNED_BAR_ADDRESS, bar.addr())
-            {
-                if let Err(restore_err) = self.update_bus_range(
-                    bus,
-                    bar_bus_device,
-                    bar.addr(),
-                    UNASSIGNED_BAR_ADDRESS,
-                    bar.size(),
-                ) {
-                    error!("Failed restoring BAR address range: {restore_err}");
-                }
-                return Err(DeviceManagerError::MapPciBar(e));
-            }
-        }
-        Ok(())
-    }
-
-    /// Unmaps the BARs of a device removed from a PCI bus, given its BAR
-    /// resources.
-    pub(crate) fn remove_device(
-        &self,
-        device: &dyn PciDevice,
-        bar_bus_devices: &[Arc<dyn BusDeviceSync>; NUM_PCI_BARS],
-        resources: &[Resource],
-    ) -> DeviceManagerResult<()> {
-        for resource in resources {
-            if let Resource::PciBar {
-                index, base, type_, ..
-            } = resource
-                && *base != UNASSIGNED_BAR_ADDRESS
-            {
-                for (event, addr) in device.ioeventfds(*index, *base) {
-                    self.vm
-                        .unregister_ioevent(event, &addr)
-                        .map_err(DeviceManagerError::UnRegisterIoevent)?;
-                }
-
-                let bar_bus_device = bar_bus_devices[*index].as_ref();
-                match type_ {
-                    PciBarType::Io => {
-                        #[cfg(target_arch = "x86_64")]
-                        self.io_bus
-                            .remove_by_device(bar_bus_device)
-                            .map_err(DeviceManagerError::RemoveDeviceFromIoBus)?;
-                    }
-                    PciBarType::Mmio32 | PciBarType::Mmio64 => {
-                        self.mmio_bus
-                            .remove_by_device(bar_bus_device)
-                            .map_err(DeviceManagerError::RemoveDeviceFromMmioBus)?;
-                    }
-                }
-            }
-        }
-
-        Ok(())
-    }
-
     // Update the device_tree resources associated with the device
-    fn update_device_tree(
-        &self,
-        pci_dev: &dyn PciDevice,
-        bar_idx: usize,
-        new_base: u64,
-    ) -> result::Result<(), io::Error> {
+    fn update_device_tree(&self, pci_dev: &dyn PciDevice, bar_idx: usize, new_base: u64) {
         if let Some(id) = pci_dev.id() {
             if let Some(node) = self.device_tree.lock().unwrap().get_mut(&id) {
                 let mut resource_updated = false;
@@ -825,126 +726,48 @@ impl PciBarManager {
                 }
 
                 if !resource_updated {
-                    return Err(io::Error::other(format!(
-                        "Couldn't find a resource for BAR {bar_idx} of device {id}"
-                    )));
+                    error!("Couldn't find a resource for BAR {bar_idx} of device {id}");
                 }
             } else {
-                return Err(io::Error::other(format!(
-                    "Couldn't find device {id} from device tree"
-                )));
+                error!("Couldn't find device {id} from device tree");
             }
         }
-
-        Ok(())
-    }
-
-    fn update_bus_range(
-        &self,
-        bus: &Bus,
-        bar_bus_device: &Arc<dyn BusDeviceSync>,
-        old_base: u64,
-        new_base: u64,
-        len: u64,
-    ) -> result::Result<(), io::Error> {
-        match (old_base, new_base) {
-            (UNASSIGNED_BAR_ADDRESS, UNASSIGNED_BAR_ADDRESS) => Ok(()),
-            (UNASSIGNED_BAR_ADDRESS, _) => bus.insert(Arc::clone(bar_bus_device), new_base, len),
-            (_, UNASSIGNED_BAR_ADDRESS) => bus.remove(old_base, len),
-            _ => bus.update_range(old_base, len, new_base, len),
-        }
-        .map_err(|e| {
-            io::Error::other(format!(
-                "Cannot move BAR address range from {old_base:#x} to {new_base:#x}: {e}"
-            ))
-        })
-    }
-
-    fn update_device(
-        &self,
-        pci_dev: &mut dyn PciDevice,
-        bar_idx: usize,
-        old_base: u64,
-        new_base: u64,
-    ) -> result::Result<(), io::Error> {
-        pci_dev.move_bar(bar_idx, new_base)?;
-
-        if old_base != UNASSIGNED_BAR_ADDRESS {
-            for (event, addr) in pci_dev.ioeventfds(bar_idx, old_base) {
-                if let Err(e) = self.vm.unregister_ioevent(event, &addr) {
-                    let _ = pci_dev.move_bar(bar_idx, old_base);
-                    return Err(io::Error::other(format!(
-                        "failed to unregister ioevent: {}",
-                        flatten_error_chain_to_string(&e)
-                    )));
-                }
-            }
-        }
-        if new_base == UNASSIGNED_BAR_ADDRESS {
-            return Ok(());
-        }
-
-        let new_events = pci_dev.ioeventfds(bar_idx, new_base);
-        for (i, (event, addr)) in new_events.iter().enumerate() {
-            if let Err(e) = self.vm.register_ioevent(event, addr, None) {
-                for (event, addr) in &new_events[..i] {
-                    let _ = self.vm.unregister_ioevent(event, addr);
-                }
-                if old_base != UNASSIGNED_BAR_ADDRESS {
-                    for (event, addr) in pci_dev.ioeventfds(bar_idx, old_base) {
-                        let _ = self.vm.register_ioevent(event, &addr, None);
-                    }
-                }
-                let _ = pci_dev.move_bar(bar_idx, old_base);
-                return Err(io::Error::other(format!(
-                    "failed to register ioevent: {}",
-                    flatten_error_chain_to_string(&e)
-                )));
-            }
-        }
-
-        Ok(())
     }
 }
 
 impl DeviceRelocation for PciBarManager {
     fn move_bar(
         &self,
-        params: &BarReprogrammingParams,
+        bar_idx: usize,
+        old_base: u64,
+        new_base: u64,
         pci_dev: &mut dyn PciDevice,
-        bar_bus_device: &Arc<dyn BusDeviceSync>,
     ) -> result::Result<(), io::Error> {
-        let bar_idx = params
-            .bar_idx
-            .expect("bar_idx is set on detection and on restore");
-        let BarReprogrammingParams {
-            old_base,
-            new_base,
-            len,
-            region_type,
-            ..
-        } = *params;
-        let bus = if region_type == PciBarRegionType::IoRegion {
-            &self.io_bus
-        } else {
-            &self.mmio_bus
-        };
+        pci_dev.move_bar(bar_idx, new_base)?;
 
-        self.update_bus_range(bus, bar_bus_device, old_base, new_base, len)?;
+        if old_base != UNASSIGNED_BAR_ADDRESS {
+            for (event, addr) in pci_dev.ioeventfds(bar_idx, old_base) {
+                self.vm.unregister_ioevent(event, &addr).map_err(|e| {
+                    io::Error::other(format!(
+                        "failed to unregister ioevent: {}",
+                        flatten_error_chain_to_string(&e)
+                    ))
+                })?;
+            }
+        }
+        if new_base != UNASSIGNED_BAR_ADDRESS {
+            for (event, addr) in pci_dev.ioeventfds(bar_idx, new_base) {
+                self.vm.register_ioevent(event, &addr, None).map_err(|e| {
+                    io::Error::other(format!(
+                        "failed to register ioevent: {}",
+                        flatten_error_chain_to_string(&e)
+                    ))
+                })?;
+            }
+        }
 
-        self.update_device(pci_dev, bar_idx, old_base, new_base)
-            .inspect_err(|_| {
-                if let Err(restore_err) =
-                    self.update_bus_range(bus, bar_bus_device, new_base, old_base, len)
-                {
-                    error!(
-                        "Failed restoring BAR address range: {}",
-                        flatten_error_chain_to_string(&restore_err)
-                    );
-                }
-            })?;
-
-        self.update_device_tree(pci_dev, bar_idx, new_base)
+        self.update_device_tree(pci_dev, bar_idx, new_base);
+        Ok(())
     }
 }
 
@@ -1077,8 +900,6 @@ impl AccessPlatform for SevSnpPageAccessProxy {
 pub struct DeviceManager {
     // Manage address space related to devices
     address_manager: Arc<AddressManager>,
-
-    pci_bar_manager: Arc<PciBarManager>,
 
     // Console
     console: Console,
@@ -1380,8 +1201,6 @@ impl DeviceManager {
         });
 
         let pci_bar_manager = Arc::new(PciBarManager {
-            io_bus: Arc::clone(&address_manager.io_bus),
-            mmio_bus: Arc::clone(&address_manager.mmio_bus),
             vm: Arc::clone(&vm),
             device_tree: Arc::clone(&device_tree),
         });
@@ -1501,7 +1320,6 @@ impl DeviceManager {
 
         let device_manager = DeviceManager {
             address_manager: Arc::clone(&address_manager),
-            pci_bar_manager,
             console: Console::default(),
             interrupt_controller: None,
             #[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
@@ -1685,7 +1503,7 @@ impl DeviceManager {
         #[cfg(feature = "pvmemcontrol")]
         {
             if self.config.lock().unwrap().pvmemcontrol.is_some() {
-                self.make_pvmemcontrol_device()?;
+                self.make_pvmemcontrol_device(snapshot)?;
             }
         }
 
@@ -1702,7 +1520,12 @@ impl DeviceManager {
         }
 
         for segment in &mut self.pci_segments {
-            let pci_bus = segment.pci_bus.lock().unwrap();
+            let mut pci_bus = segment.pci_bus.lock().unwrap();
+            if snapshot.is_some() {
+                pci_bus
+                    .update_bar_mappings()
+                    .map_err(DeviceManagerError::UpdatePciBarMappings)?;
+            }
             for slot in &mut segment.slots {
                 slot.ejectable = pci_bus.is_device_removable(slot.device_id).unwrap_or(true);
             }
@@ -3727,7 +3550,7 @@ impl DeviceManager {
                 })?
         };
 
-        if !size.is_multiple_of(0x20_0000) {
+        if size == 0 || !size.is_multiple_of(0x20_0000) {
             return Err(DeviceManagerError::PmemSizeNotAligned {
                 path: pmem_cfg.file.clone(),
                 size,
@@ -3965,19 +3788,25 @@ impl DeviceManager {
     }
 
     #[cfg(feature = "pvmemcontrol")]
-    fn make_pvmemcontrol_device(&mut self) -> DeviceManagerResult<()> {
+    fn make_pvmemcontrol_device(&mut self, snapshot: Option<&Snapshot>) -> DeviceManagerResult<()> {
         let id = String::from(PVMEMCONTROL_DEVICE_NAME);
         let pci_segment_id = 0x0_u16;
 
         let (pci_segment_id, pci_device_bdf, resources) =
             self.pci_resources(&id, pci_segment_id, None)?;
 
+        let snapshot = snapshot_from_id(snapshot, id.as_str());
+
         info!("Creating pvmemcontrol device: id = {id}");
-        let pvmemcontrol_device = Arc::new(Mutex::new(pvmemcontrol::PvmemcontrolDevice::new(
-            id.clone(),
-            pci_device_bdf,
-            self.memory_manager.lock().unwrap().guest_memory(),
-        )));
+        let pvmemcontrol_device = Arc::new(Mutex::new(
+            pvmemcontrol::PvmemcontrolDevice::new(
+                id.clone(),
+                pci_device_bdf,
+                self.memory_manager.lock().unwrap().guest_memory(),
+                snapshot,
+            )
+            .map_err(DeviceManagerError::PvmemcontrolCreate)?,
+        ));
 
         let (bars, new_resources) = self.configure_pci_bars(
             Arc::clone(&pvmemcontrol_device) as Arc<Mutex<dyn PciDevice>>,
@@ -4887,15 +4716,12 @@ impl DeviceManager {
         bdf: PciBdf,
         bars: Vec<PciBarConfiguration>,
     ) -> DeviceManagerResult<()> {
-        let bar_bus_devices = self.pci_segments[segment_id as usize]
+        self.pci_segments[segment_id as usize]
             .pci_bus
             .lock()
             .unwrap()
-            .add_device(bdf.device(), Arc::clone(&pci_device))
-            .map_err(DeviceManagerError::AddPciDevice)?;
-
-        self.pci_bar_manager
-            .add_device(&mut *pci_device.lock().unwrap(), &bar_bus_devices, &bars)
+            .add_device(bdf.device(), pci_device, &bars)
+            .map_err(DeviceManagerError::AddPciDevice)
     }
 
     fn add_vfio_devices(
@@ -5429,7 +5255,8 @@ impl DeviceManager {
     }
 
     pub fn activate_virtio_devices(&self) -> DeviceManagerResult<()> {
-        for activator in self.pending_activations.lock().unwrap().drain(..) {
+        let activators = take(&mut *self.pending_activations.lock().unwrap());
+        for activator in activators {
             // Failures are logged and signalled to the guest via
             // NEEDS_RESET by the activator, hence keep going.
             let _ = activator.activate();
@@ -5592,7 +5419,7 @@ impl DeviceManager {
             return Err(DeviceManagerError::InvalidIommuRemove(pci_device_bdf));
         }
 
-        let (pci_device_handle, id, pci_bar_resources) = {
+        let (pci_device_handle, id) = {
             // Clone the node so a failed bus removal leaves it in the device tree.
             let device_tree = self.device_tree.lock().unwrap();
             let pci_device_node = device_tree
@@ -5617,7 +5444,7 @@ impl DeviceManager {
                     id.clone_from(child_id);
                 }
             }
-            (pci_device_handle, id, pci_device_node.resources)
+            (pci_device_handle, id)
         };
 
         if let PciDeviceHandle::Virtio(device) = &pci_device_handle {
@@ -5733,20 +5560,12 @@ impl DeviceManager {
             }
 
             // Remove the device from the PCI bus
-            let bar_bus_devices = self.pci_segments[pci_segment_id as usize]
+            self.pci_segments[pci_segment_id as usize]
                 .pci_bus
                 .lock()
                 .unwrap()
                 .remove_by_device(&pci_device)
                 .map_err(DeviceManagerError::RemoveDeviceFromPciBus)?;
-
-            if let Some(bar_bus_devices) = bar_bus_devices {
-                self.pci_bar_manager.remove_device(
-                    &*pci_device.lock().unwrap(),
-                    &bar_bus_devices,
-                    &pci_bar_resources,
-                )?;
-            }
 
             // Shutdown and remove the underlying virtio-device if present
             if let Some(virtio_device) = virtio_device {
@@ -6802,86 +6621,6 @@ mod tests {
     }
 
     #[test]
-    fn move_bar_keeps_range_when_device_refuses() {
-        use std::any::Any;
-        use std::sync::Barrier;
-
-        struct DummyBusDevice;
-        impl BusDeviceSync for DummyBusDevice {}
-
-        struct RefusingPciDevice;
-        impl PciDevice for RefusingPciDevice {
-            fn write_config_register(
-                &mut self,
-                _reg_idx: usize,
-                _offset: u64,
-                _data: &[u8],
-            ) -> (Vec<BarReprogrammingParams>, Option<Arc<Barrier>>) {
-                (Vec::new(), None)
-            }
-
-            fn read_config_register(&mut self, _reg_idx: usize) -> u32 {
-                0
-            }
-
-            fn move_bar(
-                &mut self,
-                _bar_idx: usize,
-                _new_base: u64,
-            ) -> result::Result<(), io::Error> {
-                Err(io::Error::other("move refused"))
-            }
-
-            fn as_any_mut(&mut self) -> &mut dyn Any {
-                self
-            }
-
-            fn id(&self) -> Option<String> {
-                None
-            }
-
-            fn bdf(&self) -> PciBdf {
-                PciBdf::new(0, 0, 1, 0)
-            }
-        }
-
-        let pci_bar_manager = PciBarManager {
-            io_bus: Arc::new(Bus::new()),
-            mmio_bus: Arc::new(Bus::new()),
-            vm: hypervisor::new()
-                .unwrap()
-                .create_vm(hypervisor::HypervisorVmConfig::default())
-                .unwrap(),
-            device_tree: Arc::new(Mutex::new(DeviceTree::new())),
-        };
-        let mut device = RefusingPciDevice;
-        let bar_bus_device: Arc<dyn BusDeviceSync> = Arc::new(DummyBusDevice);
-        let bus = &pci_bar_manager.mmio_bus;
-        let mapped = |address| bus.read(address, &mut [0]).is_ok();
-        let mut move_bar = |old_base, new_base| {
-            let params = BarReprogrammingParams {
-                bar_idx: Some(0),
-                old_base,
-                new_base,
-                len: 0x1000,
-                region_type: PciBarRegionType::Memory32BitRegion,
-            };
-            pci_bar_manager.move_bar(&params, &mut device, &bar_bus_device)
-        };
-
-        move_bar(UNASSIGNED_BAR_ADDRESS, 0x1000_0000).unwrap_err();
-        assert!(!mapped(0x1000_0000));
-
-        bus.insert(Arc::clone(&bar_bus_device), 0x1000_0000, 0x1000)
-            .unwrap();
-        move_bar(0x1000_0000, 0x1000_2000).unwrap_err();
-        assert!(mapped(0x1000_0000));
-        assert!(!mapped(0x1000_2000));
-        move_bar(0x1000_0000, UNASSIGNED_BAR_ADDRESS).unwrap_err();
-        assert!(mapped(0x1000_0000));
-    }
-
-    #[test]
     fn restore_preserves_pci_hotplug_flags() {
         let range = 0x1000_0000..=0x1fff_ffff;
         let address_manager = Arc::new(AddressManager {
@@ -6906,8 +6645,6 @@ mod tests {
                 .unwrap(),
         });
         let pci_bar_manager = Arc::new(PciBarManager {
-            io_bus: Arc::clone(&address_manager.io_bus),
-            mmio_bus: Arc::clone(&address_manager.mmio_bus),
             vm: Arc::clone(&address_manager.vm),
             device_tree: Arc::new(Mutex::new(DeviceTree::new())),
         });
