@@ -1342,9 +1342,10 @@ impl Vm {
                 memory_restore_mode = MemoryRestoreMode::Copy;
             }
 
-            if let Some(snapshot) = snapshot_from_id(snapshot, MEMORY_MANAGER_SNAPSHOT_ID) {
+            if let Some(memory_snapshot) = snapshot_from_id(snapshot, MEMORY_MANAGER_SNAPSHOT_ID) {
                 MemoryManager::new_from_snapshot(
-                    snapshot,
+                    memory_snapshot,
+                    snapshot_from_id(snapshot, DEVICE_MANAGER_SNAPSHOT_ID),
                     Arc::clone(&vm),
                     &config.memory.clone(),
                     source_url,
@@ -1365,6 +1366,7 @@ impl Vm {
                     phys_bits,
                     #[cfg(feature = "sev_snp")]
                     config.is_sev_snp_enabled(),
+                    None,
                     None,
                     Default::default(),
                 )

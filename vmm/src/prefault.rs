@@ -133,6 +133,17 @@ pub(crate) fn prefault_regions(regions: &[PrefaultRegion]) -> Result<(), Error> 
         return Ok(());
     }
 
+    // Each region with pages to prefault gets at least one worker, so batch
+    // the regions to limit how many workers run concurrently.
+    let batch_size = thread::available_parallelism().map_or(1, |val| val.get());
+    for batch in regions.chunks(batch_size) {
+        prefault_batch(batch)?;
+    }
+    info!("Prefaulted {} memory regions", regions.len());
+    Ok(())
+}
+
+fn prefault_batch(regions: &[PrefaultRegion]) -> Result<(), Error> {
     let ranges = cpu_affinity_ranges(regions);
 
     // Each thread signals the main thread once startup is complete. The main
@@ -202,10 +213,7 @@ pub(crate) fn prefault_regions(regions: &[PrefaultRegion]) -> Result<(), Error> 
         }
 
         Ok(())
-    })?;
-    info!("Prefaulted {} memory regions", regions.len());
-
-    Ok(())
+    })
 }
 
 // Intersect with the current affinity so pinning never widens the launched cpu set.
