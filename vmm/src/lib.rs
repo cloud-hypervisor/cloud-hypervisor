@@ -1472,6 +1472,7 @@ impl Vmm {
             #[cfg(feature = "sev_snp")]
             vm_config.is_sev_snp_enabled(),
             Some(&vm_migration_config.memory_manager_data),
+            None,
             existing_memory_files,
         )
         .context("Error creating MemoryManager from snapshot")
