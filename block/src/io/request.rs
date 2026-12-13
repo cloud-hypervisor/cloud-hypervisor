@@ -85,10 +85,7 @@ impl Request {
         desc_chain: &mut DescriptorChain<GuestMemoryLoadGuard<M>>,
         access_platform: Option<&dyn AccessPlatform>,
     ) -> (Result<Request, Error>, Option<GuestAddress>) {
-        let status_addr = match Self::find_status_addr(&mut desc_chain.clone(), access_platform) {
-            Ok(status_addr) => status_addr,
-            Err(e) => return (Err(e), None),
-        };
+        let mut status_addr = None;
 
         let result = (|| -> Result<Request, Error> {
             let hdr_desc = desc_chain
@@ -157,53 +154,48 @@ impl Request {
                             Error::DescriptorChainTooShort
                         })?;
                 }
-            } else {
-                // Only flush requests are allowed to skip the data descriptor.
-                if req.request_type != RequestType::Flush {
-                    error!("Need a data descriptor: request = {req:?}");
-                    return Err(Error::DescriptorChainTooShort);
-                }
+            }
+
+            // Record the status address first so a missing data error can be reported.
+            if !desc.is_write_only() {
+                return Err(Error::UnexpectedReadOnlyDescriptor);
+            }
+            if desc.is_empty() {
+                return Err(Error::DescriptorLengthTooSmall);
+            }
+            status_addr = Some(desc.addr());
+
+            // Only flush requests are allowed to skip the data descriptor.
+            if req.data_descriptors.is_empty() && req.request_type != RequestType::Flush {
+                error!("Need a data descriptor: request = {req:?}");
+                return Err(Error::DescriptorChainTooShort);
             }
 
             Ok(req)
         })();
 
-        (result, Some(status_addr))
+        let status_addr =
+            status_addr.or_else(|| Self::find_status_addr(desc_chain, access_platform));
+
+        (result, status_addr)
     }
 
     fn find_status_addr<M: GuestMemoryBackend>(
         desc_chain: &mut DescriptorChain<GuestMemoryLoadGuard<M>>,
         access_platform: Option<&dyn AccessPlatform>,
-    ) -> Result<GuestAddress, Error> {
-        let status_desc = desc_chain
-            .by_ref()
-            .last()
-            .ok_or(Error::DescriptorChainTooShort)?;
+    ) -> Option<GuestAddress> {
+        let status_desc = desc_chain.by_ref().last()?;
 
-        if status_desc.has_next() {
-            return Err(Error::DescriptorChainTooShort);
-        }
-        // The status MUST always be writable.
-        if !status_desc.is_write_only() {
-            return Err(Error::UnexpectedReadOnlyDescriptor);
-        }
-        if status_desc.len() == 0 {
-            return Err(Error::DescriptorLengthTooSmall);
+        if status_desc.has_next() || !status_desc.is_write_only() || status_desc.len() == 0 {
+            return None;
         }
 
+        let len = status_desc.len() as usize;
         let addr = status_desc
             .addr()
-            .translate_gva(access_platform, 1, AccessType::Write)
-            .map_err(|_| {
-                Error::GuestMemory(GuestMemoryError::InvalidGuestAddress(status_desc.addr()))
-            })?;
-        desc_chain
-            .memory()
-            .check_range(addr, 1)
-            .then_some(addr)
-            .ok_or(Error::GuestMemory(GuestMemoryError::InvalidGuestAddress(
-                addr,
-            )))
+            .translate_gva(access_platform, len, AccessType::Write)
+            .ok()?;
+        desc_chain.memory().check_range(addr, len).then_some(addr)
     }
 
     pub fn execute<T: FileExt + FileSync, M: GuestMemoryBackend>(
