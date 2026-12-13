@@ -1762,9 +1762,11 @@ impl Vmm {
             cancel_migration,
         )?;
         let downtime_begin = Instant::now();
-        if vm.get_state() != VmState::Paused {
-            vm.pause()?;
-        }
+        let pause_duration = if vm.get_state() == VmState::Paused {
+            Duration::ZERO
+        } else {
+            measure_ok(|| vm.pause())?.1
+        };
 
         // Send last batch of dirty pages: final iteration
         {
@@ -1782,7 +1784,7 @@ impl Vmm {
         }
         mem_ctx.finalize();
         info!("Precopy complete: {mem_ctx}");
-        ctx.set_vm_paused(downtime_begin, mem_ctx)
+        ctx.set_vm_paused(downtime_begin, pause_duration, mem_ctx)
             .expect("migration context should transition to VmPaused after memory migration");
 
         Ok(())
@@ -1923,11 +1925,14 @@ impl Vmm {
             // No need for precopy: just pause VM
             (MigrationMode::MemFDs, SocketStream::Unix(_)) | (MigrationMode::Postcopy, _) => {
                 let downtime_begin = Instant::now();
-                if vm.get_state() != VmState::Paused {
-                    vm.pause()?;
-                }
+                let pause_duration = if vm.get_state() == VmState::Paused {
+                    Duration::ZERO
+                } else {
+                    measure_ok(|| vm.pause())?.1
+                };
                 ctx.set_vm_paused(
                     downtime_begin,
+                    pause_duration,
                     // No memory was transferred
                     MemoryMigrationContext::empty_finalized(),
                 )

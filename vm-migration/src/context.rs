@@ -32,6 +32,8 @@ pub struct DowntimeContext {
     ///
     /// This is roughly the sum of all the other durations.
     pub effective_downtime: Duration,
+    /// The time spent pausing the VM, or zero if it was already paused.
+    pub pause_dur: Duration,
     /// The time of the final memory iteration.
     pub final_memory_iteration_dur: Duration,
     /// The time needed to aggregate the final VM state (i.e., snapshotting it).
@@ -42,6 +44,8 @@ pub struct DowntimeContext {
     /// The time of the completion request. This includes resuming the VM (if it
     /// was running before the migration).
     pub complete_dur: Duration,
+    /// Time outside the measured steps, including releasing disk locks.
+    pub other_dur: Duration,
 }
 
 impl Display for DowntimeContext {
@@ -49,12 +53,14 @@ impl Display for DowntimeContext {
         write!(
             f,
             // Caution: This format is specifically crafted for the VMM log
-            "{}ms (final_iter:{}ms state:{}ms send_state:{}ms complete:{}ms)",
+            "{}ms (pause:{}ms final_iter:{}ms state:{}ms send_state:{}ms complete:{}ms other:{}ms)",
             self.effective_downtime.as_millis(),
+            self.pause_dur.as_millis(),
             self.final_memory_iteration_dur.as_millis(),
             self.state_dur.as_millis(),
             self.send_state_dur.as_millis(),
-            self.complete_dur.as_millis()
+            self.complete_dur.as_millis(),
+            self.other_dur.as_millis()
         )
     }
 }
@@ -78,19 +84,29 @@ impl CompletedMigrationContext {
     fn new(
         migration_dur: Duration,
         effective_downtime: Duration,
+        pause_dur: Duration,
         state_dur: Duration,
         send_state_dur: Duration,
         complete_dur: Duration,
         memory_ctx: MemoryMigrationContext,
     ) -> Self {
+        let final_memory_iteration_dur = memory_ctx.iteration_duration.unwrap_or_default();
+        let other_dur = effective_downtime
+            .saturating_sub(pause_dur)
+            .saturating_sub(final_memory_iteration_dur)
+            .saturating_sub(state_dur)
+            .saturating_sub(send_state_dur)
+            .saturating_sub(complete_dur);
         Self {
             migration_dur,
             downtime_ctx: DowntimeContext {
                 effective_downtime,
-                final_memory_iteration_dur: memory_ctx.iteration_duration.unwrap_or_default(),
+                pause_dur,
+                final_memory_iteration_dur,
                 state_dur,
                 send_state_dur,
                 complete_dur,
+                other_dur,
             },
             memory_ctx,
         }
@@ -129,6 +145,8 @@ pub enum OngoingMigrationContext {
         migration_begin: Instant,
         /// Downtime begin of the migration.
         downtime_begin: Instant,
+        /// The time spent pausing the VM.
+        pause_dur: Duration,
         /// The finalized context of the memory migration.
         finalized_memory_ctx: MemoryMigrationContext,
     },
@@ -147,6 +165,7 @@ impl OngoingMigrationContext {
     pub fn set_vm_paused(
         &mut self,
         downtime_begin: Instant,
+        pause_dur: Duration,
         finalized_memory_ctx: MemoryMigrationContext,
     ) -> Result<(), MigrationContextError> {
         if finalized_memory_ctx.migration_duration.is_none() {
@@ -159,6 +178,7 @@ impl OngoingMigrationContext {
         *self = Self::VmPaused {
             migration_begin,
             downtime_begin,
+            pause_dur,
             finalized_memory_ctx,
         };
         Ok(())
@@ -184,18 +204,25 @@ impl OngoingMigrationContext {
         send_state_dur: Duration,
         complete_dur: Duration,
     ) -> Result<CompletedMigrationContext, MigrationContextError> {
-        let (migration_begin, downtime_begin, finalized_memory_ctx) = match self {
+        let (migration_begin, downtime_begin, pause_dur, finalized_memory_ctx) = match self {
             Self::VmPaused {
                 migration_begin,
                 downtime_begin,
+                pause_dur,
                 finalized_memory_ctx,
-            } => (migration_begin, downtime_begin, finalized_memory_ctx),
+            } => (
+                migration_begin,
+                downtime_begin,
+                pause_dur,
+                finalized_memory_ctx,
+            ),
             _ => return Err(MigrationContextError::InvalidFinalizeTransition),
         };
 
         Ok(CompletedMigrationContext::new(
             migration_begin.elapsed(),
             downtime_begin.elapsed(),
+            pause_dur,
             state_dur,
             send_state_dur,
             complete_dur,
@@ -470,15 +497,17 @@ mod tests {
             let mut memory_ctx = MemoryMigrationContext::new();
             memory_ctx.finalize();
 
-            ctx.set_vm_paused(downtime_begin, memory_ctx)
+            ctx.set_vm_paused(downtime_begin, Duration::from_millis(1), memory_ctx)
                 .expect("migration context should transition to VmPaused after memory migration");
 
             assert_matches!(
                 ctx,
                 OngoingMigrationContext::VmPaused {
                     downtime_begin: recorded_downtime_begin,
+                    pause_dur: recorded_pause_dur,
                     ..
                 } if recorded_downtime_begin == downtime_begin
+                    && recorded_pause_dur == Duration::from_millis(1)
             );
         }
 
@@ -490,7 +519,7 @@ mod tests {
             let mut memory_ctx = MemoryMigrationContext::new();
             memory_ctx.finalize();
 
-            ctx.set_vm_paused(downtime_begin, memory_ctx)
+            ctx.set_vm_paused(downtime_begin, Duration::from_millis(1), memory_ctx)
                 .expect("migration context should transition to VmPaused after memory migration");
 
             let completed = ctx
@@ -501,6 +530,7 @@ mod tests {
                 )
                 .expect("migration context should finalize after memory migration completed");
 
+            assert_eq!(completed.downtime_ctx.pause_dur, Duration::from_millis(1));
             assert_eq!(completed.downtime_ctx.state_dur, Duration::from_millis(1));
             assert_eq!(
                 completed.downtime_ctx.send_state_dur,
@@ -513,6 +543,53 @@ mod tests {
             assert!(completed.downtime_ctx.effective_downtime >= Duration::from_millis(10));
             assert!(completed.migration_dur > Duration::ZERO);
             assert!(completed.memory_ctx.migration_duration.is_some());
+        }
+
+        fn downtime(final_iteration: Option<Duration>, pause_dur: Duration) -> DowntimeContext {
+            let mut memory_ctx = MemoryMigrationContext::empty_finalized();
+            memory_ctx.iteration_duration = final_iteration;
+            CompletedMigrationContext::new(
+                Duration::from_secs(1),
+                Duration::from_micros(3950),
+                pause_dur,
+                Duration::from_micros(250),
+                Duration::from_micros(500),
+                Duration::from_micros(1000),
+                memory_ctx,
+            )
+            .downtime_ctx
+        }
+
+        #[test]
+        fn downtime_accounts_for_all_steps() {
+            let ctx = downtime(
+                Some(Duration::from_micros(1000)),
+                Duration::from_micros(500),
+            );
+            assert_eq!(ctx.other_dur, Duration::from_micros(700));
+            assert_eq!(
+                ctx.effective_downtime,
+                ctx.pause_dur
+                    + ctx.final_memory_iteration_dur
+                    + ctx.state_dur
+                    + ctx.send_state_dur
+                    + ctx.complete_dur
+                    + ctx.other_dur
+            );
+        }
+
+        #[test]
+        fn downtime_without_final_memory_or_pause() {
+            let ctx = downtime(None, Duration::ZERO);
+            assert_eq!(ctx.pause_dur, Duration::ZERO);
+            assert_eq!(ctx.final_memory_iteration_dur, Duration::ZERO);
+            assert_eq!(ctx.other_dur, Duration::from_micros(2200));
+        }
+
+        #[test]
+        fn downtime_other_duration_saturates() {
+            let ctx = downtime(Some(Duration::MAX), Duration::MAX);
+            assert_eq!(ctx.other_dur, Duration::ZERO);
         }
 
         #[test]
