@@ -247,6 +247,17 @@ enum ClusterWriteMapping {
     Allocated { offset: u64 },
 }
 
+/// The L2 entry that a guest write goes through.
+///
+/// Returned by QcowState::lookup_write and consumed by
+/// QcowState::map_write_entry under the same metadata write lock.
+#[derive(Clone, Copy, Debug)]
+struct WriteLookup {
+    l1_index: usize,
+    l2_index: usize,
+    l2_entry: u64,
+}
+
 /// Trait for reading from a backing file in a thread safe manner.
 ///
 /// Used by QcowMetadata::deallocate_bytes so it can read COW data
@@ -384,19 +395,44 @@ impl QcowMetadata {
     /// write lock so the cluster cannot be freed and reused before the write
     /// lands.
     ///
-    /// The backing_data parameter is the COW source. If the cluster is
-    /// unallocated and a backing file exists, the caller should have already
-    /// read the backing cluster data and pass it here. If None, the new
-    /// cluster is zeroed.
+    /// The backing_file parameter is the COW source. A cluster that is still
+    /// unallocated is filled from it before the write. The backing file is
+    /// read without the metadata lock, and the L2 entry is looked up again
+    /// afterwards, so the data is dropped if another queue allocated or
+    /// zeroed the cluster meanwhile. If None, a new cluster is zeroed.
     pub(super) fn write_cluster(
         &self,
         address: u64,
-        backing_data: Option<Vec<u8>>,
+        backing_file: Option<&dyn BackingRead>,
         data: &[u8],
     ) -> io::Result<()> {
+        let mut backing_data = None;
+        if let Some(backing) = backing_file {
+            let (cluster_begin, cluster_size) = {
+                let mut inner = self.inner.write().unwrap();
+                let lookup = inner.lookup_write(address)?;
+                // Only the mapping of an unallocated cluster takes backing data.
+                if !l2_entry_is_empty(lookup.l2_entry) {
+                    let ClusterWriteMapping::Allocated { offset } =
+                        inner.map_write_entry(address, lookup, None)?;
+                    return inner.raw_file.file().write_all_at(data, offset);
+                }
+                let cluster_begin = address - inner.raw_file.cluster_offset(address);
+                (cluster_begin, inner.raw_file.cluster_size() as usize)
+            };
+            let mut cluster = vec![0u8; cluster_size];
+            backing.read_at(cluster_begin, &mut cluster)?;
+            backing_data = Some(cluster);
+        }
         let mut inner = self.inner.write().unwrap();
         let ClusterWriteMapping::Allocated { offset } = inner.map_write(address, backing_data)?;
         inner.raw_file.file().write_all_at(data, offset)
+    }
+
+    /// Whether the metadata lock is held.
+    #[cfg(test)]
+    pub(super) fn is_locked(&self) -> bool {
+        self.inner.try_write().is_err()
     }
 
     pub(super) fn flush(&self) -> io::Result<()> {
@@ -698,6 +734,14 @@ impl QcowState {
         address: u64,
         backing_data: Option<Vec<u8>>,
     ) -> io::Result<ClusterWriteMapping> {
+        let lookup = self.lookup_write(address)?;
+        self.map_write_entry(address, lookup, backing_data)
+    }
+
+    /// Looks up the L2 entry that a write to `address` goes through. Always
+    /// called under write lock. Populates the L2 cache and may allocate a
+    /// new L2 table.
+    fn lookup_write(&mut self, address: u64) -> io::Result<WriteLookup> {
         if address >= self.header.size {
             return Err(io::Error::from_raw_os_error(EINVAL));
         }
@@ -713,6 +757,27 @@ impl QcowState {
         self.cache_l2_cluster_alloc(l1_index, l2_addr_disk)?;
 
         let l2_entry = self.l2_cache.get(l1_index).unwrap()[l2_index];
+        Ok(WriteLookup {
+            l1_index,
+            l2_index,
+            l2_entry,
+        })
+    }
+
+    /// Maps a write through the L2 entry found by lookup_write. The entry
+    /// must come from a lookup made under the write lock that is still held.
+    /// Only an unallocated cluster takes the backing data.
+    fn map_write_entry(
+        &mut self,
+        address: u64,
+        lookup: WriteLookup,
+        backing_data: Option<Vec<u8>>,
+    ) -> io::Result<ClusterWriteMapping> {
+        let WriteLookup {
+            l1_index,
+            l2_index,
+            l2_entry,
+        } = lookup;
         let cluster_addr = if l2_entry_is_compressed(l2_entry) {
             // Compressed cluster: decompress into a new cluster, then free the old data
 
