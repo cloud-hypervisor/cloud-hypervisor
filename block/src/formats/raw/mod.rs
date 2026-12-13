@@ -20,7 +20,9 @@ use self::engine_sync::RawSync;
 use self::engine_uring::RawAsync;
 use crate::async_io::{AsyncIo, BorrowedDiskFd, DiskFileError};
 use crate::error::{BlockError, BlockErrorKind, BlockResult};
-use crate::{AlignedFile, DiskTopology, disk_file, probe_sparse_support, query_device_size};
+use crate::{
+    AlignedFile, DiskTopology, disk_file, is_block_device, probe_sparse_support, query_device_size,
+};
 
 mod engine_aio;
 pub(crate) mod engine_sync;
@@ -52,14 +54,25 @@ pub struct RawDisk {
     file: File,
     backend: RawBackend,
     direct: bool,
+    supports_fua: bool,
 }
 
 impl RawDisk {
+    fn backend_supports_fua(backend: RawBackend, direct: bool, block_device: bool) -> bool {
+        // Async O_DIRECT block-device writes (io_uring / Linux AIO) carry
+        // RWF_DSYNC straight into a REQ_FUA bio in Linux block/fops.c without
+        // a trailing generic_write_sync flush; blk-flush handles emulation if
+        // the underlying host device lacks native FUA.
+        direct && backend != RawBackend::Sync && block_device
+    }
+
     pub fn new(file: File, backend: RawBackend, direct: bool) -> Self {
+        let supports_fua = Self::backend_supports_fua(backend, direct, is_block_device(&file));
         Self {
             file,
             backend,
             direct,
+            supports_fua,
         }
     }
 }
@@ -152,6 +165,7 @@ impl disk_file::AsyncDiskFile for RawDisk {
             file,
             backend: self.backend,
             direct: self.direct,
+            supports_fua: self.supports_fua,
         }))
     }
 
@@ -166,6 +180,10 @@ impl disk_file::AsyncDiskFile for RawDisk {
             RawBackend::IoUring => Ok(Box::new(RawAsync::new(file, self.direct, ring_depth)?)),
             RawBackend::Aio => Ok(Box::new(RawAio::new(file, self.direct, ring_depth)?)),
         }
+    }
+
+    fn supports_fua(&self) -> bool {
+        self.supports_fua
     }
 }
 
@@ -228,6 +246,35 @@ mod tests {
         let file = make_raw_file();
         let disk = RawDisk::new(file, RawBackend::Aio, false);
         assert_aio_backend(&disk);
+    }
+
+    #[test]
+    fn raw_disk_fua_gating_requires_async_direct_block_device() {
+        assert!(!RawDisk::backend_supports_fua(RawBackend::Sync, true, true));
+        assert!(!RawDisk::backend_supports_fua(RawBackend::Aio, false, true));
+        assert!(!RawDisk::backend_supports_fua(RawBackend::Aio, true, false));
+        assert!(RawDisk::backend_supports_fua(RawBackend::Aio, true, true));
+        #[cfg(feature = "io_uring")]
+        {
+            assert!(!RawDisk::backend_supports_fua(
+                RawBackend::IoUring,
+                false,
+                true
+            ));
+            assert!(!RawDisk::backend_supports_fua(
+                RawBackend::IoUring,
+                true,
+                false
+            ));
+            assert!(RawDisk::backend_supports_fua(
+                RawBackend::IoUring,
+                true,
+                true
+            ));
+        }
+
+        // Regular files must not advertise FUA through RawDisk::new.
+        assert!(!RawDisk::new(make_raw_file(), RawBackend::Aio, true).supports_fua());
     }
 
     #[cfg(feature = "io_uring")]

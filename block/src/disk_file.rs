@@ -158,6 +158,12 @@ pub trait AsyncDiskFile: DiskFile + Unpin {
     ///   than zero. Backends that do not use an async ring (e.g. sync
     ///   fallback implementations) may ignore this value.
     fn create_async_io(&self, ring_depth: u32) -> BlockResult<Box<dyn AsyncIo>>;
+
+    /// Indicates whether the backend honours per-write Force Unit Access
+    /// (`VIRTIO_BLK_REQ_FLAG_OUT_FUA`) natively without an extra flush barrier.
+    fn supports_fua(&self) -> bool {
+        false
+    }
 }
 
 /// Full capability async disk file trait.
