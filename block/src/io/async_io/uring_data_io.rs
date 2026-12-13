@@ -199,10 +199,12 @@ impl UringDataIo {
                 .build()
                 .user_data(op.user_data())
         } else {
-            opcode::Writev::new(fd, iovecs.as_ptr(), iovecs.len() as u32)
-                .offset(op.offset() as u64)
-                .build()
-                .user_data(op.user_data())
+            let mut write = opcode::Writev::new(fd, iovecs.as_ptr(), iovecs.len() as u32)
+                .offset(op.offset() as u64);
+            if op.is_fua() {
+                write = write.rw_flags(libc::RWF_DSYNC);
+            }
+            write.build().user_data(op.user_data())
         }
     }
 
@@ -310,7 +312,7 @@ mod tests {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::thread::sleep;
     use std::time::Duration;
-    use std::{io, ptr};
+    use std::{io, mem, ptr};
 
     use io_uring::{opcode, squeue, types};
     use vmm_sys_util::tempfile::TempFile;
@@ -455,5 +457,41 @@ mod tests {
         }
         completed.sort_unstable();
         assert_eq!(completed, (0..batch_len as u64).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn uring_write_with_fua_sets_rwf_dsync_and_completes() {
+        let temp = TempFile::new().unwrap();
+        let file = temp.as_file();
+        file.set_len(4096).unwrap();
+
+        let mut data_io = UringDataIo::new(8).unwrap();
+        let mut buf = OwnedIoBuffer::new(4096, 4096).unwrap();
+        buf.as_mut_slice().fill(0x5a);
+        let op = AsyncIoOperation::write_from_vec(0, buf, 77).with_fua(true);
+
+        const _: () = assert!(size_of::<squeue::Entry>() == 64);
+        let sqe_rw_flags = |entry: squeue::Entry| -> i32 {
+            // SAFETY: squeue::Entry is a 64-byte repr(C) wrapper around
+            // io_uring_sqe where offset 28..32 is the rw_flags union field.
+            let bytes: [u8; 64] = unsafe { mem::transmute(entry) };
+            i32::from_ne_bytes(bytes[28..32].try_into().unwrap())
+        };
+        assert_eq!(
+            sqe_rw_flags(UringDataIo::build_entry(file.as_raw_fd(), &op)),
+            libc::RWF_DSYNC
+        );
+        let plain_op =
+            AsyncIoOperation::write_from_vec(0, OwnedIoBuffer::new(4096, 4096).unwrap(), 78);
+        assert_eq!(
+            sqe_rw_flags(UringDataIo::build_entry(file.as_raw_fd(), &plain_op)),
+            0
+        );
+
+        data_io.submit_operation(file.as_raw_fd(), op).unwrap();
+
+        let completion = wait_for_completion(&mut data_io);
+        assert_eq!(completion.user_data, 77);
+        assert_eq!(completion.result, 4096);
     }
 }

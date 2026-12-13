@@ -53,6 +53,34 @@ impl AioDataIo {
         self.submit_batch(fd, vec![op])
     }
 
+    fn build_iocb(fd: RawFd, resfd: u32, op: &AsyncIoOperation) -> aio::IoControlBlock {
+        let iovecs = op.iovecs();
+        let opcode = if op.is_read() {
+            aio::IOCB_CMD_PREADV
+        } else {
+            aio::IOCB_CMD_PWRITEV
+        };
+        let rw_flags = if op.is_fua() {
+            libc::RWF_DSYNC as u32
+        } else {
+            0
+        };
+        aio::IoControlBlock {
+            aio_fildes: fd.as_raw_fd() as u32,
+            aio_lio_opcode: opcode as u16,
+            // `aio_reserved1` in vmm-sys-util aliases `__kernel_rwf_t aio_rw_flags`
+            // in Linux's `struct iocb`.
+            aio_reserved1: rw_flags,
+            aio_buf: iovecs.as_ptr() as u64,
+            aio_nbytes: iovecs.len() as u64,
+            aio_offset: op.offset(),
+            aio_data: op.user_data(),
+            aio_flags: aio::IOCB_FLAG_RESFD,
+            aio_resfd: resfd,
+            ..Default::default()
+        }
+    }
+
     /// Submits a batch of owned read and write operations with one `io_submit` call.
     ///
     /// Any unsubmitted tail after a partial or failed submission is returned as
@@ -70,23 +98,7 @@ impl AioDataIo {
 
         for op in batch {
             let user_data = op.user_data();
-            let iovecs = op.iovecs();
-            let opcode = if op.is_read() {
-                aio::IOCB_CMD_PREADV
-            } else {
-                aio::IOCB_CMD_PWRITEV
-            };
-            iocbs.push(aio::IoControlBlock {
-                aio_fildes: fd.as_raw_fd() as u32,
-                aio_lio_opcode: opcode as u16,
-                aio_buf: iovecs.as_ptr() as u64,
-                aio_nbytes: iovecs.len() as u64,
-                aio_offset: op.offset(),
-                aio_data: user_data,
-                aio_flags: aio::IOCB_FLAG_RESFD,
-                aio_resfd: resfd,
-                ..Default::default()
-            });
+            iocbs.push(Self::build_iocb(fd, resfd, &op));
             request_ids.push(user_data);
             self.in_flight.insert(user_data, Some(op));
         }
@@ -347,5 +359,32 @@ mod tests {
         seen.sort_unstable();
         assert_eq!(seen, vec![1, 2, 3, 4]);
         assert!(data_io.next_completion().is_none());
+    }
+
+    #[test]
+    fn aio_write_with_fua_sets_rwf_dsync_and_completes() {
+        let temp = TempFile::new().unwrap();
+        let file = temp.as_file();
+        file.set_len(4096).unwrap();
+
+        let mut data_io = AioDataIo::new(8).unwrap();
+        let mut buf = OwnedIoBuffer::new(4096, 4096).unwrap();
+        buf.as_mut_slice().fill(0xa5);
+        let op = AsyncIoOperation::write_from_vec(0, buf, 88).with_fua(true);
+
+        let fua_iocb = AioDataIo::build_iocb(file.as_raw_fd(), 0, &op);
+        assert_eq!(fua_iocb.aio_reserved1, libc::RWF_DSYNC as u32);
+        let plain_op =
+            AsyncIoOperation::write_from_vec(0, OwnedIoBuffer::new(4096, 4096).unwrap(), 89);
+        assert_eq!(
+            AioDataIo::build_iocb(file.as_raw_fd(), 0, &plain_op).aio_reserved1,
+            0
+        );
+
+        data_io.submit_operation(file.as_raw_fd(), op).unwrap();
+
+        let completion = wait_for_completion(&mut data_io);
+        assert_eq!(completion.user_data, 88);
+        assert_eq!(completion.result, 4096);
     }
 }

@@ -31,6 +31,8 @@ pub enum AsyncIoOperation {
         target: GuestMemoryTarget,
         /// Caller-provided completion identifier.
         user_data: u64,
+        /// Force Unit Access: require durability before completion.
+        fua: bool,
     },
     /// Read from disk into an owned host-memory buffer.
     ReadToVec {
@@ -49,6 +51,8 @@ pub enum AsyncIoOperation {
         buffer: OwnedIoBuffer,
         /// Caller-provided completion identifier.
         user_data: u64,
+        /// Force Unit Access: require durability before completion.
+        fua: bool,
     },
 }
 
@@ -72,6 +76,7 @@ impl AsyncIoOperation {
             offset,
             target,
             user_data,
+            fua: false,
         }
     }
 
@@ -90,6 +95,27 @@ impl AsyncIoOperation {
             offset,
             buffer,
             user_data,
+            fua: false,
+        }
+    }
+
+    /// Sets the Force Unit Access durability flag on write operations.
+    #[must_use]
+    pub fn with_fua(mut self, fua: bool) -> Self {
+        match &mut self {
+            Self::WriteFromMemory { fua: flag, .. } | Self::WriteFromVec { fua: flag, .. } => {
+                *flag = fua;
+            }
+            Self::ReadToMemory { .. } | Self::ReadToVec { .. } => {}
+        }
+        self
+    }
+
+    /// Returns `true` when this write operation requests Force Unit Access.
+    pub fn is_fua(&self) -> bool {
+        match self {
+            Self::WriteFromMemory { fua, .. } | Self::WriteFromVec { fua, .. } => *fua,
+            Self::ReadToMemory { .. } | Self::ReadToVec { .. } => false,
         }
     }
 
