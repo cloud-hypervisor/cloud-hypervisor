@@ -2989,6 +2989,15 @@ impl cpu::Vcpu for KvmVcpu {
         // MSRs as possible, even if some MSRs are not supported.
         let mut msr_entries = self.msrs.clone();
 
+        // Include machine-check bank MSRs in the snapshot using this vCPU's bank count.
+        let mut mcg_cap = vec![MsrEntry {
+            index: msr_index::MSR_IA32_MCG_CAP,
+            data: 0,
+        }];
+        if self.get_msrs(&mut mcg_cap)? == 1 {
+            Self::extend_mce_msrs(&mut msr_entries, mcg_cap[0].data);
+        }
+
         // Save extra MSRs if the Hyper-V synthetic interrupt controller is
         // emulated.
         let hyperv_synic = self.hyperv_synic.load(Ordering::Acquire);
@@ -3684,6 +3693,24 @@ impl KvmVcpu {
 
 impl KvmVcpu {
     #[cfg(target_arch = "x86_64")]
+    fn extend_mce_msrs(msrs: &mut Vec<MsrEntry>, mcg_cap: u64) {
+        let num_banks = (mcg_cap & 0xff) as u32;
+        for bank in 0..num_banks {
+            for base in [
+                msr_index::MSR_IA32_MC0_CTL,
+                msr_index::MSR_IA32_MC0_STATUS,
+                msr_index::MSR_IA32_MC0_ADDR,
+                msr_index::MSR_IA32_MC0_MISC,
+            ] {
+                let index = base + 4 * bank;
+                if !msrs.iter().any(|entry| entry.index == index) {
+                    msrs.push(MsrEntry { index, data: 0 });
+                }
+            }
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
     /// X86 specific call that returns the vcpu's current "xsave struct" using the extended
     /// xsave2 interface which supports larger state buffers (>4KB) for features like Intel AMX.
     ///
@@ -3805,6 +3832,82 @@ impl KvmVcpu {
 mod tests {
     #[cfg(target_arch = "x86_64")]
     use super::*;
+
+    #[test]
+    #[cfg(target_arch = "x86_64")]
+    fn test_mce_msr_indices() {
+        for num_banks in [0, 1, 2, 32] {
+            let mut msrs = Vec::new();
+            KvmVcpu::extend_mce_msrs(&mut msrs, (1 << 8) | u64::from(num_banks));
+            let indices: Vec<_> = msrs.iter().map(|entry| entry.index).collect();
+            assert_eq!(indices, (0x400..0x400 + 4 * num_banks).collect::<Vec<_>>());
+            assert!(msrs.iter().all(|entry| entry.data == 0));
+        }
+    }
+
+    #[test]
+    #[cfg(target_arch = "x86_64")]
+    fn test_mce_msrs_state_round_trip() {
+        let hypervisor = KvmHypervisor::new().unwrap();
+        let create_vcpu = || {
+            let vm = hypervisor.create_vm(HypervisorVmConfig::default()).unwrap();
+            vm.enable_split_irq().unwrap();
+            let vcpu = vm.create_vcpu(0, None, Default::default()).unwrap();
+            vcpu.set_cpuid2(&hypervisor.get_supported_cpuid().unwrap())
+                .unwrap();
+            (vm, vcpu)
+        };
+        let (_source_vm, source) = create_vcpu();
+        let mut mcg_cap = vec![MsrEntry {
+            index: msr_index::MSR_IA32_MCG_CAP,
+            data: 0,
+        }];
+        assert_eq!(source.get_msrs(&mut mcg_cap).unwrap(), 1);
+        let num_banks = (mcg_cap[0].data & 0xff) as u32;
+        assert!(num_banks > 0);
+        let expected: Vec<_> = (0..num_banks)
+            .flat_map(|bank| {
+                [
+                    MsrEntry {
+                        index: 0x400 + 4 * bank,
+                        data: 0,
+                    },
+                    MsrEntry {
+                        index: 0x401 + 4 * bank,
+                        data: 1,
+                    },
+                    MsrEntry {
+                        index: 0x402 + 4 * bank,
+                        data: u64::from(bank) + 1,
+                    },
+                    MsrEntry {
+                        index: 0x403 + 4 * bank,
+                        data: u64::from(bank) + 2,
+                    },
+                ]
+            })
+            .collect();
+        assert_eq!(source.set_msrs(&expected).unwrap(), expected.len());
+        let mut actual = expected.clone();
+        assert_eq!(source.get_msrs(&mut actual).unwrap(), expected.len());
+        assert_eq!(actual, expected);
+
+        let state = source.state().unwrap();
+        let saved: VcpuKvmState = state.clone().into();
+        for entry in &expected {
+            assert_eq!(
+                saved.msrs.iter().find(|saved| saved.index == entry.index),
+                Some(entry)
+            );
+        }
+
+        let (_destination_vm, destination) = create_vcpu();
+        assert_eq!(destination.get_msrs(&mut actual).unwrap(), expected.len());
+        assert_ne!(actual, expected);
+        destination.set_state(&state).unwrap();
+        assert_eq!(destination.get_msrs(&mut actual).unwrap(), expected.len());
+        assert_eq!(actual, expected);
+    }
 
     #[cfg(target_arch = "x86_64")]
     struct TscDeadlineVm {

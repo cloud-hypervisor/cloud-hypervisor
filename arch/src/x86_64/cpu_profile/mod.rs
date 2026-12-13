@@ -1327,6 +1327,91 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "kvm")]
+    fn feature_msr_profile_snapshot_round_trip() {
+        use hypervisor::kvm::{KvmHypervisor, VcpuKvmState};
+        use hypervisor::{CpuState, HypervisorVmConfig};
+
+        let hypervisor = KvmHypervisor::new().unwrap();
+        let host_value = hypervisor
+            .get_feature_msrs()
+            .unwrap()
+            .into_iter()
+            .find(|entry| entry.index == MSR_IA32_UCODE_REV)
+            .expect("KVM must expose the microcode revision feature MSR")
+            .data;
+        let expected = host_value ^ (1 << 32);
+        let profile = CpuProfile {
+            cpuid: CpuidProfileData {
+                adjustments: Vec::new(),
+            },
+            msr: MsrProfileData {
+                adjustments: vec![(
+                    RegisterAddress(MSR_IA32_UCODE_REV),
+                    FeatureMsrAdjustment {
+                        mask: 0,
+                        replacements: expected,
+                    },
+                )],
+                required_msrs: vec![RegisterAddress(MSR_IA32_UCODE_REV)],
+            },
+        };
+        let update = crate::x86_64::generate_required_msr_updates(
+            hypervisor.as_ref(),
+            Some(&profile),
+            false,
+            false,
+        )
+        .unwrap();
+        let create_vcpu = || {
+            let vm = hypervisor.create_vm(HypervisorVmConfig::default()).unwrap();
+            vm.enable_split_irq().unwrap();
+            let vcpu = vm.create_vcpu(0, None, update.clone()).unwrap();
+            vcpu.set_cpuid2(&hypervisor.get_supported_cpuid().unwrap())
+                .unwrap();
+            (vm, vcpu)
+        };
+        let (_source_vm, source) = create_vcpu();
+        crate::x86_64::regs::setup_msrs(source.as_ref()).unwrap();
+        let read_revision = |vcpu: &dyn hypervisor::Vcpu| {
+            let mut entries = vec![MsrEntry {
+                index: MSR_IA32_UCODE_REV,
+                data: 0,
+            }];
+            assert_eq!(vcpu.get_msrs(&mut entries).unwrap(), 1);
+            entries[0].data
+        };
+        assert_eq!(read_revision(source.as_ref()), expected);
+
+        let serialized = serde_json::to_vec(&source.state().unwrap()).unwrap();
+        let state: CpuState = serde_json::from_slice(&serialized).unwrap();
+        let saved: VcpuKvmState = state.clone().into();
+        assert_eq!(
+            saved
+                .msrs
+                .iter()
+                .find(|entry| entry.index == MSR_IA32_UCODE_REV)
+                .unwrap()
+                .data,
+            expected,
+        );
+        let (_destination_vm, destination) = create_vcpu();
+        // A different destination value ensures restore, not initialization, supplies the result.
+        assert_eq!(
+            destination
+                .set_msrs(&[MsrEntry {
+                    index: MSR_IA32_UCODE_REV,
+                    data: host_value,
+                }])
+                .unwrap(),
+            1
+        );
+        assert_ne!(read_revision(destination.as_ref()), expected);
+        destination.set_state(&state).unwrap();
+        assert_eq!(read_revision(destination.as_ref()), expected);
+    }
+
+    #[test]
     fn nested_includes_amd_tsc_ratio() {
         let profile_data = MsrProfileData {
             adjustments: Vec::new(),
