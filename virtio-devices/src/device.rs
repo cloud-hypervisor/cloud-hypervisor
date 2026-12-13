@@ -28,7 +28,8 @@ use crate::epoll_helper::EpollHelperError;
 use crate::seccomp_filters::Thread;
 use crate::thread_helper::spawn_virtio_thread;
 use crate::{
-    ActivateError, ActivateResult, Error, GuestMemory, PauseCommon, VIRTIO_F_RING_INDIRECT_DESC,
+    ActivateError, ActivateResult, Error, FeatureError, FeatureResult, GuestMemory, PauseCommon,
+    VIRTIO_F_RING_INDIRECT_DESC,
 };
 
 #[derive(Debug)]
@@ -86,6 +87,14 @@ pub trait VirtioDevice: Send {
     /// Acknowledges that this set of features should be enabled.
     fn ack_features(&mut self, value: u64) {
         let _ = value;
+    }
+
+    /// Checks the acknowledged feature set before `FEATURES_OK` is accepted
+    /// by the transport (Virtio 1.x section 3.1.1).
+    ///
+    /// Returning `Err` instructs the transport to clear `FEATURES_OK`.
+    fn check_features(&self) -> FeatureResult {
+        Ok(())
     }
 
     fn config_size(&self) -> Option<u64> {
@@ -288,13 +297,18 @@ impl VirtioCommon {
         self.acked_features = v;
     }
 
-    pub(crate) fn check_access_platform(&self) -> ActivateResult {
+    pub fn check_features(&self) -> FeatureResult {
         let access_platform = 1u64 << VIRTIO_F_ACCESS_PLATFORM;
         if self.avail_features & access_platform != 0 && self.acked_features & access_platform == 0
         {
-            return Err(ActivateError::AccessPlatformNotAcknowledged);
+            return Err(FeatureError::AccessPlatformNotAcknowledged);
         }
         Ok(())
+    }
+
+    pub(crate) fn check_access_platform(&self) -> ActivateResult {
+        self.check_features()
+            .map_err(|_| ActivateError::AccessPlatformNotAcknowledged)
     }
 
     pub fn activate(
@@ -681,14 +695,17 @@ mod tests {
             if acknowledged {
                 common.ack_features(access_platform);
             }
+            let check = common.check_features();
             let result = common.activate(&[], Arc::new(NoopInterrupt));
 
             if should_activate {
+                assert_eq!(check, Ok(()));
                 assert!(
                     result.is_ok(),
                     "offered={offered}, acknowledged={acknowledged}"
                 );
             } else {
+                assert_eq!(check, Err(FeatureError::AccessPlatformNotAcknowledged));
                 assert_matches!(result, Err(ActivateError::AccessPlatformNotAcknowledged));
                 assert!(common.workers.is_none());
             }

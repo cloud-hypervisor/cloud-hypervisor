@@ -32,8 +32,8 @@ use vmm_sys_util::ioctl_io_nr;
 use crate::device::ActivationContext;
 use crate::{
     ActivateError, ActivateResult, DEVICE_ACKNOWLEDGE, DEVICE_DRIVER, DEVICE_DRIVER_OK,
-    DEVICE_FEATURES_OK, GuestMemory, VIRTIO_F_ACCESS_PLATFORM, VirtioCommon, VirtioDevice,
-    VirtioInterrupt, VirtioInterruptType, get_host_address_range,
+    DEVICE_FEATURES_OK, FeatureResult, GuestMemory, VIRTIO_F_ACCESS_PLATFORM, VirtioCommon,
+    VirtioDevice, VirtioInterrupt, VirtioInterruptType, get_host_address_range,
 };
 
 #[derive(Error, Debug)]
@@ -431,6 +431,10 @@ impl VirtioDevice for Vdpa {
 
     fn ack_features(&mut self, value: u64) {
         self.common.ack_features(value);
+    }
+
+    fn check_features(&self) -> FeatureResult {
+        self.common.check_features()
     }
 
     fn read_config(&self, offset: u64, data: &mut [u8]) {

@@ -52,7 +52,7 @@ use crate::seccomp_filters::Thread;
 use crate::thread_helper::PauseCommon;
 use crate::{
     ActivateResult, EPOLL_HELPER_EVENT_LAST, EpollHelper, EpollHelperError, EpollHelperHandler,
-    Error as DeviceError, GuestMemory, VIRTIO_F_ACCESS_PLATFORM, VIRTIO_F_IN_ORDER,
+    Error as DeviceError, FeatureResult, GuestMemory, VIRTIO_F_ACCESS_PLATFORM, VIRTIO_F_IN_ORDER,
     VIRTIO_F_VERSION_1, VirtioCommon, VirtioDevice, VirtioDeviceType, VirtioInterrupt,
     VirtioInterruptType,
 };
@@ -505,6 +505,10 @@ where
 
     fn ack_features(&mut self, value: u64) {
         self.common.ack_features(value);
+    }
+
+    fn check_features(&self) -> FeatureResult {
+        self.common.check_features()
     }
 
     fn read_config(&self, offset: u64, data: &mut [u8]) {

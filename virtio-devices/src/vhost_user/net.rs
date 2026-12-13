@@ -33,8 +33,8 @@ use crate::vhost_user::{
     DEFAULT_VIRTIO_FEATURES, Error, PostcopyHandler, Result, VhostUserCommon, VhostUserState,
 };
 use crate::{
-    ActivateError, ActivateResult, NetCtrlEpollHandler, VIRTIO_F_ACCESS_PLATFORM, VirtioCommon,
-    VirtioDevice, VirtioDeviceType,
+    ActivateError, ActivateResult, FeatureResult, NetCtrlEpollHandler, VIRTIO_F_ACCESS_PLATFORM,
+    VirtioCommon, VirtioDevice, VirtioDeviceType,
 };
 
 const DEFAULT_QUEUE_NUMBER: u16 = 2;
@@ -341,6 +341,10 @@ impl VirtioDevice for Net {
 
     fn ack_features(&mut self, value: u64) {
         self.vu_common.virtio_common.ack_features(value);
+    }
+
+    fn check_features(&self) -> FeatureResult {
+        self.vu_common.virtio_common.check_features()
     }
 
     fn read_config(&self, offset: u64, data: &mut [u8]) {
