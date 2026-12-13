@@ -85,12 +85,11 @@ impl Request {
         desc_chain: &mut DescriptorChain<GuestMemoryLoadGuard<M>>,
         access_platform: Option<&dyn AccessPlatform>,
     ) -> (Result<Request, Error>, Option<GuestAddress>) {
-        let status_addr = match Self::find_status_addr(&mut desc_chain.clone(), access_platform) {
-            Ok(status_addr) => status_addr,
-            Err(e) => return (Err(e), None),
-        };
+        // Only used when parsing fails: the status descriptor is then found with a second walk of
+        // the chain, so the common case walks the chain once.
+        let mut failed_chain = desc_chain.clone();
 
-        let result = (|| -> Result<Request, Error> {
+        let result = (|| -> Result<(Request, GuestAddress), Error> {
             let hdr_desc = desc_chain
                 .next_checked(access_platform)
                 .map_err(|addr| Error::GuestMemory(GuestMemoryError::InvalidGuestAddress(addr)))?
@@ -165,10 +164,25 @@ impl Request {
                 }
             }
 
-            Ok(req)
+            // `desc` is now the last descriptor of the chain, which carries the status.
+            // The status MUST always be writable.
+            if !desc.is_write_only() {
+                return Err(Error::UnexpectedReadOnlyDescriptor);
+            }
+            if desc.is_empty() {
+                return Err(Error::DescriptorLengthTooSmall);
+            }
+
+            Ok((req, desc.addr()))
         })();
 
-        (result, Some(status_addr))
+        match result {
+            Ok((req, status_addr)) => (Ok(req), Some(status_addr)),
+            Err(e) => match Self::find_status_addr(&mut failed_chain, access_platform) {
+                Ok(status_addr) => (Err(e), Some(status_addr)),
+                Err(e) => (Err(e), None),
+            },
+        }
     }
 
     fn find_status_addr<M: GuestMemoryBackend>(
