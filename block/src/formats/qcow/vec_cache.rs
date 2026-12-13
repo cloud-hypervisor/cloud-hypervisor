@@ -4,8 +4,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0 AND BSD-3-Clause
 
-use std::collections::HashMap;
 use std::collections::hash_map::IterMut;
+use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::ops::{Deref, Index, IndexMut};
 use std::slice::SliceIndex;
@@ -112,6 +112,8 @@ impl<T: 'static + Copy + Default> Deref for VecCache<T> {
 pub(super) struct CacheMap<T: Cacheable> {
     capacity: usize,
     map: HashMap<usize, T>,
+    /// Keys of `map` in the order they were inserted, oldest first.
+    insertion_order: VecDeque<usize>,
 }
 
 impl<T: Cacheable> CacheMap<T> {
@@ -119,6 +121,7 @@ impl<T: Cacheable> CacheMap<T> {
         CacheMap {
             capacity,
             map: HashMap::with_capacity(capacity),
+            insertion_order: VecDeque::with_capacity(capacity),
         }
     }
 
@@ -144,16 +147,21 @@ impl<T: Cacheable> CacheMap<T> {
         F: FnOnce(usize, &T) -> io::Result<()>,
     {
         if self.map.len() == self.capacity {
-            // TODO(dgreid) - smarter eviction strategy.
-            let to_evict = *self.map.iter().next().unwrap().0;
+            // Evict the oldest entry. The first key in hash order can be the
+            // entry inserted just before, so that two tables in use keep
+            // evicting each other.
+            let to_evict = *self.insertion_order.front().unwrap();
             if let Some(evicted) = self.map.get(&to_evict)
                 && evicted.dirty()
             {
                 write_callback(to_evict, evicted)?;
             }
             self.map.remove(&to_evict);
+            self.insertion_order.pop_front();
         }
-        self.map.insert(index, block);
+        if self.map.insert(index, block).is_none() {
+            self.insertion_order.push_back(index);
+        }
         Ok(())
     }
 }
@@ -238,5 +246,51 @@ mod tests {
         let num_items = (0..=3).filter(|k| cache.contains_key(*k)).count();
         assert_eq!(num_items, 3);
         assert!(cache.contains_key(3));
+    }
+
+    #[test]
+    fn evicts_oldest_first() {
+        let mut cache = CacheMap::<NumCache>::new(3);
+        let mut evicted = Vec::new();
+        for key in [10, 20, 30, 40, 10] {
+            cache
+                .insert(key, NumCache(()), |index, _| {
+                    evicted.push(index);
+                    Ok(())
+                })
+                .unwrap();
+        }
+        assert_eq!(evicted, [10, 20]);
+        assert!([30, 40, 10].iter().all(|key| cache.contains_key(*key)));
+    }
+
+    #[test]
+    fn failed_writeback_keeps_eviction_order() {
+        let mut cache = CacheMap::<NumCache>::new(2);
+        cache
+            .insert(1, NumCache(()), |_, _| unreachable!())
+            .unwrap();
+        cache
+            .insert(2, NumCache(()), |_, _| unreachable!())
+            .unwrap();
+
+        cache
+            .insert(3, NumCache(()), |index, _| {
+                assert_eq!(index, 1);
+                Err(io::Error::from_raw_os_error(libc::ENOSPC))
+            })
+            .unwrap_err();
+        assert!(cache.contains_key(1) && cache.contains_key(2) && !cache.contains_key(3));
+
+        let mut evicted = Vec::new();
+        for key in [3, 4] {
+            cache
+                .insert(key, NumCache(()), |index, _| {
+                    evicted.push(index);
+                    Ok(())
+                })
+                .unwrap();
+        }
+        assert_eq!(evicted, [1, 2]);
     }
 }
