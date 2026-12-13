@@ -47,8 +47,8 @@ use crate::seccomp_filters::Thread;
 use crate::thread_helper::PauseCommon;
 use crate::{
     ActivateResult, EPOLL_HELPER_EVENT_LAST, EpollHelper, EpollHelperError, EpollHelperHandler,
-    GuestMemory, GuestRegion, VIRTIO_F_ACCESS_PLATFORM, VIRTIO_F_VERSION_1, VirtioCommon,
-    VirtioDevice, VirtioDeviceType, VirtioInterrupt, VirtioInterruptType,
+    FeatureResult, GuestMemory, GuestRegion, VIRTIO_F_ACCESS_PLATFORM, VIRTIO_F_VERSION_1,
+    VirtioCommon, VirtioDevice, VirtioDeviceType, VirtioInterrupt, VirtioInterruptType,
 };
 
 const QUEUE_SIZE: u16 = 128;
@@ -940,6 +940,10 @@ impl VirtioDevice for Balloon {
 
     fn ack_features(&mut self, value: u64) {
         self.common.ack_features(value);
+    }
+
+    fn check_features(&self) -> FeatureResult {
+        self.common.check_features()
     }
 
     fn read_config(&self, offset: u64, data: &mut [u8]) {

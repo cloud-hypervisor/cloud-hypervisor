@@ -21,8 +21,8 @@ use crate::device::ActivationContext;
 use crate::seccomp_filters::Thread;
 use crate::vhost_user::{PostcopyHandler, VhostUserCommon, VhostUserState};
 use crate::{
-    ActivateResult, VIRTIO_F_ACCESS_PLATFORM, VirtioCommon, VirtioDevice, VirtioInterrupt,
-    VirtioInterruptType, VirtioSharedMemoryList,
+    ActivateResult, FeatureResult, VIRTIO_F_ACCESS_PLATFORM, VirtioCommon, VirtioDevice,
+    VirtioInterrupt, VirtioInterruptType, VirtioSharedMemoryList,
 };
 
 pub type State = VhostUserState<()>;
@@ -218,6 +218,10 @@ impl VirtioDevice for GenericVhostUser {
 
     fn ack_features(&mut self, value: u64) {
         self.vu_common.virtio_common.ack_features(value);
+    }
+
+    fn check_features(&self) -> FeatureResult {
+        self.vu_common.virtio_common.check_features()
     }
 
     fn read_config(&self, offset: u64, data: &mut [u8]) {

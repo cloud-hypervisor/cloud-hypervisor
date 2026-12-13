@@ -20,7 +20,7 @@ use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottabl
 use vmm_sys_util::eventfd::EventFd;
 use zerocopy::{FromBytes, IntoBytes};
 
-use super::super::{ActivateResult, VirtioCommon, VirtioDevice, VirtioDeviceType};
+use super::super::{ActivateResult, FeatureResult, VirtioCommon, VirtioDevice, VirtioDeviceType};
 use super::vu_common_ctrl::{VhostUserConfig, VhostUserHandle};
 use super::{DEFAULT_VIRTIO_FEATURES, Error, Result};
 use crate::device::ActivationContext;
@@ -252,6 +252,10 @@ impl VirtioDevice for Blk {
 
     fn ack_features(&mut self, value: u64) {
         self.vu_common.virtio_common.ack_features(value);
+    }
+
+    fn check_features(&self) -> FeatureResult {
+        self.vu_common.virtio_common.check_features()
     }
 
     fn read_config(&self, offset: u64, data: &mut [u8]) {

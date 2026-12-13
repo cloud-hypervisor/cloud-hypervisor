@@ -14,7 +14,7 @@ use log::{debug, error};
 use serde::{Deserialize, Serialize};
 use virtio_queue::{Queue, QueueT};
 use vm_migration::{MigratableError, Pausable, Snapshot, Snapshottable};
-use vm_virtio::AccessType;
+use vm_virtio::{AccessType, VirtioDeviceType};
 
 use super::pci_device::VIRTQ_MSI_NO_VECTOR;
 use crate::{DEVICE_FEATURES_OK, VirtioDevice};
@@ -287,7 +287,20 @@ impl VirtioPciCommonConfig {
     fn write_common_config_byte(&mut self, offset: u64, value: u8) {
         debug!("write_common_config_byte: offset 0x{offset:x}");
         match offset {
-            VIRTIO_PCI_COMMON_DEVICE_STATUS => self.driver_status.store(value, Ordering::Release),
+            VIRTIO_PCI_COMMON_DEVICE_STATUS => {
+                let mut status = value;
+                if status & DEVICE_FEATURES_OK as u8 != 0 {
+                    let device = self.device.lock().unwrap();
+                    if let Err(e) = device.check_features() {
+                        debug!(
+                            "Rejecting FEATURES_OK for {}: {e}",
+                            VirtioDeviceType::from(device.device_type())
+                        );
+                        status &= !(DEVICE_FEATURES_OK as u8);
+                    }
+                }
+                self.driver_status.store(status, Ordering::Release);
+            }
             _ => {
                 debug!("invalid virtio config byte write: 0x{offset:x}");
             }
@@ -970,5 +983,70 @@ mod tests {
             &mut queues,
         );
         assert_eq!(device.lock().unwrap().0, 1);
+    }
+
+    #[test]
+    fn features_ok_is_cleared_when_check_features_fails() {
+        use crate::{FeatureError, FeatureResult};
+
+        struct ValidatingDevice {
+            acked: u64,
+        }
+        impl VirtioDevice for ValidatingDevice {
+            fn device_type(&self) -> u32 {
+                0
+            }
+            fn queue_max_sizes(&self) -> &[u16] {
+                QUEUE_SIZES
+            }
+            fn activate(&mut self, _context: ActivationContext) -> ActivateResult {
+                Ok(())
+            }
+            fn ack_features(&mut self, value: u64) {
+                self.acked = value;
+            }
+            fn check_features(&self) -> FeatureResult {
+                if (self.acked & 0b10) != 0 && (self.acked & 0b01) == 0 {
+                    return Err(FeatureError::AccessPlatformNotAcknowledged);
+                }
+                Ok(())
+            }
+        }
+
+        let device = Arc::new(Mutex::new(ValidatingDevice { acked: 0 }));
+        let mut regs = make_regs(0);
+        regs.device = Arc::clone(&device) as Arc<Mutex<dyn VirtioDevice>>;
+        let mut queues = vec![Queue::new(QUEUE_SIZE).unwrap()];
+        let base_status = (DEVICE_ACKNOWLEDGE | DEVICE_DRIVER) as u8;
+
+        // Invalid combination (bit 1 without bit 0): transport clears FEATURES_OK.
+        regs.write(VIRTIO_PCI_COMMON_DEVICE_STATUS, &[base_status], &mut queues);
+        regs.write(
+            VIRTIO_PCI_COMMON_DRIVER_FEATURE,
+            &0b10u32.to_le_bytes(),
+            &mut queues,
+        );
+        regs.write(
+            VIRTIO_PCI_COMMON_DEVICE_STATUS,
+            &[base_status | DEVICE_FEATURES_OK as u8],
+            &mut queues,
+        );
+        let mut read_back = [0u8];
+        regs.read(VIRTIO_PCI_COMMON_DEVICE_STATUS, &mut read_back, &queues);
+        assert_eq!(read_back[0], base_status);
+
+        // Rewriting a valid combination (bits 0 and 1) before retry succeeds.
+        regs.write(
+            VIRTIO_PCI_COMMON_DRIVER_FEATURE,
+            &0b11u32.to_le_bytes(),
+            &mut queues,
+        );
+        regs.write(
+            VIRTIO_PCI_COMMON_DEVICE_STATUS,
+            &[base_status | DEVICE_FEATURES_OK as u8],
+            &mut queues,
+        );
+        regs.read(VIRTIO_PCI_COMMON_DEVICE_STATUS, &mut read_back, &queues);
+        assert_eq!(read_back[0], base_status | DEVICE_FEATURES_OK as u8);
     }
 }

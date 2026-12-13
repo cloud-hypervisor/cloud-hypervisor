@@ -119,6 +119,14 @@ pub enum ActivateError {
 
 pub type ActivateResult = result::Result<(), ActivateError>;
 
+#[derive(Error, Debug, PartialEq, Eq)]
+pub enum FeatureError {
+    #[error("VIRTIO_F_ACCESS_PLATFORM was offered but not acknowledged")]
+    AccessPlatformNotAcknowledged,
+}
+
+pub type FeatureResult = result::Result<(), FeatureError>;
+
 #[derive(Error, Debug)]
 pub enum Error {
     #[error("Failed to single used queue")]
