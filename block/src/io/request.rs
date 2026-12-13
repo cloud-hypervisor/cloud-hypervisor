@@ -17,7 +17,8 @@ use std::time::Instant;
 
 use smallvec::SmallVec;
 use virtio_bindings::virtio_blk::{
-    VIRTIO_BLK_T_DISCARD, VIRTIO_BLK_T_WRITE_ZEROES, VIRTIO_BLK_WRITE_ZEROES_FLAG_UNMAP,
+    VIRTIO_BLK_T_DISCARD, VIRTIO_BLK_T_FLUSH, VIRTIO_BLK_T_GET_ID, VIRTIO_BLK_T_IN,
+    VIRTIO_BLK_T_OUT, VIRTIO_BLK_T_WRITE_ZEROES, VIRTIO_BLK_WRITE_ZEROES_FLAG_UNMAP,
     virtio_blk_discard_write_zeroes, virtio_blk_outhdr,
 };
 use virtio_queue::DescriptorChain;
@@ -30,7 +31,9 @@ use vmm_sys_util::file_traits::FileSync;
 use crate::async_io::{
     AsyncIo, AsyncIoCompletion, AsyncIoOperation, GuestMemoryTarget, OwnedIoBuffer,
 };
-use crate::{Error, ExecuteError, request_type, sector};
+use crate::{
+    Error, ExecuteError, VIRTIO_BLK_REQ_FLAG_OUT_FUA_MASK, request_flags, request_type, sector,
+};
 
 const SECTOR_SHIFT: u8 = 9;
 pub const SECTOR_SIZE: u64 = 0x01 << SECTOR_SHIFT;
@@ -59,6 +62,7 @@ pub enum RequestType {
 
 pub const DEFAULT_DESCRIPTOR_VEC_SIZE: usize = 32;
 
+#[derive(Debug)]
 pub struct ExecuteAsync {
     // `true` if the execution will complete asynchronously
     pub async_complete: bool,
@@ -69,10 +73,13 @@ pub struct ExecuteAsync {
 #[derive(Debug)]
 pub struct Request {
     request_type: RequestType,
+    flags: u32,
     sector: u64,
     data_descriptors: SmallVec<[(GuestAddress, u32); DEFAULT_DESCRIPTOR_VEC_SIZE]>,
     pub writeback: bool,
     pub may_unmap: bool,
+    pub req_flags_negotiated: bool,
+    pub fua_negotiated: bool,
     start: Instant,
 }
 
@@ -101,10 +108,13 @@ impl Request {
 
             let mut req = Request {
                 request_type: request_type(desc_chain.memory(), hdr_desc_addr)?,
+                flags: request_flags(desc_chain.memory(), hdr_desc_addr)?,
                 sector: sector(desc_chain.memory(), hdr_desc_addr)?,
                 data_descriptors: SmallVec::with_capacity(DEFAULT_DESCRIPTOR_VEC_SIZE),
                 writeback: true,
                 may_unmap: false,
+                req_flags_negotiated: false,
+                fua_negotiated: false,
                 start: Instant::now(),
             };
 
@@ -266,6 +276,22 @@ impl Request {
 
         self.check_data_bounds(disk_nsectors)?;
 
+        let fua = if self.req_flags_negotiated {
+            let unsupported = self.flags & !VIRTIO_BLK_REQ_FLAG_OUT_FUA_MASK;
+            let fua_requested = (self.flags & VIRTIO_BLK_REQ_FLAG_OUT_FUA_MASK) != 0;
+            if unsupported != 0
+                || (fua_requested && (request_type != RequestType::Out || !self.fua_negotiated))
+            {
+                return Err(ExecuteError::UnsupportedFlags {
+                    request_type: self.raw_request_type(),
+                    flags: self.flags,
+                });
+            }
+            fua_requested
+        } else {
+            false
+        };
+
         let mut ret = ExecuteAsync {
             async_complete: true,
             batch_request: None,
@@ -273,7 +299,9 @@ impl Request {
         // Queue operations expected to be submitted.
         match request_type {
             RequestType::In | RequestType::Out => {
-                let op = self.build_data_operation(mem, offset, alignment, user_data)?;
+                let op = self
+                    .build_data_operation(mem, offset, alignment, user_data)?
+                    .with_fua(fua);
                 if disk_image.batch_requests_enabled() {
                     ret.batch_request = Some(op);
                 } else {
@@ -439,6 +467,18 @@ impl Request {
         }
 
         Ok(ret)
+    }
+
+    fn raw_request_type(&self) -> u32 {
+        match self.request_type {
+            RequestType::In => VIRTIO_BLK_T_IN,
+            RequestType::Out => VIRTIO_BLK_T_OUT,
+            RequestType::Flush => VIRTIO_BLK_T_FLUSH,
+            RequestType::GetDeviceId => VIRTIO_BLK_T_GET_ID,
+            RequestType::Discard => VIRTIO_BLK_T_DISCARD,
+            RequestType::WriteZeroes => VIRTIO_BLK_T_WRITE_ZEROES,
+            RequestType::Unsupported(t) => t,
+        }
     }
 
     // Builds a read or write operation for IO to or from `mem`.
@@ -629,6 +669,14 @@ impl Request {
         self.request_type
     }
 
+    #[inline]
+    pub fn is_fua(&self) -> bool {
+        self.req_flags_negotiated
+            && self.fua_negotiated
+            && self.request_type == RequestType::Out
+            && (self.flags & VIRTIO_BLK_REQ_FLAG_OUT_FUA_MASK) != 0
+    }
+
     /// For In and Out requests, checks that the descriptors collectively fit in a backing disk of
     /// the given size. Returns `Ok(())` if they fit, or `ExecuteError::BadRequest` otherwise.
     fn check_data_bounds(&self, disk_nsectors: u64) -> Result<(), ExecuteError> {
@@ -723,10 +771,13 @@ mod tests {
             ] {
                 let request = Request {
                     request_type,
+                    flags: 0,
                     sector: 0,
                     data_descriptors: SmallVec::from_slice(&[(GuestAddress(0), len)]),
                     writeback: true,
                     may_unmap: false,
+                    req_flags_negotiated: false,
+                    fua_negotiated: false,
                     start: Instant::now(),
                 };
                 let result = request.build_data_operation(Arc::clone(&mem), offset, alignment, 1);
@@ -749,6 +800,7 @@ mod tests {
         for request_type in [RequestType::In, RequestType::Out] {
             let request = Request {
                 request_type,
+                flags: 0,
                 sector: 8,
                 data_descriptors: SmallVec::from_slice(&[
                     (GuestAddress(1), 512),
@@ -756,6 +808,8 @@ mod tests {
                 ]),
                 writeback: true,
                 may_unmap: false,
+                req_flags_negotiated: false,
+                fua_negotiated: false,
                 start: Instant::now(),
             };
             let op = request
@@ -785,10 +839,13 @@ mod tests {
 
         let mut request = Request {
             request_type: RequestType::WriteZeroes,
+            flags: 0,
             sector: 0,
             data_descriptors: SmallVec::from_slice(&[(GuestAddress(0), DISCARD_WZ_SEG_SIZE)]),
             writeback: true,
             may_unmap: false,
+            req_flags_negotiated: false,
+            fua_negotiated: false,
             start: Instant::now(),
         };
         let mut disk = RecordingAsyncIo::new();
@@ -815,10 +872,13 @@ mod tests {
 
         let mut request = Request {
             request_type: RequestType::WriteZeroes,
+            flags: 0,
             sector: 0,
             data_descriptors: SmallVec::from_slice(&[(GuestAddress(0), DISCARD_WZ_SEG_SIZE)]),
             writeback: true,
             may_unmap: false,
+            req_flags_negotiated: false,
+            fua_negotiated: false,
             start: Instant::now(),
         };
         let mut disk = RecordingAsyncIo::new();
@@ -854,6 +914,7 @@ mod tests {
         );
         let mut request = Request {
             request_type: RequestType::In,
+            flags: 0,
             sector: 0,
             data_descriptors: SmallVec::from_slice(&[
                 (GuestAddress(page_size), page_size as u32),
@@ -861,6 +922,8 @@ mod tests {
             ]),
             writeback: true,
             may_unmap: false,
+            req_flags_negotiated: false,
+            fua_negotiated: false,
             start: Instant::now(),
         };
         let mut disk = RecordingAsyncIo::new();
@@ -895,10 +958,13 @@ mod tests {
             for (sector, valid) in [(1024, true), (1025, false), (1 << 54, false)] {
                 let request = Request {
                     request_type,
+                    flags: 0,
                     sector,
                     data_descriptors: SmallVec::from_slice(&[(GuestAddress(0), 0)]),
                     writeback: true,
                     may_unmap: false,
+                    req_flags_negotiated: false,
+                    fua_negotiated: false,
                     start: Instant::now(),
                 };
                 let result = request.check_data_bounds(1024);
@@ -1417,5 +1483,77 @@ mod tests {
             ))
         );
         assert_eq!(status_address, None);
+    }
+
+    #[test]
+    fn fua_request_flags_validation_and_forwarding() {
+        use virtio_bindings::virtio_blk::VIRTIO_BLK_S_UNSUPP;
+
+        let mem = Arc::new(GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), 8192)]).unwrap());
+
+        // OUT with FUA negotiated forwards fua=true for both aligned and bounced buffers.
+        for (addr, len) in [(0u64, 4096u32), (1u64, 4096u32)] {
+            let mut req = Request {
+                request_type: RequestType::Out,
+                flags: VIRTIO_BLK_REQ_FLAG_OUT_FUA_MASK,
+                sector: 0,
+                data_descriptors: SmallVec::from_slice(&[(GuestAddress(addr), len)]),
+                writeback: true,
+                may_unmap: false,
+                req_flags_negotiated: true,
+                fua_negotiated: true,
+                start: Instant::now(),
+            };
+            let mut disk = RecordingAsyncIo::new();
+            req.execute_async(Arc::clone(&mem), 1024, &mut disk, &[], 1)
+                .unwrap();
+            let op = disk.submitted.pop().unwrap();
+            assert!(op.is_fua(), "addr={addr} must propagate FUA");
+        }
+
+        // Without VIRTIO_BLK_F_REQ_FLAGS, offset 4 is legacy ioprio and must be ignored.
+        {
+            let mut req = Request {
+                request_type: RequestType::Out,
+                flags: 0xdead_beef,
+                sector: 0,
+                data_descriptors: SmallVec::from_slice(&[(GuestAddress(0), 4096)]),
+                writeback: true,
+                may_unmap: false,
+                req_flags_negotiated: false,
+                fua_negotiated: false,
+                start: Instant::now(),
+            };
+            let mut disk = RecordingAsyncIo::new();
+            req.execute_async(Arc::clone(&mem), 1024, &mut disk, &[], 2)
+                .unwrap();
+            assert!(!disk.submitted.pop().unwrap().is_fua());
+        }
+
+        // Unknown flag bits, FUA on non-OUT (IN/FLUSH), or FUA without bit 19 return UNSUPP.
+        for (req_type, flags, fua_neg) in [
+            (RequestType::Out, 1u32 << 1, true),
+            (RequestType::Out, VIRTIO_BLK_REQ_FLAG_OUT_FUA_MASK, false),
+            (RequestType::In, VIRTIO_BLK_REQ_FLAG_OUT_FUA_MASK, true),
+            (RequestType::Flush, VIRTIO_BLK_REQ_FLAG_OUT_FUA_MASK, true),
+        ] {
+            let mut req = Request {
+                request_type: req_type,
+                flags,
+                sector: 0,
+                data_descriptors: SmallVec::from_slice(&[(GuestAddress(0), 4096)]),
+                writeback: true,
+                may_unmap: false,
+                req_flags_negotiated: true,
+                fua_negotiated: fua_neg,
+                start: Instant::now(),
+            };
+            let mut disk = RecordingAsyncIo::new();
+            let err = req
+                .execute_async(Arc::clone(&mem), 1024, &mut disk, &[], 3)
+                .unwrap_err();
+            assert_eq!(err.status(), VIRTIO_BLK_S_UNSUPP as u8);
+            assert!(disk.submitted.is_empty());
+        }
     }
 }

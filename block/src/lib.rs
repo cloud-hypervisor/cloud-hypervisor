@@ -172,6 +172,14 @@ impl ExecuteError {
     }
 }
 
+// Virtio spec per-request flags and Force Unit Access (FUA) extension
+// (oasis-tcs/virtio-spec commit 985daabf31, issue #237).
+// Defined locally until virtio-bindings includes these constants.
+pub const VIRTIO_BLK_F_REQ_FLAGS: u32 = 18;
+pub const VIRTIO_BLK_F_REQ_FLAGS_OUT_FUA: u32 = 19;
+pub const VIRTIO_BLK_REQ_FLAG_OUT_FUA: u32 = 0;
+pub const VIRTIO_BLK_REQ_FLAG_OUT_FUA_MASK: u32 = 1 << VIRTIO_BLK_REQ_FLAG_OUT_FUA;
+
 pub fn request_type<M: GuestMemoryBackend>(
     mem: &M,
     desc_addr: GuestAddress,
@@ -186,6 +194,20 @@ pub fn request_type<M: GuestMemoryBackend>(
         VIRTIO_BLK_T_WRITE_ZEROES => Ok(RequestType::WriteZeroes),
         t => Ok(RequestType::Unsupported(t)),
     }
+}
+
+fn request_flags<M: GuestMemoryBackend>(
+    mem: &M,
+    desc_addr: GuestAddress,
+) -> result::Result<u32, Error> {
+    const FLAGS_OFFSET: usize = 4;
+    let addr = match mem.checked_offset(desc_addr, FLAGS_OFFSET) {
+        Some(v) => v,
+        None => return Err(Error::CheckedOffset(desc_addr, FLAGS_OFFSET)),
+    };
+
+    let raw: u32 = mem.read_obj(addr).map_err(Error::GuestMemory)?;
+    Ok(u32::from_le(raw))
 }
 
 fn sector<M: GuestMemoryBackend>(mem: &M, desc_addr: GuestAddress) -> result::Result<u64, Error> {
