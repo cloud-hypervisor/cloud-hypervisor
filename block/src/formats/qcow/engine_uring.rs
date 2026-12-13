@@ -24,10 +24,11 @@ use crate::async_io::{
 
 /// Per queue QCOW2 I/O worker using io_uring.
 ///
-/// Reads against fully allocated single mapping clusters are submitted
-/// to io_uring for true asynchronous completion. All other cluster
-/// types (zero, compressed, backing) and multi mapping reads fall back
-/// to synchronous I/O with synthetic completions.
+/// Reads whose clusters are all allocated in this image and adjacent in
+/// the image file are submitted to io_uring for true asynchronous
+/// completion. All other reads (zero, compressed or backing clusters,
+/// or allocated clusters that are not adjacent) fall back to
+/// synchronous I/O with synthetic completions.
 ///
 /// Writes are synchronous because metadata allocation must complete
 /// before the host offset is known.
@@ -236,11 +237,30 @@ impl AsyncIo for QcowAsync {
 }
 
 impl QcowAsync {
+    /// Returns the host offset of a read whose clusters are all allocated in
+    /// this image and adjacent in the file, so that one host read serves it.
+    fn contiguous_host_offset(mappings: &[ClusterReadMapping], total_len: usize) -> Option<u64> {
+        let mut start = None;
+        let mut end = 0;
+        for mapping in mappings {
+            let ClusterReadMapping::Allocated { offset, length } = mapping else {
+                return None;
+            };
+            if start.is_some() && *offset != end {
+                return None;
+            }
+            start.get_or_insert(*offset);
+            end = offset + length;
+        }
+        start.filter(|start| (end - start) as usize == total_len)
+    }
+
     /// Resolves read mappings for a guest read request.
     ///
-    /// Returns `Some(host_offset)` if the entire read falls within a single
-    /// allocated cluster (fast path). Otherwise handles the read
-    /// synchronously via `scatter_read_sync` and returns `None`.
+    /// Returns `Some(host_offset)` if the entire read falls within allocated
+    /// clusters that are adjacent in the image file (fast path). Otherwise
+    /// handles the read synchronously via `scatter_read_sync` and returns
+    /// `None`.
     #[expect(clippy::too_many_arguments)]
     fn resolve_read(
         metadata: &QcowMetadata,
@@ -265,14 +285,9 @@ impl QcowAsync {
         // 4096 byte sector device), so O_DIRECT reads fall through to the
         // alignment aware synchronous path instead.
         if !data_file.file().is_direct()
-            && mappings.len() == 1
-            && let ClusterReadMapping::Allocated {
-                offset: host_offset,
-                length,
-            } = &mappings[0]
-            && *length as usize == total_len
+            && let Some(host_offset) = Self::contiguous_host_offset(&mappings, total_len)
         {
-            return Ok(Some(*host_offset));
+            return Ok(Some(host_offset));
         }
 
         scatter_read_sync(mappings, op, data_file, backing_file, cluster_size, decoder)?;
@@ -865,5 +880,128 @@ mod tests {
         for h in handles {
             h.join().unwrap();
         }
+    }
+
+    #[test]
+    fn test_contiguous_host_offset() {
+        const CLUSTER: u64 = 1 << 16;
+        let allocated = |offset, length| ClusterReadMapping::Allocated { offset, length };
+        let offset = |mappings: &[ClusterReadMapping], total_len: u64| {
+            QcowAsync::contiguous_host_offset(mappings, total_len as usize)
+        };
+
+        assert_eq!(
+            offset(&[allocated(3 * CLUSTER, 512)], 512),
+            Some(3 * CLUSTER)
+        );
+        // Entered and left mid cluster.
+        assert_eq!(
+            offset(
+                &[
+                    allocated(4 * CLUSTER - 512, 512),
+                    allocated(4 * CLUSTER, CLUSTER),
+                    allocated(5 * CLUSTER, 4096),
+                ],
+                512 + CLUSTER + 4096
+            ),
+            Some(4 * CLUSTER - 512)
+        );
+
+        // Not adjacent in the image file.
+        let gap = [
+            allocated(3 * CLUSTER, CLUSTER),
+            allocated(5 * CLUSTER, CLUSTER),
+        ];
+        assert_eq!(offset(&gap, 2 * CLUSTER), None);
+        let reversed = [
+            allocated(4 * CLUSTER, CLUSTER),
+            allocated(3 * CLUSTER, CLUSTER),
+        ];
+        assert_eq!(offset(&reversed, 2 * CLUSTER), None);
+
+        // Not all allocated in this image.
+        let zero = [
+            allocated(3 * CLUSTER, CLUSTER),
+            ClusterReadMapping::Zero { length: CLUSTER },
+        ];
+        assert_eq!(offset(&zero, 2 * CLUSTER), None);
+        let backing = [
+            ClusterReadMapping::Backing {
+                offset: 0,
+                length: CLUSTER,
+            },
+            allocated(3 * CLUSTER, CLUSTER),
+        ];
+        assert_eq!(offset(&backing, 2 * CLUSTER), None);
+        let compressed = [
+            allocated(3 * CLUSTER, CLUSTER),
+            ClusterReadMapping::Compressed {
+                host_offset: 4 * CLUSTER,
+                compressed_size: 512,
+                cluster_offset: 0,
+                length: CLUSTER as usize,
+            },
+        ];
+        assert_eq!(offset(&compressed, 2 * CLUSTER), None);
+
+        // The mappings do not cover the read.
+        assert_eq!(
+            offset(&[allocated(3 * CLUSTER, CLUSTER)], 2 * CLUSTER),
+            None
+        );
+        assert_eq!(offset(&[], 0), None);
+    }
+
+    #[test]
+    fn test_qcow_async_read_of_adjacent_clusters_is_one_host_read() {
+        let cluster_size = 1u64 << 16;
+        let data: Vec<u8> = (0..3 * cluster_size as usize)
+            .map(|i| (i % 251) as u8)
+            .collect();
+        let (_temp, disk) = create_disk_with_data(100 * 1024 * 1024, &data, 0, true);
+        // Leaves cluster 3 unallocated.
+        async_write(&disk, 4 * cluster_size, &vec![0xCC; cluster_size as usize]);
+
+        let decoder = disk.metadata().decoder();
+        let resolve = |address: u64, len: usize| {
+            let mut op = AsyncIoOperation::read_to_vec(
+                address as libc::off_t,
+                OwnedIoBuffer::from_vec(vec![0xFF; len]),
+                1,
+            );
+            let host_offset = QcowAsync::resolve_read(
+                disk.metadata(),
+                &disk.data_raw_file,
+                &None,
+                address,
+                &mut op,
+                len,
+                cluster_size,
+                &*decoder,
+            )
+            .unwrap();
+            (host_offset, op)
+        };
+
+        // Clusters 0 to 2, entered and left mid cluster.
+        let (host_offset, _) = resolve(4096, 2 * cluster_size as usize);
+        let first = disk
+            .metadata()
+            .map_clusters_for_read(4096, 1, false)
+            .unwrap();
+        assert_matches!(
+            first.as_slice(),
+            [ClusterReadMapping::Allocated { offset, .. }] if Some(*offset) == host_offset
+        );
+
+        // The hole at cluster 3 takes the synchronous path.
+        let (host_offset, op) = resolve(2 * cluster_size, 3 * cluster_size as usize);
+        assert_eq!(host_offset, None);
+        let buffer = op.into_completion_buffer().unwrap();
+        let (cluster2, rest) = buffer.as_slice().split_at(cluster_size as usize);
+        let (cluster3, cluster4) = rest.split_at(cluster_size as usize);
+        assert_eq!(cluster2, &data[2 * cluster_size as usize..]);
+        assert!(cluster3.iter().all(|&b| b == 0));
+        assert!(cluster4.iter().all(|&b| b == 0xCC));
     }
 }
