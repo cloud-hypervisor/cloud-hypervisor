@@ -53,8 +53,8 @@ use zerocopy::IntoBytes;
 
 use super::{
     ActivateError, ActivateResult, EPOLL_HELPER_EVENT_LAST, EpollHelper, EpollHelperError,
-    EpollHelperHandler, Error as DeviceError, FeatureResult, VirtioCommon, VirtioDevice,
-    VirtioDeviceType, VirtioInterruptType,
+    EpollHelperHandler, Error as DeviceError, FeatureError, FeatureResult, VirtioCommon,
+    VirtioDevice, VirtioDeviceType, VirtioInterruptType,
 };
 use crate::device::ActivationContext;
 use crate::seccomp_filters::Thread;
@@ -389,6 +389,12 @@ impl BlockEpollHandler {
 
             request.writeback = self.writeback.load(Ordering::Acquire);
             request.may_unmap = self.write_zeroes_may_unmap;
+            request.req_flags_negotiated =
+                has_feature(self.acked_features, block::VIRTIO_BLK_F_REQ_FLAGS.into());
+            request.fua_negotiated = has_feature(
+                self.acked_features,
+                block::VIRTIO_BLK_F_REQ_FLAGS_OUT_FUA.into(),
+            );
 
             let result = request.execute_async(
                 self.mem.memory().into_inner(),
@@ -558,10 +564,13 @@ impl BlockEpollHandler {
                 .complete_async(&*mem, &mut completion)
                 .map_err(Error::RequestCompleting)?;
 
-            // Generate a virtio-block error if the fsync fails and writethrough requested
+            // Generate a virtio-block error if the fsync fails and writethrough requested.
+            // A FUA write was already submitted with RWF_DSYNC, so its durability
+            // requirement is satisfied without a trailing whole-device flush.
             if result >= 0
                 && request.request_type() == RequestType::Out
                 && !request.writeback
+                && !request.is_fua()
                 && let Err(e) = self.disk_image.fsync(None)
             {
                 warn!("Writethrough fsync failed: {e}");
@@ -884,9 +893,28 @@ impl Block {
         let (disk_nsectors, avail_features, acked_features, config, paused, serial) =
             if let Some(state) = state {
                 info!("Restoring virtio-block {id}");
+                let mut avail_features = state.avail_features;
+                if !disk_image.supports_fua() {
+                    if has_feature(
+                        state.acked_features,
+                        block::VIRTIO_BLK_F_REQ_FLAGS_OUT_FUA.into(),
+                    ) {
+                        return Err(io::Error::new(
+                            io::ErrorKind::Unsupported,
+                            format!(
+                                "Cannot restore virtio-block {id}: \
+                                 snapshot negotiated FUA but backend does not support FUA"
+                            ),
+                        ));
+                    }
+                    // Strip unacknowledged FUA bits so a later guest reset or
+                    // driver rebind cannot negotiate FUA on a non-FUA backend.
+                    avail_features &= !((1u64 << block::VIRTIO_BLK_F_REQ_FLAGS)
+                        | (1u64 << block::VIRTIO_BLK_F_REQ_FLAGS_OUT_FUA));
+                }
                 (
                     state.disk_nsectors,
-                    state.avail_features,
+                    avail_features,
                     state.acked_features,
                     state.config,
                     true,
@@ -934,6 +962,9 @@ impl Block {
 
                 if read_only {
                     avail_features |= 1u64 << VIRTIO_BLK_F_RO;
+                } else if disk_image.supports_fua() {
+                    avail_features |= (1u64 << block::VIRTIO_BLK_F_REQ_FLAGS)
+                        | (1u64 << block::VIRTIO_BLK_F_REQ_FLAGS_OUT_FUA);
                 }
 
                 let mut topology = disk_image.topology();
@@ -1222,7 +1253,23 @@ impl VirtioDevice for Block {
     }
 
     fn check_features(&self) -> FeatureResult {
-        self.common.check_features()
+        self.common.check_features()?;
+        // Virtio spec (post-1.4 draft, commit 985daabf31): the device MUST NOT
+        // acknowledge FEATURES_OK if the driver sets
+        // VIRTIO_BLK_F_REQ_FLAGS_OUT_FUA without VIRTIO_BLK_F_REQ_FLAGS.
+        if self
+            .common
+            .feature_acked(block::VIRTIO_BLK_F_REQ_FLAGS_OUT_FUA.into())
+            && !self
+                .common
+                .feature_acked(block::VIRTIO_BLK_F_REQ_FLAGS.into())
+        {
+            return Err(FeatureError::MissingDependency {
+                feature: "VIRTIO_BLK_F_REQ_FLAGS_OUT_FUA",
+                required: "VIRTIO_BLK_F_REQ_FLAGS",
+            });
+        }
+        Ok(())
     }
 
     fn read_config(&self, offset: u64, data: &mut [u8]) {
@@ -1856,6 +1903,42 @@ mod tests {
     }
 
     #[test]
+    fn writethrough_fua_write_skips_redundant_fsync() {
+        let guest_memory = GuestMemory::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
+        let mem = guest_memory.memory();
+        let vq = GuestQ::new(GuestAddress(0x1000), &*mem, 4);
+        mem.write_slice(VIRTIO_BLK_T_OUT.as_bytes(), GuestAddress(REQ_HDR_ADDR))
+            .unwrap();
+        mem.write_slice(
+            block::VIRTIO_BLK_REQ_FLAG_OUT_FUA_MASK.to_le().as_bytes(),
+            GuestAddress(REQ_HDR_ADDR + 4),
+        )
+        .unwrap();
+        let next = VRING_DESC_F_NEXT as u16;
+        let write = VRING_DESC_F_WRITE as u16;
+        vq.dtable[0].set(REQ_HDR_ADDR, 16, next, 1);
+        vq.dtable[1].set(REQ_DATA_ADDR, 512, next, 2);
+        vq.dtable[2].set(REQ_STATUS_ADDR, 1, write, 0);
+        vq.avail.ring[0].set(0);
+        vq.avail.idx.set(1);
+
+        let fua_bits = (1u64 << block::VIRTIO_BLK_F_REQ_FLAGS)
+            | (1u64 << block::VIRTIO_BLK_F_REQ_FLAGS_OUT_FUA);
+        let mut handler = make_handler(vq.create_queue(), &guest_memory, fua_bits);
+        handler.disk_nsectors.store(1, Ordering::SeqCst);
+        handler.disk_image = Box::new(FailingFsync(
+            EventFd::new(EFD_NONBLOCK).unwrap(),
+            Vec::new(),
+        ));
+        handler.process_queue_submit().unwrap();
+        handler.process_queue_complete().unwrap();
+
+        assert_eq!(vq.used.idx.get(), 1);
+        let status: u8 = mem.read_obj(GuestAddress(REQ_STATUS_ADDR)).unwrap();
+        assert_eq!(status, VIRTIO_BLK_S_OK as u8);
+    }
+
+    #[test]
     fn read_only_device_reports_unknown_request_unsupported() {
         let status = process_one_request(0x7f, 1 << VIRTIO_BLK_F_RO);
         assert_eq!(status[0], VIRTIO_BLK_S_UNSUPP as u8);
@@ -2054,6 +2137,212 @@ mod tests {
         ] {
             let status = process_one_request(req_type, features);
             assert_eq!(status[0], expected as u8);
+        }
+    }
+
+    #[test]
+    fn fua_feature_offer_validation_and_restore_guard() {
+        use block::DiskTopology;
+        use block::async_io::BorrowedDiskFd;
+        use block::disk_file::{
+            AsyncDiskFile, DiskFd, DiskFile, DiskSize, Geometry, MetadataSync, PhysicalSize,
+            Resizable, SparseCapable,
+        };
+        use block::error::BlockResult;
+        use block::formats::raw::{RawBackend, RawDisk};
+        use vmm_sys_util::tempfile::TempFile;
+
+        #[derive(Debug)]
+        struct FuaDisk {
+            inner: RawDisk,
+            fua: bool,
+        }
+        impl DiskSize for FuaDisk {
+            fn logical_size(&self) -> BlockResult<u64> {
+                self.inner.logical_size()
+            }
+        }
+        impl PhysicalSize for FuaDisk {
+            fn physical_size(&self) -> BlockResult<u64> {
+                self.inner.physical_size()
+            }
+        }
+        impl DiskFd for FuaDisk {
+            fn fd(&self) -> BorrowedDiskFd<'_> {
+                self.inner.fd()
+            }
+        }
+        impl Geometry for FuaDisk {
+            fn topology(&self) -> DiskTopology {
+                DiskTopology::default()
+            }
+        }
+        impl SparseCapable for FuaDisk {}
+        impl Resizable for FuaDisk {
+            fn resize(&mut self, size: u64) -> BlockResult<()> {
+                self.inner.resize(size)
+            }
+        }
+        impl MetadataSync for FuaDisk {}
+        impl DiskFile for FuaDisk {}
+        impl AsyncDiskFile for FuaDisk {
+            fn try_clone(&self) -> BlockResult<Box<dyn AsyncDiskFile>> {
+                self.inner.try_clone()
+            }
+            fn create_async_io(&self, ring_depth: u32) -> BlockResult<Box<dyn AsyncIo>> {
+                self.inner.create_async_io(ring_depth)
+            }
+            fn supports_fua(&self) -> bool {
+                self.fua
+            }
+        }
+
+        let make_block = |fua: bool, read_only: bool, state: Option<BlockState>| {
+            let file = TempFile::new().unwrap().into_file();
+            file.set_len(16 << 20).unwrap();
+            let disk = Box::new(FuaDisk {
+                inner: RawDisk::new(file, RawBackend::Sync, false),
+                fua,
+            });
+            Block::new(
+                "fua-test".into(),
+                disk,
+                PathBuf::from("test-fua"),
+                read_only,
+                false,
+                1,
+                128,
+                Some("test"),
+                SeccompAction::Allow,
+                None,
+                EventFd::new(EFD_NONBLOCK).unwrap(),
+                state,
+                BTreeMap::new(),
+                false,
+                LockGranularityChoice::default(),
+                None,
+            )
+        };
+
+        let req_flags_bit = 1u64 << block::VIRTIO_BLK_F_REQ_FLAGS;
+        let out_fua_bit = 1u64 << block::VIRTIO_BLK_F_REQ_FLAGS_OUT_FUA;
+        let fua_bits = req_flags_bit | out_fua_bit;
+
+        // Offered only on writable FUA-capable disks.
+        assert_eq!(
+            make_block(false, false, None).unwrap().features() & fua_bits,
+            0
+        );
+        assert_eq!(
+            make_block(true, true, None).unwrap().features() & fua_bits,
+            0
+        );
+        let mut writable_fua = make_block(true, false, None).unwrap();
+        assert_eq!(writable_fua.features() & fua_bits, fua_bits);
+
+        // Restoring an unacknowledged FUA snapshot onto a non-FUA backend must
+        // strip bits 18 and 19 from avail_features so a later guest reset cannot
+        // negotiate FUA against a backend that ignores it.
+        let unacked_state = make_block(true, false, None).unwrap().state();
+        let restored_unacked = make_block(false, false, Some(unacked_state)).unwrap();
+        assert_eq!(restored_unacked.features() & fua_bits, 0);
+
+        writable_fua.ack_features(out_fua_bit);
+        assert_eq!(
+            writable_fua.check_features(),
+            Err(FeatureError::MissingDependency {
+                feature: "VIRTIO_BLK_F_REQ_FLAGS_OUT_FUA",
+                required: "VIRTIO_BLK_F_REQ_FLAGS",
+            })
+        );
+
+        // REQ_FLAGS alone or both bits 18 and 19 are valid.
+        writable_fua.ack_features(req_flags_bit);
+        assert_eq!(writable_fua.check_features(), Ok(()));
+        writable_fua.ack_features(fua_bits);
+        assert_eq!(writable_fua.check_features(), Ok(()));
+
+        // Restoring a FUA-negotiated snapshot onto a non-FUA backend fails cleanly,
+        // while restoring onto a FUA-capable backend succeeds.
+        let saved_state = writable_fua.state();
+        let err = make_block(false, false, Some(saved_state))
+            .err()
+            .expect("restoring FUA snapshot onto non-FUA disk must fail");
+        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+
+        let restored = make_block(true, false, Some(writable_fua.state())).unwrap();
+        assert_eq!(restored.common.acked_features & fua_bits, fua_bits);
+    }
+
+    #[test]
+    fn handler_forwards_fua_only_when_negotiated() {
+        struct RecordingFuaIo {
+            evt: EventFd,
+            fua_flags: Arc<Mutex<Vec<bool>>>,
+        }
+        impl AsyncIo for RecordingFuaIo {
+            fn notifier(&self) -> &EventFd {
+                &self.evt
+            }
+            fn submit_data_operation(&mut self, op: AsyncIoOperation) -> AsyncIoResult<()> {
+                self.fua_flags.lock().unwrap().push(op.is_fua());
+                Ok(())
+            }
+            fn fsync(&mut self, _: Option<u64>) -> AsyncIoResult<()> {
+                unreachable!()
+            }
+            fn punch_hole(&mut self, _: u64, _: u64, _: u64) -> AsyncIoResult<()> {
+                unreachable!()
+            }
+            fn write_zeroes(&mut self, _: u64, _: u64, _: u64) -> AsyncIoResult<()> {
+                unreachable!()
+            }
+            fn next_completed_request(&mut self) -> Option<AsyncIoCompletion> {
+                None
+            }
+        }
+
+        let fua_bits = (1u64 << block::VIRTIO_BLK_F_REQ_FLAGS)
+            | (1u64 << block::VIRTIO_BLK_F_REQ_FLAGS_OUT_FUA);
+
+        for (acked, expected_fua) in [(fua_bits, true), (0, false)] {
+            let guest_memory = GuestMemory::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
+            let mem = guest_memory.memory();
+            let vq = GuestQ::new(GuestAddress(0x1000), &*mem, 4);
+            // virtio_blk_outhdr: type = VIRTIO_BLK_T_OUT, flags = OUT_FUA, sector = 0
+            mem.write_obj(VIRTIO_BLK_T_OUT, GuestAddress(REQ_HDR_ADDR))
+                .unwrap();
+            mem.write_obj(
+                block::VIRTIO_BLK_REQ_FLAG_OUT_FUA_MASK.to_le(),
+                GuestAddress(REQ_HDR_ADDR + 4),
+            )
+            .unwrap();
+            mem.write_obj(0u64, GuestAddress(REQ_HDR_ADDR + 8)).unwrap();
+            mem.write_slice(&[0xff; 4], GuestAddress(REQ_STATUS_ADDR))
+                .unwrap();
+            let next = VRING_DESC_F_NEXT as u16;
+            let write = VRING_DESC_F_WRITE as u16;
+            vq.dtable[0].set(REQ_HDR_ADDR, 16, next, 1);
+            vq.dtable[1].set(REQ_DATA_ADDR, 512, next, 2);
+            vq.dtable[2].set(REQ_STATUS_ADDR, 1, write, 0);
+            vq.avail.ring[0].set(0);
+            vq.avail.idx.set(1);
+
+            let recorded = Arc::new(Mutex::new(Vec::new()));
+            let io = RecordingFuaIo {
+                evt: EventFd::new(EFD_NONBLOCK).unwrap(),
+                fua_flags: Arc::clone(&recorded),
+            };
+            let mut handler =
+                make_handler_with_io(vq.create_queue(), &guest_memory, acked, Box::new(io));
+            handler.disk_nsectors = Arc::new(AtomicU64::new(1024));
+            handler.process_queue_submit().unwrap();
+
+            assert_eq!(
+                *recorded.lock().unwrap(),
+                vec![expected_fua],
+                "acked={acked:#x}"
+            );
         }
     }
 }

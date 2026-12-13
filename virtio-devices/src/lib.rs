@@ -123,6 +123,11 @@ pub type ActivateResult = result::Result<(), ActivateError>;
 pub enum FeatureError {
     #[error("VIRTIO_F_ACCESS_PLATFORM was offered but not acknowledged")]
     AccessPlatformNotAcknowledged,
+    #[error("Feature {feature} requires {required} to be acknowledged")]
+    MissingDependency {
+        feature: &'static str,
+        required: &'static str,
+    },
 }
 
 pub type FeatureResult = result::Result<(), FeatureError>;
