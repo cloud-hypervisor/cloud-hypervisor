@@ -22,7 +22,8 @@ use virtio_bindings::virtio_net::{
 use virtio_queue::{Queue, QueueOwnedT, QueueT};
 use vm_memory::bitmap::Bitmap;
 use vm_memory::{Bytes, GuestAddress, GuestMemoryBackend};
-use vm_virtio::{AccessPlatform, AccessType, Translatable};
+use vm_virtio::checked_descriptor::{CheckedDescriptorError, DescriptorChainExt};
+use vm_virtio::{AccessPlatform, AccessType};
 
 use super::{Tap, register_listener, unregister_listener, vnet_hdr_len};
 
@@ -135,8 +136,6 @@ impl TxVirtio {
                 break;
             }
 
-            let mut next_desc = desc_chain.next();
-
             let mut header = [0u8; size_of::<virtio_net_hdr_v1>()];
             let mut header_len = 0;
             // Parse the descriptor chain into iovecs. On error, the offending
@@ -145,24 +144,9 @@ impl TxVirtio {
             let parse_result: Result<Iovecs, NetQueuePairError> = (|| {
                 let mut guest_ranges: SmallVec<[(GuestAddress, usize); CHAIN_INLINE_DESCS]> =
                     SmallVec::new();
-                while let Some(desc) = next_desc {
-                    if desc.is_write_only() || desc.len() == 0 {
-                        error!(
-                            "Invalid descriptor chain: address = 0x{:x} length = {} write_only = {}",
-                            desc.addr().0,
-                            desc.len(),
-                            desc.is_write_only()
-                        );
-                        return Err(NetQueuePairError::DescriptorChainInvalid);
-                    }
-                    let desc_addr = desc
-                        .addr()
-                        .translate_gva(access_platform, desc.len() as usize, AccessType::Read)
-                        .map_err(|e| {
-                            NetQueuePairError::GuestMemory(vm_memory::GuestMemoryError::IOError(e))
-                        })?;
-                    guest_ranges.push((desc_addr, desc.len() as usize));
-                    next_desc = desc_chain.next();
+                for desc in desc_chain.checked_iter(access_platform, AccessType::Read) {
+                    let desc = desc.map_err(NetQueuePairError::InvalidDescriptor)?;
+                    guest_ranges.push((desc.addr(), desc.len() as usize));
                 }
                 // Copy the header out of the guest ranges because the guest
                 // can modify its buffers between validation and the TAP write.
@@ -325,29 +309,12 @@ impl RxVirtio {
             // head descriptor is still added to the used ring with len 0
             // below, so the guest does not see a descriptor leak.
             let parse_result: Result<Iovecs, NetQueuePairError> = (|| {
-                let desc = desc_chain
-                    .next()
-                    .ok_or(NetQueuePairError::DescriptorChainTooShort)?;
-                let mut next_desc = Some(desc);
-
-                while let Some(desc) = next_desc {
-                    if !desc.is_write_only() || desc.len() == 0 {
-                        error!(
-                            "Invalid descriptor chain: address = 0x{:x} length = {} write_only = {}",
-                            desc.addr().0,
-                            desc.len(),
-                            desc.is_write_only()
-                        );
-                        return Err(NetQueuePairError::DescriptorChainInvalid);
-                    }
-                    let desc_addr = desc
-                        .addr()
-                        .translate_gva(access_platform, desc.len() as usize, AccessType::Write)
-                        .map_err(|e| {
-                            NetQueuePairError::GuestMemory(vm_memory::GuestMemoryError::IOError(e))
-                        })?;
-                    guest_ranges.push((desc_addr, desc.len() as usize));
-                    next_desc = desc_chain.next();
+                for desc in desc_chain.checked_iter(access_platform, AccessType::Write) {
+                    let desc = desc.map_err(NetQueuePairError::InvalidDescriptor)?;
+                    guest_ranges.push((desc.addr(), desc.len() as usize));
+                }
+                if guest_ranges.is_empty() {
+                    return Err(NetQueuePairError::DescriptorChainTooShort);
                 }
 
                 if guest_ranges.iter().map(|(_, len)| *len).sum::<usize>() < vnet_hdr_len() {
@@ -502,8 +469,8 @@ pub enum NetQueuePairError {
     QueueIteratorFailed(#[source] virtio_queue::Error),
     #[error("Descriptor chain is too short")]
     DescriptorChainTooShort,
-    #[error("Descriptor chain does not contain valid descriptors")]
-    DescriptorChainInvalid,
+    #[error("Invalid descriptor")]
+    InvalidDescriptor(#[source] CheckedDescriptorError),
     #[error("Failed to determine if queue needed notification")]
     QueueNeedsNotification(#[source] virtio_queue::Error),
     #[error("Failed to enable notification on the queue")]
@@ -972,7 +939,12 @@ mod tests {
         let mut queue = setup_chain_queue(&mem, &[(0, 0, 0)]);
         let res =
             TxVirtio::new(0).process_desc_chain(&mem, &tap, &mut queue, &mut None, Some(&platform));
-        assert_matches!(res, Err(NetQueuePairError::DescriptorChainInvalid));
+        assert_matches!(
+            res,
+            Err(NetQueuePairError::InvalidDescriptor(
+                CheckedDescriptorError::ZeroLength(_)
+            ))
+        );
 
         let mut queue = setup_chain_queue(
             &mem,
@@ -980,6 +952,37 @@ mod tests {
         );
         let res =
             RxVirtio::new().process_desc_chain(&mem, &tap, &mut queue, &mut None, Some(&platform));
-        assert_matches!(res, Err(NetQueuePairError::DescriptorChainInvalid));
+        assert_matches!(
+            res,
+            Err(NetQueuePairError::InvalidDescriptor(
+                CheckedDescriptorError::ZeroLength(_)
+            ))
+        );
+    }
+
+    #[test]
+    fn tx_and_rx_reject_out_of_range_descriptors() {
+        const OOB_ADDR: u64 = TEST_MEM_SIZE as u64;
+
+        let mem = test_mem(TEST_MEM_SIZE);
+        let (tap, _peer) = test_tap();
+
+        let mut queue = setup_chain_queue(&mem, &[(OOB_ADDR, vnet_hdr_len() as u32, 0)]);
+        let res = TxVirtio::new(0).process_desc_chain(&mem, &tap, &mut queue, &mut None, None);
+        assert_matches!(
+            res,
+            Err(NetQueuePairError::InvalidDescriptor(
+                CheckedDescriptorError::InvalidAddress(GuestAddress(OOB_ADDR))
+            ))
+        );
+
+        let mut queue = setup_chain_queue(&mem, &[(OOB_ADDR, 4, VRING_DESC_F_WRITE as u16)]);
+        let res = RxVirtio::new().process_desc_chain(&mem, &tap, &mut queue, &mut None, None);
+        assert_matches!(
+            res,
+            Err(NetQueuePairError::InvalidDescriptor(
+                CheckedDescriptorError::InvalidAddress(GuestAddress(OOB_ADDR))
+            ))
+        );
     }
 }
