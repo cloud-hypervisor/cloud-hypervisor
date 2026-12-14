@@ -2565,6 +2565,31 @@ mod common_parallel {
         test_virtio_pmem(true, true);
     }
 
+    #[cfg(all(target_arch = "aarch64", not(feature = "mshv")))]
+    fn guest_kernel_page_size(kernel_path: &Path) -> u32 {
+        // See the header layout at linux/Documentation/arch/arm64/booting.rst.
+        let mut header = [0; 64];
+        File::open(kernel_path)
+            .and_then(|mut file| file.read_exact(&mut header))
+            .unwrap_or_else(|err| {
+                panic!(
+                    "Failed to read arm64 Image header from {}: {err}",
+                    kernel_path.display()
+                )
+            });
+        // linux/Documentation/arch/arm64/booting.rst puts the flags at offset 0x18.
+        // Kernel page size is in bits 1 and 2.
+        match (header[0x18] >> 1) & 0b11 {
+            1 => 4096,
+            2 => 16384,
+            3 => 65536,
+            _ => panic!(
+                "Arm64 Image {} does not specify a page size",
+                kernel_path.display()
+            ),
+        }
+    }
+
     #[test]
     // Linux MSHV requires writable host VMAs even for read only regions.
     #[cfg(not(feature = "mshv"))]
@@ -2574,6 +2599,14 @@ mod common_parallel {
         let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
         let guest = Guest::new(Box::new(disk_config));
 
+        // Ext4 DAX requires the filesystem block size to match the guest page size.
+        #[cfg(target_arch = "aarch64")]
+        let block_size = guest_kernel_page_size(Path::new(
+            guest.kernel_path.as_deref().expect("Missing guest kernel"),
+        ));
+        #[cfg(not(target_arch = "aarch64"))]
+        let block_size = 4096;
+
         let pmem_temp_file = pmem_backing_file(128 << 20);
         const MARKER: &str = "READONLY-PMEM";
         let fs_dir = guest.tmp_dir.as_path().join("pmem_fs");
@@ -2581,7 +2614,7 @@ mod common_parallel {
         fs::write(fs_dir.join("marker"), MARKER).unwrap();
 
         let output = Command::new("mkfs.ext4")
-            .args(["-b", "4096", "-d"])
+            .args(["-F", "-b", &block_size.to_string(), "-d"])
             .arg(&fs_dir)
             .arg(pmem_temp_file.as_path())
             .output()
