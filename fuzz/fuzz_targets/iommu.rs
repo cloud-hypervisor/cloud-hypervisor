@@ -274,7 +274,6 @@ fuzz_target!(|bytes: &[u8]| -> Corpus {
         EventFd::new(EFD_NONBLOCK).unwrap(),
         ((MEM_SIZE - IOVA_SPACE_SIZE) as u64, (MEM_SIZE - 1) as u64),
         Vec::new(),
-        guest_memory.clone(),
         fuzz_plan.address_width_bits,
         fuzz_plan.access_platform_enabled,
         None,
@@ -347,7 +346,6 @@ fuzz_target!(|bytes: &[u8]| -> Corpus {
                 EventFd::new(EFD_NONBLOCK).unwrap(),
                 ((MEM_SIZE - IOVA_SPACE_SIZE) as u64, (MEM_SIZE - 1) as u64),
                 Vec::new(),
-                guest_memory,
                 if fuzz_plan.address_width_bits == 64 {
                     IOMMU_ADDR_WIDTH_BITS
                 } else {
