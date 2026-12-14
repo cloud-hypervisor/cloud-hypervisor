@@ -27,8 +27,8 @@ use vm_memory::{
     Address as _, Bytes as _, GuestAddress, GuestMemoryBackend, GuestMemoryError,
     GuestMemoryLoadGuard,
 };
-use vm_virtio::checked_descriptor::DescriptorChainExt;
-use vm_virtio::{AccessPlatform, AccessType, Translatable};
+use vm_virtio::checked_descriptor::{CheckedDescriptor, DescriptorChainExt};
+use vm_virtio::{AccessPlatform, AccessType};
 use vmm_sys_util::file_traits::FileSync;
 
 use crate::async_io::{
@@ -185,17 +185,18 @@ impl Request {
         access_platform: Option<&dyn AccessPlatform>,
     ) -> Option<GuestAddress> {
         let status_desc = desc_chain.by_ref().last()?;
-
-        if status_desc.has_next() || !status_desc.is_write_only() || status_desc.len() == 0 {
+        if status_desc.has_next() {
             return None;
         }
 
-        let len = status_desc.len() as usize;
-        let addr = status_desc
-            .addr()
-            .translate_gva(access_platform, len, AccessType::Write)
-            .ok()?;
-        desc_chain.memory().check_range(addr, len).then_some(addr)
+        CheckedDescriptor::new(
+            status_desc,
+            desc_chain.memory(),
+            access_platform,
+            AccessType::Write,
+        )
+        .ok()
+        .map(|desc| desc.addr())
     }
 
     pub fn execute<T: FileExt + FileSync, M: GuestMemoryBackend>(
