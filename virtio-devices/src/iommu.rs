@@ -1635,13 +1635,14 @@ impl Migratable for Iommu {}
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
-    use std::io;
+    use std::process::Command;
     use std::sync::atomic::AtomicBool;
     use std::sync::{Arc, Mutex, RwLock, Weak};
+    use std::{env, io};
 
     use seccompiler::SeccompAction;
     use virtio_bindings::virtio_ring::{VRING_DESC_F_NEXT, VRING_DESC_F_WRITE};
-    use virtio_queue::QueueT;
+    use virtio_queue::{Queue, QueueT};
     use vm_device::dma_mapping::{ExternalDmaMapping, ExternalDmaMappingError};
     use vm_memory::{Bytes, GuestAddress, GuestAddressSpace};
     use vm_virtio::AccessType;
@@ -1651,13 +1652,14 @@ mod tests {
 
     use super::{
         Domain, DomainId, EndpointId, Error, ExternalMapping, ExternalMappings, Iommu,
-        IommuMapping, Mapping, Request, VIRTIO_IOMMU_S_DEVERR, VIRTIO_IOMMU_S_INVAL,
-        VIRTIO_IOMMU_S_NOENT, VIRTIO_IOMMU_S_OK, VIRTIO_IOMMU_S_RANGE, VIRTIO_IOMMU_T_ATTACH,
-        VIRTIO_IOMMU_T_DETACH, VIRTIO_IOMMU_T_MAP, VIRTIO_IOMMU_T_UNMAP, VirtioIommuReqAttach,
-        VirtioIommuReqDetach, VirtioIommuReqHead, VirtioIommuReqMap, VirtioIommuReqTail,
-        VirtioIommuReqUnmap,
+        IommuEpollHandler, IommuMapping, Mapping, Request, VIRTIO_IOMMU_S_DEVERR,
+        VIRTIO_IOMMU_S_INVAL, VIRTIO_IOMMU_S_NOENT, VIRTIO_IOMMU_S_OK, VIRTIO_IOMMU_S_RANGE,
+        VIRTIO_IOMMU_T_ATTACH, VIRTIO_IOMMU_T_DETACH, VIRTIO_IOMMU_T_MAP, VIRTIO_IOMMU_T_UNMAP,
+        VirtioIommuReqAttach, VirtioIommuReqDetach, VirtioIommuReqHead, VirtioIommuReqMap,
+        VirtioIommuReqTail, VirtioIommuReqUnmap,
     };
-    use crate::{DmaRemapping, GuestMemory};
+    use crate::seccomp_filters::{Thread, get_seccomp_filter};
+    use crate::{DmaRemapping, GuestMemory, VirtioInterrupt, VirtioInterruptType};
 
     /// Test stub for VfioDmaMapping.
     struct MockMapping;
@@ -1864,6 +1866,25 @@ mod tests {
         dma_memory: Option<&GuestMemory>,
     ) -> (Result<usize, Error>, u8) {
         let guest_memory = GuestMemory::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
+        let (mut queue, tail_addr) = queue_request(&guest_memory, type_, &body);
+        let mut desc_chain = queue.pop_descriptor_chain(guest_memory.memory()).unwrap();
+        let result = Request::parse(
+            &mut desc_chain,
+            dma_memory.unwrap_or(&guest_memory),
+            mapping,
+            ext_mapping,
+            (0, 0),
+            &[],
+            None,
+        );
+        (result, guest_memory.memory().read_obj(tail_addr).unwrap())
+    }
+
+    fn queue_request<T: IntoBytes + Immutable>(
+        guest_memory: &GuestMemory,
+        type_: u8,
+        body: &T,
+    ) -> (Queue, GuestAddress) {
         let mem = guest_memory.memory();
         let vq = VirtQueue::new(GuestAddress(0x1000), &*mem, 2);
         let req_addr = GuestAddress(0x2000);
@@ -1886,18 +1907,7 @@ mod tests {
         vq.avail.ring[0].set(0);
         vq.avail.idx.set(1);
 
-        let mut queue = vq.create_queue();
-        let mut desc_chain = queue.pop_descriptor_chain(guest_memory.memory()).unwrap();
-        let result = Request::parse(
-            &mut desc_chain,
-            dma_memory.unwrap_or(&guest_memory),
-            mapping,
-            ext_mapping,
-            (0, 0),
-            &[],
-            None,
-        );
-        (result, mem.read_obj(tail_addr).unwrap())
+        (vq.create_queue(), tail_addr)
     }
 
     #[test]
@@ -2147,15 +2157,16 @@ mod tests {
     }
 
     #[derive(Default)]
-    struct BypassRecorder {
+    struct DmaRecorder {
         maps: Mutex<Vec<(u64, u64, u64)>>,
         unmaps: Mutex<Vec<(u64, u64)>>,
-        fail_at: Option<u64>,
+        fail_map_at: Option<u64>,
+        fail_unmap: bool,
     }
 
-    impl ExternalDmaMapping for BypassRecorder {
+    impl ExternalDmaMapping for DmaRecorder {
         fn map(&self, iova: u64, gpa: u64, size: u64) -> Result<(), ExternalDmaMappingError> {
-            if self.fail_at == Some(iova) {
+            if self.fail_map_at == Some(iova) {
                 return FailingMapping.map(iova, gpa, size);
             }
             self.maps.lock().unwrap().push((iova, gpa, size));
@@ -2164,8 +2175,186 @@ mod tests {
 
         fn unmap(&self, iova: u64, size: u64) -> Result<(), ExternalDmaMappingError> {
             self.unmaps.lock().unwrap().push((iova, size));
+            if self.fail_unmap {
+                FailingMapping.unmap(iova, size)
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    #[test]
+    fn failed_map_unwinds_only_new_mappings() {
+        let mut iommu = new_iommu();
+        iommu.mapping = Arc::new(iommu_mapping(&[(0x1000, 0x4000, 0x1000)]));
+        attach_test_endpoint(&iommu.mapping, 7, 0);
+        let first = Arc::new(DmaRecorder::default());
+        let second = Arc::new(DmaRecorder {
+            fail_map_at: Some(0x3000),
+            ..Default::default()
+        });
+        iommu
+            .add_external_mapping(0, Arc::<DmaRecorder>::clone(&first))
+            .unwrap();
+        iommu
+            .add_external_mapping(7, Arc::<DmaRecorder>::clone(&second))
+            .unwrap();
+
+        let request = VirtioIommuReqMap {
+            domain: 0,
+            virt_start: 0x3000,
+            virt_end: 0x3fff,
+            phys_start: 0x5000,
+            flags: Mapping::unrestricted_flags(),
+        };
+        let (len, status) = process_request(
+            VIRTIO_IOMMU_T_MAP,
+            request,
+            &iommu.mapping,
+            &iommu.ext_mapping.lock().unwrap(),
+        );
+        assert_eq!(len.unwrap(), TAIL_LEN);
+        assert_eq!(status, VIRTIO_IOMMU_S_DEVERR);
+        assert_eq!(remaining_iovas(&iommu.mapping), [0x1000]);
+        assert_eq!(
+            *first.maps.lock().unwrap(),
+            [(0x1000, 0x4000, 0x1000), (0x3000, 0x5000, 0x1000)]
+        );
+        assert_eq!(*first.unmaps.lock().unwrap(), [(0x3000, 0x1000)]);
+        assert!(second.unmaps.lock().unwrap().is_empty());
+    }
+
+    fn is_fatal_test_child(test: &str) -> bool {
+        const CHILD: &str = "CH_IOMMU_FATAL_TEST_CHILD";
+        if env::var_os(CHILD).is_some() {
+            return true;
+        }
+        let output = Command::new(env::current_exe().unwrap())
+            .args(["--exact", test])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "status: {}\nstdout: {}\nstderr: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        false
+    }
+
+    struct NoopInterrupt;
+
+    impl VirtioInterrupt for NoopInterrupt {
+        fn trigger(&self, _: VirtioInterruptType) -> io::Result<()> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn failed_map_rollback_exits_vmm() {
+        if !is_fatal_test_child("iommu::tests::failed_map_rollback_exits_vmm") {
+            return;
+        }
+        let (mut iommu, mem) = new_iommu_with_ranges(&[(GuestAddress(0), 0x10000)]);
+        iommu.mapping = Arc::new(iommu_mapping(&[]));
+        attach_test_endpoint(&iommu.mapping, 7, 0);
+        let first = Arc::new(DmaRecorder {
+            fail_unmap: true,
+            ..Default::default()
+        });
+        iommu.add_external_mapping(0, first).unwrap();
+        iommu
+            .add_external_mapping(7, Arc::new(FailingMapping))
+            .unwrap();
+        let request = VirtioIommuReqMap {
+            domain: 0,
+            virt_start: 0x1000,
+            virt_end: 0x1fff,
+            phys_start: 0x4000,
+            flags: Mapping::unrestricted_flags(),
+        };
+        let (request_queue, _) = queue_request(&mem, VIRTIO_IOMMU_T_MAP, &request);
+        let event_fd = || EventFd::new(EFD_NONBLOCK).unwrap();
+        let mut handler = IommuEpollHandler {
+            mem,
+            request_queue,
+            _event_queue: Queue::new(2).unwrap(),
+            interrupt_cb: Arc::new(NoopInterrupt),
+            request_queue_evt: event_fd(),
+            _event_queue_evt: event_fd(),
+            kill_evt: event_fd(),
+            pause_evt: event_fd(),
+            mapping: Arc::clone(&iommu.mapping),
+            ext_mapping: Arc::clone(&iommu.ext_mapping),
+            msi_iova_space: (0, 0),
+            reserved_regions: Vec::new(),
+            input_range: None,
+        };
+
+        // Let coverage profiling fail without trapping before exit_group.
+        let filter = get_seccomp_filter(
+            &SeccompAction::Errno(libc::EPERM as u32),
+            Thread::VirtioIommu,
+        )
+        .unwrap();
+        // SAFETY: This runs in the test subprocess. The alarm terminates it
+        // if the filter denies exit_group and libc exits only the test thread.
+        unsafe { libc::alarm(30) };
+        seccompiler::apply_filter(&filter).unwrap();
+        panic!("expected fatal rollback, got {:?}", handler.request_queue());
+    }
+
+    #[test]
+    fn failed_backend_registration_unwinds_partial_replay() {
+        let mut iommu = new_iommu();
+        iommu.mapping = Arc::new(iommu_mapping(&[
+            (0x1000, 0x4000, 0x1000),
+            (0x3000, 0x6000, 0x1000),
+        ]));
+        let failing = Arc::new(DmaRecorder {
+            fail_map_at: Some(0x3000),
+            ..Default::default()
+        });
+        assert!(matches!(
+            iommu.add_external_mapping(0, Arc::<DmaRecorder>::clone(&failing)),
+            Err(Error::ExternalMapping(_))
+        ));
+        assert_eq!(*failing.unmaps.lock().unwrap(), [(0x1000, 0x1000)]);
+        assert!(iommu.ext_mapping.lock().unwrap().is_empty());
+        assert_eq!(remaining_iovas(&iommu.mapping), [0x1000, 0x3000]);
+
+        let backend = Arc::new(DmaRecorder::default());
+        iommu
+            .add_external_mapping(0, Arc::<DmaRecorder>::clone(&backend))
+            .unwrap();
+        assert_eq!(
+            *backend.maps.lock().unwrap(),
+            [(0x1000, 0x4000, 0x1000), (0x3000, 0x6000, 0x1000)]
+        );
+    }
+
+    #[test]
+    fn failed_backend_registration_cleanup_exits_vmm() {
+        if !is_fatal_test_child("iommu::tests::failed_backend_registration_cleanup_exits_vmm") {
+            return;
+        }
+        let mut iommu = new_iommu();
+        iommu.mapping = Arc::new(iommu_mapping(&[
+            (0x1000, 0x4000, 0x1000),
+            (0x3000, 0x6000, 0x1000),
+        ]));
+        let backend: Arc<dyn ExternalDmaMapping> = Arc::new(DmaRecorder {
+            fail_map_at: Some(0x3000),
+            fail_unmap: true,
+            ..Default::default()
+        });
+        panic!(
+            "expected fatal registration cleanup, got {:?}",
+            iommu.add_external_mapping(0, backend)
+        );
     }
 
     fn bypass_attach(iommu: &Iommu, memory: &GuestMemory) -> u8 {
@@ -2194,9 +2383,9 @@ mod tests {
         memory
             .add_region(&Arc::new(vm_allocator::GuestRegion::from(dynamic_region)))
             .unwrap();
-        let backend = Arc::new(BypassRecorder::default());
+        let backend = Arc::new(DmaRecorder::default());
         iommu
-            .add_external_mapping(0, Arc::<BypassRecorder>::clone(&backend))
+            .add_external_mapping(0, Arc::<DmaRecorder>::clone(&backend))
             .unwrap();
 
         assert_eq!(bypass_attach(&iommu, &memory), VIRTIO_IOMMU_S_OK);
@@ -2230,12 +2419,12 @@ mod tests {
             (GuestAddress(0x1000), 0x1000),
             (GuestAddress(0x4000), 0x2000),
         ]);
-        let backend = Arc::new(BypassRecorder {
-            fail_at: Some(0x4000),
+        let backend = Arc::new(DmaRecorder {
+            fail_map_at: Some(0x4000),
             ..Default::default()
         });
         iommu
-            .add_external_mapping(0, Arc::<BypassRecorder>::clone(&backend))
+            .add_external_mapping(0, Arc::<DmaRecorder>::clone(&backend))
             .unwrap();
 
         assert_eq!(bypass_attach(&iommu, &memory), VIRTIO_IOMMU_S_DEVERR);
@@ -2249,11 +2438,51 @@ mod tests {
         let (mut iommu, memory) = new_iommu_with_ranges(&[(GuestAddress(0x1000), 0x1000)]);
         assert_eq!(bypass_attach(&iommu, &memory), VIRTIO_IOMMU_S_OK);
 
-        let backend = Arc::new(BypassRecorder::default());
+        let backend = Arc::new(DmaRecorder::default());
         iommu
-            .add_external_mapping(0, Arc::<BypassRecorder>::clone(&backend))
+            .add_external_mapping(0, Arc::<DmaRecorder>::clone(&backend))
             .unwrap();
         assert_eq!(*backend.maps.lock().unwrap(), [(0x1000, 0x1000, 0x1000)]);
+    }
+
+    #[test]
+    fn bypass_backends_use_the_domain_identity_ranges() {
+        let (mut iommu, memory) = new_iommu_with_ranges(&[(GuestAddress(0x1000), 0x1000)]);
+        assert_eq!(bypass_attach(&iommu, &memory), VIRTIO_IOMMU_S_OK);
+        let region =
+            vm_memory::GuestRegionMmap::from_range(GuestAddress(0x8000), 0x1000, None).unwrap();
+        memory
+            .add_region(&Arc::new(vm_allocator::GuestRegion::from(region)))
+            .unwrap();
+
+        let first = Arc::new(DmaRecorder::default());
+        let second = Arc::new(DmaRecorder::default());
+        iommu
+            .add_external_mapping(0, Arc::<DmaRecorder>::clone(&first))
+            .unwrap();
+        iommu
+            .add_external_mapping(7, Arc::<DmaRecorder>::clone(&second))
+            .unwrap();
+        let (len, status) = process_request_with_memory(
+            VIRTIO_IOMMU_T_ATTACH,
+            VirtioIommuReqAttach {
+                endpoint: 7,
+                flags: super::VIRTIO_IOMMU_ATTACH_F_BYPASS,
+                ..Default::default()
+            },
+            &iommu.mapping,
+            &iommu.ext_mapping.lock().unwrap(),
+            Some(&memory),
+        );
+        assert_eq!(len.unwrap(), TAIL_LEN);
+        assert_eq!(status, VIRTIO_IOMMU_S_OK);
+
+        iommu.eject_endpoint(0);
+        iommu.eject_endpoint(7);
+        for backend in [first, second] {
+            assert_eq!(*backend.maps.lock().unwrap(), [(0x1000, 0x1000, 0x1000)]);
+            assert_eq!(*backend.unmaps.lock().unwrap(), [(0x1000, 0x1000)]);
+        }
     }
 
     #[test]
@@ -2310,6 +2539,40 @@ mod tests {
             ]
         );
         assert_eq!(remaining_iovas(&iommu.mapping), vec![0x3000]);
+    }
+
+    #[test]
+    fn failed_unmap_exits_vmm() {
+        if !is_fatal_test_child("iommu::tests::failed_unmap_exits_vmm") {
+            return;
+        }
+        let mapping = Arc::new(iommu_mapping(&[(0x1000, 0x4000, 0x1000)]));
+        let backends =
+            ExternalMappings::from([(0, ExternalMapping::new(Arc::new(FailingMapping)))]);
+        panic!(
+            "expected fatal unmap, got {:?}",
+            run_unmap(0x1000, 0x1fff, &mapping, &backends)
+        );
+    }
+
+    #[test]
+    fn failed_eject_exits_vmm() {
+        if !is_fatal_test_child("iommu::tests::failed_eject_exits_vmm") {
+            return;
+        }
+        let mut iommu = new_iommu();
+        iommu.mapping = Arc::new(iommu_mapping(&[(0x1000, 0x4000, 0x1000)]));
+        iommu
+            .add_external_mapping(
+                0,
+                Arc::new(DmaRecorder {
+                    fail_unmap: true,
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+        iommu.eject_endpoint(0);
+        panic!("expected fatal eject");
     }
 
     fn run_unmap(
