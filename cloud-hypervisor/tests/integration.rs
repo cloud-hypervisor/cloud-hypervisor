@@ -2155,8 +2155,9 @@ mod common_parallel {
         fs::create_dir(&fs_dir).unwrap();
         fs::write(fs_dir.join("marker"), MARKER).unwrap();
 
+        // Ext4 DAX requires the filesystem block size to match the guest page size.
         let output = Command::new("mkfs.ext4")
-            .args(["-b", "4096", "-d"])
+            .args(["-F", "-b", &guest.page_size().to_string(), "-d"])
             .arg(&fs_dir)
             .arg(pmem_temp_file.as_path())
             .output()
