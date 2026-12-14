@@ -264,21 +264,37 @@ pub type Result<T> = result::Result<T, Error>;
 
 #[derive(Debug, Error)]
 enum MigratableCpuError {
-    #[error("Could not get vCPU state")]
-    GetVcpuState(#[source] HypervisorCpuError),
+    #[error("Could not get the state of vCPU {vcpu_id}")]
+    GetVcpuState {
+        vcpu_id: u32,
+        #[source]
+        source: HypervisorCpuError,
+    },
 
-    #[error("Could not get vCPU state from snapshot")]
-    LoadVcpuState(#[source] MigratableError),
+    #[error("Could not get the state of vCPU {vcpu_id} from the snapshot")]
+    LoadVcpuState {
+        vcpu_id: u32,
+        #[source]
+        source: MigratableError,
+    },
 
     #[cfg(target_arch = "aarch64")]
-    #[error("Could not finalize vCPU state")]
-    FinalizeVcpu(#[source] Error),
+    #[error("Could not finalize the state of vCPU {vcpu_id}")]
+    FinalizeVcpu {
+        vcpu_id: u32,
+        #[source]
+        source: Error,
+    },
 
     #[error("Error signalling vCPUs")]
     SignalVcpus(#[source] Error),
 
-    #[error("Could not set the vCPU state")]
-    SetVcpuState(#[source] HypervisorCpuError),
+    #[error("Could not set the state of vCPU {vcpu_id}")]
+    SetVcpuState {
+        vcpu_id: u32,
+        #[source]
+        source: HypervisorCpuError,
+    },
 
     #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
     #[error("Could not notify guest it has been paused")]
@@ -756,7 +772,10 @@ impl Snapshottable for Vcpu {
         let saved_state = self
             .vcpu
             .state()
-            .map_err(MigratableCpuError::GetVcpuState)
+            .map_err(|source| MigratableCpuError::GetVcpuState {
+                vcpu_id: self.id,
+                source,
+            })
             .map_err(|e| MigratableError::Snapshot(e.into()))?;
 
         Ok(Snapshot::from_data(SnapshotData::new_from_state(
@@ -769,17 +788,26 @@ impl Vcpu {
     fn restore(&self, snapshot: &Snapshot) -> result::Result<(), MigratableError> {
         let state: CpuState = snapshot
             .to_state()
-            .map_err(MigratableCpuError::LoadVcpuState)
+            .map_err(|source| MigratableCpuError::LoadVcpuState {
+                vcpu_id: self.id,
+                source,
+            })
             .map_err(|e| MigratableError::Restore(e.into()))?;
 
         #[cfg(target_arch = "aarch64")]
         self.finalize(state.pre_finalize_regs())
-            .map_err(MigratableCpuError::FinalizeVcpu)
+            .map_err(|source| MigratableCpuError::FinalizeVcpu {
+                vcpu_id: self.id,
+                source,
+            })
             .map_err(|e| MigratableError::Restore(e.into()))?;
 
         self.vcpu
             .set_state(&state)
-            .map_err(MigratableCpuError::SetVcpuState)
+            .map_err(|source| MigratableCpuError::SetVcpuState {
+                vcpu_id: self.id,
+                source,
+            })
             .map_err(|e| MigratableError::Restore(e.into()))
     }
 }
