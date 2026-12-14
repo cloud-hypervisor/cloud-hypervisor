@@ -2543,9 +2543,9 @@ impl VfioCommon {
             .transition_migration_state_with_recovery(VfioMigrationState::Stop, None)
             .map_err(|e| MigratableError::Snapshot(e.into()));
 
-        let data = data.map_err(|e| {
-            MigratableError::Snapshot(VfioMigrationError::ReadMigrationData(e).into())
-        })?;
+        let data = data
+            .map_err(VfioMigrationError::ReadMigrationData)
+            .map_err(|e| MigratableError::Snapshot(e.into()))?;
         stop?;
         Ok(data)
     }
@@ -2582,9 +2582,8 @@ impl VfioCommon {
         let negotiated = self
             .vfio_wrapper
             .start_dma_logging(page_size, ranges)
-            .map_err(|e| {
-                MigratableError::StartDirtyLog(VfioMigrationError::StartDmaLogging(e).into())
-            })?;
+            .map_err(VfioMigrationError::StartDmaLogging)
+            .map_err(|e| MigratableError::StartDirtyLog(e.into()))?;
         debug!(
             "VFIO DMA logging started over {} range(s), requested page size {page_size:#x}, device granularity {negotiated:#x}",
             ranges.len()
@@ -2597,9 +2596,10 @@ impl VfioCommon {
         if self.dma_logging_page_size.take().is_none() {
             return Ok(());
         }
-        self.vfio_wrapper.stop_dma_logging().map_err(|e| {
-            MigratableError::StopDirtyLog(VfioMigrationError::StopDmaLogging(e).into())
-        })
+        self.vfio_wrapper
+            .stop_dma_logging()
+            .map_err(VfioMigrationError::StopDmaLogging)
+            .map_err(|e| MigratableError::StopDirtyLog(e.into()))
     }
 
     // Reports per range dirty bitmaps from the kernel, merged into a single
@@ -2617,9 +2617,8 @@ impl VfioCommon {
             let range_table = self
                 .vfio_wrapper
                 .report_dma_logging(*range, page_size)
-                .map_err(|e| {
-                    MigratableError::DirtyLog(VfioMigrationError::ReportDmaLogging(e).into())
-                })?;
+                .map_err(VfioMigrationError::ReportDmaLogging)
+                .map_err(|e| MigratableError::DirtyLog(e.into()))?;
             table.extend(range_table);
         }
         Ok(table)

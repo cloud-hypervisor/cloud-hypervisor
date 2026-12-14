@@ -760,15 +760,16 @@ impl EpollHelperHandler for IommuEpollHandler {
             REQUEST_Q_EVENT => {
                 self.request_queue_evt
                     .read()
-                    .map_err(|e| EpollHelperError::HandleEvent(Error::ReadQueueEvent(e).into()))?;
+                    .map_err(Error::ReadQueueEvent)
+                    .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
 
                 let needs_notification = self
                     .request_queue()
                     .map_err(|e| EpollHelperError::ProcessQueue(e.into()))?;
                 if needs_notification {
-                    self.signal_used_queue(0).map_err(|e| {
-                        EpollHelperError::HandleEvent(Error::SignalUsedQueue(e).into())
-                    })?;
+                    self.signal_used_queue(0)
+                        .map_err(Error::SignalUsedQueue)
+                        .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
                 }
             }
             _ => {

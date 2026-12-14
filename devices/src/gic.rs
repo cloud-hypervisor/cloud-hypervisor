@@ -175,7 +175,8 @@ impl Pausable for Gic {
             .lock()
             .unwrap()
             .save_data_tables()
-            .map_err(|e| MigratableError::Pause(Error::SaveGicPendingTables(e).into()))?;
+            .map_err(Error::SaveGicPendingTables)
+            .map_err(|e| MigratableError::Pause(e.into()))?;
         Ok(())
     }
 }
