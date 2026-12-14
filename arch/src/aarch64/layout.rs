@@ -103,7 +103,7 @@ pub const LEGACY_GIC_V3_DIST_START: GuestAddress = GuestAddress(0x0900_0000 - GI
 pub const LEGACY_SERIAL_MAPPED_IO_START: GuestAddress = GuestAddress(0x0900_0000);
 pub const LEGACY_RTC_MAPPED_IO_START: GuestAddress = GuestAddress(0x0901_0000);
 pub const LEGACY_GPIO_MAPPED_IO_START: GuestAddress = GuestAddress(0x0902_0000);
-pub const ACPI_TAD_MAPPED_IO_START: GuestAddress = GuestAddress(0x0904_0000);
+pub const LEGACY_ACPI_TAD_MAPPED_IO_START: GuestAddress = GuestAddress(0x0904_0000);
 
 /// Space 0x0905_0000 ~ 0x0906_0000 is reserved for pcie io address
 pub const MEM_PCI_IO_START: GuestAddress = GuestAddress(0x0905_0000);

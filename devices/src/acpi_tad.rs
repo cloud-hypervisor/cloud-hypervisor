@@ -40,6 +40,8 @@ pub struct AcpiTadState {
     offset_seconds: i64,
     time: AcpiTime,
     status: u32,
+    #[serde(default)]
+    pub address: Option<u64>,
 }
 
 pub struct AcpiTadDevice {
@@ -49,10 +51,9 @@ pub struct AcpiTadDevice {
 
 impl AcpiTadDevice {
     pub fn new(address: GuestAddress, state: Option<AcpiTadState>) -> Self {
-        Self {
-            address,
-            state: state.unwrap_or_default(),
-        }
+        let mut state = state.unwrap_or_default();
+        state.address = Some(address.0);
+        Self { address, state }
     }
 }
 
@@ -147,10 +148,12 @@ impl Aml for AcpiTadDevice {
                 &aml::Name::new("_HID".into(), &"ACPI000E"),
                 &aml::Name::new(
                     "_CRS".into(),
-                    &aml::ResourceTemplate::new(vec![&aml::Memory32Fixed::new(
+                    &aml::ResourceTemplate::new(vec![&aml::AddressSpace::new_memory(
+                        aml::AddressSpaceCacheable::NotCacheable,
                         true,
-                        self.address.0 as u32,
-                        ACPI_TAD_MMIO_SIZE as u32,
+                        self.address.0,
+                        self.address.0 + ACPI_TAD_MMIO_SIZE - 1,
+                        None,
                     )]),
                 ),
                 &aml::OpRegion::new(
