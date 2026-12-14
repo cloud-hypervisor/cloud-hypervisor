@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use serial_buffer::{SerialBuffer, SocketConsole, TeeWriter};
 use thiserror::Error;
 use virtio_queue::{Queue, QueueT};
-use vm_memory::{Bytes, GuestAddressSpace};
+use vm_memory::GuestAddressSpace;
 use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
 use vm_virtio::checked_descriptor::QueueExt;
 use vm_virtio::{AccessPlatform, AccessType};
@@ -259,10 +259,7 @@ impl ConsoleEpollHandler {
             {
                 let len = cmp::min(desc.len() as usize, in_buffer.len());
                 let source: Vec<u8> = in_buffer.range(..len).copied().collect();
-                if let Err(e) = desc
-                    .contiguous_addr()
-                    .and_then(|addr| desc_chain.memory().write_slice(&source, addr))
-                {
+                if let Err(e) = desc.write_slice(desc_chain.memory(), &source, 0) {
                     warn!("Failed to write to receiveq descriptor: {e}");
                     break;
                 }
@@ -302,13 +299,12 @@ impl ConsoleEpollHandler {
             while let Some(Ok(desc)) = desc_chain.next() {
                 if let Some(out) = &mut self.out {
                     let mut buf: Vec<u8> = Vec::new();
-                    if let Err(e) = desc.contiguous_addr().and_then(|addr| {
-                        desc_chain.memory().write_all_volatile_to(
-                            addr,
-                            &mut buf,
-                            desc.len() as usize,
-                        )
-                    }) {
+                    if let Err(e) = desc.write_all_volatile_to(
+                        desc_chain.memory(),
+                        &mut buf,
+                        desc.len() as usize,
+                        0,
+                    ) {
                         warn!("Failed to read from transmitq descriptor: {e}");
                         continue;
                     }
@@ -976,8 +972,10 @@ mod tests {
     use std::os::unix::net::UnixStream;
 
     use virtio_bindings::virtio_ring::VRING_DESC_F_WRITE;
-    use vm_memory::GuestAddress;
-    use vm_virtio::queue::testing::VirtQueue as GuestQ;
+    use vm_memory::bitmap::Bitmap;
+    use vm_memory::{Bytes, GuestAddress, GuestMemoryBackend};
+    use vm_virtio::AccessType;
+    use vm_virtio::queue::testing::{MockAccessPlatform, VirtQueue as GuestQ};
 
     use super::*;
 
@@ -1021,6 +1019,85 @@ mod tests {
         );
         let helper = EpollHelper::new(&handler.kill_evt, &handler.pause_evt).unwrap();
         (handler, helper)
+    }
+
+    #[test]
+    fn input_spans_noncontiguous_translated_buffer() {
+        let guest_memory = GuestMemory::from_ranges(&[(GuestAddress(0), 0x80000)]).unwrap();
+        let mem = guest_memory.memory();
+        let rx = GuestQ::new(GuestAddress(0x1000), &*mem, 4);
+        let tx = GuestQ::new(GuestAddress(0x2000), &*mem, 4);
+        rx.dtable[0].set(0x100000, 16, VRING_DESC_F_WRITE as u16, 0);
+        rx.avail.ring[0].set(0);
+        rx.avail.idx.set(1);
+        for addr in [0x40000, 0x20000] {
+            mem.write_slice(&[0xcd; 8], GuestAddress(addr)).unwrap();
+        }
+        let region = mem.find_region(GuestAddress(0)).unwrap();
+        let bitmap = region.bitmap();
+        bitmap.reset();
+        let (mut handler, _helper) = setup_handler(
+            guest_memory.clone(),
+            rx.create_queue(),
+            tx.create_queue(),
+            Endpoint::Null,
+            None,
+        );
+        handler.access_platform = Some(Arc::new(MockAccessPlatform {
+            addr: 0x100000,
+            len: 16,
+            access_type: AccessType::Write,
+            ranges: vec![(0x40000, 8), (0x20000, 8)],
+        }));
+        handler.in_buffer.lock().unwrap().extend(b"abcdefghij");
+
+        assert!(handler.process_input_queue().unwrap());
+        assert!(handler.in_buffer.lock().unwrap().is_empty());
+        assert_eq!(rx.used.idx.get(), 1);
+        assert_eq!(rx.used.ring[0].get().len(), 10);
+        let mut bytes = [0; 8];
+        mem.read_slice(&mut bytes, GuestAddress(0x40000)).unwrap();
+        assert_eq!(&bytes, b"abcdefgh");
+        mem.read_slice(&mut bytes, GuestAddress(0x20000)).unwrap();
+        assert_eq!(bytes, [b'i', b'j', 0xcd, 0xcd, 0xcd, 0xcd, 0xcd, 0xcd]);
+        assert!(bitmap.dirty_at(0x40000));
+        assert!(bitmap.dirty_at(0x20000));
+        assert!(!bitmap.dirty_at(0x30000));
+    }
+
+    #[test]
+    fn output_spans_noncontiguous_translated_buffer() {
+        let guest_memory = GuestMemory::from_ranges(&[(GuestAddress(0), 0x80000)]).unwrap();
+        let mem = guest_memory.memory();
+        let rx = GuestQ::new(GuestAddress(0x1000), &*mem, 4);
+        let tx = GuestQ::new(GuestAddress(0x2000), &*mem, 4);
+        tx.dtable[0].set(0x100000, 16, 0, 0);
+        tx.avail.ring[0].set(0);
+        tx.avail.idx.set(1);
+        mem.write_slice(b"abcdefgh", GuestAddress(0x40000)).unwrap();
+        mem.write_slice(b"ijklmnop", GuestAddress(0x20000)).unwrap();
+        let (output, mut peer) = UnixStream::pair().unwrap();
+        peer.set_nonblocking(true).unwrap();
+        let (mut handler, _helper) = setup_handler(
+            guest_memory.clone(),
+            rx.create_queue(),
+            tx.create_queue(),
+            Endpoint::File(Arc::new(File::from(OwnedFd::from(output)))),
+            None,
+        );
+        handler.access_platform = Some(Arc::new(MockAccessPlatform {
+            addr: 0x100000,
+            len: 16,
+            access_type: AccessType::Read,
+            ranges: vec![(0x40000, 8), (0x20000, 8)],
+        }));
+
+        assert!(handler.process_output_queue().unwrap());
+        let mut bytes = [0; 16];
+        peer.read_exact(&mut bytes).unwrap();
+        assert_eq!(&bytes, b"abcdefghijklmnop");
+        assert_eq!(tx.used.idx.get(), 1);
+        assert_eq!(tx.used.ring[0].get().len(), 0);
     }
 
     #[test]
