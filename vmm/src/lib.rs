@@ -340,11 +340,11 @@ enum MigrationReceiveError {
     #[error("Error receiving slot from socket")]
     ReceiveMemoryFd(#[source] errno::Error),
 
-    #[error("Failed to receive socket")]
-    MissingMemoryFd,
+    #[error("No memory FD received for memory slot {slot}")]
+    MissingMemoryFd { slot: u32 },
 
-    #[error("Unsupported socket type")]
-    UnsupportedSocketType,
+    #[error("Cannot receive memory FDs over a {socket} socket, only over a UNIX socket")]
+    UnsupportedSocketType { socket: String },
 
     #[error("Can't handle command {command:?} in current receive state {state}")]
     InvalidCommand {
@@ -1276,14 +1276,17 @@ impl Vmm {
                 .recv_with_fd(&mut buf)
                 .map_err(MigrationReceiveError::ReceiveMemoryFd)
                 .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
+            let slot = u32::from_le_bytes(buf);
 
-            file.ok_or_else(|| {
-                MigratableError::MigrateReceive(MigrationReceiveError::MissingMemoryFd.into())
-            })
-            .map(|file| (u32::from_le_bytes(buf), file))
+            file.ok_or(MigrationReceiveError::MissingMemoryFd { slot })
+                .map_err(|e| MigratableError::MigrateReceive(e.into()))
+                .map(|file| (slot, file))
         } else {
             Err(MigratableError::MigrateReceive(
-                MigrationReceiveError::UnsupportedSocketType.into(),
+                MigrationReceiveError::UnsupportedSocketType {
+                    socket: format!("{socket:?}"),
+                }
+                .into(),
             ))
         }
     }
