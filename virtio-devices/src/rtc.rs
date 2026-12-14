@@ -17,8 +17,8 @@ use thiserror::Error;
 use virtio_queue::{Queue, QueueT};
 use vm_memory::{Address, Bytes, GuestAddressSpace, guest_memory};
 use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
-use vm_virtio::AccessPlatform;
-use vm_virtio::checked_descriptor::DescriptorChainExt;
+use vm_virtio::checked_descriptor::{CheckedDescriptorError, DescriptorChainExt};
+use vm_virtio::{AccessPlatform, AccessType};
 use vmm_sys_util::eventfd::EventFd;
 use zerocopy::{FromBytes, FromZeros, Immutable, IntoBytes};
 
@@ -152,7 +152,9 @@ enum Error {
     #[error("Descriptor chain too short")]
     DescriptorChainTooShort,
     #[error("Invalid descriptor")]
-    InvalidDescriptor,
+    InvalidDescriptor(#[source] CheckedDescriptorError),
+    #[error("Descriptor too short")]
+    DescriptorTooShort,
     #[error("Failed to read request from guest memory")]
     GuestMemoryRead(#[source] guest_memory::Error),
     #[error("Failed to write to guest memory")]
@@ -212,14 +214,13 @@ impl RtcEpollHandler {
         M::Target: vm_memory::GuestMemoryBackend,
     {
         let req_desc = desc_chain
-            .next_checked(access_platform)
-            .map_err(|addr| Error::GuestMemoryRead(guest_memory::Error::InvalidGuestAddress(addr)))?
+            .next_checked(access_platform, AccessType::Read)
+            .map_err(Error::InvalidDescriptor)?
             .ok_or(Error::DescriptorChainTooShort)?;
         let req_len = req_desc.len();
 
-        // The request descriptor must be readable by the device.
-        if req_desc.is_write_only() || req_len < size_of::<VirtioRtcReqHead>() as u32 {
-            return Err(Error::InvalidDescriptor);
+        if req_len < size_of::<VirtioRtcReqHead>() as u32 {
+            return Err(Error::DescriptorTooShort);
         }
 
         // Read the request header
@@ -232,7 +233,9 @@ impl RtcEpollHandler {
         let body_addr = req_desc
             .addr()
             .checked_add(size_of::<VirtioRtcReqHead>() as u64)
-            .ok_or(Error::InvalidDescriptor)?;
+            .ok_or_else(|| {
+                Error::GuestMemoryRead(guest_memory::Error::InvalidGuestAddress(req_desc.addr()))
+            })?;
 
         // Parse the full request based on msg_type
         let request = match req_head.msg_type {
@@ -292,16 +295,9 @@ impl RtcEpollHandler {
         let response = Self::handle_request(&request);
 
         let resp_desc = desc_chain
-            .next_checked(access_platform)
-            .map_err(|addr| {
-                Error::GuestMemoryWrite(guest_memory::Error::InvalidGuestAddress(addr))
-            })?
+            .next_checked(access_platform, AccessType::Write)
+            .map_err(Error::InvalidDescriptor)?
             .ok_or(Error::DescriptorChainTooShort)?;
-
-        // The response descriptor must be writable by the device.
-        if !resp_desc.is_write_only() {
-            return Err(Error::InvalidDescriptor);
-        }
 
         let resp_len = match &response {
             VirtioRtcResponse::Cfg(_) => size_of::<VirtioRtcRespCfg>() as u32,
@@ -325,7 +321,7 @@ impl RtcEpollHandler {
                     .map_err(Error::GuestMemoryWrite)?;
                 return Ok(size_of::<VirtioRtcRespHead>() as u32);
             }
-            return Err(Error::InvalidDescriptor);
+            return Err(Error::DescriptorTooShort);
         }
 
         match &response {

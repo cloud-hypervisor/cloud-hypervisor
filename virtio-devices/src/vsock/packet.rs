@@ -24,8 +24,8 @@ use vm_memory::{
     Address, Bytes, GuestAddress, GuestAddressSpace, GuestMemoryBackend, ReadVolatile,
     VolatileMemoryError, WriteVolatile,
 };
-use vm_virtio::AccessPlatform;
 use vm_virtio::checked_descriptor::DescriptorChainExt;
+use vm_virtio::{AccessPlatform, AccessType};
 
 use super::{Result, VsockError, defs};
 use crate::GuestMemory;
@@ -282,15 +282,9 @@ impl VsockPacket {
         M::Target: GuestMemoryBackend,
     {
         let head = desc_chain
-            .next_checked(access_platform)
-            .map_err(|_| VsockError::GuestMemory)?
+            .next_checked(access_platform, AccessType::Read)
+            .map_err(VsockError::InvalidDescriptor)?
             .ok_or(VsockError::HdrDescMissing)?;
-
-        // All buffers in the TX queue must be readable.
-        //
-        if head.is_write_only() {
-            return Err(VsockError::UnreadableDescriptor);
-        }
 
         // The packet header should fit inside the head descriptor.
         if head.len() < VSOCK_PKT_HDR_SIZE as u32 {
@@ -348,14 +342,9 @@ impl VsockPacket {
 
         // The packet data starts in the descriptor after the header.
         let buf_desc = desc_chain
-            .next_checked(access_platform)
-            .map_err(|_| VsockError::GuestMemory)?
+            .next_checked(access_platform, AccessType::Read)
+            .map_err(VsockError::InvalidDescriptor)?
             .ok_or(VsockError::BufDescMissing)?;
-
-        // TX data should be read-only.
-        if buf_desc.is_write_only() {
-            return Err(VsockError::UnreadableDescriptor);
-        }
 
         if buf_desc.has_next() {
             // Multiple data descriptors -- copy into a linear buffer.
@@ -364,12 +353,8 @@ impl VsockPacket {
             let mut cur_desc = Some(buf_desc);
 
             while let Some(desc) = cur_desc {
-                if desc.is_write_only() {
-                    return Err(VsockError::UnreadableDescriptor);
-                }
-
                 let desc_len = desc.len() as usize;
-                if desc_len > 0 && offset < total_len {
+                if offset < total_len {
                     let to_copy = cmp::min(desc_len, total_len - offset);
                     desc_chain
                         .memory()
@@ -381,8 +366,8 @@ impl VsockPacket {
                 cur_desc = if desc.has_next() {
                     Some(
                         desc_chain
-                            .next_checked(access_platform)
-                            .map_err(|_| VsockError::GuestMemory)?
+                            .next_checked(access_platform, AccessType::Read)
+                            .map_err(VsockError::InvalidDescriptor)?
                             .ok_or(VsockError::BufDescMissing)?,
                     )
                 } else {
@@ -424,15 +409,9 @@ impl VsockPacket {
         M::Target: GuestMemoryBackend,
     {
         let head = desc_chain
-            .next_checked(access_platform)
-            .map_err(|_| VsockError::GuestMemory)?
+            .next_checked(access_platform, AccessType::Write)
+            .map_err(VsockError::InvalidDescriptor)?
             .ok_or(VsockError::HdrDescMissing)?;
-
-        // All RX buffers must be writable.
-        //
-        if !head.is_write_only() {
-            return Err(VsockError::UnwritableDescriptor);
-        }
 
         // The packet header should fit inside the head descriptor.
         if head.len() < VSOCK_PKT_HDR_SIZE as u32 {
@@ -454,13 +433,9 @@ impl VsockPacket {
         // Prior to Linux v6.3 there are two descriptors
         let (buf_size, buf_addr) = if head.has_next() {
             let buf_desc = desc_chain
-                .next_checked(access_platform)
-                .map_err(|_| VsockError::GuestMemory)?
+                .next_checked(access_platform, AccessType::Write)
+                .map_err(VsockError::InvalidDescriptor)?
                 .ok_or(VsockError::BufDescMissing)?;
-
-            if !buf_desc.is_write_only() {
-                return Err(VsockError::UnwritableDescriptor);
-            }
 
             let buf_size = buf_desc.len() as usize;
 
@@ -471,11 +446,7 @@ impl VsockPacket {
                 return Err(VsockError::BufDescTooSmall);
             }
 
-            if buf_size == 0 {
-                (0, None)
-            } else {
-                (buf_size, Some(buf_desc.addr()))
-            }
+            (buf_size, Some(buf_desc.addr()))
         } else {
             let buf_size: usize = head.len() as usize - VSOCK_PKT_HDR_SIZE;
             if buf_size == 0 {
@@ -692,6 +663,7 @@ mod tests {
     use virtio_bindings::virtio_ring::{VRING_DESC_F_NEXT, VRING_DESC_F_WRITE};
     use virtio_queue::QueueOwnedT;
     use vm_memory::GuestAddress;
+    use vm_virtio::checked_descriptor::CheckedDescriptorError;
     use vm_virtio::queue::testing::{VirtQueue as GuestQ, VirtqDesc as GuestQDesc};
 
     use super::super::tests::TestContext;
@@ -766,7 +738,12 @@ mod tests {
             handler_ctx.guest_txvq.dtable[0]
                 .flags
                 .set(VRING_DESC_F_WRITE.try_into().unwrap());
-            expect_asm_error!(tx, test_ctx, handler_ctx, VsockError::UnreadableDescriptor);
+            expect_asm_error!(
+                tx,
+                test_ctx,
+                handler_ctx,
+                VsockError::InvalidDescriptor(CheckedDescriptorError::WrongDirection(_))
+            );
         }
 
         // Test case: header descriptor has insufficient space to hold the packet header.
@@ -813,7 +790,12 @@ mod tests {
             handler_ctx.guest_txvq.dtable[1]
                 .flags
                 .set(VRING_DESC_F_WRITE.try_into().unwrap());
-            expect_asm_error!(tx, test_ctx, handler_ctx, VsockError::UnreadableDescriptor);
+            expect_asm_error!(
+                tx,
+                test_ctx,
+                handler_ctx,
+                VsockError::InvalidDescriptor(CheckedDescriptorError::WrongDirection(_))
+            );
         }
 
         // Test case: the buffer descriptor cannot fit all the data advertised by the
@@ -910,14 +892,24 @@ mod tests {
         {
             create_context!(test_ctx, handler_ctx);
             handler_ctx.guest_rxvq.dtable[0].flags.set(0);
-            expect_asm_error!(rx, test_ctx, handler_ctx, VsockError::UnwritableDescriptor);
+            expect_asm_error!(
+                rx,
+                test_ctx,
+                handler_ctx,
+                VsockError::InvalidDescriptor(CheckedDescriptorError::WrongDirection(_))
+            );
         }
 
         // Test case: read-only RX packet buffer.
         {
             create_context!(test_ctx, handler_ctx);
             handler_ctx.guest_rxvq.dtable[1].flags.set(0);
-            expect_asm_error!(rx, test_ctx, handler_ctx, VsockError::UnwritableDescriptor);
+            expect_asm_error!(
+                rx,
+                test_ctx,
+                handler_ctx,
+                VsockError::InvalidDescriptor(CheckedDescriptorError::WrongDirection(_))
+            );
         }
 
         // Test case: RX descriptor head cannot fit the entire packet header.

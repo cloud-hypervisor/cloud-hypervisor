@@ -19,6 +19,7 @@ use std::str::FromStr;
 
 use packet::VsockPacket;
 use thiserror::Error;
+use vm_virtio::checked_descriptor::CheckedDescriptorError;
 
 pub use self::device::Vsock;
 pub use self::unix::{VsockUnixBackend, VsockUnixError};
@@ -143,12 +144,9 @@ pub enum VsockError {
     /// A data buffer was expected for the provided packet, but it is missing.
     #[error("A data buffer was expected for the provided packet, but it is missing")]
     PktBufMissing,
-    /// Encountered an unexpected write-only virtio descriptor.
-    #[error("Encountered an unexpected write-only virtio descriptor")]
-    UnreadableDescriptor,
-    /// Encountered an unexpected read-only virtio descriptor.
-    #[error("Encountered an unexpected read-only virtio descriptor")]
-    UnwritableDescriptor,
+    /// Invalid virtio descriptor.
+    #[error("Invalid virtio descriptor")]
+    InvalidDescriptor(#[source] CheckedDescriptorError),
 }
 type Result<T> = result::Result<T, VsockError>;
 

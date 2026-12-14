@@ -2,22 +2,17 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! Centralized descriptor buffer validation for virtio devices.
-//!
-//! [`QueueExt::pop_checked_chain`] and [`DescriptorChainExt::checked_iter`]
-//! yield descriptors after translating each nonempty buffer's address and
-//! checking its range against guest memory.
+//! Centralized descriptor validation for virtio devices.
 
 use std::io;
 use std::ops::Deref;
 
-use log::warn;
 use thiserror::Error;
 use virtio_queue::desc::split::Descriptor;
 use virtio_queue::{DescriptorChain, Queue, QueueT};
 use vm_memory::{GuestAddress, GuestMemoryBackend};
 
-use crate::{AccessPlatform, AccessType, Translatable};
+use crate::{AccessPlatform, AccessType};
 
 #[derive(Debug, Error)]
 pub enum CheckedDescriptorError {
@@ -78,16 +73,9 @@ impl CheckedDescriptor {
         self.addr
     }
 
+    #[allow(clippy::len_without_is_empty)]
     pub fn len(&self) -> u32 {
         self.inner.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.inner.len() == 0
-    }
-
-    pub fn is_write_only(&self) -> bool {
-        self.inner.is_write_only()
     }
 
     pub fn has_next(&self) -> bool {
@@ -95,16 +83,11 @@ impl CheckedDescriptor {
     }
 }
 
-/// Iterator adapter that validates each descriptor's buffer against guest
-/// memory before yielding it.
-///
-/// Each call to [`Iterator::next`] returns `Some(Ok(desc))` for a valid
-/// descriptor, `Some(Err(addr))` when validation rejects a descriptor
-/// (with the offending guest address), or `None` when the chain is
-/// exhausted.
+/// Iterator adapter that validates descriptors via [`CheckedDescriptor::new`].
 pub struct CheckedDescriptorIter<'a, M> {
     chain: &'a mut DescriptorChain<M>,
     access_platform: Option<&'a dyn AccessPlatform>,
+    access_type: AccessType,
     done: bool,
 }
 
@@ -116,10 +99,12 @@ where
     pub fn new(
         chain: &'a mut DescriptorChain<M>,
         access_platform: Option<&'a dyn AccessPlatform>,
+        access_type: AccessType,
     ) -> Self {
         Self {
             chain,
             access_platform,
+            access_type,
             done: false,
         }
     }
@@ -130,57 +115,18 @@ where
     M: Deref,
     M::Target: GuestMemoryBackend,
 {
-    type Item = Result<CheckedDescriptor, GuestAddress>;
+    type Item = Result<CheckedDescriptor, CheckedDescriptorError>;
 
     fn next(&mut self) -> Option<Self::Item> {
         if self.done {
             return None;
         }
 
-        let desc = self.chain.next()?;
-
-        // A zero length descriptor describes no buffer, so skip
-        // translation and range checks and let the device layer
-        // decide. See CVE-2023-5158 for why hosts must tolerate them.
-        if desc.len() == 0 {
-            return Some(Ok(CheckedDescriptor {
-                addr: desc.addr(),
-                inner: desc,
-            }));
-        }
-
-        let desc_addr = desc.addr();
-        let desc_len = desc.len() as usize;
-        let access_type = if desc.is_write_only() {
-            AccessType::Write
-        } else {
-            AccessType::Read
-        };
-
-        let result = desc_addr
-            .translate_gva(self.access_platform, desc_len, access_type)
-            .map_err(|_| {
-                warn!(
-                    "Descriptor address translation failed: addr=0x{:x} len={}",
-                    desc_addr.0, desc_len
-                );
-                desc_addr
-            })
-            .and_then(|addr| {
-                if self.chain.memory().check_range(addr, desc_len) {
-                    Ok(CheckedDescriptor { inner: desc, addr })
-                } else {
-                    warn!(
-                        "Descriptor buffer extends past guest memory: addr=0x{:x} len={}",
-                        addr.0, desc_len
-                    );
-                    Err(addr)
-                }
-            });
-
-        if result.is_err() {
-            self.done = true;
-        }
+        let result = self
+            .chain
+            .next_checked(self.access_platform, self.access_type)
+            .transpose()?;
+        self.done = result.is_err();
         Some(result)
     }
 }
@@ -190,18 +136,14 @@ pub trait DescriptorChainExt<M> {
     fn checked_iter<'a>(
         &'a mut self,
         access_platform: Option<&'a dyn AccessPlatform>,
+        access_type: AccessType,
     ) -> CheckedDescriptorIter<'a, M>;
 
-    /// Fetch the next descriptor from the chain, validating its buffer range
-    /// against guest memory.
-    ///
-    /// Returns `Ok(None)` when the chain is exhausted, and
-    /// `Err(failing_addr)` when validation rejected a descriptor. Callers can
-    /// map the failing address into a domain specific error.
     fn next_checked(
         &mut self,
         access_platform: Option<&dyn AccessPlatform>,
-    ) -> Result<Option<CheckedDescriptor>, GuestAddress>;
+        access_type: AccessType,
+    ) -> Result<Option<CheckedDescriptor>, CheckedDescriptorError>;
 }
 
 impl<M> DescriptorChainExt<M> for DescriptorChain<M>
@@ -212,19 +154,19 @@ where
     fn checked_iter<'a>(
         &'a mut self,
         access_platform: Option<&'a dyn AccessPlatform>,
+        access_type: AccessType,
     ) -> CheckedDescriptorIter<'a, M> {
-        CheckedDescriptorIter::new(self, access_platform)
+        CheckedDescriptorIter::new(self, access_platform, access_type)
     }
 
     fn next_checked(
         &mut self,
         access_platform: Option<&dyn AccessPlatform>,
-    ) -> Result<Option<CheckedDescriptor>, GuestAddress> {
-        match self.checked_iter(access_platform).next() {
-            Some(Ok(desc)) => Ok(Some(desc)),
-            Some(Err(addr)) => Err(addr),
-            None => Ok(None),
-        }
+        access_type: AccessType,
+    ) -> Result<Option<CheckedDescriptor>, CheckedDescriptorError> {
+        self.next()
+            .map(|desc| CheckedDescriptor::new(desc, self.memory(), access_platform, access_type))
+            .transpose()
     }
 }
 
@@ -376,14 +318,13 @@ mod tests {
             setup_vq(128 * 1024, 0x4000, 256, VRING_DESC_F_WRITE as u16);
         let mem_guard = mem_atomic.memory();
         let mut chain = queue.pop_descriptor_chain(mem_guard).unwrap();
-        let mut it = chain.checked_iter(None);
+        let mut it = chain.checked_iter(None, AccessType::Write);
         let desc = it
             .next()
             .unwrap()
             .expect("valid descriptor must be yielded");
         assert_eq!(desc.addr().0, 0x4000);
         assert_eq!(desc.len(), 256);
-        assert!(desc.is_write_only());
         assert!(it.next().is_none());
     }
 
@@ -392,22 +333,25 @@ mod tests {
         let (_mem, mem_atomic, mut queue) = setup_vq(128 * 1024, 0x4000, 1 << 30, 0);
         let mem_guard = mem_atomic.memory();
         let mut chain = queue.pop_descriptor_chain(mem_guard).unwrap();
-        let mut it = chain.checked_iter(None);
+        let mut it = chain.checked_iter(None, AccessType::Read);
         let result = it.next().expect("iterator must yield an item");
-        result.unwrap_err();
+        assert_matches!(
+            result,
+            Err(CheckedDescriptorError::InvalidAddress(GuestAddress(0x4000)))
+        );
     }
 
     #[test]
-    fn passes_through_zero_length_descriptor() {
+    fn rejects_zero_length_descriptor() {
         let (_mem, mem_atomic, mut queue) = setup_vq(128 * 1024, 0x4000, 0, 0);
         let mem_guard = mem_atomic.memory();
         let mut chain = queue.pop_descriptor_chain(mem_guard).unwrap();
-        let mut it = chain.checked_iter(None);
-        let desc = it
-            .next()
-            .unwrap()
-            .expect("zero length descriptor must pass through");
-        assert_eq!(desc.len(), 0);
+        let mut it = chain.checked_iter(None, AccessType::Read);
+        let result = it.next().expect("iterator must yield an item");
+        assert_matches!(
+            result,
+            Err(CheckedDescriptorError::ZeroLength(GuestAddress(0x4000)))
+        );
     }
 
     #[test]
@@ -416,7 +360,7 @@ mod tests {
             setup_vq_chain(128 * 1024, &[(0x4000, 256, 0), (0x8000, 1 << 30, 0)]);
         let mem_guard = mem_atomic.memory();
         let mut chain = queue.pop_descriptor_chain(mem_guard).unwrap();
-        let mut it = chain.checked_iter(None);
+        let mut it = chain.checked_iter(None, AccessType::Read);
         let first = it.next().unwrap().expect("first descriptor must be Ok");
         assert_eq!(first.addr().0, 0x4000);
         assert_eq!(first.len(), 256);
@@ -431,7 +375,7 @@ mod tests {
         let mem_guard = mem_atomic.memory();
         let mut chain = queue.pop_descriptor_chain(mem_guard).unwrap();
         let desc = chain
-            .next_checked(None)
+            .next_checked(None, AccessType::Read)
             .expect("validation must succeed")
             .expect("descriptor must be present");
         assert_eq!(desc.addr().0, 0x4000);
@@ -444,9 +388,9 @@ mod tests {
         let mem_guard = mem_atomic.memory();
         let mut chain = queue.pop_descriptor_chain(mem_guard).unwrap();
         // Consume the single descriptor.
-        let _ = chain.next_checked(None).unwrap().unwrap();
+        let _ = chain.next_checked(None, AccessType::Read).unwrap().unwrap();
         // The chain is now exhausted; expect Ok(None).
-        let res = chain.next_checked(None);
+        let res = chain.next_checked(None, AccessType::Read);
         assert_matches!(res, Ok(None));
     }
 
@@ -456,19 +400,12 @@ mod tests {
         let mem_guard = mem_atomic.memory();
         let mut chain = queue.pop_descriptor_chain(mem_guard).unwrap();
         let err = chain
-            .next_checked(None)
+            .next_checked(None, AccessType::Read)
             .expect_err("validation must reject the descriptor");
-        assert_eq!(err.0, 0x4000);
-    }
-
-    #[test]
-    fn err_reports_rejected_address() {
-        let (_mem, mem_atomic, mut queue) = setup_vq(128 * 1024, 0x4000, 1 << 30, 0);
-        let mem_guard = mem_atomic.memory();
-        let mut chain = queue.pop_descriptor_chain(mem_guard).unwrap();
-        let mut it = chain.checked_iter(None);
-        let result = it.next().expect("must yield an item");
-        assert_eq!(result.unwrap_err(), GuestAddress(0x4000));
+        assert_matches!(
+            err,
+            CheckedDescriptorError::InvalidAddress(GuestAddress(0x4000))
+        );
     }
 
     #[test]
@@ -481,7 +418,7 @@ mod tests {
         let (_mem, mem_atomic, mut queue) = setup_vq(MEM_SIZE, addr, LEN, 0);
         let mem_guard = mem_atomic.memory();
         let mut chain = queue.pop_descriptor_chain(mem_guard).unwrap();
-        let mut it = chain.checked_iter(None);
+        let mut it = chain.checked_iter(None, AccessType::Read);
         let desc = it.next().unwrap().expect("boundary descriptor must be Ok");
         assert_eq!(desc.addr().0, addr);
         assert_eq!(desc.len(), LEN);
@@ -497,9 +434,12 @@ mod tests {
         let (_mem, mem_atomic, mut queue) = setup_vq(MEM_SIZE, addr, LEN, 0);
         let mem_guard = mem_atomic.memory();
         let mut chain = queue.pop_descriptor_chain(mem_guard).unwrap();
-        let mut it = chain.checked_iter(None);
+        let mut it = chain.checked_iter(None, AccessType::Read);
         let result = it.next().expect("must yield an item");
-        assert_eq!(result.unwrap_err(), GuestAddress(addr));
+        assert_matches!(
+            result,
+            Err(CheckedDescriptorError::InvalidAddress(GuestAddress(address))) if address == addr
+        );
     }
 
     #[test]
@@ -512,9 +452,12 @@ mod tests {
         let (_mem, mem_atomic, mut queue) = setup_vq(MEM_SIZE, addr, len, 0);
         let mem_guard = mem_atomic.memory();
         let mut chain = queue.pop_descriptor_chain(mem_guard).unwrap();
-        let mut it = chain.checked_iter(None);
+        let mut it = chain.checked_iter(None, AccessType::Read);
         let result = it.next().expect("must yield an item");
-        assert_eq!(result.unwrap_err(), GuestAddress(addr));
+        assert_matches!(
+            result,
+            Err(CheckedDescriptorError::InvalidAddress(GuestAddress(address))) if address == addr
+        );
     }
 
     /// AccessPlatform stub that applies a fixed offset between GVA and GPA.
@@ -551,7 +494,7 @@ mod tests {
             gva_base: gva,
             gpa_base: gpa,
         };
-        let mut it = chain.checked_iter(Some(&ap));
+        let mut it = chain.checked_iter(Some(&ap), AccessType::Read);
         let desc = it
             .next()
             .unwrap()
@@ -617,44 +560,44 @@ mod tests {
 
     #[test]
     fn rejects_descriptor_when_translation_fails() {
+        use std::error::Error as _;
+
         const MEM_SIZE: usize = 128 * 1024;
         let gva = 0x4000u64;
         let (_mem, mem_atomic, mut queue) = setup_vq(MEM_SIZE, gva, 256, 0);
         let mem_guard = mem_atomic.memory();
         let mut chain = queue.pop_descriptor_chain(mem_guard).unwrap();
         let ap = FailingTranslator;
-        let mut it = chain.checked_iter(Some(&ap));
-        let result = it.next().expect("must yield an item");
-        // The error reports the original descriptor address, not a
-        // translated one.
-        assert_eq!(result.unwrap_err(), GuestAddress(gva));
+        let mut it = chain.checked_iter(Some(&ap), AccessType::Read);
+        let error = it.next().expect("must yield an item").unwrap_err();
+        assert_matches!(
+            error,
+            CheckedDescriptorError::Translation(GuestAddress(address), _) if address == gva
+        );
+        assert_eq!(error.source().unwrap().to_string(), "translation failed");
     }
 
     #[test]
     fn accessors_reflect_underlying_descriptor() {
-        // Two descriptor chain: a non-empty writable head followed by a
-        // zero length tail. Verify the CheckedDescriptor accessors agree
-        // with the descriptor flags and length on each entry.
         let (_mem, mem_atomic, mut queue) = setup_vq_chain(
             128 * 1024,
-            &[(0x4000, 256, VRING_DESC_F_WRITE as u16), (0x5000, 0, 0)],
+            &[
+                (0x4000, 256, VRING_DESC_F_WRITE as u16),
+                (0x5000, 128, VRING_DESC_F_WRITE as u16),
+            ],
         );
         let mem_guard = mem_atomic.memory();
         let mut chain = queue.pop_descriptor_chain(mem_guard).unwrap();
-        let mut it = chain.checked_iter(None);
+        let mut it = chain.checked_iter(None, AccessType::Write);
 
         let head = it.next().unwrap().expect("head must be Ok");
         assert_eq!(head.addr().0, 0x4000);
         assert_eq!(head.len(), 256);
-        assert!(!head.is_empty());
-        assert!(head.is_write_only());
         assert!(head.has_next());
 
         let tail = it.next().unwrap().expect("tail must be Ok");
         assert_eq!(tail.addr().0, 0x5000);
-        assert_eq!(tail.len(), 0);
-        assert!(tail.is_empty());
-        assert!(!tail.is_write_only());
+        assert_eq!(tail.len(), 128);
         assert!(!tail.has_next());
 
         assert!(it.next().is_none());
