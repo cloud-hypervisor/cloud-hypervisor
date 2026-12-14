@@ -81,8 +81,9 @@ provides the wall clock.
 Linux 7.1 or newer with `CONFIG_ACPI_TAD=y`, `CONFIG_RTC_CLASS=y` and
 `CONFIG_RTC_HCTOSYS=y` can use it to initialise the system clock without EFI
 runtime services. It supports reading and setting UTC time from 1900 to 9999;
-wake alarms are not supported. With `acpi=off`, Linux uses the
-PL031 device described in FDT.
+wake alarms are not supported. On x86-64 the TAD is the only RTC Linux can
+use, as the CMOS device is not described in ACPI. On AArch64 with `acpi=off`,
+Linux uses the PL031 device described in FDT.
 
 ### I/O APIC
 
