@@ -651,6 +651,41 @@ mod tests {
     use super::*;
 
     const CSUM: u64 = 1 << VIRTIO_NET_F_CSUM;
+    const TEST_MEM_SIZE: usize = 0x10_0000;
+
+    fn test_mem(size: usize) -> GuestMemoryMmap<AtomicBitmap> {
+        GuestMemoryMmap::<AtomicBitmap>::from_ranges(&[(GuestAddress(0), size)]).unwrap()
+    }
+
+    fn test_tap() -> (Tap, UnixDatagram) {
+        let (peer, tap_end) = UnixDatagram::pair().unwrap();
+        tap_end.set_nonblocking(true).unwrap();
+        peer.set_nonblocking(true).unwrap();
+        (
+            Tap::new_for_fuzzing(File::from(OwnedFd::from(tap_end)), "test"),
+            peer,
+        )
+    }
+
+    fn setup_chain_queue(mem: &GuestMemoryMmap<AtomicBitmap>, descs: &[(u64, u32, u16)]) -> Queue {
+        let vq = MockSplitQueue::new(mem, 16);
+        let last = descs.len() - 1;
+        let next = VRING_DESC_F_NEXT as u16;
+        let raw: Vec<_> = descs
+            .iter()
+            .enumerate()
+            .map(|(i, &(addr, len, flags))| {
+                let (flags, next_idx) = if i < last {
+                    (flags | next, (i + 1) as u16)
+                } else {
+                    (flags, 0)
+                };
+                RawDescriptor::from(Descriptor::new(addr, len, flags, next_idx))
+            })
+            .collect();
+        vq.add_desc_chains(&raw, 0).unwrap();
+        vq.create_queue().unwrap()
+    }
 
     #[test]
     fn tx_header_must_be_complete() {
@@ -717,8 +752,7 @@ mod tests {
         const DATA1: u64 = 0x40000;
         const SMALL_FRAME: usize = 64;
 
-        let mem =
-            GuestMemoryMmap::<AtomicBitmap>::from_ranges(&[(GuestAddress(0), 0x10_0000)]).unwrap();
+        let mem = test_mem(TEST_MEM_SIZE);
         // Two TX chains: a frame larger than the socket send buffer, then a
         // small one
         let vq = MockSplitQueue::new(&mem, 16);
@@ -787,39 +821,19 @@ mod tests {
         let page_size = get_page_size();
         let buf0 = 16 * page_size;
         let buf1 = 32 * page_size;
-        let mem = GuestMemoryMmap::<AtomicBitmap>::from_ranges(&[(
-            GuestAddress(0),
-            256 * page_size as usize,
-        )])
-        .unwrap();
+        let mem = test_mem(256 * page_size as usize);
+        let write = VRING_DESC_F_WRITE as u16;
         // One RX chain: one page at buf0, two pages at buf1
-        let vq = MockSplitQueue::new(&mem, 16);
-        vq.add_desc_chains(
+        let mut queue = setup_chain_queue(
+            &mem,
             &[
-                RawDescriptor::from(Descriptor::new(
-                    buf0,
-                    page_size as u32,
-                    (VRING_DESC_F_WRITE | VRING_DESC_F_NEXT) as u16,
-                    1,
-                )),
-                RawDescriptor::from(Descriptor::new(
-                    buf1,
-                    2 * page_size as u32,
-                    VRING_DESC_F_WRITE as u16,
-                    0,
-                )),
+                (buf0, page_size as u32, write),
+                (buf1, 2 * page_size as u32, write),
             ],
-            0,
-        )
-        .unwrap();
-        let mut queue: Queue = vq.create_queue().unwrap();
+        );
         // A frame that spills from the first buffer into the second one
-        let tap = {
-            let (tx, rx) = UnixDatagram::pair().unwrap();
-            rx.set_nonblocking(true).unwrap();
-            tx.send(&vec![FILL; page_size as usize + SPILL]).unwrap();
-            Tap::new_for_fuzzing(File::from(OwnedFd::from(rx)), "test")
-        };
+        let (tap, peer) = test_tap();
+        peer.send(&vec![FILL; page_size as usize + SPILL]).unwrap();
 
         // readv() writes into guest memory through raw pointers, which the
         // vm-memory dirty bitmap cannot see. The device must mark those bytes
@@ -845,9 +859,7 @@ mod tests {
 
         for (first, second) in [(5, 9), (11, 1), (1, 1)] {
             for packet_len in [100, 5] {
-                let mem =
-                    GuestMemoryMmap::<AtomicBitmap>::from_ranges(&[(GuestAddress(0), 0x10_0000)])
-                        .unwrap();
+                let mem = test_mem(TEST_MEM_SIZE);
                 let vq = MockSplitQueue::new(&mem, 16);
                 let lens = [first, second, 100 - first - second];
                 for i in 0..3 {
@@ -872,12 +884,8 @@ mod tests {
                 queue.set_next_avail(15);
                 queue.set_next_used(15);
                 vq.used().idx().store(15);
-                let tap = {
-                    let (tx, rx) = UnixDatagram::pair().unwrap();
-                    rx.set_nonblocking(true).unwrap();
-                    tx.send(&vec![0xab; packet_len]).unwrap();
-                    Tap::new_for_fuzzing(File::from(OwnedFd::from(rx)), "test")
-                };
+                let (tap, peer) = test_tap();
+                peer.send(&vec![0xab; packet_len]).unwrap();
                 let mut rx = RxVirtio::new();
                 rx.process_desc_chain(&mem, &tap, &mut queue, &mut None, None)
                     .unwrap();
@@ -923,31 +931,13 @@ mod tests {
         const BUF1: u64 = 0x20000;
         const CANARY: u8 = 0xcd;
 
-        let mem =
-            GuestMemoryMmap::<AtomicBitmap>::from_ranges(&[(GuestAddress(0), 0x10_0000)]).unwrap();
+        let mem = test_mem(TEST_MEM_SIZE);
         mem.write_slice(&[CANARY; 16], GuestAddress(BUF0)).unwrap();
+        let write = VRING_DESC_F_WRITE as u16;
         // One RX chain with only eleven bytes in total.
-        let vq = MockSplitQueue::new(&mem, 16);
-        vq.add_desc_chains(
-            &[
-                RawDescriptor::from(Descriptor::new(
-                    BUF0,
-                    1,
-                    (VRING_DESC_F_WRITE | VRING_DESC_F_NEXT) as u16,
-                    1,
-                )),
-                RawDescriptor::from(Descriptor::new(BUF1, 10, VRING_DESC_F_WRITE as u16, 0)),
-            ],
-            0,
-        )
-        .unwrap();
-        let mut queue: Queue = vq.create_queue().unwrap();
-        let tap = {
-            let (tx, rx) = UnixDatagram::pair().unwrap();
-            rx.set_nonblocking(true).unwrap();
-            tx.send(&[0xab; 100]).unwrap();
-            Tap::new_for_fuzzing(File::from(OwnedFd::from(rx)), "test")
-        };
+        let mut queue = setup_chain_queue(&mem, &[(BUF0, 1, write), (BUF1, 10, write)]);
+        let (tap, peer) = test_tap();
+        peer.send(&[0xab; 100]).unwrap();
 
         let result = RxVirtio::new().process_desc_chain(&mem, &tap, &mut queue, &mut None, None);
 
@@ -974,37 +964,20 @@ mod tests {
 
     #[test]
     fn tx_and_rx_skip_zero_length_translation() {
-        let mem =
-            GuestMemoryMmap::<AtomicBitmap>::from_ranges(&[(GuestAddress(0), 0x10_0000)]).unwrap();
-        let (tx_sock, rx_sock) = UnixDatagram::pair().unwrap();
-        rx_sock.set_nonblocking(true).unwrap();
-        let tap = Tap::new_for_fuzzing(File::from(OwnedFd::from(rx_sock)), "test");
-        let _keep = tx_sock;
+        let mem = test_mem(TEST_MEM_SIZE);
+        let (tap, _peer) = test_tap();
         let platform = RejectEmptyTranslation;
+        let write = VRING_DESC_F_WRITE as u16;
 
-        let vq = MockSplitQueue::new(&mem, 16);
-        vq.add_desc_chains(&[RawDescriptor::from(Descriptor::new(0, 0, 0, 0))], 0)
-            .unwrap();
-        let mut queue: Queue = vq.create_queue().unwrap();
+        let mut queue = setup_chain_queue(&mem, &[(0, 0, 0)]);
         let res =
             TxVirtio::new(0).process_desc_chain(&mem, &tap, &mut queue, &mut None, Some(&platform));
         assert_matches!(res, Err(NetQueuePairError::DescriptorChainInvalid));
 
-        let vq = MockSplitQueue::new(&mem, 16);
-        vq.add_desc_chains(
-            &[
-                RawDescriptor::from(Descriptor::new(
-                    0x10000,
-                    vnet_hdr_len() as u32,
-                    (VRING_DESC_F_WRITE | VRING_DESC_F_NEXT) as u16,
-                    1,
-                )),
-                RawDescriptor::from(Descriptor::new(0, 0, VRING_DESC_F_WRITE as u16, 0)),
-            ],
-            0,
-        )
-        .unwrap();
-        let mut queue: Queue = vq.create_queue().unwrap();
+        let mut queue = setup_chain_queue(
+            &mem,
+            &[(0x10000, vnet_hdr_len() as u32, write), (0, 0, write)],
+        );
         let res =
             RxVirtio::new().process_desc_chain(&mem, &tap, &mut queue, &mut None, Some(&platform));
         assert_matches!(res, Err(NetQueuePairError::DescriptorChainInvalid));
