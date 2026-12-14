@@ -192,7 +192,7 @@ pub(crate) fn unregister(fd: BorrowedFd<'_>, addr: u64, len: u64) -> Result<(), 
 }
 
 /// Resolve a page fault by copying data into the faulted address.
-pub(crate) fn copy(fd: BorrowedFd<'_>, dst: u64, src: *const u8, len: u64) -> Result<(), Error> {
+pub(crate) fn copy(fd: BorrowedFd<'_>, dst: u64, src: *const u8, len: u64) -> Result<u64, Error> {
     let mut cp = UffdioCopy {
         dst,
         src: src as u64,
@@ -210,12 +210,15 @@ pub(crate) fn copy(fd: BorrowedFd<'_>, dst: u64, src: *const u8, len: u64) -> Re
             )
         };
         if ret >= 0 {
-            return Ok(());
+            return Ok(len);
         }
 
         let error = Error::last_os_error();
         if error.raw_os_error() != Some(libc::EAGAIN) {
             return Err(error);
+        }
+        if cp.copy > 0 {
+            return Ok(cp.copy as u64);
         }
         thread::yield_now();
     }
@@ -248,7 +251,7 @@ pub(crate) fn allocate_zero_buffer(len: usize) -> Vec<u8> {
 }
 
 /// Resolves a minor page fault by installing PTEs for a range.
-pub(crate) fn uffd_continue(fd: BorrowedFd<'_>, dst: u64, len: u64) -> Result<(), Error> {
+pub(crate) fn uffd_continue(fd: BorrowedFd<'_>, dst: u64, len: u64) -> Result<u64, Error> {
     let mut cont = UffdioContinue {
         range_start: dst,
         range_len: len,
@@ -265,12 +268,15 @@ pub(crate) fn uffd_continue(fd: BorrowedFd<'_>, dst: u64, len: u64) -> Result<()
             )
         };
         if ret >= 0 {
-            return Ok(());
+            return Ok(len);
         }
 
         let error = Error::last_os_error();
         if error.raw_os_error() != Some(libc::EAGAIN) {
             return Err(error);
+        }
+        if cont.mapped > 0 {
+            return Ok(cont.mapped as u64);
         }
         thread::yield_now();
     }
@@ -440,7 +446,7 @@ impl UffdMemorySource for FileUffdMemorySource {
             .read_exact_at(&mut self.buf[..page_size], file_pos)?;
 
         match copy(uffd_fd, page_addr, self.buf.as_ptr(), range.page_size) {
-            Ok(()) => Ok(()),
+            Ok(_) => Ok(()),
             Err(e) if e.raw_os_error() == Some(libc::EEXIST) => {
                 // Installed concurrently. Wake any blocked threads.
                 if let Err(e) = wake(uffd_fd, page_addr, range.page_size) {
@@ -513,7 +519,7 @@ impl UffdMemorySource for SocketUffdMemorySource {
                 )));
             }
             match uffd_continue(uffd_fd, page_addr, page_size) {
-                Ok(()) => Ok(()),
+                Ok(_) => Ok(()),
                 // This is fine, someone mapped the page before us.
                 Err(e) if e.raw_os_error() == Some(libc::EEXIST) => {
                     if let Err(e) = wake(uffd_fd, page_addr, page_size) {
@@ -535,7 +541,7 @@ impl UffdMemorySource for SocketUffdMemorySource {
             }
             self.stream.read_exact(&mut self.buf[..len])?;
             match copy(uffd_fd, page_addr, self.buf.as_ptr(), page_size) {
-                Ok(()) => Ok(()),
+                Ok(_) => Ok(()),
                 Err(e) if e.raw_os_error() == Some(libc::EEXIST) => {
                     if let Err(e) = wake(uffd_fd, page_addr, page_size) {
                         log::warn!("UFFDIO_WAKE failed at {page_addr:#x}: {e}");

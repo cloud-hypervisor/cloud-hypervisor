@@ -2165,6 +2165,7 @@ impl MemoryManager {
                         range.page_addr(page_idx),
                         range.page_size,
                     )
+                    .map(|_| ())
                     .or_else(|e| {
                         if e.raw_os_error() == Some(libc::EEXIST) {
                             Ok(())
@@ -2186,7 +2187,8 @@ impl MemoryManager {
                             page_addr,
                             zero_buf.as_ptr(),
                             range.page_size,
-                        ),
+                        )
+                        .map(|_| ()),
                         result => result,
                     }
                     .or_else(|e| {
@@ -2232,6 +2234,7 @@ impl MemoryManager {
                         ranges[range_idx].page_addr(page_idx),
                         range.page_size,
                     )
+                    .map(|_| ())
                     .or_else(|e| {
                         if e.raw_os_error() == Some(libc::EEXIST) {
                             Ok(())
