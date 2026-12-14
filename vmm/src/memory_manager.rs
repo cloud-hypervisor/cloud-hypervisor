@@ -4231,15 +4231,11 @@ impl Transportable for MemoryManager {
             .write(true)
             .create_new(true)
             .open(&memory_file_path)
-            .map_err(|source| {
-                MigratableError::MigrateSend(
-                    Error::SnapshotCreate {
-                        path: memory_file_path.clone(),
-                        source,
-                    }
-                    .into(),
-                )
-            })?;
+            .map_err(|source| Error::SnapshotCreate {
+                path: memory_file_path.clone(),
+                source,
+            })
+            .map_err(|e| MigratableError::MigrateSend(e.into()))?;
 
         let total_len: u64 = self
             .snapshot_memory_ranges
@@ -4321,15 +4317,13 @@ impl Migratable for MemoryManager {
     fn start_dirty_log(&mut self) -> result::Result<(), MigratableError> {
         for guest_ram_region in &self.guest_ram_regions {
             let region = &guest_ram_region.region;
-            region.start_dirty_log().map_err(|source| {
-                MigratableError::MigrateSend(
-                    Error::StartDirtyLog {
-                        address: region.start_addr().raw_value(),
-                        source,
-                    }
-                    .into(),
-                )
-            })?;
+            region
+                .start_dirty_log()
+                .map_err(|source| Error::StartDirtyLog {
+                    address: region.start_addr().raw_value(),
+                    source,
+                })
+                .map_err(|e| MigratableError::MigrateSend(e.into()))?;
         }
 
         Ok(())
@@ -4338,15 +4332,13 @@ impl Migratable for MemoryManager {
     fn stop_dirty_log(&mut self) -> result::Result<(), MigratableError> {
         for guest_ram_region in &self.guest_ram_regions {
             let region = &guest_ram_region.region;
-            region.stop_dirty_log().map_err(|source| {
-                MigratableError::MigrateSend(
-                    Error::StopDirtyLog {
-                        address: region.start_addr().raw_value(),
-                        source,
-                    }
-                    .into(),
-                )
-            })?;
+            region
+                .stop_dirty_log()
+                .map_err(|source| Error::StopDirtyLog {
+                    address: region.start_addr().raw_value(),
+                    source,
+                })
+                .map_err(|e| MigratableError::MigrateSend(e.into()))?;
         }
 
         Ok(())

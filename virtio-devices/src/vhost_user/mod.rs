@@ -482,15 +482,12 @@ impl<S: VhostUserFrontendReqHandler> EpollHelperHandler for VhostUserEpollHandle
                     "vhost-user backend for socket {} disconnected, attempting reconnection",
                     self.socket_path
                 );
-                self.reconnect(helper).map_err(|source| {
-                    EpollHelperError::HandleEvent(
-                        Error::Reconnect {
-                            path: self.socket_path.clone(),
-                            source,
-                        }
-                        .into(),
-                    )
-                })
+                self.reconnect(helper)
+                    .map_err(|source| Error::Reconnect {
+                        path: self.socket_path.clone(),
+                        source,
+                    })
+                    .map_err(|e| EpollHelperError::HandleEvent(e.into()))
             }
             BACKEND_REQ_EVENT => {
                 if let Some(backend_req_handler) = self.backend_req_handler.as_mut() {
@@ -886,15 +883,12 @@ impl VhostUserCommon {
             return Ok(());
         };
 
-        evt.write(1).map_err(|source| {
-            MigratableError::Resume(
-                Error::SignalResume {
-                    path: self.socket_path.clone(),
-                    source,
-                }
-                .into(),
-            )
-        })
+        evt.write(1)
+            .map_err(|source| Error::SignalResume {
+                path: self.socket_path.clone(),
+                source,
+            })
+            .map_err(|e| MigratableError::Resume(e.into()))
     }
 
     pub fn resume(&mut self) -> result::Result<(), MigratableError> {

@@ -2405,11 +2405,8 @@ impl vm::Vm for MshvVm {
                 hv_partition_property_code_HV_PARTITION_PROPERTY_GICD_BASE_ADDRESS,
                 gic_device.dist_addr,
             )
-            .map_err(|e| {
-                vm::HypervisorVmError::CreateVgic(
-                    Error::SetGicdAddress(gic_device.dist_addr, e).into(),
-                )
-            })?;
+            .map_err(|e| Error::SetGicdAddress(gic_device.dist_addr, e))
+            .map_err(|e| vm::HypervisorVmError::CreateVgic(e.into()))?;
 
         // Register GITS address with the hypervisor
         self.fd
@@ -2418,11 +2415,8 @@ impl vm::Vm for MshvVm {
                 hv_partition_property_code_HV_PARTITION_PROPERTY_GITS_TRANSLATER_BASE_ADDRESS,
                 gic_device.gits_addr,
             )
-            .map_err(|e| {
-                vm::HypervisorVmError::CreateVgic(
-                    Error::SetGitsAddress(gic_device.gits_addr, e).into(),
-                )
-            })?;
+            .map_err(|e| Error::SetGitsAddress(gic_device.gits_addr, e))
+            .map_err(|e| vm::HypervisorVmError::CreateVgic(e.into()))?;
 
         Ok(Arc::new(Mutex::new(gic_device)))
     }
@@ -2440,16 +2434,12 @@ impl vm::Vm for MshvVm {
                 hv_partition_property_code_HV_PARTITION_PROPERTY_TIME_FREEZE,
                 1u64,
             )
-            .map_err(|source| {
-                vm::HypervisorVmError::SetVmProperty(
-                    Error::SetPartitionProperty {
-                        code: hv_partition_property_code_HV_PARTITION_PROPERTY_TIME_FREEZE,
-                        value: 1,
-                        source,
-                    }
-                    .into(),
-                )
+            .map_err(|source| Error::SetPartitionProperty {
+                code: hv_partition_property_code_HV_PARTITION_PROPERTY_TIME_FREEZE,
+                value: 1,
+                source,
             })
+            .map_err(|e| vm::HypervisorVmError::SetVmProperty(e.into()))
     }
 
     /// Resume the VM
@@ -2460,16 +2450,12 @@ impl vm::Vm for MshvVm {
                 hv_partition_property_code_HV_PARTITION_PROPERTY_TIME_FREEZE,
                 0u64,
             )
-            .map_err(|source| {
-                vm::HypervisorVmError::SetVmProperty(
-                    Error::SetPartitionProperty {
-                        code: hv_partition_property_code_HV_PARTITION_PROPERTY_TIME_FREEZE,
-                        value: 0,
-                        source,
-                    }
-                    .into(),
-                )
+            .map_err(|source| Error::SetPartitionProperty {
+                code: hv_partition_property_code_HV_PARTITION_PROPERTY_TIME_FREEZE,
+                value: 0,
+                source,
             })
+            .map_err(|e| vm::HypervisorVmError::SetVmProperty(e.into()))
     }
 
     #[cfg(feature = "sev_snp")]

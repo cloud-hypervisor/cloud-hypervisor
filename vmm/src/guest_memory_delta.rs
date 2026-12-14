@@ -149,15 +149,11 @@ pub(crate) fn write_memory_delta<M: GuestMemoryBackend>(
         .write(true)
         .create_new(true)
         .open(path)
-        .map_err(|source| {
-            MigratableError::MigrateSend(
-                DeltaError::Create {
-                    path: path.to_path_buf(),
-                    source,
-                }
-                .into(),
-            )
-        })?;
+        .map_err(|source| DeltaError::Create {
+            path: path.to_path_buf(),
+            source,
+        })
+        .map_err(|e| MigratableError::MigrateSend(e.into()))?;
     let header = GuestMemoryDeltaHeader::from_memory_ranges(entries);
     let header_bytes = header.to_bytes();
     file.write_all(&header_bytes)
