@@ -22,8 +22,8 @@ use thiserror::Error;
 use virtio_queue::{Queue, QueueT};
 use vm_memory::{Bytes, GuestAddressSpace, guest_memory};
 use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
-use vm_virtio::AccessPlatform;
-use vm_virtio::checked_descriptor::QueueExt;
+use vm_virtio::checked_descriptor::{CheckedDescriptorError, QueueExt};
+use vm_virtio::{AccessPlatform, AccessType};
 use vmm_sys_util::eventfd::EventFd;
 
 use super::{
@@ -60,7 +60,7 @@ enum Error {
     #[error("Failed adding used index")]
     QueueAddUsed(#[source] virtio_queue::Error),
     #[error("Invalid descriptor")]
-    InvalidDescriptor,
+    InvalidDescriptor(#[source] CheckedDescriptorError),
     #[error("Failed to write to guest memory")]
     GuestMemoryWrite(#[source] guest_memory::Error),
     #[error("Failed to get queue event")]
@@ -94,17 +94,15 @@ impl WatchdogEpollHandler {
     fn process_queue(&mut self) -> result::Result<bool, Error> {
         let queue = &mut self.queue;
         let mut used_descs = false;
-        while let Some(mut desc_chain) =
-            queue.pop_checked_chain(self.mem.memory(), self.access_platform.as_deref())
-        {
+        while let Some(mut desc_chain) = queue.pop_checked_chain(
+            self.mem.memory(),
+            self.access_platform.as_deref(),
+            AccessType::Write,
+        ) {
             let desc = desc_chain
                 .next()
                 .ok_or(Error::DescriptorChainTooShort)?
-                .map_err(|_| Error::InvalidDescriptor)?;
-
-            if !desc.is_write_only() || desc.is_empty() {
-                return Err(Error::InvalidDescriptor);
-            }
+                .map_err(Error::InvalidDescriptor)?;
 
             desc_chain
                 .memory()

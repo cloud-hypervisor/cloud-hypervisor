@@ -233,6 +233,7 @@ where
 pub struct CheckedDescriptorChain<'a, M> {
     chain: DescriptorChain<M>,
     access_platform: Option<&'a dyn AccessPlatform>,
+    access_type: AccessType,
     done: bool,
 }
 
@@ -255,14 +256,20 @@ where
     M: Deref,
     M::Target: GuestMemoryBackend,
 {
-    type Item = Result<CheckedDescriptor, GuestAddress>;
+    type Item = Result<CheckedDescriptor, CheckedDescriptorError>;
 
     fn next(&mut self) -> Option<Self::Item> {
         if self.done {
             return None;
         }
 
-        let result = self.chain.checked_iter(self.access_platform).next()?;
+        let desc = self.chain.next()?;
+        let result = CheckedDescriptor::new(
+            desc,
+            self.chain.memory(),
+            self.access_platform,
+            self.access_type,
+        );
         self.done = result.is_err();
         Some(result)
     }
@@ -275,6 +282,7 @@ pub trait QueueExt: QueueT {
         &mut self,
         memory: M,
         access_platform: Option<&'a dyn AccessPlatform>,
+        access_type: AccessType,
     ) -> Option<CheckedDescriptorChain<'a, M>>
     where
         M: Clone + Deref,
@@ -283,6 +291,7 @@ pub trait QueueExt: QueueT {
         Some(CheckedDescriptorChain {
             chain: self.pop_descriptor_chain(memory)?,
             access_platform,
+            access_type,
             done: false,
         })
     }
@@ -568,16 +577,24 @@ mod tests {
             gpa_base: 0x4000,
         };
         let mut chain = queue
-            .pop_checked_chain(mem_atomic.memory(), Some(&ap))
+            .pop_checked_chain(mem_atomic.memory(), Some(&ap), AccessType::Read)
             .unwrap();
         assert_eq!(chain.next().unwrap().unwrap().addr(), GuestAddress(0x4000));
-        assert_eq!(chain.next().unwrap().unwrap_err(), GuestAddress(0x2_4000));
+        assert_matches!(
+            chain.next().unwrap(),
+            Err(CheckedDescriptorError::InvalidAddress(GuestAddress(address)))
+                if address == GVA + 0x2_0000
+        );
         assert!(chain.next().is_none());
 
         queue
             .add_used(chain.memory(), chain.head_index(), 0)
             .unwrap();
-        assert!(queue.pop_checked_chain(mem_atomic.memory(), None).is_none());
+        assert!(
+            queue
+                .pop_checked_chain(mem_atomic.memory(), None, AccessType::Read)
+                .is_none()
+        );
     }
 
     /// AccessPlatform stub that always fails translation.

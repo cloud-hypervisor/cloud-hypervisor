@@ -35,8 +35,8 @@ use vm_memory::{
     GuestMemoryRegion,
 };
 use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
-use vm_virtio::AccessPlatform;
-use vm_virtio::checked_descriptor::{CheckedDescriptorChain, QueueExt};
+use vm_virtio::checked_descriptor::{CheckedDescriptorChain, CheckedDescriptorError, QueueExt};
+use vm_virtio::{AccessPlatform, AccessType};
 use vmm_sys_util::eventfd::{EFD_NONBLOCK, EventFd};
 use zerocopy::little_endian::{U16 as Le16, U64 as Le64};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
@@ -142,8 +142,8 @@ pub struct BalloonStatsSnapshot {
 
 #[derive(Error, Debug)]
 pub enum BalloonStatsError {
-    #[error("Invalid balloon statistics descriptor at {0:#x}")]
-    InvalidDescriptor(u64),
+    #[error("Invalid balloon statistics descriptor")]
+    InvalidDescriptor(#[source] CheckedDescriptorError),
     #[error("Balloon statistics buffer is too large: {0} bytes")]
     BufferTooLarge(usize),
     #[error("Invalid balloon statistics buffer length: {0} bytes")]
@@ -440,9 +440,11 @@ impl BalloonEpollHandler {
         let mut used_descs = false;
         let page_size = get_page_size();
         let memory = &*self.mem.memory();
-        while let Some(mut desc_chain) = self.queues[queue_index as usize]
-            .pop_checked_chain(memory, self.access_platform.as_deref())
-        {
+        while let Some(mut desc_chain) = self.queues[queue_index as usize].pop_checked_chain(
+            memory,
+            self.access_platform.as_deref(),
+            AccessType::Read,
+        ) {
             let data_chunk_size = size_of::<u32>();
             let mut inflate_addresses = SmallVec::new();
             let mut pending = None;
@@ -453,10 +455,6 @@ impl BalloonEpollHandler {
                 }
             };
             while let Some(Ok(desc)) = desc_chain.next() {
-                if desc.is_write_only() {
-                    warn!("Skipping device-writable descriptor on inflate/deflate queue");
-                    continue;
-                }
                 if !(desc.len() as usize).is_multiple_of(data_chunk_size) {
                     warn!(
                         "Skipping descriptor with length {} not a multiple of {data_chunk_size}",
@@ -535,13 +533,7 @@ impl BalloonEpollHandler {
         let mut data = Vec::new();
 
         while let Some(result) = desc_chain.next() {
-            let desc =
-                result.map_err(|addr| BalloonStatsError::InvalidDescriptor(addr.raw_value()))?;
-            if desc.is_write_only() {
-                return Err(BalloonStatsError::InvalidDescriptor(
-                    desc.addr().raw_value(),
-                ));
-            }
+            let desc = result.map_err(BalloonStatsError::InvalidDescriptor)?;
 
             let old_len = data.len();
             let new_len = data
@@ -569,9 +561,11 @@ impl BalloonEpollHandler {
             }
             stats_handler.queue_index
         };
-        let Some(mut desc_chain) = self.queues[queue_index]
-            .pop_checked_chain(self.mem.memory(), self.access_platform.as_deref())
-        else {
+        let Some(mut desc_chain) = self.queues[queue_index].pop_checked_chain(
+            self.mem.memory(),
+            self.access_platform.as_deref(),
+            AccessType::Read,
+        ) else {
             return Ok(());
         };
         let descriptor_index = desc_chain.head_index();
@@ -629,14 +623,12 @@ impl BalloonEpollHandler {
     ) -> result::Result<(), Error> {
         let page_size = get_page_size();
         let mut used_descs = false;
-        while let Some(mut desc_chain) = self.queues[queue_index]
-            .pop_checked_chain(self.mem.memory(), self.access_platform.as_deref())
-        {
+        while let Some(mut desc_chain) = self.queues[queue_index].pop_checked_chain(
+            self.mem.memory(),
+            self.access_platform.as_deref(),
+            AccessType::Write,
+        ) {
             while let Some(Ok(desc)) = desc_chain.next() {
-                if !desc.is_write_only() {
-                    warn!("Skipping device-readable descriptor on reporting queue");
-                    continue;
-                }
                 if !desc.addr().raw_value().is_multiple_of(page_size)
                     || !u64::from(desc.len()).is_multiple_of(page_size)
                 {
