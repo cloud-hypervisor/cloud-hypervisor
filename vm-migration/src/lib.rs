@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0 AND BSD-3-Clause
 //
 
+use std::any::type_name;
 use std::collections::BTreeMap;
 use std::{io, result};
 
@@ -61,14 +62,22 @@ pub enum UffdError {
 
 #[derive(Error, Debug)]
 enum SnapshotDataError {
-    #[error("Error deserialising")]
-    Deserialize(#[source] serde_json::Error),
+    #[error("Error deserialising the {type_name} state")]
+    Deserialize {
+        /// See [`std::any::type_name()`].
+        type_name: &'static str,
+        #[source]
+        source: serde_json::Error,
+    },
 
     #[error("Error serialising")]
     Serialize(#[source] serde_json::Error),
 
-    #[error("Missing snapshot data")]
-    Missing,
+    #[error("Missing snapshot data for the {type_name} state")]
+    Missing {
+        /// See [`std::any::type_name()`].
+        type_name: &'static str,
+    },
 }
 
 #[derive(Error, Debug)]
@@ -162,7 +171,10 @@ impl SnapshotData {
         T: Deserialize<'a>,
     {
         serde_json::from_str(&self.state)
-            .map_err(SnapshotDataError::Deserialize)
+            .map_err(|source| SnapshotDataError::Deserialize {
+                type_name: type_name::<T>(),
+                source,
+            })
             .map_err(|e| MigratableError::Restore(e.into()))
     }
 
@@ -230,7 +242,10 @@ impl Snapshot {
     {
         self.snapshot_data
             .as_ref()
-            .ok_or_else(|| MigratableError::Restore(SnapshotDataError::Missing.into()))?
+            .ok_or_else(|| SnapshotDataError::Missing {
+                type_name: type_name::<T>(),
+            })
+            .map_err(|e| MigratableError::Restore(e.into()))?
             .to_state()
     }
 }
