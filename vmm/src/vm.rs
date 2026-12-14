@@ -365,8 +365,8 @@ enum MigratableVmError {
     #[error("Snapshot not supported with aarch64 nested virtualization")]
     SnapshotNestedVirtualization,
 
-    #[error("Trying to snapshot while VM is running")]
-    SnapshotNotPaused,
+    #[error("Cannot snapshot the VM in state {0:?}, it must be paused")]
+    SnapshotNotPaused(VmState),
 }
 
 /// Errors in the guest NUMA node configuration.
@@ -3037,9 +3037,10 @@ impl Vm {
             ));
         }
 
-        if self.get_state() != VmState::Paused {
+        let state = self.get_state();
+        if state != VmState::Paused {
             return Err(MigratableError::Snapshot(
-                MigratableVmError::SnapshotNotPaused.into(),
+                MigratableVmError::SnapshotNotPaused(state).into(),
             ));
         }
 
