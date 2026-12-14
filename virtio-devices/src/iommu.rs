@@ -1132,42 +1132,67 @@ fn span_end(addr: u64, size: u64) -> io::Result<u64> {
     })
 }
 
-/// Translate `[addr, end]` (inclusive end) into a physical address. The span
-/// may cross more than one mapping as long as those mappings are adjacent in
-/// IOVA space and contiguous in GPA space, so a buffer the guest mapped with
-/// several mappings still resolves to a single physical range. Returns None
-/// when `addr` is unmapped, a gap is hit before `end`, the covered range is
-/// not physically contiguous, or a covering mapping doesn't allow
-/// `access_type`.
-fn translate_contiguous_range(
+/// Visit each physical segment of `[addr, end]` under the domain lock.
+fn walk_translated_ranges(
     mappings: &BTreeMap<u64, Mapping>,
-    addr: u64,
+    mut addr: u64,
     end: u64,
     access_type: AccessType,
-) -> Option<u64> {
-    // The mapping containing `addr` is the one with the greatest start <= addr.
-    let (&start_key, start) = mappings.range(..=addr).next_back()?;
-    if addr > inclusive_end(start_key, start.size)? || !start.allows(access_type) {
-        return None;
-    }
-    let base_gpa = addr - start_key + start.gpa;
-
-    let mut covered = start_key.checked_add(start.size)?;
-    let mut next_gpa = start.gpa.checked_add(start.size)?;
-
-    // Walk forward across adjacent mappings until `end` is covered.
-    for (&key, value) in mappings.range(start_key.checked_add(1)?..) {
-        if end < covered {
-            break;
-        }
-        if key != covered || value.gpa != next_gpa || !value.allows(access_type) {
+    mut visit: impl FnMut(u64, u64) -> Option<()>,
+) -> Option<()> {
+    let (&start_key, _) = mappings.range(..=addr).next_back()?;
+    for (&key, mapping) in mappings.range(start_key..=end) {
+        let mapping_end = inclusive_end(key, mapping.size)?;
+        if addr < key || addr > mapping_end || !mapping.allows(access_type) {
             return None;
         }
-        covered = key.checked_add(value.size)?;
-        next_gpa = value.gpa.checked_add(value.size)?;
-    }
+        let len = end.min(mapping_end) - addr + 1;
+        let gpa = mapping.gpa.checked_add(addr - key)?;
+        inclusive_end(gpa, len)?;
+        visit(gpa, len)?;
 
-    (end < covered).then_some(base_gpa)
+        if end <= mapping_end {
+            return Some(());
+        }
+        addr = mapping_end.checked_add(1)?;
+    }
+    None
+}
+
+impl IommuMapping {
+    fn translate_gva_with(
+        &self,
+        endpoint_id: EndpointId,
+        addr: u64,
+        size: u64,
+        access_type: AccessType,
+        mut visit: impl FnMut(u64, u64) -> Option<()>,
+    ) -> io::Result<()> {
+        debug!("Translate GVA addr 0x{addr:x} size 0x{size:x} access {access_type:?}");
+        let end = span_end(addr, size)?;
+        let translated = if let Some(domain_id) = self.endpoints.read().unwrap().get(&endpoint_id) {
+            self.domains
+                .read()
+                .unwrap()
+                .get(domain_id)
+                .and_then(|domain| {
+                    if domain.bypass {
+                        visit(addr, size)
+                    } else {
+                        walk_translated_ranges(&domain.mappings, addr, end, access_type, &mut visit)
+                    }
+                })
+        } else if self.bypass.load(Ordering::Acquire) {
+            visit(addr, size)
+        } else {
+            None
+        };
+        translated.ok_or_else(|| {
+            io::Error::other(format!(
+                "failed to translate GVA addr 0x{addr:x} size 0x{size:x} access {access_type:?}"
+            ))
+        })
+    }
 }
 
 impl DmaRemapping for IommuMapping {
@@ -1178,30 +1203,41 @@ impl DmaRemapping for IommuMapping {
         size: u64,
         access_type: AccessType,
     ) -> io::Result<u64> {
-        debug!("Translate GVA addr 0x{addr:x} size 0x{size:x} access {access_type:?}");
-        let end = span_end(addr, size)?;
-        if let Some(domain_id) = self.endpoints.read().unwrap().get(&endpoint_id) {
-            if let Some(domain) = self.domains.read().unwrap().get(domain_id) {
-                // Directly return identity mapping in case the domain is in
-                // bypass mode.
-                if domain.bypass {
-                    return Ok(addr);
+        let mut base_gpa: Option<u64> = None;
+        let mut translated = 0;
+        self.translate_gva_with(endpoint_id, addr, size, access_type, |gpa, len| {
+            if let Some(base) = base_gpa {
+                if base.checked_add(translated)? != gpa {
+                    return None;
                 }
-
-                if let Some(new_addr) =
-                    translate_contiguous_range(&domain.mappings, addr, end, access_type)
-                {
-                    debug!("Into GPA addr 0x{new_addr:x}");
-                    return Ok(new_addr);
-                }
+            } else {
+                base_gpa = Some(gpa);
             }
-        } else if self.bypass.load(Ordering::Acquire) {
-            return Ok(addr);
-        }
+            translated += len;
+            Some(())
+        })?;
+        Ok(base_gpa.unwrap())
+    }
 
-        Err(io::Error::other(format!(
-            "failed to translate GVA addr 0x{addr:x} size 0x{size:x} access {access_type:?}"
-        )))
+    fn translate_gva_ranges(
+        &self,
+        endpoint_id: EndpointId,
+        addr: u64,
+        size: u64,
+        access_type: AccessType,
+    ) -> io::Result<Vec<(u64, u64)>> {
+        let mut ranges: Vec<(u64, u64)> = Vec::new();
+        self.translate_gva_with(endpoint_id, addr, size, access_type, |gpa, len| {
+            if let Some((last_gpa, last_len)) = ranges.last_mut()
+                && last_gpa.checked_add(*last_len) == Some(gpa)
+            {
+                *last_len += len;
+            } else {
+                ranges.push((gpa, len));
+            }
+            Some(())
+        })?;
+        Ok(ranges)
     }
 
     fn translate_gpa(&self, endpoint_id: EndpointId, addr: u64, size: u64) -> io::Result<u64> {
@@ -1285,6 +1321,17 @@ impl AccessPlatform for AccessPlatformMapping {
         self.mapping
             .translate_gva(self.endpoint_id, base, size, access_type)
     }
+
+    fn translate_gva_ranges(
+        &self,
+        base: u64,
+        size: u64,
+        access_type: AccessType,
+    ) -> io::Result<Vec<(u64, u64)>> {
+        self.mapping
+            .translate_gva_ranges(self.endpoint_id, base, size, access_type)
+    }
+
     fn translate_gpa(&self, base: u64, size: u64) -> io::Result<u64> {
         self.mapping.translate_gpa(self.endpoint_id, base, size)
     }
@@ -1663,7 +1710,7 @@ impl Migratable for Iommu {}
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
     use std::process::Command;
-    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex, RwLock, Weak};
     use std::{env, io};
 
@@ -1672,18 +1719,19 @@ mod tests {
     use virtio_queue::{Queue, QueueT};
     use vm_device::dma_mapping::{ExternalDmaMapping, ExternalDmaMappingError};
     use vm_memory::{Bytes, GuestAddress, GuestAddressSpace};
-    use vm_virtio::AccessType;
     use vm_virtio::queue::testing::VirtQueue;
+    use vm_virtio::{AccessPlatform, AccessType};
     use vmm_sys_util::eventfd::{EFD_NONBLOCK, EventFd};
     use zerocopy::{FromBytes, Immutable, IntoBytes};
 
     use super::{
-        Domain, DomainId, EndpointId, Error, ExternalMapping, ExternalMappings, Iommu,
-        IommuEpollHandler, IommuMapping, Mapping, Request, VIRTIO_IOMMU_S_DEVERR,
-        VIRTIO_IOMMU_S_INVAL, VIRTIO_IOMMU_S_NOENT, VIRTIO_IOMMU_S_OK, VIRTIO_IOMMU_S_RANGE,
-        VIRTIO_IOMMU_T_ATTACH, VIRTIO_IOMMU_T_DETACH, VIRTIO_IOMMU_T_MAP, VIRTIO_IOMMU_T_PROBE,
-        VIRTIO_IOMMU_T_UNMAP, VirtioIommuReqAttach, VirtioIommuReqDetach, VirtioIommuReqHead,
-        VirtioIommuReqMap, VirtioIommuReqProbe, VirtioIommuReqTail, VirtioIommuReqUnmap,
+        AccessPlatformMapping, Domain, DomainId, EndpointId, Error, ExternalMapping,
+        ExternalMappings, Iommu, IommuEpollHandler, IommuMapping, Mapping, Request,
+        VIRTIO_IOMMU_S_DEVERR, VIRTIO_IOMMU_S_INVAL, VIRTIO_IOMMU_S_NOENT, VIRTIO_IOMMU_S_OK,
+        VIRTIO_IOMMU_S_RANGE, VIRTIO_IOMMU_T_ATTACH, VIRTIO_IOMMU_T_DETACH, VIRTIO_IOMMU_T_MAP,
+        VIRTIO_IOMMU_T_PROBE, VIRTIO_IOMMU_T_UNMAP, VirtioIommuReqAttach, VirtioIommuReqDetach,
+        VirtioIommuReqHead, VirtioIommuReqMap, VirtioIommuReqProbe, VirtioIommuReqTail,
+        VirtioIommuReqUnmap,
     };
     use crate::seccomp_filters::{Thread, get_seccomp_filter};
     use crate::{DmaRemapping, GuestMemory, VirtioInterrupt, VirtioInterruptType};
@@ -1827,10 +1875,76 @@ mod tests {
     }
 
     #[test]
+    fn translate_noncontiguous_ranges() {
+        let platform = AccessPlatformMapping::new(
+            0,
+            Arc::new(iommu_mapping(&[
+                (0x1000, 0x8000, 0x4000),
+                (0x5000, 0x20000, 0x1000),
+                (0x6000, 0x21000, 0x1000),
+            ])),
+        );
+
+        assert_eq!(
+            platform
+                .translate_gva_ranges(0x1100, 0x2000, AccessType::Read)
+                .unwrap(),
+            vec![(0x8100, 0x2000)]
+        );
+        // Only the last two mappings are physically adjacent.
+        assert_eq!(
+            platform
+                .translate_gva_ranges(0x4f00, 0x1200, AccessType::Read)
+                .unwrap(),
+            vec![(0xbf00, 0x100), (0x20000, 0x1100)]
+        );
+    }
+
+    #[test]
+    fn translate_ranges_validates_span_and_bypass() {
+        let m = iommu_mapping(&[]);
+        for (addr, size) in [(0, 0), (u64::MAX, 2)] {
+            m.translate_gva_ranges(0, addr, size, AccessType::Read)
+                .unwrap_err();
+        }
+        m.translate_gva_ranges(1, 0x1000, 0x1000, AccessType::Read)
+            .unwrap_err();
+        m.bypass.store(true, Ordering::Release);
+        assert_eq!(
+            m.translate_gva_ranges(1, u64::MAX, 1, AccessType::Write)
+                .unwrap(),
+            vec![(u64::MAX, 1)]
+        );
+        // Global bypass does not bypass an attached non-bypass domain.
+        m.translate_gva_ranges(0, 0x1000, 0x1000, AccessType::Read)
+            .unwrap_err();
+        m.domains.write().unwrap().get_mut(&0).unwrap().bypass = true;
+        assert_eq!(
+            m.translate_gva_ranges(0, 0x1000, 0x1000, AccessType::Read)
+                .unwrap(),
+            vec![(0x1000, 0x1000)]
+        );
+        m.translate_gva_ranges(0, u64::MAX, 2, AccessType::Read)
+            .unwrap_err();
+    }
+
+    #[test]
+    fn translate_ranges_at_address_space_end() {
+        let m = iommu_mapping(&[(u64::MAX - 0xfff, u64::MAX - 0xfff, 0x1000)]);
+        assert_eq!(
+            m.translate_gva_ranges(0, u64::MAX - 0xff, 0x100, AccessType::Read)
+                .unwrap(),
+            vec![(u64::MAX - 0xff, 0x100)]
+        );
+    }
+
+    #[test]
     fn reject_span_across_iova_gap() {
         // A hole between mappings leaves part of the span unmapped.
         let m = iommu_mapping(&[(0x1000, 0x4000, 0x1000), (0x3000, 0x6000, 0x1000)]);
         m.translate_gva(0, 0x1000, 0x2000, AccessType::Read)
+            .unwrap_err();
+        m.translate_gva_ranges(0, 0x1000, 0x2001, AccessType::Read)
             .unwrap_err();
     }
 
@@ -1838,6 +1952,8 @@ mod tests {
     fn reject_unmapped_base() {
         let m = iommu_mapping(&[(0x1000, 0x4000, 0x1000)]);
         m.translate_gva(0, 0x2500, 0x10, AccessType::Read)
+            .unwrap_err();
+        m.translate_gva_ranges(0, 0x2500, 0x10, AccessType::Read)
             .unwrap_err();
     }
 
@@ -1869,12 +1985,24 @@ mod tests {
         write(0x2000, 0x100).unwrap_err();
         // A write spanning both mappings needs both to allow writes.
         write(0x1f00, 0x200).unwrap_err();
+        mapping
+            .translate_gva_ranges(0, 0x1f00, 0x200, AccessType::Write)
+            .unwrap_err();
+        mapping
+            .translate_gva_ranges(0, 0x2000, 0x100, AccessType::Write)
+            .unwrap_err();
         // Both mappings allow reads.
         assert_eq!(
             mapping
                 .translate_gva(0, 0x1f00, 0x200, AccessType::Read)
                 .unwrap(),
             0x4f00
+        );
+        assert_eq!(
+            mapping
+                .translate_gva_ranges(0, 0x1f00, 0x200, AccessType::Read)
+                .unwrap(),
+            vec![(0x4f00, 0x200)]
         );
     }
 

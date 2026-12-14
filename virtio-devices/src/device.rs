@@ -191,9 +191,7 @@ pub trait VirtioDevice: Send {
 /// On the other side, the implementation itself should be provided by the code
 /// emulating the IOMMU for the guest.
 pub trait DmaRemapping {
-    /// Provide a way to translate GVA address ranges into GPAs. The
-    /// implementation must reject translations whose [addr, addr+size)
-    /// span isn't entirely covered by a single mapping.
+    /// Translate a GVA range into one contiguous GPA range.
     fn translate_gva(
         &self,
         id: u32,
@@ -201,8 +199,17 @@ pub trait DmaRemapping {
         size: u64,
         access_type: AccessType,
     ) -> io::Result<u64>;
-    /// Provide a way to translate GPA address ranges into GVAs. Same
-    /// span requirement as `translate_gva`.
+
+    /// Like [`AccessPlatform::translate_gva_ranges`], for a specific endpoint.
+    fn translate_gva_ranges(
+        &self,
+        id: u32,
+        addr: u64,
+        size: u64,
+        access_type: AccessType,
+    ) -> io::Result<Vec<(u64, u64)>>;
+
+    /// Translate a GPA range into a GVA range covered by a single mapping.
     fn translate_gpa(&self, id: u32, addr: u64, size: u64) -> io::Result<u64>;
 }
 
