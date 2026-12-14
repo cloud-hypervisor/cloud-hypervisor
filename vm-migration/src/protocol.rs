@@ -116,10 +116,10 @@ enum ProtocolError {
         "Migration protocol version {version} of sender doesn't match any supported version: {supported}"
     )]
     UnsupportedVersion { version: u16, supported: String },
-    #[error("Received request with unknown command")]
-    UnknownCommand,
-    #[error("Received response with unknown status")]
-    UnknownStatus,
+    #[error("Received request with unknown command {0}")]
+    UnknownCommand(u16),
+    #[error("Received response with unknown status {0}")]
+    UnknownStatus(u16),
     #[error("Receiver reported an error for the {0:?} request")]
     ReceiverReportedError(Command),
     #[error(
@@ -332,8 +332,9 @@ impl Request {
         fd.read_exact(&mut buf)
             .map_err(MigratableError::MigrateSocket)?;
 
+        // The command is the only field with invalid values.
         Request::try_read_from_bytes(&buf)
-            .map_err(|_| ProtocolError::UnknownCommand)
+            .map_err(|_| ProtocolError::UnknownCommand(u16::from_ne_bytes([buf[0], buf[1]])))
             .map_err(|e| MigratableError::MigrateReceive(e.into()))
     }
 
@@ -390,8 +391,9 @@ impl Response {
         fd.read_exact(&mut buf)
             .map_err(MigratableError::MigrateSocket)?;
 
+        // The status is the only field with invalid values.
         Response::try_read_from_bytes(&buf)
-            .map_err(|_| ProtocolError::UnknownStatus)
+            .map_err(|_| ProtocolError::UnknownStatus(u16::from_ne_bytes([buf[0], buf[1]])))
             .map_err(|e| MigratableError::MigrateReceive(e.into()))
     }
 
