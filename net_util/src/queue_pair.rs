@@ -311,11 +311,7 @@ impl RxVirtio {
             let parse_result: Result<Iovecs, NetQueuePairError> = (|| {
                 for desc in desc_chain.checked_iter(access_platform, AccessType::Write) {
                     let desc = desc.map_err(NetQueuePairError::InvalidDescriptor)?;
-                    guest_ranges.push((
-                        desc.contiguous_addr()
-                            .map_err(NetQueuePairError::GuestMemory)?,
-                        desc.len() as usize,
-                    ));
+                    guest_ranges.extend(desc.ranges());
                 }
                 if guest_ranges.is_empty() {
                     return Err(NetQueuePairError::DescriptorChainTooShort);
@@ -1022,6 +1018,95 @@ mod tests {
             peer.recv(&mut [0; 100]).unwrap_err().kind(),
             io::ErrorKind::WouldBlock
         );
+    }
+
+    #[test]
+    fn rx_spans_noncontiguous_iommu_mappings() {
+        for offset in [0xb50, 0xff5] {
+            let mem = GuestMemoryMmap::<AtomicBitmap>::from_ranges(&[(GuestAddress(0), 0x10_0000)])
+                .unwrap();
+            let mut packet = [0xab; 0x4d4];
+            let first_len = 0x1000 - offset;
+            let first_addr = GuestAddress(0x20000 + offset as u64);
+            let second_addr = GuestAddress(0x40000);
+            mem.write_slice(&[0xcd; 0x1000], second_addr).unwrap();
+            let mut queue = setup_chain_queue(
+                &mem,
+                &[(
+                    0x10000 + offset as u64,
+                    packet.len() as u32,
+                    VRING_DESC_F_WRITE as u16,
+                )],
+            );
+            let (tap, peer) = test_tap();
+            peer.send(&packet).unwrap();
+            // Exclude fixture writes from dirty tracking.
+            let region = mem.find_region(GuestAddress(0)).unwrap().get_mmap();
+            let bitmap = region.bitmap();
+            bitmap.reset();
+            let mut rx = RxVirtio::new();
+            rx.process_desc_chain(
+                &mem,
+                &tap,
+                &mut queue,
+                &mut None,
+                Some(&NonContiguousMapping {
+                    access_type: AccessType::Write,
+                }),
+            )
+            .unwrap();
+
+            // At 0xff5, num_buffers spans both mappings.
+            packet[10..12].copy_from_slice(&1u16.to_le_bytes());
+            let mut received = [0; 0x4d4];
+            mem.read_slice(&mut received[..first_len], first_addr)
+                .unwrap();
+            mem.read_slice(&mut received[first_len..], second_addr)
+                .unwrap();
+            assert_eq!(received, packet);
+            assert_eq!(
+                mem.read_obj::<u8>(GuestAddress(
+                    second_addr.0 + (packet.len() - first_len) as u64
+                ))
+                .unwrap(),
+                0xcd
+            );
+            assert!(bitmap.dirty_at(first_addr.0 as usize));
+            assert!(bitmap.dirty_at(second_addr.0 as usize));
+            assert!(!bitmap.dirty_at(0x30000));
+            assert_eq!(queue.next_used(), 1);
+            assert_eq!(rx.counter_frames.0, 1);
+            assert_eq!(rx.counter_bytes.0, (packet.len() - vnet_hdr_len()) as u64);
+        }
+    }
+
+    #[test]
+    fn rx_rejects_partially_unmapped_iommu_buffer() {
+        let mem =
+            GuestMemoryMmap::<AtomicBitmap>::from_ranges(&[(GuestAddress(0), 0x10_0000)]).unwrap();
+        let mut queue = setup_chain_queue(&mem, &[(0x11ff5, 100, VRING_DESC_F_WRITE as u16)]);
+        let (tap, peer) = test_tap();
+        peer.send(&[0xab; 100]).unwrap();
+        let platform = NonContiguousMapping {
+            access_type: AccessType::Write,
+        };
+        let result =
+            RxVirtio::new().process_desc_chain(&mem, &tap, &mut queue, &mut None, Some(&platform));
+        assert_matches!(
+            result,
+            Err(NetQueuePairError::InvalidDescriptor(
+                CheckedDescriptorError::Translation(_, _)
+            ))
+        );
+        assert_eq!(queue.next_used(), 1);
+        let mut received = [0; 100];
+        assert_eq!(
+            peer.recv(&mut received).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        mem.read_slice(&mut received[..11], GuestAddress(0x40ff5))
+            .unwrap();
+        assert_eq!(&received[..11], &[0; 11]);
     }
 
     #[derive(Debug)]
