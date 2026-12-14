@@ -840,16 +840,8 @@ impl Domain {
         }
     }
 
-    fn map_backend(
-        &self,
-        backend: &mut ExternalMapping,
-        guest_memory: &GuestMemory,
-    ) -> result::Result<(), Error> {
-        if self.bypass {
-            backend.map_ranges(&identity_mappings_from_guest_memory(guest_memory))
-        } else {
-            backend.map_ranges(&self.mappings)
-        }
+    fn map_backend(&self, backend: &mut ExternalMapping) -> result::Result<(), Error> {
+        backend.map_ranges(&self.mappings)
     }
 
     fn overlapping_mappings(
@@ -958,14 +950,19 @@ impl IommuMapping {
             Entry::Occupied(entry) => {
                 let domain = entry.into_mut();
                 if let Some(backend) = backend {
-                    domain.map_backend(backend, guest_memory)?;
+                    domain.map_backend(backend)?;
                 }
                 domain
             }
             Entry::Vacant(entry) => {
-                let domain = Domain::new(BTreeMap::new(), bypass);
+                let mappings = if bypass {
+                    identity_mappings_from_guest_memory(guest_memory)
+                } else {
+                    BTreeMap::new()
+                };
+                let domain = Domain::new(mappings, bypass);
                 if let Some(backend) = backend {
-                    domain.map_backend(backend, guest_memory)?;
+                    domain.map_backend(backend)?;
                 }
                 entry.insert(domain)
             }
@@ -1300,7 +1297,6 @@ pub struct Iommu {
     common: VirtioCommon,
     id: String,
     config: VirtioIommuConfig,
-    guest_memory: GuestMemory,
     mapping: Arc<IommuMapping>,
     ext_mapping: Arc<Mutex<ExternalMappings>>,
     seccomp_action: SeccompAction,
@@ -1362,7 +1358,6 @@ impl Iommu {
         exit_evt: EventFd,
         msi_iova_space: (u64, u64),
         reserved_regions: Vec<(u64, u64)>,
-        guest_memory: GuestMemory,
         address_width_bits: u8,
         access_platform_enabled: bool,
         state: Option<IommuState>,
@@ -1453,7 +1448,6 @@ impl Iommu {
                     ..VirtioCommon::new(paused)?
                 },
                 config,
-                guest_memory,
                 mapping: Arc::clone(&mapping),
                 ext_mapping: Arc::new(Mutex::new(BTreeMap::new())),
                 seccomp_action,
@@ -1524,11 +1518,7 @@ impl Iommu {
         let domain_id = self.mapping.endpoint_domain_id(endpoint_id);
         let domains = self.mapping.domains.read().unwrap();
         if let Some(domain) = domain_id.and_then(|id| domains.get(&id)) {
-            if domain.bypass {
-                backend.map_ranges(&identity_mappings_from_guest_memory(&self.guest_memory))
-            } else {
-                backend.map_ranges(&domain.mappings)
-            }?;
+            domain.map_backend(&mut backend)?;
         }
         mappings.insert(endpoint_id, backend);
         Ok(())
@@ -1709,23 +1699,22 @@ mod tests {
     }
 
     fn new_iommu() -> Iommu {
-        new_iommu_with_ranges(&[(GuestAddress(0), 0x10000)])
-    }
-
-    fn new_iommu_with_ranges(ranges: &[(GuestAddress, usize)]) -> Iommu {
         let (iommu, _mapping) = Iommu::new(
             "test-iommu".to_string(),
             SeccompAction::Allow,
             EventFd::new(EFD_NONBLOCK).unwrap(),
             (0, 0),
             Vec::new(),
-            GuestMemory::from_ranges(ranges).unwrap(),
             64,
             false,
             None,
         )
         .unwrap();
         iommu
+    }
+
+    fn new_iommu_with_ranges(ranges: &[(GuestAddress, usize)]) -> (Iommu, GuestMemory) {
+        (new_iommu(), GuestMemory::from_ranges(ranges).unwrap())
     }
 
     /// Tests removing a mapping works and releases the ref.
@@ -2137,7 +2126,6 @@ mod tests {
                 EventFd::new(EFD_NONBLOCK).unwrap(),
                 (0, 0),
                 Vec::new(),
-                GuestMemory::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap(),
                 64,
                 false,
                 Some(state),
@@ -2217,7 +2205,7 @@ mod tests {
         }
     }
 
-    fn bypass_attach(iommu: &Iommu) -> u8 {
+    fn bypass_attach(iommu: &Iommu, memory: &GuestMemory) -> u8 {
         let (len, status) = process_request_with_memory(
             VIRTIO_IOMMU_T_ATTACH,
             VirtioIommuReqAttach {
@@ -2226,7 +2214,7 @@ mod tests {
             },
             &iommu.mapping,
             &mut iommu.ext_mapping.lock().unwrap(),
-            Some(&iommu.guest_memory),
+            Some(memory),
         );
         len.unwrap();
         status
@@ -2234,14 +2222,13 @@ mod tests {
 
     #[test]
     fn bypass_attach_maps_all_ram_and_detach_unmaps_it() {
-        let mut iommu = new_iommu_with_ranges(&[
+        let (mut iommu, memory) = new_iommu_with_ranges(&[
             (GuestAddress(0x1000), 0x1000),
             (GuestAddress(0x4000), 0x2000),
         ]);
         let dynamic_region =
             vm_memory::GuestRegionMmap::from_range(GuestAddress(0x8000), 0x1000, None).unwrap();
-        iommu
-            .guest_memory
+        memory
             .add_region(&Arc::new(vm_allocator::GuestRegion::from(dynamic_region)))
             .unwrap();
         let backend = Arc::new(BypassRecorder::default());
@@ -2249,8 +2236,8 @@ mod tests {
             .add_external_mapping(0, Arc::<BypassRecorder>::clone(&backend))
             .unwrap();
 
-        assert_eq!(bypass_attach(&iommu), VIRTIO_IOMMU_S_OK);
-        assert_eq!(bypass_attach(&iommu), VIRTIO_IOMMU_S_OK);
+        assert_eq!(bypass_attach(&iommu, &memory), VIRTIO_IOMMU_S_OK);
+        assert_eq!(bypass_attach(&iommu, &memory), VIRTIO_IOMMU_S_OK);
         assert_eq!(
             *backend.maps.lock().unwrap(),
             [
@@ -2276,7 +2263,7 @@ mod tests {
 
     #[test]
     fn failed_bypass_attach_reports_device_error() {
-        let mut iommu = new_iommu_with_ranges(&[
+        let (mut iommu, memory) = new_iommu_with_ranges(&[
             (GuestAddress(0x1000), 0x1000),
             (GuestAddress(0x4000), 0x2000),
         ]);
@@ -2288,7 +2275,7 @@ mod tests {
             .add_external_mapping(0, Arc::<BypassRecorder>::clone(&backend))
             .unwrap();
 
-        assert_eq!(bypass_attach(&iommu), VIRTIO_IOMMU_S_DEVERR);
+        assert_eq!(bypass_attach(&iommu, &memory), VIRTIO_IOMMU_S_DEVERR);
         assert!(iommu.mapping.endpoints.read().unwrap().is_empty());
         assert_eq!(*backend.maps.lock().unwrap(), [(0x1000, 0x1000, 0x1000)]);
         assert_eq!(*backend.unmaps.lock().unwrap(), [(0x1000, 0x1000)]);
@@ -2296,8 +2283,8 @@ mod tests {
 
     #[test]
     fn backend_registration_maps_ram_for_an_attached_bypass_endpoint() {
-        let mut iommu = new_iommu_with_ranges(&[(GuestAddress(0x1000), 0x1000)]);
-        assert_eq!(bypass_attach(&iommu), VIRTIO_IOMMU_S_OK);
+        let (mut iommu, memory) = new_iommu_with_ranges(&[(GuestAddress(0x1000), 0x1000)]);
+        assert_eq!(bypass_attach(&iommu, &memory), VIRTIO_IOMMU_S_OK);
 
         let backend = Arc::new(BypassRecorder::default());
         iommu
