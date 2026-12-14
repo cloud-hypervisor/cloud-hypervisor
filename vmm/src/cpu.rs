@@ -262,7 +262,6 @@ pub enum Error {
 }
 pub type Result<T> = result::Result<T, Error>;
 
-/// Errors of the vCPU snapshot, restore, pause, and resume operations
 #[derive(Debug, Error)]
 enum MigratableCpuError {
     #[error("Could not get vCPU state")]
