@@ -1776,7 +1776,7 @@ fn update_cpuid_topology(
         CpuidReg::EBX,
         threads_per_package.min(u32::from(u16::MAX)),
     );
-    CpuidPatch::set_cpuid_reg(cpuid, 0xb, Some(1), CpuidReg::ECX, 2 << 8);
+    CpuidPatch::set_cpuid_reg(cpuid, 0xb, Some(1), CpuidReg::ECX, 1 | (2 << 8));
     CpuidPatch::set_cpuid_reg(cpuid, 0xb, Some(1), CpuidReg::EDX, x2apic_id);
 
     // The modern way: many-level hierarchy (but we here only support four levels).
@@ -1800,7 +1800,7 @@ fn update_cpuid_topology(
         CpuidReg::EBX,
         threads_per_die.min(u32::from(u16::MAX)),
     );
-    CpuidPatch::set_cpuid_reg(cpuid, 0x1f, Some(1), CpuidReg::ECX, 2 << 8);
+    CpuidPatch::set_cpuid_reg(cpuid, 0x1f, Some(1), CpuidReg::ECX, 1 | (2 << 8));
     CpuidPatch::set_cpuid_reg(cpuid, 0x1f, Some(1), CpuidReg::EDX, x2apic_id);
 
     CpuidPatch::set_cpuid_reg(cpuid, 0x1f, Some(2), CpuidReg::EAX, die_width);
@@ -1811,7 +1811,7 @@ fn update_cpuid_topology(
         CpuidReg::EBX,
         threads_per_package.min(u32::from(u16::MAX)),
     );
-    CpuidPatch::set_cpuid_reg(cpuid, 0x1f, Some(2), CpuidReg::ECX, 5 << 8);
+    CpuidPatch::set_cpuid_reg(cpuid, 0x1f, Some(2), CpuidReg::ECX, 2 | (5 << 8));
     CpuidPatch::set_cpuid_reg(cpuid, 0x1f, Some(2), CpuidReg::EDX, x2apic_id);
 
     // The cache topology in CPUID 0x4 (Intel) and 0x8000001d (AMD) comes
