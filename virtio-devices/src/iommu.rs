@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0 AND BSD-3-Clause
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::Deref;
 use std::os::unix::io::AsRawFd;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -304,6 +304,8 @@ enum Error {
     DomainCountExceeded(usize),
     #[error("Guest sent us invalid PROBE request")]
     InvalidProbeRequest,
+    #[error("No such endpoint: {0}")]
+    NoSuchEndpoint(EndpointId),
     #[error("Failed to perform external mapping")]
     ExternalMapping(#[source] ExternalDmaMappingError),
     #[error("Failed to perform external unmapping")]
@@ -332,9 +334,9 @@ impl Error {
             Self::InvalidMapRequestRange
             | Self::InvalidUnmapRequestRange
             | Self::InvalidUnmapRequestPartialOverlap => Some(VIRTIO_IOMMU_S_RANGE),
-            Self::InvalidMapRequestMissingDomain | Self::InvalidUnmapRequestMissingDomain => {
-                Some(VIRTIO_IOMMU_S_NOENT)
-            }
+            Self::InvalidMapRequestMissingDomain
+            | Self::InvalidUnmapRequestMissingDomain
+            | Self::NoSuchEndpoint(_) => Some(VIRTIO_IOMMU_S_NOENT),
             Self::MappingCountExceeded | Self::DomainCountExceeded(_) => Some(VIRTIO_IOMMU_S_NOMEM),
             Self::ExternalMapping(_) | Self::ExternalUnmapping(_) => Some(VIRTIO_IOMMU_S_DEVERR),
             // Some errors do not produce a virtio-iommu error status
@@ -510,6 +512,13 @@ impl Request {
                     let bypass =
                         (req.flags & VIRTIO_IOMMU_ATTACH_F_BYPASS) == VIRTIO_IOMMU_ATTACH_F_BYPASS;
 
+                    // Only endpoints registered on the device exist; the spec
+                    // requires rejecting any other endpoint with S_NOENT
+                    // (Virtio 5.13.6.3.2).
+                    if !mapping.is_valid_endpoint(endpoint_id) {
+                        return Err(Error::NoSuchEndpoint(endpoint_id));
+                    }
+
                     mapping.attach_endpoint(
                         endpoint_id,
                         domain_id,
@@ -597,6 +606,12 @@ impl Request {
                         .read_slice(req.as_mut_bytes(), req_addr as GuestAddress)
                         .map_err(Error::GuestMemory)?;
                     debug!("Probe request 0x{req:x?}");
+
+                    // Same endpoint-existence check as ATTACH (Virtio 5.13.6.7.2).
+                    let endpoint_id = req.endpoint;
+                    if !mapping.is_valid_endpoint(endpoint_id) {
+                        return Err(Error::NoSuchEndpoint(endpoint_id));
+                    }
 
                     let probe_prop = VirtioIommuProbeProperty {
                         type_: VIRTIO_IOMMU_PROBE_T_RESV_MEM,
@@ -874,6 +889,10 @@ pub struct IommuMapping {
     endpoints: Arc<RwLock<BTreeMap<EndpointId, DomainId>>>,
     // Information related to each domain.
     domains: Arc<RwLock<BTreeMap<DomainId, Domain>>>,
+    // Endpoints the VMM has registered for devices sitting behind this vIOMMU.
+    // Only these may be ATTACHed/PROBed; the guest is rejected with S_NOENT for
+    // any other endpoint (Virtio 5.13.6.3.2 / 5.13.6.7.2).
+    valid_endpoints: Arc<RwLock<HashSet<EndpointId>>>,
     // Global flag indicating if endpoints that are not attached to any domain
     // are in bypass mode.
     bypass: AtomicBool,
@@ -883,6 +902,22 @@ pub struct IommuMapping {
 impl IommuMapping {
     fn endpoint_domain_id(&self, endpoint_id: EndpointId) -> Option<DomainId> {
         self.endpoints.read().unwrap().get(&endpoint_id).copied()
+    }
+
+    // Mark an endpoint as present on the device. The VMM calls this for every
+    // device it places behind the vIOMMU, before the guest is allowed to run.
+    pub fn register_endpoint(&self, endpoint: EndpointId) {
+        self.valid_endpoints.write().unwrap().insert(endpoint);
+    }
+
+    // Drop an endpoint from the device, e.g. when its backing device is
+    // removed or hot-unplugged.
+    pub fn unregister_endpoint(&self, endpoint: EndpointId) {
+        self.valid_endpoints.write().unwrap().remove(&endpoint);
+    }
+
+    fn is_valid_endpoint(&self, endpoint: EndpointId) -> bool {
+        self.valid_endpoints.read().unwrap().contains(&endpoint)
     }
 
     fn attach_endpoint(
@@ -1440,6 +1475,7 @@ impl Iommu {
         let mapping = Arc::new(IommuMapping {
             endpoints: Arc::new(RwLock::new(endpoints)),
             domains: Arc::new(RwLock::new(domains)),
+            valid_endpoints: Arc::new(RwLock::new(HashSet::new())),
             bypass: AtomicBool::new(true),
             msi_iova_space,
         });
@@ -1665,7 +1701,7 @@ impl Migratable for Iommu {}
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, HashSet};
     use std::io;
     use std::sync::atomic::AtomicBool;
     use std::sync::{Arc, Mutex, RwLock, Weak};
@@ -1684,8 +1720,9 @@ mod tests {
         Domain, EndpointId, Error, ExternalMapping, ExternalMappings, Iommu, IommuMapping, Mapping,
         Request, VIRTIO_IOMMU_S_DEVERR, VIRTIO_IOMMU_S_INVAL, VIRTIO_IOMMU_S_NOENT,
         VIRTIO_IOMMU_S_OK, VIRTIO_IOMMU_S_RANGE, VIRTIO_IOMMU_T_ATTACH, VIRTIO_IOMMU_T_DETACH,
-        VIRTIO_IOMMU_T_MAP, VIRTIO_IOMMU_T_UNMAP, VirtioIommuReqAttach, VirtioIommuReqDetach,
-        VirtioIommuReqHead, VirtioIommuReqMap, VirtioIommuReqTail, VirtioIommuReqUnmap,
+        VIRTIO_IOMMU_T_MAP, VIRTIO_IOMMU_T_PROBE, VIRTIO_IOMMU_T_UNMAP, VirtioIommuReqAttach,
+        VirtioIommuReqDetach, VirtioIommuReqHead, VirtioIommuReqMap, VirtioIommuReqProbe,
+        VirtioIommuReqTail, VirtioIommuReqUnmap,
     };
     use crate::{DmaRemapping, GuestMemory};
 
@@ -1769,6 +1806,8 @@ mod tests {
         IommuMapping {
             endpoints: Arc::new(RwLock::new(endpoints)),
             domains: Arc::new(RwLock::new(domains)),
+            // Endpoint 0 is attached above, so it must be a registered device.
+            valid_endpoints: Arc::new(RwLock::new(HashSet::from([0]))),
             bypass: AtomicBool::new(false),
             msi_iova_space: (0, 0),
         }
@@ -2126,6 +2165,57 @@ mod tests {
     }
 
     #[test]
+    fn attach_and_probe_require_a_registered_endpoint() {
+        // The test mapping registers endpoint 0; 0xdead is never registered.
+        let mapping = Arc::new(iommu_mapping(&[]));
+        let mut ext_mapping = BTreeMap::new();
+
+        // ATTACH/PROBE of an unregistered endpoint are rejected with S_NOENT and
+        // leave no endpoint state behind (Virtio 5.13.6.3.2 / 5.13.6.7.2).
+        let (len, status) = process_request(
+            VIRTIO_IOMMU_T_ATTACH,
+            VirtioIommuReqAttach {
+                domain: 0,
+                endpoint: 0xdead,
+                ..Default::default()
+            },
+            &mapping,
+            &mut ext_mapping,
+        );
+        assert_eq!(len.unwrap(), TAIL_LEN);
+        assert_eq!(status, VIRTIO_IOMMU_S_NOENT);
+        assert_eq!(mapping.endpoint_domain_id(0xdead), None);
+
+        let (len, status) = process_request(
+            VIRTIO_IOMMU_T_PROBE,
+            VirtioIommuReqProbe {
+                endpoint: 0xdead,
+                ..Default::default()
+            },
+            &mapping,
+            &mut ext_mapping,
+        );
+        assert_eq!(len.unwrap(), TAIL_LEN);
+        assert_eq!(status, VIRTIO_IOMMU_S_NOENT);
+
+        // A registered endpoint still attaches successfully. PROBE uses the same
+        // existence check, so its accept path is covered by symmetry.
+        let (len, status) = process_request(
+            VIRTIO_IOMMU_T_ATTACH,
+            VirtioIommuReqAttach {
+                domain: 1,
+                endpoint: 0,
+                ..Default::default()
+            },
+            &mapping,
+            &mut ext_mapping,
+        );
+        assert_eq!(len.unwrap(), TAIL_LEN);
+        assert_eq!(status, VIRTIO_IOMMU_S_OK);
+        assert_eq!(mapping.endpoint_domain_id(0), Some(1));
+    }
+
+    #[test]
     fn restore_validates_domain_mappings() {
         let base_state = new_iommu().state();
         let entry = |iova, gpa, size| {
@@ -2233,6 +2323,9 @@ mod tests {
     }
 
     fn bypass_attach(iommu: &Iommu) -> u8 {
+        // The device must know the endpoint before the guest can ATTACH it;
+        // device_manager registers it when placing a device behind the vIOMMU.
+        iommu.mapping.register_endpoint(0);
         let (len, status) = process_request_with_memory(
             VIRTIO_IOMMU_T_ATTACH,
             VirtioIommuReqAttach {
@@ -2312,7 +2405,12 @@ mod tests {
     #[test]
     fn backend_registration_maps_ram_for_an_attached_bypass_endpoint() {
         let mut iommu = new_iommu_with_ranges(&[(GuestAddress(0x1000), 0x1000)]);
-        assert_eq!(bypass_attach(&iommu), VIRTIO_IOMMU_S_OK);
+        // An endpoint already attached when its backend is registered arises from
+        // restore (Iommu::new(state) re-creates the attachment, then
+        // add_external_mapping re-registers the DMA backend). Set that up via the
+        // internal path: a guest ATTACH now requires the endpoint to be
+        // registered first, so it cannot be used to reach this state.
+        iommu.mapping.attach_to_domain(0, 0, true).unwrap();
 
         let backend = Arc::new(BypassRecorder::default());
         iommu

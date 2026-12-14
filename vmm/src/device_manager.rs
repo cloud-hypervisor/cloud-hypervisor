@@ -4644,6 +4644,9 @@ impl DeviceManager {
             }
 
             if let Some(mapping) = &self.iommu_mapping {
+                // Register the endpoint so the guest is allowed to ATTACH/PROBE
+                // this device behind the vIOMMU.
+                mapping.register_endpoint(pci_device_bdf.into());
                 self.msi_interrupt_manager.register_remapping(
                     pci_device_bdf.into(),
                     Arc::clone(mapping) as Arc<dyn InterruptRemapping>,
@@ -5124,6 +5127,9 @@ impl DeviceManager {
         let mut access_platform: Option<Arc<dyn AccessPlatform>> = None;
 
         if let Some(mapping) = iommu_mapping {
+            // Register the endpoint so the guest is allowed to ATTACH/PROBE this
+            // device behind the vIOMMU.
+            mapping.register_endpoint(pci_device_bdf.into());
             access_platform = Some(Arc::new(AccessPlatformMapping::new(
                 pci_device_bdf.into(),
                 Arc::clone(mapping),
@@ -5649,6 +5655,10 @@ impl DeviceManager {
                 .unwrap()
                 .remove_external_mapping(pci_device_bdf.into())
                 .map_err(|_| DeviceManagerError::InvalidIommuRemove(pci_device_bdf))?;
+        }
+
+        if let Some(mapping) = &self.iommu_mapping {
+            mapping.unregister_endpoint(pci_device_bdf.into());
         }
 
         let mut iommu_attached = false;
