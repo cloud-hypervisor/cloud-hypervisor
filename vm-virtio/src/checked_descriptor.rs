@@ -8,14 +8,28 @@
 //! yield descriptors after translating each nonempty buffer's address and
 //! checking its range against guest memory.
 
+use std::io;
 use std::ops::Deref;
 
 use log::warn;
+use thiserror::Error;
 use virtio_queue::desc::split::Descriptor;
 use virtio_queue::{DescriptorChain, Queue, QueueT};
 use vm_memory::{GuestAddress, GuestMemoryBackend};
 
 use crate::{AccessPlatform, AccessType, Translatable};
+
+#[derive(Debug, Error)]
+pub enum CheckedDescriptorError {
+    #[error("Descriptor at {:#x} has unexpected direction", .0.0)]
+    WrongDirection(GuestAddress),
+    #[error("Descriptor at {:#x} has zero length", .0.0)]
+    ZeroLength(GuestAddress),
+    #[error("Failed to translate descriptor address {:#x}", .0.0)]
+    Translation(GuestAddress, #[source] io::Error),
+    #[error("Descriptor at {:#x} has invalid address", .0.0)]
+    InvalidAddress(GuestAddress),
+}
 
 /// A descriptor whose buffer range has been validated against guest memory.
 #[derive(Debug)]
@@ -26,6 +40,40 @@ pub struct CheckedDescriptor {
 }
 
 impl CheckedDescriptor {
+    /// Checks direction (writability) and length (non-zero) before translating.
+    pub fn new<M: GuestMemoryBackend + ?Sized>(
+        desc: Descriptor,
+        memory: &M,
+        access_platform: Option<&dyn AccessPlatform>,
+        access_type: AccessType,
+    ) -> Result<Self, CheckedDescriptorError> {
+        let desc_addr = desc.addr();
+        let expects_write = access_type == AccessType::Write;
+        if desc.is_write_only() != expects_write {
+            return Err(CheckedDescriptorError::WrongDirection(desc_addr));
+        }
+
+        if desc.len() == 0 {
+            return Err(CheckedDescriptorError::ZeroLength(desc_addr));
+        }
+
+        let desc_len = desc.len() as usize;
+        let addr = match access_platform {
+            Some(access_platform) => GuestAddress(
+                access_platform
+                    .translate_gva(desc_addr.0, u64::from(desc.len()), access_type)
+                    .map_err(|e| CheckedDescriptorError::Translation(desc_addr, e))?,
+            ),
+            None => desc_addr,
+        };
+
+        if !memory.check_range(addr, desc_len) {
+            return Err(CheckedDescriptorError::InvalidAddress(desc_addr));
+        }
+
+        Ok(Self { inner: desc, addr })
+    }
+
     pub fn addr(&self) -> GuestAddress {
         self.addr
     }
@@ -244,7 +292,7 @@ impl QueueExt for Queue {}
 
 #[cfg(test)]
 mod tests {
-    use std::{assert_matches, io};
+    use std::assert_matches;
 
     use virtio_bindings::virtio_ring::{VRING_DESC_F_NEXT, VRING_DESC_F_WRITE};
     use virtio_queue::{Queue, QueueT};
@@ -593,5 +641,43 @@ mod tests {
         assert!(!tail.has_next());
 
         assert!(it.next().is_none());
+    }
+
+    #[derive(Debug)]
+    struct PanickingTranslator;
+
+    impl AccessPlatform for PanickingTranslator {
+        fn translate_gva(&self, base: u64, size: u64, access_type: AccessType) -> io::Result<u64> {
+            panic!(
+                "translate_gva should not be called: base={base:#x} size={size} {access_type:?}"
+            );
+        }
+        fn translate_gpa(&self, base: u64, _size: u64) -> io::Result<u64> {
+            Ok(base)
+        }
+    }
+
+    #[test]
+    fn new_rejects_invalid_descriptors_before_translation() {
+        let mem = TestMmap::from_ranges(&[(GuestAddress(0), 128 * 1024)]).unwrap();
+        let ap = PanickingTranslator;
+
+        let write_desc = Descriptor::new(0x4000, 256, VRING_DESC_F_WRITE as u16, 0);
+        assert_matches!(
+            CheckedDescriptor::new(write_desc, &mem, Some(&ap), AccessType::Read),
+            Err(CheckedDescriptorError::WrongDirection(GuestAddress(0x4000)))
+        );
+
+        let read_desc = Descriptor::new(0x5000, 256, 0, 0);
+        assert_matches!(
+            CheckedDescriptor::new(read_desc, &mem, Some(&ap), AccessType::Write),
+            Err(CheckedDescriptorError::WrongDirection(GuestAddress(0x5000)))
+        );
+
+        let empty_desc = Descriptor::new(0x6000, 0, 0, 0);
+        assert_matches!(
+            CheckedDescriptor::new(empty_desc, &mem, Some(&ap), AccessType::Read),
+            Err(CheckedDescriptorError::ZeroLength(GuestAddress(0x6000)))
+        );
     }
 }

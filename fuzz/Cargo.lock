@@ -1261,6 +1261,7 @@ name = "vm-virtio"
 version = "0.1.0"
 dependencies = [
  "log",
+ "thiserror",
  "virtio-queue",
  "vm-memory",
  "zerocopy",
