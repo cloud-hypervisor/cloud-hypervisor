@@ -482,6 +482,28 @@ mod tests {
     }
 
     #[test]
+    fn default_range_translation_validates_span() {
+        let platform = OffsetTranslator {
+            gva_base: 0x1000,
+            gpa_base: 0x4000,
+        };
+        assert_eq!(
+            platform
+                .translate_gva_ranges(0x1100, 0x100, AccessType::Read)
+                .unwrap(),
+            vec![(0x4100, 0x100)]
+        );
+        for (addr, size) in [(0, 0), (u64::MAX, 2)] {
+            platform
+                .translate_gva_ranges(addr, size, AccessType::Read)
+                .unwrap_err();
+        }
+        FailingTranslator
+            .translate_gva_ranges(0x1000, 0x100, AccessType::Write)
+            .unwrap_err();
+    }
+
+    #[test]
     fn translates_descriptor_via_access_platform() {
         const MEM_SIZE: usize = 128 * 1024;
         const LEN: u32 = 256;

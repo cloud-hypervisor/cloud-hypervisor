@@ -104,8 +104,27 @@ pub enum AccessType {
 /// Trait for devices with access to data in memory being limited and/or
 /// translated.
 pub trait AccessPlatform: Send + Sync + Debug {
-    /// Provide a way to translate GVA address ranges into GPAs.
+    /// Translate a GVA range into one contiguous GPA range.
     fn translate_gva(&self, base: u64, size: u64, access_type: AccessType) -> io::Result<u64>;
+
+    /// Translate a nonempty GVA range into contiguous `(gpa, size)` segments
+    /// that cover it in input order. Reject gaps, disallowed access and overflow.
+    /// Override this method to support noncontiguous mappings.
+    fn translate_gva_ranges(
+        &self,
+        base: u64,
+        size: u64,
+        access_type: AccessType,
+    ) -> io::Result<Vec<(u64, u64)>> {
+        if size == 0 || base.checked_add(size - 1).is_none() {
+            return Err(io::Error::other(format!(
+                "Invalid translation span: addr 0x{base:x} size 0x{size:x}"
+            )));
+        }
+        self.translate_gva(base, size, access_type)
+            .map(|addr| vec![(addr, size)])
+    }
+
     /// Provide a way to translate GPA address ranges into GVAs.
     fn translate_gpa(&self, base: u64, size: u64) -> io::Result<u64>;
 }
