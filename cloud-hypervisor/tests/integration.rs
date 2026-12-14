@@ -12,7 +12,6 @@
 use std::fs::{File, OpenOptions, copy};
 use std::io::{BufRead, BufReader, Read, Seek, Write};
 use std::net::TcpListener;
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::io::AsRawFd;
 use std::os::unix::net::UnixListener;
 use std::path::Path;
@@ -2594,7 +2593,11 @@ mod common_parallel {
     }
 
     #[test]
+    // Linux MSHV requires writable host VMAs even for read only regions.
+    #[cfg(not(feature = "mshv"))]
     fn test_virtio_pmem_readonly() {
+        use std::os::unix::fs::PermissionsExt;
+
         let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
         let guest = Guest::new(Box::new(disk_config));
 
@@ -4456,6 +4459,8 @@ mod common_parallel {
     }
 
     #[test]
+    // Linux MSHV requires writable host VMAs even for read only regions.
+    #[cfg(not(feature = "mshv"))]
     // Landlock must grant a readonly=on pmem device read access only. Re-adding
     // the file without readonly=on must fail with EACCES, and re-adding it with
     // readonly=on must succeed.
