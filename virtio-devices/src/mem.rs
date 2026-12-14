@@ -711,8 +711,7 @@ impl EpollHelperHandler for MemEpollHandler {
 
                 let needs_notification = self
                     .process_queue()
-                    .context("Failed to process queue")
-                    .map_err(EpollHelperError::HandleEvent)?;
+                    .map_err(|e| EpollHelperError::ProcessQueue(e.into()))?;
                 if needs_notification {
                     self.signal(VirtioInterruptType::Queue(0))
                         .context("Failed to signal used queue")
