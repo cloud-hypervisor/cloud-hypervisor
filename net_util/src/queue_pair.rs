@@ -146,11 +146,7 @@ impl TxVirtio {
                     SmallVec::new();
                 for desc in desc_chain.checked_iter(access_platform, AccessType::Read) {
                     let desc = desc.map_err(NetQueuePairError::InvalidDescriptor)?;
-                    guest_ranges.push((
-                        desc.contiguous_addr()
-                            .map_err(NetQueuePairError::GuestMemory)?,
-                        desc.len() as usize,
-                    ));
+                    guest_ranges.extend(desc.ranges());
                 }
                 // Copy the header out of the guest ranges because the guest
                 // can modify its buffers between validation and the TAP write.
@@ -921,6 +917,111 @@ mod tests {
         let mut buf = [0u8; 16];
         mem.read_slice(&mut buf, GuestAddress(BUF0)).unwrap();
         assert_eq!(buf, [CANARY; 16]);
+    }
+
+    #[derive(Debug)]
+    struct NonContiguousMapping {
+        access_type: AccessType,
+    }
+
+    impl AccessPlatform for NonContiguousMapping {
+        fn translate_gva(&self, base: u64, size: u64, access_type: AccessType) -> io::Result<u64> {
+            assert_eq!(access_type, self.access_type);
+            let gpa = match base & !0xfff {
+                0x10000 => 0x20000,
+                0x11000 => 0x40000,
+                _ => return Err(io::Error::from(io::ErrorKind::NotFound)),
+            };
+            if size == 0 || size > 0x1000 - base % 0x1000 {
+                return Err(io::Error::other("Translation crosses a mapping boundary"));
+            }
+            Ok(gpa + base % 0x1000)
+        }
+
+        fn translate_gva_ranges(
+            &self,
+            mut base: u64,
+            mut size: u64,
+            access_type: AccessType,
+        ) -> io::Result<Vec<(u64, u64)>> {
+            let mut ranges = Vec::new();
+            while size > 0 {
+                let len = size.min(0x1000 - base % 0x1000);
+                ranges.push((self.translate_gva(base, len, access_type)?, len));
+                base += len;
+                size -= len;
+            }
+            Ok(ranges)
+        }
+
+        fn translate_gpa(&self, _base: u64, _size: u64) -> io::Result<u64> {
+            Err(io::Error::from(io::ErrorKind::Unsupported))
+        }
+    }
+
+    #[test]
+    fn tx_spans_noncontiguous_iommu_mappings() {
+        // Split the payload first, then the header.
+        for offset in [0xb50, 0xff5] {
+            let mem = GuestMemoryMmap::<AtomicBitmap>::from_ranges(&[(GuestAddress(0), 0x10_0000)])
+                .unwrap();
+            let mut packet = [0xab; 0x4d4];
+            packet[..vnet_hdr_len()].fill(0);
+            let first_len = 0x1000 - offset;
+            mem.write_slice(&packet[..first_len], GuestAddress(0x20000 + offset as u64))
+                .unwrap();
+            mem.write_slice(&packet[first_len..], GuestAddress(0x40000))
+                .unwrap();
+            let mut queue =
+                setup_chain_queue(&mem, &[(0x10000 + offset as u64, packet.len() as u32, 0)]);
+            let (tap, peer) = test_tap();
+            let mut tx = TxVirtio::new(0);
+            tx.process_desc_chain(
+                &mem,
+                &tap,
+                &mut queue,
+                &mut None,
+                Some(&NonContiguousMapping {
+                    access_type: AccessType::Read,
+                }),
+            )
+            .unwrap();
+            let mut received = [0; 0x4d5];
+            assert_eq!(peer.recv(&mut received).unwrap(), packet.len());
+            assert_eq!(&received[..packet.len()], packet);
+            assert_eq!(queue.next_used(), 1);
+            assert_eq!(tx.counter_frames.0, 1);
+            assert_eq!(tx.counter_bytes.0, (packet.len() - vnet_hdr_len()) as u64);
+        }
+    }
+
+    #[test]
+    fn tx_rejects_partially_unmapped_iommu_buffer() {
+        let mem =
+            GuestMemoryMmap::<AtomicBitmap>::from_ranges(&[(GuestAddress(0), 0x10_0000)]).unwrap();
+        // Only the first 11 bytes are mapped.
+        let mut queue = setup_chain_queue(&mem, &[(0x11ff5, 100, 0)]);
+        let (tap, peer) = test_tap();
+        let result = TxVirtio::new(0).process_desc_chain(
+            &mem,
+            &tap,
+            &mut queue,
+            &mut None,
+            Some(&NonContiguousMapping {
+                access_type: AccessType::Read,
+            }),
+        );
+        assert_matches!(
+            result,
+            Err(NetQueuePairError::InvalidDescriptor(
+                CheckedDescriptorError::Translation(_, _)
+            ))
+        );
+        assert_eq!(queue.next_used(), 1);
+        assert_eq!(
+            peer.recv(&mut [0; 100]).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
     }
 
     #[derive(Debug)]
