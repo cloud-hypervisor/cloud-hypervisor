@@ -22,8 +22,8 @@ use thiserror::Error;
 use virtio_queue::{Queue, QueueT};
 use vm_memory::{Bytes, GuestAddressSpace};
 use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
-use vm_virtio::AccessPlatform;
 use vm_virtio::checked_descriptor::QueueExt;
+use vm_virtio::{AccessPlatform, AccessType};
 use vmm_sys_util::eventfd::EventFd;
 use zerocopy::{FromBytes, Immutable, IntoBytes};
 
@@ -247,18 +247,16 @@ impl ConsoleEpollHandler {
             return Ok(false);
         }
 
-        while let Some(mut desc_chain) =
-            recv_queue.pop_checked_chain(self.mem.memory(), self.access_platform.as_deref())
-        {
+        while let Some(mut desc_chain) = recv_queue.pop_checked_chain(
+            self.mem.memory(),
+            self.access_platform.as_deref(),
+            AccessType::Write,
+        ) {
             let mut total_len = 0;
 
             while !in_buffer.is_empty()
                 && let Some(Ok(desc)) = desc_chain.next()
             {
-                if !desc.is_write_only() {
-                    warn!("Skipping device-readable descriptor on receiveq");
-                    continue;
-                }
                 let len = cmp::min(desc.len() as usize, in_buffer.len());
                 let source: Vec<u8> = in_buffer.range(..len).copied().collect();
                 if let Err(e) = desc_chain.memory().write_slice(&source, desc.addr()) {
@@ -293,14 +291,12 @@ impl ConsoleEpollHandler {
         let trans_queue = &mut self.output_queue; //transmitq
         let mut used_descs = false;
 
-        while let Some(mut desc_chain) =
-            trans_queue.pop_checked_chain(self.mem.memory(), self.access_platform.as_deref())
-        {
+        while let Some(mut desc_chain) = trans_queue.pop_checked_chain(
+            self.mem.memory(),
+            self.access_platform.as_deref(),
+            AccessType::Read,
+        ) {
             while let Some(Ok(desc)) = desc_chain.next() {
-                if desc.is_write_only() {
-                    warn!("Skipping device-writable descriptor on transmitq");
-                    continue;
-                }
                 if let Some(out) = &mut self.out {
                     let mut buf: Vec<u8> = Vec::new();
                     if let Err(e) = desc_chain.memory().write_all_volatile_to(

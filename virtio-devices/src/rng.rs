@@ -17,8 +17,8 @@ use thiserror::Error;
 use virtio_queue::{Queue, QueueT};
 use vm_memory::{Bytes, GuestAddressSpace};
 use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
-use vm_virtio::AccessPlatform;
 use vm_virtio::checked_descriptor::QueueExt;
+use vm_virtio::{AccessPlatform, AccessType};
 use vmm_sys_util::eventfd::EventFd;
 
 use super::{
@@ -63,19 +63,14 @@ impl RngEpollHandler {
         let queue = &mut self.queue;
 
         let mut used_descs = false;
-        while let Some(mut desc_chain) =
-            queue.pop_checked_chain(self.mem.memory(), self.access_platform.as_deref())
-        {
+        while let Some(mut desc_chain) = queue.pop_checked_chain(
+            self.mem.memory(),
+            self.access_platform.as_deref(),
+            AccessType::Write,
+        ) {
             let mut total_len: usize = 0;
 
             while let Some(Ok(desc)) = desc_chain.next() {
-                if !desc.is_write_only() {
-                    warn!("Skipping device-readable descriptor");
-                    continue;
-                }
-                if desc.is_empty() {
-                    continue;
-                }
                 match desc_chain.memory().read_volatile_from(
                     desc.addr(),
                     &mut self.random_file,
