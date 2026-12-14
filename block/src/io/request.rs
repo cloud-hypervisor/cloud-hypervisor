@@ -23,11 +23,8 @@ use virtio_bindings::virtio_blk::{
 };
 use virtio_queue::DescriptorChain;
 use vm_memory::bitmap::Bitmap;
-use vm_memory::{
-    Address as _, Bytes as _, GuestAddress, GuestMemoryBackend, GuestMemoryError,
-    GuestMemoryLoadGuard,
-};
-use vm_virtio::checked_descriptor::{CheckedDescriptor, DescriptorChainExt};
+use vm_memory::{Address as _, Bytes as _, GuestAddress, GuestMemoryBackend, GuestMemoryLoadGuard};
+use vm_virtio::checked_descriptor::CheckedDescriptor;
 use vm_virtio::{AccessPlatform, AccessType};
 use vmm_sys_util::file_traits::FileSync;
 
@@ -88,18 +85,17 @@ impl Request {
         let mut status_addr = None;
 
         let result = (|| -> Result<Request, Error> {
-            let hdr_desc = desc_chain
-                .next_checked(access_platform)
-                .map_err(|addr| Error::GuestMemory(GuestMemoryError::InvalidGuestAddress(addr)))?
-                .ok_or_else(|| {
-                    error!("Missing head descriptor");
-                    Error::DescriptorChainTooShort
-                })?;
-
-            // The head contains the request type which MUST be readable.
-            if hdr_desc.is_write_only() {
-                return Err(Error::UnexpectedWriteOnlyDescriptor);
-            }
+            let hdr_desc = desc_chain.next().ok_or_else(|| {
+                error!("Missing head descriptor");
+                Error::DescriptorChainTooShort
+            })?;
+            let hdr_desc = CheckedDescriptor::new(
+                hdr_desc,
+                desc_chain.memory(),
+                access_platform,
+                AccessType::Read,
+            )
+            .map_err(Error::InvalidDescriptor)?;
 
             if (hdr_desc.len() as usize) < size_of::<virtio_blk_outhdr>() {
                 return Err(Error::DescriptorLengthTooSmall);
@@ -116,57 +112,56 @@ impl Request {
                 start: Instant::now(),
             };
 
-            let mut desc = desc_chain
-                .next_checked(access_platform)
-                .map_err(|addr| Error::GuestMemory(GuestMemoryError::InvalidGuestAddress(addr)))?
-                .ok_or_else(|| {
-                    error!("Only head descriptor present: request = {req:?}");
-                    Error::DescriptorChainTooShort
-                })?;
+            let mut desc = desc_chain.next().ok_or_else(|| {
+                error!("Only head descriptor present: request = {req:?}");
+                Error::DescriptorChainTooShort
+            })?;
 
             if desc.has_next() {
-                req.data_descriptors.reserve_exact(1);
+                let access_type = match req.request_type {
+                    RequestType::Out | RequestType::Discard | RequestType::WriteZeroes => {
+                        Some(AccessType::Read)
+                    }
+                    RequestType::In | RequestType::GetDeviceId => Some(AccessType::Write),
+                    RequestType::Flush | RequestType::Unsupported(_) => None,
+                };
+                if access_type.is_some() {
+                    req.data_descriptors.reserve_exact(1);
+                }
                 while desc.has_next() {
-                    if desc.is_write_only() && req.request_type == RequestType::Out {
-                        return Err(Error::UnexpectedWriteOnlyDescriptor);
+                    if let Some(access_type) = access_type {
+                        let checked = CheckedDescriptor::new(
+                            desc,
+                            desc_chain.memory(),
+                            access_platform,
+                            access_type,
+                        )
+                        .map_err(Error::InvalidDescriptor)?;
+                        req.data_descriptors.push((checked.addr(), checked.len()));
                     }
-                    if desc.is_write_only() && req.request_type == RequestType::Discard {
-                        return Err(Error::UnexpectedWriteOnlyDescriptor);
-                    }
-                    if desc.is_write_only() && req.request_type == RequestType::WriteZeroes {
-                        return Err(Error::UnexpectedWriteOnlyDescriptor);
-                    }
-                    if !desc.is_write_only() && req.request_type == RequestType::In {
-                        return Err(Error::UnexpectedReadOnlyDescriptor);
-                    }
-                    if !desc.is_write_only() && req.request_type == RequestType::GetDeviceId {
-                        return Err(Error::UnexpectedReadOnlyDescriptor);
-                    }
-
-                    req.data_descriptors.push((desc.addr(), desc.len()));
-                    desc = desc_chain
-                        .next_checked(access_platform)
-                        .map_err(|addr| {
-                            Error::GuestMemory(GuestMemoryError::InvalidGuestAddress(addr))
-                        })?
-                        .ok_or_else(|| {
-                            error!("DescriptorChain corrupted: request = {req:?}");
-                            Error::DescriptorChainTooShort
-                        })?;
+                    desc = desc_chain.next().ok_or_else(|| {
+                        error!("DescriptorChain corrupted: request = {req:?}");
+                        Error::DescriptorChainTooShort
+                    })?;
                 }
             }
 
             // Record the status address first so a missing data error can be reported.
-            if !desc.is_write_only() {
-                return Err(Error::UnexpectedReadOnlyDescriptor);
-            }
-            if desc.is_empty() {
-                return Err(Error::DescriptorLengthTooSmall);
-            }
-            status_addr = Some(desc.addr());
+            let status_desc = CheckedDescriptor::new(
+                desc,
+                desc_chain.memory(),
+                access_platform,
+                AccessType::Write,
+            )
+            .map_err(Error::InvalidDescriptor)?;
+            status_addr = Some(status_desc.addr());
 
-            // Only flush requests are allowed to skip the data descriptor.
-            if req.data_descriptors.is_empty() && req.request_type != RequestType::Flush {
+            if req.data_descriptors.is_empty()
+                && !matches!(
+                    req.request_type,
+                    RequestType::Flush | RequestType::Unsupported(_)
+                )
+            {
                 error!("Need a data descriptor: request = {req:?}");
                 return Err(Error::DescriptorChainTooShort);
             }
@@ -208,6 +203,15 @@ impl Request {
     ) -> Result<u32, ExecuteError> {
         self.check_data_bounds(disk_nsectors)?;
 
+        match self.request_type {
+            RequestType::Flush => {
+                disk.fsync().map_err(ExecuteError::Flush)?;
+                return Ok(0);
+            }
+            RequestType::Unsupported(t) => return Err(ExecuteError::Unsupported(t)),
+            _ => {}
+        }
+
         let mut offset = self.sector << SECTOR_SHIFT;
         let mut len = 0;
         for (data_addr, data_len) in &self.data_descriptors {
@@ -236,7 +240,6 @@ impl Request {
                     }
                     offset += u64::from(*data_len);
                 }
-                RequestType::Flush => disk.fsync().map_err(ExecuteError::Flush)?,
                 RequestType::GetDeviceId => {
                     if (*data_len as usize) < serial.len() {
                         return Err(ExecuteError::BadRequest(Error::GetIdBufferTooSmall {
@@ -253,7 +256,7 @@ impl Request {
                 RequestType::WriteZeroes => {
                     return Err(ExecuteError::Unsupported(VIRTIO_BLK_T_WRITE_ZEROES));
                 }
-                RequestType::Unsupported(t) => return Err(ExecuteError::Unsupported(t)),
+                RequestType::Flush | RequestType::Unsupported(_) => unreachable!(),
             }
         }
         Ok(len)
@@ -670,6 +673,7 @@ mod tests {
     use std::sync::Arc;
 
     use vm_memory::GuestMemoryMmap;
+    use vm_virtio::checked_descriptor::CheckedDescriptorError;
     use vmm_sys_util::eventfd::EventFd;
 
     use super::*;
@@ -955,6 +959,14 @@ mod tests {
             let (result, _) = Request::parse(&mut chain, None);
             if valid {
                 assert_eq!(result.unwrap().request_type(), RequestType::In);
+            } else if hdr_len == 0 {
+                assert_matches!(
+                    result,
+                    Err(Error::InvalidDescriptor(
+                        CheckedDescriptorError::ZeroLength(_)
+                    )),
+                    "header of 0 bytes was accepted"
+                );
             } else {
                 assert_matches!(
                     result,
@@ -1059,13 +1071,23 @@ mod tests {
         let read_only = (0x4000, 1, false);
         let (result, status_address) =
             parse_descriptor_chain(VIRTIO_BLK_T_IN, &[TEST_HEADER, data, read_only], None);
-        assert_matches!(result, Err(Error::UnexpectedReadOnlyDescriptor));
+        assert_matches!(
+            result,
+            Err(Error::InvalidDescriptor(
+                CheckedDescriptorError::WrongDirection(_)
+            ))
+        );
         assert_eq!(status_address, None);
 
         let empty = (0x4000, 0, true);
         let (result, status_address) =
             parse_descriptor_chain(VIRTIO_BLK_T_IN, &[TEST_HEADER, data, empty], None);
-        assert_matches!(result, Err(Error::DescriptorLengthTooSmall));
+        assert_matches!(
+            result,
+            Err(Error::InvalidDescriptor(
+                CheckedDescriptorError::ZeroLength(_)
+            ))
+        );
         assert_eq!(status_address, None);
 
         let outside_guest_memory = (0x2_0000, 1, true);
@@ -1074,7 +1096,12 @@ mod tests {
             &[TEST_HEADER, data, outside_guest_memory],
             None,
         );
-        assert_matches!(result, Err(Error::GuestMemory(_)));
+        assert_matches!(
+            result,
+            Err(Error::InvalidDescriptor(
+                CheckedDescriptorError::InvalidAddress(_)
+            ))
+        );
         assert_eq!(status_address, None);
     }
 
@@ -1095,12 +1122,22 @@ mod tests {
             &[TEST_HEADER, writable, TEST_STATUS],
             None,
         );
-        assert_matches!(result, Err(Error::UnexpectedWriteOnlyDescriptor));
+        assert_matches!(
+            result,
+            Err(Error::InvalidDescriptor(
+                CheckedDescriptorError::WrongDirection(_)
+            ))
+        );
         assert_eq!(status_address, Some(GuestAddress(0x4000)));
 
         let (result, status_address) =
             parse_descriptor_chain(VIRTIO_BLK_T_IN, &[TEST_HEADER, readable, TEST_STATUS], None);
-        assert_matches!(result, Err(Error::UnexpectedReadOnlyDescriptor));
+        assert_matches!(
+            result,
+            Err(Error::InvalidDescriptor(
+                CheckedDescriptorError::WrongDirection(_)
+            ))
+        );
         assert_eq!(status_address, Some(GuestAddress(0x4000)));
 
         let (result, status_address) = parse_descriptor_chain(
@@ -1114,7 +1151,12 @@ mod tests {
             ],
             None,
         );
-        assert_matches!(result, Err(Error::UnexpectedReadOnlyDescriptor));
+        assert_matches!(
+            result,
+            Err(Error::InvalidDescriptor(
+                CheckedDescriptorError::WrongDirection(_)
+            ))
+        );
         assert_eq!(status_address, Some(GuestAddress(0x4000)));
 
         let (result, status_address) =
@@ -1127,7 +1169,12 @@ mod tests {
             &[write_only_header, writable, TEST_STATUS],
             None,
         );
-        assert_matches!(result, Err(Error::UnexpectedWriteOnlyDescriptor));
+        assert_matches!(
+            result,
+            Err(Error::InvalidDescriptor(
+                CheckedDescriptorError::WrongDirection(_)
+            ))
+        );
         assert_eq!(status_address, Some(GuestAddress(0x4000)));
 
         let (result, status_address) = parse_descriptor_chain(
@@ -1143,7 +1190,12 @@ mod tests {
             &[outside_header, writable, TEST_STATUS],
             None,
         );
-        assert_matches!(result, Err(Error::GuestMemory(_)));
+        assert_matches!(
+            result,
+            Err(Error::InvalidDescriptor(
+                CheckedDescriptorError::InvalidAddress(_)
+            ))
+        );
         assert_eq!(status_address, Some(GuestAddress(0x4000)));
 
         let (result, status_address) = parse_descriptor_chain(
@@ -1151,7 +1203,26 @@ mod tests {
             &[TEST_HEADER, outside_data, TEST_STATUS],
             None,
         );
-        assert_matches!(result, Err(Error::GuestMemory(_)));
+        assert_matches!(
+            result,
+            Err(Error::InvalidDescriptor(
+                CheckedDescriptorError::InvalidAddress(_)
+            ))
+        );
+        assert_eq!(status_address, Some(GuestAddress(0x4000)));
+
+        let empty_data = (0x3000, 0, true);
+        let (result, status_address) = parse_descriptor_chain(
+            VIRTIO_BLK_T_IN,
+            &[TEST_HEADER, empty_data, TEST_STATUS],
+            None,
+        );
+        assert_matches!(
+            result,
+            Err(Error::InvalidDescriptor(
+                CheckedDescriptorError::ZeroLength(_)
+            ))
+        );
         assert_eq!(status_address, Some(GuestAddress(0x4000)));
     }
 
@@ -1160,7 +1231,7 @@ mod tests {
         use std::io;
         use std::sync::atomic::{AtomicUsize, Ordering};
 
-        use virtio_bindings::virtio_blk::VIRTIO_BLK_T_IN;
+        use virtio_bindings::virtio_blk::{VIRTIO_BLK_T_FLUSH, VIRTIO_BLK_T_IN};
 
         #[derive(Debug, Default)]
         struct Offset {
@@ -1201,7 +1272,12 @@ mod tests {
             &[header, unmapped_data, second_data, status],
             Some(&offset),
         );
-        assert_matches!(result, Err(Error::GuestMemory(_)));
+        assert_matches!(
+            result,
+            Err(Error::InvalidDescriptor(
+                CheckedDescriptorError::Translation(_, _)
+            ))
+        );
         assert_eq!(status_address, Some(GuestAddress(0x4000)));
         assert_eq!(offset.take_translations(), 3);
 
@@ -1216,9 +1292,22 @@ mod tests {
             &[header, data, unmapped_status],
             Some(&offset),
         );
-        assert_matches!(result, Err(Error::GuestMemory(_)));
+        assert_matches!(
+            result,
+            Err(Error::InvalidDescriptor(
+                CheckedDescriptorError::Translation(_, _)
+            ))
+        );
         assert_eq!(status_address, None);
         assert_eq!(offset.take_translations(), 3);
+
+        for req_type in [VIRTIO_BLK_T_FLUSH, 0x7f] {
+            let (result, status_address) =
+                parse_descriptor_chain(req_type, &[header, unmapped_data, status], Some(&offset));
+            assert!(result.unwrap().data_descriptors().is_empty());
+            assert_eq!(status_address, Some(GuestAddress(0x4000)));
+            assert_eq!(offset.take_translations(), 2);
+        }
     }
 
     #[test]
@@ -1232,7 +1321,12 @@ mod tests {
 
         let write_only = (0x2000, 16, true);
         let (result, status_address) = parse_descriptor_chain(VIRTIO_BLK_T_IN, &[write_only], None);
-        assert_matches!(result, Err(Error::UnexpectedWriteOnlyDescriptor));
+        assert_matches!(
+            result,
+            Err(Error::InvalidDescriptor(
+                CheckedDescriptorError::WrongDirection(_)
+            ))
+        );
         assert_eq!(status_address, None);
     }
 
@@ -1246,7 +1340,12 @@ mod tests {
 
         let (result, status_address) =
             parse_descriptor_chain(VIRTIO_BLK_T_IN, &[TEST_HEADER, data, partial_status], None);
-        assert_matches!(result, Err(Error::GuestMemory(_)));
+        assert_matches!(
+            result,
+            Err(Error::InvalidDescriptor(
+                CheckedDescriptorError::InvalidAddress(_)
+            ))
+        );
         assert_eq!(status_address, None);
 
         let (result, status_address) = parse_descriptor_chain(
@@ -1254,7 +1353,12 @@ mod tests {
             &[TEST_HEADER, outside_data, partial_status],
             None,
         );
-        assert_matches!(result, Err(Error::GuestMemory(_)));
+        assert_matches!(
+            result,
+            Err(Error::InvalidDescriptor(
+                CheckedDescriptorError::InvalidAddress(_)
+            ))
+        );
         assert_eq!(status_address, None);
     }
 
@@ -1274,7 +1378,12 @@ mod tests {
             &[TEST_HEADER, writable, read_only_status],
             None,
         );
-        assert_matches!(result, Err(Error::UnexpectedWriteOnlyDescriptor));
+        assert_matches!(
+            result,
+            Err(Error::InvalidDescriptor(
+                CheckedDescriptorError::WrongDirection(_)
+            ))
+        );
         assert_eq!(status_address, None);
 
         let mem =
@@ -1294,7 +1403,12 @@ mod tests {
         let mut queue = truncated_vq.create_queue();
         let mut chain = queue.pop_descriptor_chain(mem_atomic.memory()).unwrap();
         let (result, status_address) = Request::parse(&mut chain, None);
-        assert_matches!(result, Err(Error::GuestMemory(_)));
+        assert_matches!(
+            result,
+            Err(Error::InvalidDescriptor(
+                CheckedDescriptorError::InvalidAddress(_)
+            ))
+        );
         assert_eq!(status_address, None);
 
         let cyclic_vq = GuestQ::new(GuestAddress(0x1000), &mem, 4);
@@ -1307,7 +1421,12 @@ mod tests {
         let mut queue = cyclic_vq.create_queue();
         let mut chain = queue.pop_descriptor_chain(mem_atomic.memory()).unwrap();
         let (result, status_address) = Request::parse(&mut chain, None);
-        assert_matches!(result, Err(Error::GuestMemory(_)));
+        assert_matches!(
+            result,
+            Err(Error::InvalidDescriptor(
+                CheckedDescriptorError::InvalidAddress(_)
+            ))
+        );
         assert_eq!(status_address, None);
     }
 }

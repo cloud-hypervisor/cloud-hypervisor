@@ -41,6 +41,7 @@ pub use sparse::{BLKDISCARD, BLKZEROOUT};
 use thiserror::Error;
 use virtio_bindings::virtio_blk::*;
 use vm_memory::{Bytes, GuestAddress, GuestMemoryBackend, GuestMemoryError};
+use vm_virtio::checked_descriptor::CheckedDescriptorError;
 use vmm_sys_util::fallocate::{FallocateMode, fallocate};
 use vmm_sys_util::{aio, ioctl_io_nr, ioctl_ior_nr};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
@@ -56,10 +57,8 @@ pub enum Error {
     GuestMemory(#[source] GuestMemoryError),
     #[error("Guest address {0:?} with sector offset {1} would overflow a usize")]
     CheckedOffset(GuestAddress, usize /* sector offset */),
-    #[error("Guest gave us a write only descriptor that protocol says to read from")]
-    UnexpectedWriteOnlyDescriptor,
-    #[error("Guest gave us a read only descriptor that protocol says to write to")]
-    UnexpectedReadOnlyDescriptor,
+    #[error("Invalid descriptor")]
+    InvalidDescriptor(#[source] CheckedDescriptorError),
     #[error("Guest gave us too few descriptors in a descriptor chain")]
     DescriptorChainTooShort,
     #[error("Guest gave us a descriptor that was too short to use")]
