@@ -2282,12 +2282,14 @@ impl VfioCommon {
         offset: u64,
         data: &[u8],
     ) -> (Vec<BarReprogrammingParams>, Option<Arc<Barrier>>) {
-        // When the guest wants to write to a BAR, we trap it into
-        // our local configuration space. We're not reprogramming
-        // VFIO device.
+        // Handle BAR writes, propagating them to the VFIO device and
+        // updating our local configuration space.
         if (PCI_CONFIG_BAR0_INDEX..PCI_CONFIG_BAR0_INDEX + BAR_NUMS).contains(&reg_idx)
             || reg_idx == PCI_ROM_EXP_BAR_INDEX
         {
+            let reg = (reg_idx * PCI_CONFIG_REGISTER_SIZE) as u64;
+            self.vfio_wrapper.write_config((reg + offset) as u32, data);
+
             // We keep our local cache updated with the BARs.
             // We'll read it back from there when the guest is asking
             // for BARs (see read_config_register()).
