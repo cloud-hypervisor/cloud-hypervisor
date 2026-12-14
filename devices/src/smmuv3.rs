@@ -120,12 +120,15 @@ const IDR3_BBML_MASK: u32 = 0b11 << 11;
 const IDR3_HOST_FEATURES_MASK: u32 = IDR3_RIL | IDR3_BBML_MASK;
 
 // IDR5 fields
+//   VAX: virtual address extend
 const IDR5_OAS_MASK: u32 = 0b111;
 const IDR5_OAS_48BIT: u32 = 0b101;
 const IDR5_GRAN4K: u32 = 1 << 4;
 const IDR5_GRAN16K: u32 = 1 << 5;
 const IDR5_GRAN64K: u32 = 1 << 6;
 const IDR5_GRAN_MASK: u32 = IDR5_GRAN4K | IDR5_GRAN16K | IDR5_GRAN64K;
+const IDR5_VAX_MASK: u32 = 0b11 << 10;
+const IDR5_VAX_52BIT: u32 = 0b01 << 10;
 const IDR5_MODEL_FEATURES: u32 = 0;
 
 // CR0 fields
@@ -575,7 +578,12 @@ impl Smmuv3 {
         if granules == 0 {
             return Err(Error::MissingHostGranules);
         }
-        self.idr5 = oas | granules;
+        let vax = if h5 & IDR5_VAX_MASK >= IDR5_VAX_52BIT && granules & IDR5_GRAN64K != 0 {
+            IDR5_VAX_52BIT
+        } else {
+            0
+        };
+        self.idr5 = oas | granules | vax;
 
         Ok(())
     }

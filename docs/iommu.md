@@ -326,11 +326,12 @@ Limitations:
 
 ### Advertised capabilities
 
-The emulated SMMUv3 advertises range invalidation (RIL) and the
-break-before-make level (BBML) only as the host SMMUv3 supports them.  If the
-CPUs support BBML2 without aborts, Linux uses shared virtual addressing (SVA)
-only when the SMMU advertises BBML2, and CUDA on a Grace-Blackwell GPU requires
-SVA.
+The emulated SMMUv3 advertises range invalidation (RIL), the break-before-make
+level (BBML) and 52-bit virtual addresses (VAX) only as the host SMMUv3 supports
+them.  If the CPUs support BBML2 without aborts, Linux uses shared virtual
+addressing (SVA) only when the SMMU advertises BBML2, and CUDA on a
+Grace-Blackwell GPU requires SVA. A Linux guest with 52-bit virtual addresses
+uses SVA only when the SMMU advertises VAX.
 
 The command queue size (IDR1.CMDQS) is bounded by the host SMMUv3's and by the
 smallest page size backing guest memory. Without hugepages, one 4 KiB page
