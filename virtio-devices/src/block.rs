@@ -134,8 +134,12 @@ pub enum Error {
     UnexpectedRateLimiterEvent,
     #[error("Timed out draining block requests")]
     DrainRequestsTimeout,
-    #[error("Failed to sync disk metadata")]
-    SyncDiskMetadata(#[source] BlockError),
+    #[error("Failed to sync the metadata of disk image {path:?}")]
+    SyncDiskMetadata {
+        path: PathBuf,
+        #[source]
+        source: Box<BlockError>,
+    },
 }
 
 pub type Result<T> = result::Result<T, Error>;
@@ -1416,7 +1420,10 @@ impl Pausable for Block {
                 // copies and migration disk-lock handoff read the file directly.
                 self.disk_image
                     .sync_metadata()
-                    .map_err(Error::SyncDiskMetadata)
+                    .map_err(|source| Error::SyncDiskMetadata {
+                        path: self.disk_path.clone(),
+                        source: Box::new(source),
+                    })
                     .map_err(|e| MigratableError::Pause(e.into()))
             })
             .and_then(|()| self.common.pause());
