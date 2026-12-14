@@ -23,7 +23,7 @@ use vm_allocator::{GuestMemoryNotification, GuestRegion};
 use vm_device::dma_mapping::{ExternalDmaMapping, ExternalDmaMappingError};
 use vm_memory::{Address, GuestAddress, GuestAddressSpace, GuestMemoryBackend, GuestMemoryRegion};
 use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
-use vm_virtio::{AccessPlatform, Translatable};
+use vm_virtio::AccessPlatform;
 use vmm_sys_util::eventfd::EventFd;
 use vmm_sys_util::ioctl::ioctl;
 use vmm_sys_util::ioctl_io_nr;
@@ -255,6 +255,14 @@ impl Vdpa {
             .set_backend_features(self.backend_features)
             .map_err(Error::SetBackendFeatures)?;
 
+        let access_platform = self.common.access_platform();
+        let translate_gpa = |address, size| match access_platform.as_deref() {
+            Some(access_platform) => access_platform
+                .translate_gpa(address, size)
+                .map_err(Error::TranslateAddress),
+            None => Ok(address),
+        };
+
         for (queue_index, queue, queue_evt) in queues.iter() {
             let queue_max_size = queue.max_size();
             let queue_size = queue.size();
@@ -268,27 +276,12 @@ impl Vdpa {
                 queue_max_size,
                 queue_size,
                 flags: 0u32,
-                desc_table_addr: queue
-                    .desc_table()
-                    .translate_gpa(
-                        self.common.access_platform().as_deref(),
-                        queue_size as usize * size_of::<RawDescriptor>(),
-                    )
-                    .map_err(Error::TranslateAddress)?,
-                used_ring_addr: queue
-                    .used_ring()
-                    .translate_gpa(
-                        self.common.access_platform().as_deref(),
-                        4 + queue_size as usize * 8,
-                    )
-                    .map_err(Error::TranslateAddress)?,
-                avail_ring_addr: queue
-                    .avail_ring()
-                    .translate_gpa(
-                        self.common.access_platform().as_deref(),
-                        4 + queue_size as usize * 2,
-                    )
-                    .map_err(Error::TranslateAddress)?,
+                desc_table_addr: translate_gpa(
+                    queue.desc_table(),
+                    u64::from(queue_size) * size_of::<RawDescriptor>() as u64,
+                )?,
+                used_ring_addr: translate_gpa(queue.used_ring(), 4 + u64::from(queue_size) * 8)?,
+                avail_ring_addr: translate_gpa(queue.avail_ring(), 4 + u64::from(queue_size) * 2)?,
                 log_addr: None,
             };
 
