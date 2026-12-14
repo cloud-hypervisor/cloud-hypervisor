@@ -396,6 +396,18 @@ impl ExternalMapping {
         }
     }
 
+    fn map_ranges(&mut self, mappings: &BTreeMap<u64, Mapping>) -> result::Result<(), Error> {
+        for (&iova, mapping) in mappings {
+            if let Err(e) = self.map(iova, mapping.gpa, mapping.size) {
+                for (&base, mapped) in mappings.range(..iova) {
+                    self.unmap(base, mapped.size);
+                }
+                return Err(Error::ExternalMapping(e));
+            }
+        }
+        Ok(())
+    }
+
     fn map_identity(
         &mut self,
         guest_memory: &GuestMemory,
@@ -803,6 +815,22 @@ impl Mapping {
     }
 }
 
+fn identity_mappings_from_guest_memory(guest_memory: &GuestMemory) -> BTreeMap<u64, Mapping> {
+    guest_memory
+        .memory()
+        .iter()
+        .map(|region| {
+            let gpa = region.start_addr().raw_value();
+            let mapping = Mapping {
+                gpa,
+                size: region.len(),
+                flags: Mapping::unrestricted_flags(),
+            };
+            (gpa, mapping)
+        })
+        .collect()
+}
+
 #[derive(Clone, Debug)]
 struct Domain {
     mappings: BTreeMap<u64, Mapping>,
@@ -911,35 +939,22 @@ impl IommuMapping {
             }
         }
 
-        let old_domain_id = self.endpoint_domain_id(endpoint_id);
-        if let Some(old_domain_id) = old_domain_id.filter(|&old| old != domain_id) {
+        if let Some(old_domain_id) = self.endpoint_domain_id(endpoint_id) {
+            if old_domain_id == domain_id {
+                return Ok(());
+            }
             self.detach_endpoint(endpoint_id, old_domain_id, ext_mapping);
         }
 
-        if bypass
-            && old_domain_id != Some(domain_id)
-            && let Some(ext_map) = ext_mapping.get_mut(&endpoint_id)
-        {
-            ext_map
-                .map_identity(guest_memory)
-                .map_err(Error::ExternalMapping)?;
-        }
-
-        self.attach_to_domain(endpoint_id, domain_id, bypass)?;
-
-        // If any other mappings exist in the domain for other containers,
-        // make sure to issue these mappings for the new endpoint/container
-        if !bypass
-            && let Some(domain_mappings) = self.domains.read().unwrap().get(&domain_id)
-            && let Some(ext_map) = ext_mapping.get_mut(&endpoint_id)
-        {
-            for (virt_start, addr_map) in &domain_mappings.mappings {
-                ext_map
-                    .map(*virt_start, addr_map.gpa, addr_map.size)
-                    .map_err(Error::ExternalMapping)?;
+        if let Some(backend) = ext_mapping.get_mut(&endpoint_id) {
+            if bypass {
+                backend.map_ranges(&identity_mappings_from_guest_memory(guest_memory))?;
+            } else if let Some(domain) = self.domains.read().unwrap().get(&domain_id) {
+                backend.map_ranges(&domain.mappings)?;
             }
         }
-        Ok(())
+
+        self.attach_to_domain(endpoint_id, domain_id, bypass)
     }
 
     fn attach_to_domain(
@@ -2262,7 +2277,7 @@ mod tests {
         assert_eq!(bypass_attach(&iommu), VIRTIO_IOMMU_S_DEVERR);
         assert!(iommu.mapping.endpoints.read().unwrap().is_empty());
         assert_eq!(*backend.maps.lock().unwrap(), [(0x1000, 0x1000, 0x1000)]);
-        assert!(backend.unmaps.lock().unwrap().is_empty());
+        assert_eq!(*backend.unmaps.lock().unwrap(), [(0x1000, 0x1000)]);
     }
 
     #[test]
