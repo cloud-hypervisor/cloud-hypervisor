@@ -5660,11 +5660,7 @@ impl DeviceManager {
         }
 
         if let Some(iommu) = &self.iommu_device {
-            iommu
-                .lock()
-                .unwrap()
-                .eject_endpoint(pci_device_bdf.into())
-                .map_err(|_| DeviceManagerError::InvalidIommuRemove(pci_device_bdf))?;
+            iommu.lock().unwrap().eject_endpoint(pci_device_bdf.into());
         }
 
         let mut iommu_attached = false;

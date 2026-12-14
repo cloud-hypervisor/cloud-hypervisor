@@ -174,7 +174,10 @@ fn virtio_console_thread_rules() -> Vec<(i64, Vec<SeccompRule>)> {
 }
 
 fn virtio_iommu_thread_rules() -> Vec<(i64, Vec<SeccompRule>)> {
-    vec![(libc::SYS_ioctl, create_virtio_iommu_ioctl_seccomp_rule())]
+    vec![
+        (libc::SYS_exit_group, vec![]),
+        (libc::SYS_ioctl, create_virtio_iommu_ioctl_seccomp_rule()),
+    ]
 }
 
 fn virtio_mem_thread_rules() -> Vec<(i64, Vec<SeccompRule>)> {
