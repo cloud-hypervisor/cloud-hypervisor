@@ -23,8 +23,8 @@ use vm_memory::{
     Address, Bytes, GuestAddress, GuestAddressSpace, GuestMemoryBackend, GuestMemoryError,
 };
 use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
-use vm_virtio::AccessPlatform;
-use vm_virtio::checked_descriptor::DescriptorChainExt;
+use vm_virtio::checked_descriptor::{CheckedDescriptorError, DescriptorChainExt};
+use vm_virtio::{AccessPlatform, AccessType};
 use vmm_sys_util::eventfd::EventFd;
 use zerocopy::{FromBytes, FromZeros, Immutable, IntoBytes};
 
@@ -71,10 +71,8 @@ struct VirtioPmemResp {
 enum Error {
     #[error("Bad guest memory addresses")]
     GuestMemory(#[source] GuestMemoryError),
-    #[error("Unexpected write-only descriptor")]
-    UnexpectedWriteOnlyDescriptor,
-    #[error("Unexpected read-only descriptor")]
-    UnexpectedReadOnlyDescriptor,
+    #[error("Invalid descriptor")]
+    InvalidDescriptor(#[source] CheckedDescriptorError),
     #[error("Descriptor chain too short")]
     DescriptorChainTooShort,
     #[error("Buffer length too small")]
@@ -110,13 +108,9 @@ impl Request {
         M::Target: GuestMemoryBackend,
     {
         let desc = desc_chain
-            .next_checked(access_platform)
-            .map_err(|addr| Error::GuestMemory(GuestMemoryError::InvalidGuestAddress(addr)))?
+            .next_checked(access_platform, AccessType::Read)
+            .map_err(Error::InvalidDescriptor)?
             .ok_or(Error::DescriptorChainTooShort)?;
-        // The descriptor contains the request type which MUST be readable.
-        if desc.is_write_only() {
-            return Err(Error::UnexpectedWriteOnlyDescriptor);
-        }
 
         if (desc.len() as usize) < size_of::<VirtioPmemReq>() {
             return Err(Error::InvalidRequest);
@@ -134,14 +128,9 @@ impl Request {
         };
 
         let status_desc = desc_chain
-            .next_checked(access_platform)
-            .map_err(|addr| Error::GuestMemory(GuestMemoryError::InvalidGuestAddress(addr)))?
+            .next_checked(access_platform, AccessType::Write)
+            .map_err(Error::InvalidDescriptor)?
             .ok_or(Error::DescriptorChainTooShort)?;
-
-        // The status MUST always be writable
-        if !status_desc.is_write_only() {
-            return Err(Error::UnexpectedReadOnlyDescriptor);
-        }
 
         if (status_desc.len() as usize) < size_of::<VirtioPmemResp>() {
             return Err(Error::BufferLengthTooSmall);
