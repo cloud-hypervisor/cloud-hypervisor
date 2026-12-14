@@ -333,7 +333,8 @@ impl Request {
             .map_err(MigratableError::MigrateSocket)?;
 
         Request::try_read_from_bytes(&buf)
-            .map_err(|_| MigratableError::MigrateReceive(ProtocolError::UnknownCommand.into()))
+            .map_err(|_| ProtocolError::UnknownCommand)
+            .map_err(|e| MigratableError::MigrateReceive(e.into()))
     }
 
     pub fn write_to(&self, fd: &mut dyn Write) -> Result<(), MigratableError> {
@@ -390,7 +391,8 @@ impl Response {
             .map_err(MigratableError::MigrateSocket)?;
 
         Response::try_read_from_bytes(&buf)
-            .map_err(|_| MigratableError::MigrateReceive(ProtocolError::UnknownStatus.into()))
+            .map_err(|_| ProtocolError::UnknownStatus)
+            .map_err(|e| MigratableError::MigrateReceive(e.into()))
     }
 
     /// Return the response if its status is `Ok`.

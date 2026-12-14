@@ -670,16 +670,12 @@ impl<T: CpuStateManager> Emulator<'_, T> {
                     )
                 })?
                 .emulate(&insn, &mut state, self.platform)
-                .map_err(|source| {
-                    EmulationError::EmulationError(
-                        Error::Emulate {
-                            code: insn.code(),
-                            insn_stream: insn_stream.to_vec(),
-                            source,
-                        }
-                        .into(),
-                    )
-                })?;
+                .map_err(|source| Error::Emulate {
+                    code: insn.code(),
+                    insn_stream: insn_stream.to_vec(),
+                    source,
+                })
+                .map_err(|e| EmulationError::EmulationError(e.into()))?;
 
             last_decoded_ip = decoder.ip();
             num_insn_emulated += 1;
