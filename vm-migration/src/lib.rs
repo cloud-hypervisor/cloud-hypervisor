@@ -162,7 +162,8 @@ impl SnapshotData {
         T: Deserialize<'a>,
     {
         serde_json::from_str(&self.state)
-            .map_err(|e| MigratableError::Restore(SnapshotDataError::Deserialize(e).into()))
+            .map_err(SnapshotDataError::Deserialize)
+            .map_err(|e| MigratableError::Restore(e.into()))
     }
 
     /// Create from state that can be serialized
@@ -171,7 +172,8 @@ impl SnapshotData {
         T: Serialize,
     {
         let state = serde_json::to_string(state)
-            .map_err(|e| MigratableError::Snapshot(SnapshotDataError::Serialize(e).into()))?;
+            .map_err(SnapshotDataError::Serialize)
+            .map_err(|e| MigratableError::Snapshot(e.into()))?;
 
         Ok(SnapshotData { state })
     }

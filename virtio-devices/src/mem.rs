@@ -709,15 +709,16 @@ impl EpollHelperHandler for MemEpollHandler {
             QUEUE_AVAIL_EVENT => {
                 self.queue_evt
                     .read()
-                    .map_err(|e| EpollHelperError::HandleEvent(Error::ReadQueueEvent(e).into()))?;
+                    .map_err(Error::ReadQueueEvent)
+                    .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
 
                 let needs_notification = self
                     .process_queue()
                     .map_err(|e| EpollHelperError::ProcessQueue(e.into()))?;
                 if needs_notification {
-                    self.signal(VirtioInterruptType::Queue(0)).map_err(|e| {
-                        EpollHelperError::HandleEvent(Error::SignalUsedQueue(e).into())
-                    })?;
+                    self.signal(VirtioInterruptType::Queue(0))
+                        .map_err(Error::SignalUsedQueue)
+                        .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
                 }
             }
             _ => {

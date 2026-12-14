@@ -160,15 +160,16 @@ impl EpollHelperHandler for WatchdogEpollHandler {
             QUEUE_AVAIL_EVENT => {
                 self.queue_evt
                     .read()
-                    .map_err(|e| EpollHelperError::HandleEvent(Error::ReadQueueEvent(e).into()))?;
+                    .map_err(Error::ReadQueueEvent)
+                    .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
 
                 let needs_notification = self
                     .process_queue()
                     .map_err(|e| EpollHelperError::ProcessQueue(e.into()))?;
                 if needs_notification {
-                    self.signal_used_queue().map_err(|e| {
-                        EpollHelperError::HandleEvent(Error::SignalUsedQueue(e).into())
-                    })?;
+                    self.signal_used_queue()
+                        .map_err(Error::SignalUsedQueue)
+                        .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
                 }
             }
             TIMER_EXPIRED_EVENT => {
@@ -177,7 +178,8 @@ impl EpollHelperHandler for WatchdogEpollHandler {
                 let mut buf = vec![0; 8];
                 self.timer
                     .read_exact(&mut buf)
-                    .map_err(|e| EpollHelperError::HandleEvent(Error::ReadTimer(e).into()))?;
+                    .map_err(Error::ReadTimer)
+                    .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
 
                 if let Some(last_ping_time) = self.last_ping_time.lock().unwrap().as_ref() {
                     let now = Instant::now();
@@ -443,7 +445,8 @@ impl Pausable for Watchdog {
     fn pause(&mut self) -> result::Result<(), MigratableError> {
         info!("Watchdog paused - disabling timer");
         timerfd_setup(&self.timer, 0)
-            .map_err(|e| MigratableError::Pause(Error::ClearTimer(e).into()))?;
+            .map_err(Error::ClearTimer)
+            .map_err(|e| MigratableError::Pause(e.into()))?;
         self.common.pause()
     }
 
@@ -460,7 +463,9 @@ impl Pausable for Watchdog {
             };
             #[cfg(not(fuzzing))]
             let setup = timerfd_setup(&self.timer, WATCHDOG_TIMER_INTERVAL);
-            setup.map_err(|e| MigratableError::Resume(Error::SetTimer(e).into()))?;
+            setup
+                .map_err(Error::SetTimer)
+                .map_err(|e| MigratableError::Resume(e.into()))?;
         }
         self.common.resume()
     }
