@@ -413,7 +413,6 @@ jobs:
         with:
           toolchain: ${{ matrix.rust }}
           target: ${{ matrix.target }}
-          override: true
           components: clippy
       # One cache for the whole job, so the Clippy steps below disable theirs.
       - name: Rust cache
