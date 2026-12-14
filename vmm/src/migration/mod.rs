@@ -48,8 +48,12 @@ pub(crate) enum Error {
         source: io::Error,
     },
 
-    #[error("Error deserialising VM config snapshot")]
-    DeserializeConfig(#[source] serde_json::Error),
+    #[error("Error deserialising VM config snapshot file {path:?}")]
+    DeserializeConfig {
+        path: PathBuf,
+        #[source]
+        source: serde_json::Error,
+    },
 
     #[error("Error opening VM state snapshot file {path:?}")]
     OpenState {
@@ -65,8 +69,12 @@ pub(crate) enum Error {
         source: io::Error,
     },
 
-    #[error("Error deserialising VM state snapshot")]
-    DeserializeState(#[source] serde_json::Error),
+    #[error("Error deserialising VM state snapshot file {path:?}")]
+    DeserializeState {
+        path: PathBuf,
+        #[source]
+        source: serde_json::Error,
+    },
 
     #[error("Could not find VM config snapshot section")]
     MissingVmSnapshot,
@@ -282,7 +290,10 @@ pub fn recv_vm_config(source_url: &str) -> result::Result<VmConfig, MigratableEr
         .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
 
     let mut config: VmConfig = serde_json::from_slice(&bytes)
-        .map_err(Error::DeserializeConfig)
+        .map_err(|source| Error::DeserializeConfig {
+            path: vm_config_path.clone(),
+            source,
+        })
         .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
     // Device paths are invalid on the target host.
     config
@@ -314,7 +325,10 @@ pub fn recv_vm_state(source_url: &str) -> result::Result<Snapshot, MigratableErr
         .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
 
     serde_json::from_slice(&bytes)
-        .map_err(Error::DeserializeState)
+        .map_err(|source| Error::DeserializeState {
+            path: vm_state_path,
+            source,
+        })
         .map_err(|e| MigratableError::MigrateReceive(e.into()))
 }
 
