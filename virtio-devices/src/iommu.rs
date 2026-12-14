@@ -356,60 +356,41 @@ impl Error {
 
 struct ExternalMapping {
     backend: Arc<dyn ExternalDmaMapping>,
-    ranges: BTreeMap<u64, u64>,
 }
 
 impl ExternalMapping {
     fn new(backend: Arc<dyn ExternalDmaMapping>) -> Self {
-        Self {
-            backend,
-            ranges: BTreeMap::new(),
+        Self { backend }
+    }
+
+    fn map(&self, iova: u64, gpa: u64, size: u64) -> result::Result<(), ExternalDmaMappingError> {
+        self.backend.map(iova, gpa, size)
+    }
+
+    fn unmap(&self, iova: u64, size: u64) {
+        if let Err(e) = self.backend.unmap(iova, size) {
+            error!(
+                "Failed to unmap external DMA: {}",
+                flatten_error_chain_to_string(&e)
+            );
+            process::exit(1);
         }
     }
 
-    fn map(
-        &mut self,
-        iova: u64,
-        gpa: u64,
-        size: u64,
-    ) -> result::Result<(), ExternalDmaMappingError> {
-        self.backend.map(iova, gpa, size)?;
-        self.ranges.insert(iova, size);
-        Ok(())
-    }
-
-    fn unmap(&mut self, iova: u64, size: u64) {
-        let end = iova + (size - 1);
-        while let Some((&base, &len)) = self.ranges.range(iova..=end).next()
-            && inclusive_end(base, len).is_some_and(|last| last <= end)
-        {
-            if let Err(e) = self.backend.unmap(base, len) {
-                error!(
-                    "Failed to unmap external DMA: {}",
-                    flatten_error_chain_to_string(&e)
-                );
-                process::exit(1);
-            }
-            self.ranges.remove(&base);
-        }
-    }
-
-    fn unmap_all(&mut self) {
-        while let Some((&iova, &size)) = self.ranges.first_key_value() {
-            self.unmap(iova, size);
-        }
-    }
-
-    fn map_ranges(&mut self, mappings: &BTreeMap<u64, Mapping>) -> result::Result<(), Error> {
+    fn map_ranges(&self, mappings: &BTreeMap<u64, Mapping>) -> result::Result<(), Error> {
         for (&iova, mapping) in mappings {
             if let Err(e) = self.map(iova, mapping.gpa, mapping.size) {
-                for (&base, mapped) in mappings.range(..iova) {
-                    self.unmap(base, mapped.size);
-                }
+                self.unmap_ranges(mappings.range(..iova));
                 return Err(Error::ExternalMapping(e));
             }
         }
         Ok(())
+    }
+
+    fn unmap_ranges<'a>(&self, mappings: impl IntoIterator<Item = (&'a u64, &'a Mapping)>) {
+        for (&iova, mapping) in mappings {
+            self.unmap(iova, mapping.size);
+        }
     }
 }
 
@@ -430,7 +411,7 @@ impl Request {
         desc_chain: &mut DescriptorChain<M>,
         guest_memory: &GuestMemory,
         mapping: &Arc<IommuMapping>,
-        ext_mapping: &mut ExternalMappings,
+        ext_mapping: &ExternalMappings,
         msi_iova_space: (u64, u64),
         reserved_regions: &[(u64, u64)],
         input_range: Option<(u64, u64)>,
@@ -716,7 +697,7 @@ impl IommuEpollHandler {
                 &mut desc_chain,
                 &self.mem,
                 &self.mapping,
-                &mut self.ext_mapping.lock().unwrap(),
+                &self.ext_mapping.lock().unwrap(),
                 self.msi_iova_space,
                 &self.reserved_regions,
                 self.input_range,
@@ -840,7 +821,7 @@ impl Domain {
         }
     }
 
-    fn map_backend(&self, backend: &mut ExternalMapping) -> result::Result<(), Error> {
+    fn map_backend(&self, backend: &ExternalMapping) -> result::Result<(), Error> {
         backend.map_ranges(&self.mappings)
     }
 
@@ -918,7 +899,7 @@ impl IommuMapping {
         domain_id: DomainId,
         bypass: bool,
         guest_memory: &GuestMemory,
-        ext_mapping: &mut ExternalMappings,
+        ext_mapping: &ExternalMappings,
     ) -> result::Result<(), Error> {
         {
             let domains = self.domains.read().unwrap();
@@ -943,7 +924,7 @@ impl IommuMapping {
             self.detach_endpoint(endpoint_id, old_domain_id, ext_mapping);
         }
 
-        let backend = ext_mapping.get_mut(&endpoint_id);
+        let backend = ext_mapping.get(&endpoint_id);
         let mut endpoints = self.endpoints.write().unwrap();
         let mut domains = self.domains.write().unwrap();
         let domain = match domains.entry(domain_id) {
@@ -976,10 +957,12 @@ impl IommuMapping {
         &self,
         endpoint_id: EndpointId,
         domain_id: DomainId,
-        ext_mapping: &mut ExternalMappings,
+        ext_mapping: &ExternalMappings,
     ) {
-        if let Some(ext_map) = ext_mapping.get_mut(&endpoint_id) {
-            ext_map.unmap_all();
+        if let Some(backend) = ext_mapping.get(&endpoint_id)
+            && let Some(domain) = self.domains.read().unwrap().get(&domain_id)
+        {
+            backend.unmap_ranges(&domain.mappings);
         }
         let mut endpoints = self.endpoints.write().unwrap();
         let mut domains = self.domains.write().unwrap();
@@ -995,7 +978,7 @@ impl IommuMapping {
     fn map_domain(
         &self,
         req: &VirtioIommuReqMap,
-        ext_mapping: &mut ExternalMappings,
+        ext_mapping: &ExternalMappings,
     ) -> result::Result<(), Error> {
         let domain_id = req.domain;
         let (size, endpoint_ids) = {
@@ -1030,20 +1013,18 @@ impl IommuMapping {
         };
 
         let mut mapped: Vec<EndpointId> = Vec::new();
-        let rollback = |mapped: &[EndpointId], ext_mapping: &mut ExternalMappings| {
+        let rollback = |mapped: &[EndpointId]| {
             for endpoint_id in mapped {
-                if let Some(backend) = ext_mapping.get_mut(endpoint_id) {
-                    backend.unmap(req.virt_start, size);
-                }
+                ext_mapping[endpoint_id].unmap(req.virt_start, size);
             }
         };
         // For viommu all endpoints receive their own VFIO container, as a result
         // Each endpoint within the domain needs to be separately mapped, as the
         // mapping is done on a per-container level, not a per-domain level
         for endpoint_id in endpoint_ids {
-            if let Some(ext_map) = ext_mapping.get_mut(&endpoint_id) {
+            if let Some(ext_map) = ext_mapping.get(&endpoint_id) {
                 if let Err(e) = ext_map.map(req.virt_start, req.phys_start, size) {
-                    rollback(&mapped, ext_mapping);
+                    rollback(&mapped);
                     return Err(Error::ExternalMapping(e));
                 }
                 mapped.push(endpoint_id);
@@ -1052,11 +1033,11 @@ impl IommuMapping {
 
         let mut domains = self.domains.write().unwrap();
         let Some(domain) = domains.get_mut(&domain_id) else {
-            rollback(&mapped, ext_mapping);
+            rollback(&mapped);
             return Err(Error::InvalidMapRequestMissingDomain);
         };
         if domain.mappings.len() >= MAX_MAPPINGS_PER_DOMAIN {
-            rollback(&mapped, ext_mapping);
+            rollback(&mapped);
             return Err(Error::MappingCountExceeded);
         }
         domain.mappings.insert(
@@ -1073,12 +1054,12 @@ impl IommuMapping {
     fn unmap_domain(
         &self,
         req: &VirtioIommuReqUnmap,
-        ext_mapping: &mut ExternalMappings,
+        ext_mapping: &ExternalMappings,
     ) -> result::Result<(), Error> {
         let domain_id = req.domain;
         let virt_start = req.virt_start;
         let virt_end = req.virt_end;
-        let (size, endpoint_ids) = {
+        {
             let domains = self.domains.read().unwrap();
             let domain = domains
                 .get(&domain_id)
@@ -1087,7 +1068,7 @@ impl IommuMapping {
                 return Err(Error::InvalidUnmapRequestBypassDomain);
             }
 
-            let size = virt_end
+            virt_end
                 .checked_sub(virt_start)
                 .and_then(|delta| delta.checked_add(1))
                 .ok_or(Error::InvalidUnmapRequestRange)?;
@@ -1097,15 +1078,10 @@ impl IommuMapping {
             // anything. Inspect bookkeeping before touching VFIO so
             // a rejection cannot leave VFIO out of sync.
             domain.validate_unmap(virt_start, virt_end)?;
-            (
-                size,
-                domain.endpoint_ids.iter().copied().collect::<Vec<_>>(),
-            )
-        };
-
-        for endpoint_id in endpoint_ids {
-            if let Some(backend) = ext_mapping.get_mut(&endpoint_id) {
-                backend.unmap(virt_start, size);
+            for endpoint_id in &domain.endpoint_ids {
+                if let Some(backend) = ext_mapping.get(endpoint_id) {
+                    backend.unmap_ranges(domain.mappings.range(virt_start..=virt_end));
+                }
             }
         }
 
@@ -1514,11 +1490,11 @@ impl Iommu {
             return Err(Error::ExternalDmaMappingAlreadyRegistered(endpoint_id));
         }
 
-        let mut backend = ExternalMapping::new(mapping);
+        let backend = ExternalMapping::new(mapping);
         let domain_id = self.mapping.endpoint_domain_id(endpoint_id);
         let domains = self.mapping.domains.read().unwrap();
         if let Some(domain) = domain_id.and_then(|id| domains.get(&id)) {
-            domain.map_backend(&mut backend)?;
+            domain.map_backend(&backend)?;
         }
         mappings.insert(endpoint_id, backend);
         Ok(())
@@ -1528,9 +1504,7 @@ impl Iommu {
         let mut mappings = self.ext_mapping.lock().unwrap();
         if let Some(domain_id) = self.mapping.endpoint_domain_id(endpoint_id) {
             self.mapping
-                .detach_endpoint(endpoint_id, domain_id, &mut mappings);
-        } else if let Some(mapping) = mappings.get_mut(&endpoint_id) {
-            mapping.unmap_all();
+                .detach_endpoint(endpoint_id, domain_id, &mappings);
         }
         mappings.remove(&endpoint_id);
     }
@@ -1852,7 +1826,7 @@ mod tests {
                 flags,
             };
             let (_, status) =
-                process_request(VIRTIO_IOMMU_T_MAP, request, &mapping, &mut BTreeMap::new());
+                process_request(VIRTIO_IOMMU_T_MAP, request, &mapping, &BTreeMap::new());
             assert_eq!(status, VIRTIO_IOMMU_S_OK);
         }
 
@@ -1877,7 +1851,7 @@ mod tests {
         type_: u8,
         body: T,
         mapping: &Arc<IommuMapping>,
-        ext_mapping: &mut ExternalMappings,
+        ext_mapping: &ExternalMappings,
     ) -> (Result<usize, Error>, u8) {
         process_request_with_memory(type_, body, mapping, ext_mapping, None)
     }
@@ -1886,7 +1860,7 @@ mod tests {
         type_: u8,
         body: T,
         mapping: &Arc<IommuMapping>,
-        ext_mapping: &mut ExternalMappings,
+        ext_mapping: &ExternalMappings,
         dma_memory: Option<&GuestMemory>,
     ) -> (Result<usize, Error>, u8) {
         let guest_memory = GuestMemory::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
@@ -1934,12 +1908,8 @@ mod tests {
             endpoint: 0,
             ..Default::default()
         };
-        let (len, status) = process_request(
-            VIRTIO_IOMMU_T_DETACH,
-            detach,
-            &mapping,
-            &mut BTreeMap::new(),
-        );
+        let (len, status) =
+            process_request(VIRTIO_IOMMU_T_DETACH, detach, &mapping, &BTreeMap::new());
         assert_eq!(len.unwrap(), TAIL_LEN);
         assert_eq!(status, VIRTIO_IOMMU_S_INVAL);
         assert_eq!(mapping.endpoint_domain_id(0), Some(0));
@@ -1999,7 +1969,7 @@ mod tests {
             ),
         ] {
             let (len, status) =
-                process_request(VIRTIO_IOMMU_T_MAP, request, &mapping, &mut BTreeMap::new());
+                process_request(VIRTIO_IOMMU_T_MAP, request, &mapping, &BTreeMap::new());
             assert_eq!(len.unwrap(), TAIL_LEN);
             assert_eq!(status, expected_status);
         }
@@ -2008,8 +1978,7 @@ mod tests {
     #[test]
     fn unmap_rejections_report_invalid_or_range_status() {
         let mapping = Arc::new(iommu_mapping(&[(0x1000, 0x4000, 0x1000)]));
-        let (len, status) =
-            process_request(VIRTIO_IOMMU_T_UNMAP, 0u8, &mapping, &mut BTreeMap::new());
+        let (len, status) = process_request(VIRTIO_IOMMU_T_UNMAP, 0u8, &mapping, &BTreeMap::new());
         assert_eq!(len.unwrap(), TAIL_LEN);
         assert_eq!(status, VIRTIO_IOMMU_S_INVAL);
 
@@ -2020,12 +1989,8 @@ mod tests {
                 virt_end,
                 ..Default::default()
             };
-            let (len, status) = process_request(
-                VIRTIO_IOMMU_T_UNMAP,
-                request,
-                &mapping,
-                &mut BTreeMap::new(),
-            );
+            let (len, status) =
+                process_request(VIRTIO_IOMMU_T_UNMAP, request, &mapping, &BTreeMap::new());
             assert_eq!(len.unwrap(), TAIL_LEN);
             assert_eq!(status, VIRTIO_IOMMU_S_RANGE);
             assert_eq!(mapping.domains.read().unwrap()[&0].mappings.len(), 1);
@@ -2055,7 +2020,7 @@ mod tests {
 
     #[test]
     fn external_map_failure_reports_device_error() {
-        let mut ext_mapping = BTreeMap::from([(0, ExternalMapping::new(Arc::new(FailingMapping)))]);
+        let ext_mapping = BTreeMap::from([(0, ExternalMapping::new(Arc::new(FailingMapping)))]);
         let mapping = Arc::new(iommu_mapping(&[]));
         let request = VirtioIommuReqMap {
             domain: 0,
@@ -2064,8 +2029,7 @@ mod tests {
             phys_start: 0x4000,
             flags: super::VIRTIO_IOMMU_MAP_F_READ,
         };
-        let (len, status) =
-            process_request(VIRTIO_IOMMU_T_MAP, request, &mapping, &mut ext_mapping);
+        let (len, status) = process_request(VIRTIO_IOMMU_T_MAP, request, &mapping, &ext_mapping);
         assert_eq!(len.unwrap(), TAIL_LEN);
         assert_eq!(status, VIRTIO_IOMMU_S_DEVERR);
         assert!(mapping.domains.read().unwrap()[&0].mappings.is_empty());
@@ -2073,14 +2037,13 @@ mod tests {
 
     #[test]
     fn external_attach_failure_reports_device_error() {
-        let mut ext_mapping = BTreeMap::from([(7, ExternalMapping::new(Arc::new(FailingMapping)))]);
+        let ext_mapping = BTreeMap::from([(7, ExternalMapping::new(Arc::new(FailingMapping)))]);
         let mapping = Arc::new(iommu_mapping(&[(0x1000, 0x4000, 0x1000)]));
         let request = VirtioIommuReqAttach {
             endpoint: 7,
             ..Default::default()
         };
-        let (len, status) =
-            process_request(VIRTIO_IOMMU_T_ATTACH, request, &mapping, &mut ext_mapping);
+        let (len, status) = process_request(VIRTIO_IOMMU_T_ATTACH, request, &mapping, &ext_mapping);
         assert_eq!(len.unwrap(), TAIL_LEN);
         assert_eq!(status, VIRTIO_IOMMU_S_DEVERR);
     }
@@ -2092,7 +2055,7 @@ mod tests {
             0xff,
             VirtioIommuReqDetach::default(),
             &mapping,
-            &mut BTreeMap::new(),
+            &BTreeMap::new(),
         );
         assert_eq!(len.unwrap(), 0);
         assert_eq!(status, INITIAL_STATUS);
@@ -2213,7 +2176,7 @@ mod tests {
                 ..Default::default()
             },
             &iommu.mapping,
-            &mut iommu.ext_mapping.lock().unwrap(),
+            &iommu.ext_mapping.lock().unwrap(),
             Some(memory),
         );
         len.unwrap();
@@ -2251,7 +2214,7 @@ mod tests {
             VIRTIO_IOMMU_T_DETACH,
             VirtioIommuReqDetach::default(),
             &iommu.mapping,
-            &mut iommu.ext_mapping.lock().unwrap(),
+            &iommu.ext_mapping.lock().unwrap(),
         );
         len.unwrap();
         assert_eq!(status, VIRTIO_IOMMU_S_OK);
@@ -2294,7 +2257,7 @@ mod tests {
     }
 
     #[test]
-    fn eject_unmaps_only_remaining_backend_ranges() {
+    fn eject_unmaps_only_remaining_domain_mappings() {
         let mut iommu = new_iommu();
         iommu.mapping = Arc::new(iommu_mapping(&[]));
         attach_test_endpoint(&iommu.mapping, 7, 0);
@@ -2312,7 +2275,7 @@ mod tests {
         }
 
         {
-            let mut backends = iommu.ext_mapping.lock().unwrap();
+            let backends = iommu.ext_mapping.lock().unwrap();
             for virt_start in [0x1000, 0x3000] {
                 let request = VirtioIommuReqMap {
                     domain: 0,
@@ -2322,7 +2285,7 @@ mod tests {
                     flags: Mapping::unrestricted_flags(),
                 };
                 let (len, status) =
-                    process_request(VIRTIO_IOMMU_T_MAP, request, &iommu.mapping, &mut backends);
+                    process_request(VIRTIO_IOMMU_T_MAP, request, &iommu.mapping, &backends);
                 len.unwrap();
                 assert_eq!(status, VIRTIO_IOMMU_S_OK);
             }
@@ -2333,7 +2296,7 @@ mod tests {
                 ..Default::default()
             };
             let (len, status) =
-                process_request(VIRTIO_IOMMU_T_UNMAP, request, &iommu.mapping, &mut backends);
+                process_request(VIRTIO_IOMMU_T_UNMAP, request, &iommu.mapping, &backends);
             len.unwrap();
             assert_eq!(status, VIRTIO_IOMMU_S_OK);
         }
@@ -2353,7 +2316,7 @@ mod tests {
         virt_start: u64,
         virt_end: u64,
         mapping: &Arc<IommuMapping>,
-        ext_mapping: &mut ExternalMappings,
+        ext_mapping: &ExternalMappings,
     ) -> (Result<usize, Error>, u8) {
         let request = VirtioIommuReqUnmap {
             domain: 0,
@@ -2381,20 +2344,17 @@ mod tests {
         ]));
         attach_test_endpoint(&mapping, 7, 0);
         let calls = Arc::new(Mutex::new(Vec::new()));
-        let mut ext = BTreeMap::from([0, 7].map(|endpoint_id| {
+        let ext = BTreeMap::from([0, 7].map(|endpoint_id| {
             (
                 endpoint_id,
-                ExternalMapping {
-                    backend: Arc::new(UnmapRecorder {
-                        unmaps: Arc::clone(&calls),
-                        endpoint_id,
-                    }),
-                    ranges: BTreeMap::from([(0x1000, 0x1000), (0x2000, 0x2000), (0x5000, 0x1000)]),
-                },
+                ExternalMapping::new(Arc::new(UnmapRecorder {
+                    unmaps: Arc::clone(&calls),
+                    endpoint_id,
+                })),
             )
         }));
 
-        let (len, status) = run_unmap(0x2000, 0x3fff, &mapping, &mut ext);
+        let (len, status) = run_unmap(0x2000, 0x3fff, &mapping, &ext);
         assert_eq!(len.unwrap(), TAIL_LEN);
         assert_eq!(status, VIRTIO_IOMMU_S_OK);
         assert_eq!(remaining_iovas(&mapping), vec![0x1000, 0x5000]);
@@ -2428,23 +2388,15 @@ mod tests {
             (0x6000, 0x7000, 0x1000),
         ]));
         let calls = Arc::new(Mutex::new(Vec::new()));
-        let mut ext = BTreeMap::from([(
+        let ext = BTreeMap::from([(
             0,
-            ExternalMapping {
-                backend: Arc::new(UnmapRecorder {
-                    unmaps: Arc::clone(&calls),
-                    endpoint_id: 0,
-                }),
-                ranges: BTreeMap::from([
-                    (0x1000, 0x1000),
-                    (0x2000, 0x1000),
-                    (0x4000, 0x1000),
-                    (0x6000, 0x1000),
-                ]),
-            },
+            ExternalMapping::new(Arc::new(UnmapRecorder {
+                unmaps: Arc::clone(&calls),
+                endpoint_id: 0,
+            })),
         )]);
 
-        let (len, status) = run_unmap(0x2000, 0x4fff, &mapping, &mut ext);
+        let (len, status) = run_unmap(0x2000, 0x4fff, &mapping, &ext);
         assert_eq!(len.unwrap(), TAIL_LEN);
         assert_eq!(status, VIRTIO_IOMMU_S_OK);
         assert_eq!(remaining_iovas(&mapping), vec![0x1000, 0x6000]);
@@ -2455,31 +2407,41 @@ mod tests {
     }
 
     #[test]
-    fn unmap_only_removes_whole_tracked_ranges() {
+    fn unmap_only_removes_mappings_from_requested_domain() {
         let mapping = Arc::new(iommu_mapping(&[(0x1000, 0x4000, 0x1000)]));
-        attach_test_endpoint(&mapping, 7, 0);
+        let other_domain = Domain::new(
+            BTreeMap::from([(
+                0x1000,
+                Mapping {
+                    gpa: 0x4000,
+                    size: 0x2000,
+                    flags: Mapping::unrestricted_flags(),
+                },
+            )]),
+            false,
+        );
+        mapping.domains.write().unwrap().insert(1, other_domain);
+        attach_test_endpoint(&mapping, 7, 1);
         let calls = Arc::new(Mutex::new(Vec::new()));
         let mut backends = ExternalMappings::new();
-        for (endpoint_id, size) in [(0, 0x1000), (7, 0x2000)] {
-            let mut backend = ExternalMapping::new(Arc::new(UnmapRecorder {
-                unmaps: Arc::clone(&calls),
+        for endpoint_id in [0, 7] {
+            backends.insert(
                 endpoint_id,
-            }));
-            backend.map(0x1000, 0x4000, size).unwrap();
-            backends.insert(endpoint_id, backend);
+                ExternalMapping::new(Arc::new(UnmapRecorder {
+                    unmaps: Arc::clone(&calls),
+                    endpoint_id,
+                })),
+            );
         }
 
-        let request = VirtioIommuReqUnmap {
-            domain: 0,
-            virt_start: 0x1000,
-            virt_end: 0x1fff,
-            ..Default::default()
-        };
-        let (len, status) = process_request(VIRTIO_IOMMU_T_UNMAP, request, &mapping, &mut backends);
+        let (len, status) = run_unmap(0x1000, 0x1fff, &mapping, &backends);
         len.unwrap();
         assert_eq!(status, VIRTIO_IOMMU_S_OK);
         assert_eq!(*calls.lock().unwrap(), vec![(0, 0x1000, 0x1000)]);
-        assert_eq!(backends[&7].ranges.get(&0x1000), Some(&0x2000));
+        assert_eq!(
+            mapping.domains.read().unwrap()[&1].mappings[&0x1000].size,
+            0x2000
+        );
     }
 
     #[test]
@@ -2490,15 +2452,12 @@ mod tests {
             (0x5000, 0x8000, 0x2000),
         ]));
         let calls = Arc::new(Mutex::new(Vec::new()));
-        let mut ext = BTreeMap::from([(
+        let ext = BTreeMap::from([(
             0,
-            ExternalMapping {
-                backend: Arc::new(UnmapRecorder {
-                    unmaps: Arc::clone(&calls),
-                    endpoint_id: 0,
-                }),
-                ranges: BTreeMap::from([(0x2000, 0x2000), (0x5000, 0x2000)]),
-            },
+            ExternalMapping::new(Arc::new(UnmapRecorder {
+                unmaps: Arc::clone(&calls),
+                endpoint_id: 0,
+            })),
         )]);
 
         for (virt_start, virt_end) in [
@@ -2513,7 +2472,7 @@ mod tests {
             (0x2000, 0x5fff), // fully covers [0x2000, 0x3fff] while splitting [0x5000, 0x6fff]
             (0x3000, 0x5fff), // splits both mappings
         ] {
-            let (len, status) = run_unmap(virt_start, virt_end, &mapping, &mut ext);
+            let (len, status) = run_unmap(virt_start, virt_end, &mapping, &ext);
             assert_eq!(
                 len.unwrap(),
                 TAIL_LEN,
@@ -2532,15 +2491,12 @@ mod tests {
             (0x5000, 0x8000, 0x1000),
         ]));
         let calls = Arc::new(Mutex::new(Vec::new()));
-        let mut ext = BTreeMap::from([(
+        let ext = BTreeMap::from([(
             0,
-            ExternalMapping {
-                backend: Arc::new(UnmapRecorder {
-                    unmaps: Arc::clone(&calls),
-                    endpoint_id: 0,
-                }),
-                ranges: BTreeMap::from([(0x2000, 0x1000), (0x5000, 0x1000)]),
-            },
+            ExternalMapping::new(Arc::new(UnmapRecorder {
+                unmaps: Arc::clone(&calls),
+                endpoint_id: 0,
+            })),
         )]);
 
         for (virt_start, virt_end) in [
@@ -2550,7 +2506,7 @@ mod tests {
             (0x6000, 0x6fff), // adjacent after 0x5000..=0x5fff
             (0x9000, 0x9fff), // after all mappings
         ] {
-            let (len, status) = run_unmap(virt_start, virt_end, &mapping, &mut ext);
+            let (len, status) = run_unmap(virt_start, virt_end, &mapping, &ext);
             assert_eq!(len.unwrap(), TAIL_LEN);
             assert_eq!(status, VIRTIO_IOMMU_S_OK);
             assert_eq!(remaining_iovas(&mapping), vec![0x2000, 0x5000]);
@@ -2558,8 +2514,7 @@ mod tests {
         assert!(calls.lock().unwrap().is_empty());
 
         let empty = Arc::new(iommu_mapping(&[]));
-        ext.get_mut(&0).unwrap().ranges.clear();
-        let (len, status) = run_unmap(0x0, 0xfff, &empty, &mut ext);
+        let (len, status) = run_unmap(0x0, 0xfff, &empty, &ext);
         assert_eq!(len.unwrap(), TAIL_LEN);
         assert_eq!(status, VIRTIO_IOMMU_S_OK);
         assert!(remaining_iovas(&empty).is_empty());
@@ -2572,15 +2527,15 @@ mod tests {
             (0x0, 0x4000, 0x1000),
             (last_page, 0x8000, 0x1000),
         ]));
-        let mut ext = BTreeMap::new();
+        let ext = BTreeMap::new();
 
         // Full 64-bit range [0, u64::MAX] overflows size calculation -> S_RANGE.
-        let (len, status) = run_unmap(0, u64::MAX, &mapping, &mut ext);
+        let (len, status) = run_unmap(0, u64::MAX, &mapping, &ext);
         assert_eq!(len.unwrap(), TAIL_LEN);
         assert_eq!(status, VIRTIO_IOMMU_S_RANGE);
 
         // Reversed range virt_start > virt_end -> S_RANGE.
-        let (len, status) = run_unmap(0x2000, 0x1000, &mapping, &mut ext);
+        let (len, status) = run_unmap(0x2000, 0x1000, &mapping, &ext);
         assert_eq!(len.unwrap(), TAIL_LEN);
         assert_eq!(status, VIRTIO_IOMMU_S_RANGE);
 
@@ -2591,20 +2546,20 @@ mod tests {
             (last_page, u64::MAX - 0x800),
             (u64::MAX - 0x7ff, u64::MAX),
         ] {
-            let (len, status) = run_unmap(virt_start, virt_end, &mapping, &mut ext);
+            let (len, status) = run_unmap(virt_start, virt_end, &mapping, &ext);
             assert_eq!(len.unwrap(), TAIL_LEN);
             assert_eq!(status, VIRTIO_IOMMU_S_RANGE);
             assert_eq!(remaining_iovas(&mapping), vec![0x0, last_page]);
         }
 
         // Exact unmap at 0 succeeds and leaves last_page.
-        let (len, status) = run_unmap(0x0, 0xfff, &mapping, &mut ext);
+        let (len, status) = run_unmap(0x0, 0xfff, &mapping, &ext);
         assert_eq!(len.unwrap(), TAIL_LEN);
         assert_eq!(status, VIRTIO_IOMMU_S_OK);
         assert_eq!(remaining_iovas(&mapping), vec![last_page]);
 
         // Exact unmap at u64::MAX succeeds and leaves domain empty.
-        let (len, status) = run_unmap(last_page, u64::MAX, &mapping, &mut ext);
+        let (len, status) = run_unmap(last_page, u64::MAX, &mapping, &ext);
         assert_eq!(len.unwrap(), TAIL_LEN);
         assert_eq!(status, VIRTIO_IOMMU_S_OK);
         assert!(remaining_iovas(&mapping).is_empty());
