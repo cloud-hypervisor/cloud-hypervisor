@@ -15,7 +15,7 @@ use seccompiler::SeccompAction;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use virtio_queue::{Queue, QueueT};
-use vm_memory::{Bytes, GuestAddressSpace};
+use vm_memory::GuestAddressSpace;
 use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
 use vm_virtio::checked_descriptor::QueueExt;
 use vm_virtio::{AccessPlatform, AccessType};
@@ -71,13 +71,12 @@ impl RngEpollHandler {
             let mut total_len: usize = 0;
 
             while let Some(Ok(desc)) = desc_chain.next() {
-                match desc.contiguous_addr().and_then(|addr| {
-                    desc_chain.memory().read_volatile_from(
-                        addr,
-                        &mut self.random_file,
-                        desc.len() as usize,
-                    )
-                }) {
+                match desc.read_volatile_from(
+                    desc_chain.memory(),
+                    &mut self.random_file,
+                    desc.len() as usize,
+                    0,
+                ) {
                     Ok(written) => total_len += written,
                     Err(e) => {
                         warn!("Failed to read entropy into descriptor: {e}");
@@ -323,3 +322,66 @@ impl Snapshottable for Rng {
 
 impl Transportable for Rng {}
 impl Migratable for Rng {}
+
+#[cfg(test)]
+mod tests {
+    use virtio_bindings::virtio_ring::VRING_DESC_F_WRITE;
+    use vm_memory::bitmap::Bitmap;
+    use vm_memory::{Bytes, GuestAddress, GuestMemoryBackend};
+    use vm_virtio::AccessType;
+    use vm_virtio::queue::testing::{MockAccessPlatform, VirtQueue};
+    use vmm_sys_util::eventfd::EFD_NONBLOCK;
+
+    use super::*;
+
+    struct NoopInterrupt;
+
+    impl VirtioInterrupt for NoopInterrupt {
+        fn trigger(&self, _: VirtioInterruptType) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn fills_noncontiguous_translated_buffer() {
+        let guest_memory = GuestMemory::from_ranges(&[(GuestAddress(0), 0x80000)]).unwrap();
+        let mem = guest_memory.memory();
+        let vq = VirtQueue::new(GuestAddress(0x1000), &*mem, 4);
+        vq.dtable[0].set(0x100000, 16, VRING_DESC_F_WRITE as u16, 0);
+        vq.avail.ring[0].set(0);
+        vq.avail.idx.set(1);
+        for addr in [0x40000, 0x20000] {
+            mem.write_slice(&[0xcd; 9], GuestAddress(addr)).unwrap();
+        }
+        let region = mem.find_region(GuestAddress(0)).unwrap();
+        let bitmap = region.bitmap();
+        bitmap.reset();
+        let evt = || EventFd::new(EFD_NONBLOCK).unwrap();
+        let mut handler = RngEpollHandler {
+            mem: guest_memory.clone(),
+            queue: vq.create_queue(),
+            random_file: File::open("/dev/zero").unwrap(),
+            interrupt_cb: Arc::new(NoopInterrupt),
+            queue_evt: evt(),
+            kill_evt: evt(),
+            pause_evt: evt(),
+            access_platform: Some(Arc::new(MockAccessPlatform {
+                addr: 0x100000,
+                len: 16,
+                access_type: AccessType::Write,
+                ranges: vec![(0x40000, 8), (0x20000, 8)],
+            })),
+        };
+
+        assert!(handler.process_queue().unwrap());
+        assert_eq!(vq.used.idx.get(), 1);
+        assert_eq!(vq.used.ring[0].get().len(), 16);
+        for addr in [0x40000, 0x20000] {
+            let mut bytes = [0; 9];
+            mem.read_slice(&mut bytes, GuestAddress(addr)).unwrap();
+            assert_eq!(bytes, [0, 0, 0, 0, 0, 0, 0, 0, 0xcd]);
+            assert!(bitmap.dirty_at(addr as usize));
+        }
+        assert!(!bitmap.dirty_at(0x30000));
+    }
+}
