@@ -304,54 +304,52 @@ mod tests {
     use super::*;
     use crate::GuestMemoryMmap;
 
-    #[test]
-    fn test_process_announce_ack_without_data_descriptor() {
-        // Build a minimal control virtqueue with one available request.
-        //
-        // The descriptor chain models the Linux ANNOUNCE_ACK layout:
-        // 1. readable control header descriptor
-        // 2. writable status descriptor
-        //
-        // There is intentionally no command-specific data descriptor between
-        // them. The parser must still accept the request, clear the pending
-        // flag, and write VIRTIO_NET_OK to the status byte.
-        const MEM_SIZE: usize = 0x20_0000;
-        const QSIZE: u16 = 2;
-        const QUEUE_ADDR: u64 = 0x0010_0000;
-        const HEADER_ADDR: u64 = 0x0011_0000;
-        const STATUS_ADDR: u64 = 0x0011_1000;
+    const TEST_MEM_SIZE: usize = 0x20_0000;
+    const TEST_QUEUE_ADDR: u64 = 0x0010_0000;
+    const TEST_HEADER_ADDR: u64 = 0x0011_0000;
+    const TEST_DATA_ADDR: u64 = 0x0011_1000;
+    const TEST_STATUS_ADDR: u64 = 0x0011_2000;
+    const DESC_WRITE: u16 = VRING_DESC_F_WRITE as u16;
 
-        let mem = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), MEM_SIZE)]).unwrap();
-        let guest_q = GuestQ::new(GuestAddress(QUEUE_ADDR), &mem, QSIZE);
-        let mut queue = guest_q.create_queue();
-
-        // Descriptor 0 points at the control header and continues to the
-        // trailing status descriptor.
-        guest_q.dtable[0].set(
-            HEADER_ADDR,
-            size_of::<ControlHeader>() as u32,
-            VRING_DESC_F_NEXT.try_into().unwrap(),
-            1,
-        );
-        // Descriptor 1 is the writable ack/status byte produced by the device.
-        guest_q.dtable[1].set(STATUS_ADDR, 1, VRING_DESC_F_WRITE.try_into().unwrap(), 0);
-        // Publish the descriptor chain by placing head descriptor 0 into the
-        // avail ring and advancing idx to one entry.
+    fn setup_ctrl_queue(descs: &[(u64, u32, u16)]) -> (GuestMemoryMmap, Queue) {
+        let mem = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), TEST_MEM_SIZE)]).unwrap();
+        let qsize = (descs.len() as u16).next_power_of_two();
+        let guest_q = GuestQ::new(GuestAddress(TEST_QUEUE_ADDR), &mem, qsize);
+        let last = descs.len() - 1;
+        let next = u16::try_from(VRING_DESC_F_NEXT).unwrap();
+        for (i, &(addr, len, flags)) in descs.iter().enumerate() {
+            let (flags, next_idx) = if i < last {
+                (flags | next, (i + 1) as u16)
+            } else {
+                (flags, 0)
+            };
+            guest_q.dtable[i].set(addr, len, flags, next_idx);
+        }
         guest_q.avail.ring[0].set(0);
         guest_q.avail.idx.set(1);
+        let queue = guest_q.create_queue();
+        (mem, queue)
+    }
 
-        // Seed guest memory with the ANNOUNCE_ACK control header and a sentinel
-        // status byte so the test can verify the device overwrites it.
+    #[test]
+    fn test_process_announce_ack_without_data_descriptor() {
+        // ANNOUNCE_ACK carries only a readable header and writable status
+        // descriptor, with no data descriptor between them.
+        let (mem, mut queue) = setup_ctrl_queue(&[
+            (TEST_HEADER_ADDR, size_of::<ControlHeader>() as u32, 0),
+            (TEST_STATUS_ADDR, 1, DESC_WRITE),
+        ]);
+
         mem.write_slice(
             (ControlHeader {
                 class: VIRTIO_NET_CTRL_ANNOUNCE as u8,
                 cmd: VIRTIO_NET_CTRL_ANNOUNCE_ACK as u8,
             })
             .as_bytes(),
-            GuestAddress(HEADER_ADDR),
+            GuestAddress(TEST_HEADER_ADDR),
         )
         .unwrap();
-        mem.write_slice(0xff_u8.as_bytes(), GuestAddress(STATUS_ADDR))
+        mem.write_slice(0xff_u8.as_bytes(), GuestAddress(TEST_STATUS_ADDR))
             .unwrap();
 
         let announce_pending = Arc::new(AtomicBool::new(true));
@@ -367,7 +365,7 @@ mod tests {
 
         assert!(!announce_pending.load(Ordering::Acquire));
         assert_eq!(
-            mem.read_obj::<u8>(GuestAddress(STATUS_ADDR)).unwrap(),
+            mem.read_obj::<u8>(GuestAddress(TEST_STATUS_ADDR)).unwrap(),
             VIRTIO_NET_OK as u8
         );
     }
@@ -376,32 +374,11 @@ mod tests {
     /// (readable header, readable le16 payload, writable status) and return the
     /// status byte the device wrote.
     fn run_mq_vq_pairs_set(requested: u16, max_virtqueue_pairs: u16) -> (u8, u16) {
-        const MEM_SIZE: usize = 0x20_0000;
-        const QSIZE: u16 = 4;
-        const QUEUE_ADDR: u64 = 0x0014_0000;
-        const HEADER_ADDR: u64 = 0x0015_0000;
-        const DATA_ADDR: u64 = 0x0015_1000;
-        const STATUS_ADDR: u64 = 0x0015_2000;
-
-        let mem = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), MEM_SIZE)]).unwrap();
-        let guest_q = GuestQ::new(GuestAddress(QUEUE_ADDR), &mem, QSIZE);
-        let mut queue = guest_q.create_queue();
-
-        guest_q.dtable[0].set(
-            HEADER_ADDR,
-            size_of::<ControlHeader>() as u32,
-            VRING_DESC_F_NEXT.try_into().unwrap(),
-            1,
-        );
-        guest_q.dtable[1].set(
-            DATA_ADDR,
-            size_of::<u16>() as u32,
-            VRING_DESC_F_NEXT.try_into().unwrap(),
-            2,
-        );
-        guest_q.dtable[2].set(STATUS_ADDR, 1, VRING_DESC_F_WRITE.try_into().unwrap(), 0);
-        guest_q.avail.ring[0].set(0);
-        guest_q.avail.idx.set(1);
+        let (mem, mut queue) = setup_ctrl_queue(&[
+            (TEST_HEADER_ADDR, size_of::<ControlHeader>() as u32, 0),
+            (TEST_DATA_ADDR, size_of::<u16>() as u32, 0),
+            (TEST_STATUS_ADDR, 1, DESC_WRITE),
+        ]);
 
         mem.write_slice(
             (ControlHeader {
@@ -409,12 +386,12 @@ mod tests {
                 cmd: VIRTIO_NET_CTRL_MQ_VQ_PAIRS_SET as u8,
             })
             .as_bytes(),
-            GuestAddress(HEADER_ADDR),
+            GuestAddress(TEST_HEADER_ADDR),
         )
         .unwrap();
-        mem.write_slice(requested.as_bytes(), GuestAddress(DATA_ADDR))
+        mem.write_slice(requested.as_bytes(), GuestAddress(TEST_DATA_ADDR))
             .unwrap();
-        mem.write_slice(0xff_u8.as_bytes(), GuestAddress(STATUS_ADDR))
+        mem.write_slice(0xff_u8.as_bytes(), GuestAddress(TEST_STATUS_ADDR))
             .unwrap();
 
         let curr_queue_pairs = Arc::new(AtomicU16::new(1));
@@ -428,7 +405,7 @@ mod tests {
         ctrl_q.process(&mem, &mut queue, None).unwrap();
 
         (
-            mem.read_obj::<u8>(GuestAddress(STATUS_ADDR)).unwrap(),
+            mem.read_obj::<u8>(GuestAddress(TEST_STATUS_ADDR)).unwrap(),
             curr_queue_pairs.load(Ordering::Acquire),
         )
     }
@@ -452,25 +429,10 @@ mod tests {
 
     #[test]
     fn test_process_guest_offloads_without_data_descriptor_fails() {
-        // Build a malformed control virtqueue request for a data-bearing
-        // command. The chain contains only the readable control header and no
-        // command-specific payload descriptor.
-        //
-        // GUEST_OFFLOADS_SET requires a data descriptor, so process() must
-        // reject this header-only request with NoDataDescriptor.
-        const MEM_SIZE: usize = 0x20_0000;
-        const QSIZE: u16 = 1;
-        const QUEUE_ADDR: u64 = 0x0012_0000;
-        const HEADER_ADDR: u64 = 0x0013_0000;
-
-        let mem = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), MEM_SIZE)]).unwrap();
-        let guest_q = GuestQ::new(GuestAddress(QUEUE_ADDR), &mem, QSIZE);
-        let mut queue = guest_q.create_queue();
-
-        // Publish a single descriptor that contains only the control header.
-        guest_q.dtable[0].set(HEADER_ADDR, size_of::<ControlHeader>() as u32, 0, 0);
-        guest_q.avail.ring[0].set(0);
-        guest_q.avail.idx.set(1);
+        // GUEST_OFFLOADS_SET requires a data descriptor, so a header-only
+        // chain must fail with NoDataDescriptor.
+        let (mem, mut queue) =
+            setup_ctrl_queue(&[(TEST_HEADER_ADDR, size_of::<ControlHeader>() as u32, 0)]);
 
         mem.write_slice(
             (ControlHeader {
@@ -478,7 +440,7 @@ mod tests {
                 cmd: VIRTIO_NET_CTRL_GUEST_OFFLOADS_SET as u8,
             })
             .as_bytes(),
-            GuestAddress(HEADER_ADDR),
+            GuestAddress(TEST_HEADER_ADDR),
         )
         .unwrap();
 
@@ -507,38 +469,17 @@ mod tests {
         status_len: u32,
         status_flags: u16,
     ) -> (Result<()>, u8) {
-        const MEM_SIZE: usize = 0x20_0000;
-        const QSIZE: u16 = 4;
-        const QUEUE_ADDR: u64 = 0x0016_0000;
-        const HEADER_ADDR: u64 = 0x0017_0000;
-        const DATA_ADDR: u64 = 0x0017_1000;
-        const STATUS_ADDR: u64 = 0x0017_2000;
+        let (mem, mut queue) = setup_ctrl_queue(&[
+            (TEST_HEADER_ADDR, size_of::<ControlHeader>() as u32, 0),
+            (TEST_DATA_ADDR, data_len, data_flags),
+            (TEST_STATUS_ADDR, status_len, status_flags),
+        ]);
 
-        let mem = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), MEM_SIZE)]).unwrap();
-        let guest_q = GuestQ::new(GuestAddress(QUEUE_ADDR), &mem, QSIZE);
-        let mut queue = guest_q.create_queue();
-
-        guest_q.dtable[0].set(
-            HEADER_ADDR,
-            size_of::<ControlHeader>() as u32,
-            VRING_DESC_F_NEXT.try_into().unwrap(),
-            1,
-        );
-        guest_q.dtable[1].set(
-            DATA_ADDR,
-            data_len,
-            data_flags | u16::try_from(VRING_DESC_F_NEXT).unwrap(),
-            2,
-        );
-        guest_q.dtable[2].set(STATUS_ADDR, status_len, status_flags, 0);
-        guest_q.avail.ring[0].set(0);
-        guest_q.avail.idx.set(1);
-
-        mem.write_slice(ctrl_hdr.as_bytes(), GuestAddress(HEADER_ADDR))
+        mem.write_slice(ctrl_hdr.as_bytes(), GuestAddress(TEST_HEADER_ADDR))
             .unwrap();
-        mem.write_slice(data.as_bytes(), GuestAddress(DATA_ADDR))
+        mem.write_slice(data.as_bytes(), GuestAddress(TEST_DATA_ADDR))
             .unwrap();
-        mem.write_slice(0xff_u8.as_bytes(), GuestAddress(STATUS_ADDR))
+        mem.write_slice(0xff_u8.as_bytes(), GuestAddress(TEST_STATUS_ADDR))
             .unwrap();
 
         let mut ctrl_q = CtrlQueue::new(
@@ -552,7 +493,7 @@ mod tests {
 
         (
             result,
-            mem.read_obj::<u8>(GuestAddress(STATUS_ADDR)).unwrap(),
+            mem.read_obj::<u8>(GuestAddress(TEST_STATUS_ADDR)).unwrap(),
         )
     }
 
