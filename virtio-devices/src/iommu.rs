@@ -760,8 +760,7 @@ impl EpollHelperHandler for IommuEpollHandler {
 
                 let needs_notification = self
                     .request_queue()
-                    .context("Failed to process request queue")
-                    .map_err(EpollHelperError::HandleEvent)?;
+                    .map_err(|e| EpollHelperError::ProcessQueue(e.into()))?;
                 if needs_notification {
                     self.signal_used_queue(0)
                         .context("Failed to signal used queue")

@@ -36,6 +36,8 @@ pub enum EpollHelperError {
     QueueRingIndex(#[source] virtio_queue::Error),
     #[error("Failed to handle virtio device events")]
     HandleEvent(#[source] anyhow::Error),
+    #[error("Failed to process queue")]
+    ProcessQueue(#[source] anyhow::Error),
     #[error("Failed to handle timeout")]
     HandleTimeout(#[source] anyhow::Error),
     #[error("Unexpected event {0}")]
