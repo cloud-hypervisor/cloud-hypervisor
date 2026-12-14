@@ -134,6 +134,69 @@ pub enum MigratableError {
     #[error("Lifecycle operation skipped for disconnected component {0}")]
     DeviceDisconnected(String),
 
+    #[error("Failed to pause migratable component {id:?}")]
+    PauseComponent {
+        id: String,
+        #[source]
+        source: Box<dyn StdError + Send + Sync>,
+    },
+
+    #[error("Failed to resume migratable component {id:?}")]
+    ResumeComponent {
+        id: String,
+        #[source]
+        source: Box<dyn StdError + Send + Sync>,
+    },
+
+    #[error("Failed to snapshot migratable component {id:?}")]
+    SnapshotComponent {
+        id: String,
+        #[source]
+        source: Box<dyn StdError + Send + Sync>,
+    },
+
+    #[error("Failed to start dirty logging for migratable component {id:?}")]
+    StartDirtyLogComponent {
+        id: String,
+        #[source]
+        source: Box<dyn StdError + Send + Sync>,
+    },
+
+    #[error("Failed to stop dirty logging for migratable component {id:?}")]
+    StopDirtyLogComponent {
+        id: String,
+        #[source]
+        source: Box<dyn StdError + Send + Sync>,
+    },
+
+    #[error("Failed to retrieve dirty ranges for migratable component {id:?}")]
+    DirtyLogComponent {
+        id: String,
+        #[source]
+        source: Box<dyn StdError + Send + Sync>,
+    },
+
+    #[error("Failed to start migration for migratable component {id:?}")]
+    StartMigrationComponent {
+        id: String,
+        #[source]
+        source: Box<dyn StdError + Send + Sync>,
+    },
+
+    #[error("Failed to abort migration for migratable component {id:?}")]
+    AbortMigrationComponent {
+        id: String,
+        #[source]
+        source: Box<dyn StdError + Send + Sync>,
+    },
+
+    #[error("Failed to complete migration for migratable component {id:?}")]
+    CompleteMigrationComponent {
+        id: String,
+        #[source]
+        source: Box<dyn StdError + Send + Sync>,
+    },
+
     #[error("Error setting up a TLS-encrypted connection")]
     Tls(#[source] tls::TlsError),
 
