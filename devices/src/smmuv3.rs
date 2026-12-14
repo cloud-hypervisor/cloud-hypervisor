@@ -1611,17 +1611,16 @@ mod tests {
 
     #[test]
     fn test_set_host_id_regs_mirrors_ril_and_bbm() {
-        // RIL, BBM level 2, FWB, and 52-bit VA (IDR5.VAX) on the host.
+        // RIL, BBM level 2 and FWB on the host.
         let mut idr = [0u32; 6];
         idr[3] = IDR3_RIL | (2 << 11) | (1 << 8);
-        idr[5] = IDR5_OAS_48BIT | IDR5_GRAN4K | (1 << 10);
+        idr[5] = IDR5_OAS_48BIT | IDR5_GRAN4K;
         let backend = HostInfoBackend::new(idr, false);
         let mut smmuv3 = smmuv3_with_host_info(&backend);
 
         smmuv3.initialize(UNBOUNDED_QUEUE_SIZE).unwrap();
 
         assert_eq!(smmuv3.idr3, IDR3_RIL | (2 << 11), "RIL and BBM, never FWB");
-        assert_eq!(smmuv3.idr5 & (0b11 << 10), 0, "VAX stays hidden, as QEMU's");
         assert_eq!(smmuv3.read_reg(IDR3, 4).unwrap(), u64::from(smmuv3.idr3));
     }
 
@@ -1635,6 +1634,48 @@ mod tests {
         smmuv3.initialize(UNBOUNDED_QUEUE_SIZE).unwrap();
 
         assert_eq!(smmuv3.idr3, 0);
+    }
+
+    #[test]
+    fn test_set_host_id_regs_mirrors_vax() {
+        let mut idr = [0u32; 6];
+        idr[5] = IDR5_OAS_48BIT | IDR5_GRAN64K | IDR5_VAX_52BIT;
+        let backend = HostInfoBackend::new(idr, false);
+        let mut smmuv3 = smmuv3_with_host_info(&backend);
+
+        smmuv3.initialize(UNBOUNDED_QUEUE_SIZE).unwrap();
+
+        assert_eq!(smmuv3.idr5 & IDR5_VAX_MASK, IDR5_VAX_52BIT);
+        assert_eq!(smmuv3.read_reg(IDR5, 4).unwrap(), u64::from(smmuv3.idr5));
+    }
+
+    #[test]
+    fn test_set_host_id_regs_caps_vax_at_52_bits() {
+        let mut idr = [0u32; 6];
+        idr[5] = IDR5_OAS_48BIT | IDR5_GRAN64K | (0b10 << 10);
+        let backend = HostInfoBackend::new(idr, false);
+        let mut smmuv3 = smmuv3_with_host_info(&backend);
+
+        smmuv3.initialize(UNBOUNDED_QUEUE_SIZE).unwrap();
+
+        assert_eq!(smmuv3.idr5 & IDR5_VAX_MASK, IDR5_VAX_52BIT);
+    }
+
+    #[test]
+    fn test_set_host_id_regs_without_vax() {
+        for h5 in [
+            IDR5_OAS_48BIT | IDR5_GRAN64K,
+            IDR5_OAS_48BIT | IDR5_GRAN4K | IDR5_GRAN16K | IDR5_VAX_52BIT,
+        ] {
+            let mut idr = [0u32; 6];
+            idr[5] = h5;
+            let backend = HostInfoBackend::new(idr, false);
+            let mut smmuv3 = smmuv3_with_host_info(&backend);
+
+            smmuv3.initialize(UNBOUNDED_QUEUE_SIZE).unwrap();
+
+            assert_eq!(smmuv3.idr5 & IDR5_VAX_MASK, 0);
+        }
     }
 
     #[test]
