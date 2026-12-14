@@ -97,7 +97,7 @@ impl Request {
                 return Err(Error::DescriptorLengthTooSmall);
             }
 
-            let hdr_desc_addr = hdr_desc.addr();
+            let hdr_desc_addr = hdr_desc.contiguous_addr().map_err(Error::GuestMemory)?;
 
             let mut req = Request {
                 request_type: request_type(desc_chain.memory(), hdr_desc_addr)?,
@@ -130,7 +130,10 @@ impl Request {
                             access_type,
                         )
                         .map_err(Error::InvalidDescriptor)?;
-                        req.data_descriptors.push((checked.addr(), checked.len()));
+                        req.data_descriptors.push((
+                            checked.contiguous_addr().map_err(Error::GuestMemory)?,
+                            checked.len(),
+                        ));
                     }
                     desc = desc_chain.next().ok_or(Error::DescriptorChainTooShort)?;
                 }
@@ -144,7 +147,7 @@ impl Request {
                 AccessType::Write,
             )
             .map_err(Error::InvalidDescriptor)?;
-            status_addr = Some(status_desc.addr());
+            status_addr = Some(status_desc.contiguous_addr().map_err(Error::GuestMemory)?);
 
             if req.data_descriptors.is_empty()
                 && !matches!(
@@ -180,7 +183,7 @@ impl Request {
             AccessType::Write,
         )
         .ok()
-        .map(|desc| desc.addr())
+        .and_then(|desc| desc.contiguous_addr().ok())
     }
 
     pub fn execute<T: FileExt + FileSync, M: GuestMemoryBackend>(

@@ -132,7 +132,10 @@ impl CtrlQueue {
             let mut ctrl_hdr = ControlHeader::new_zeroed();
             desc_chain
                 .memory()
-                .read_slice(ctrl_hdr.as_mut_bytes(), ctrl_desc.addr())
+                .read_slice(
+                    ctrl_hdr.as_mut_bytes(),
+                    ctrl_desc.contiguous_addr().map_err(Error::GuestMemory)?,
+                )
                 .map_err(Error::GuestMemory)?;
 
             let (ok, status_desc) = match u32::from(ctrl_hdr.class) {
@@ -152,7 +155,7 @@ impl CtrlQueue {
 
                     let queue_pairs = desc_chain
                         .memory()
-                        .read_obj::<u16>(data_desc.addr())
+                        .read_obj::<u16>(data_desc.contiguous_addr().map_err(Error::GuestMemory)?)
                         .map_err(Error::GuestMemory)?;
                     let ok = if u32::from(ctrl_hdr.cmd) != VIRTIO_NET_CTRL_MQ_VQ_PAIRS_SET {
                         warn!("Unsupported command: {}", ctrl_hdr.cmd);
@@ -192,7 +195,7 @@ impl CtrlQueue {
 
                     let features = desc_chain
                         .memory()
-                        .read_obj::<u64>(data_desc.addr())
+                        .read_obj::<u64>(data_desc.contiguous_addr().map_err(Error::GuestMemory)?)
                         .map_err(Error::GuestMemory)?;
                     let guest_offloads = features & GUEST_OFFLOAD_FEATURES;
                     let acked_guest_offloads = guest_offloads & self.acked_features;
@@ -267,7 +270,7 @@ impl CtrlQueue {
                 .memory()
                 .write_slice(
                     (if ok { VIRTIO_NET_OK } else { VIRTIO_NET_ERR } as u8).as_bytes(),
-                    status_desc.addr(),
+                    status_desc.contiguous_addr().map_err(Error::GuestMemory)?,
                 )
                 .map_err(Error::GuestMemory)?;
             // Per the virtio spec the used length is bytes the device wrote

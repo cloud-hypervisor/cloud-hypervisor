@@ -3,14 +3,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Centralized descriptor validation for virtio devices.
-
-use std::io;
 use std::ops::Deref;
+use std::{io, slice};
 
 use thiserror::Error;
 use virtio_queue::desc::split::Descriptor;
 use virtio_queue::{DescriptorChain, Queue, QueueT};
-use vm_memory::{GuestAddress, GuestMemoryBackend};
+use vm_memory::{
+    Bytes, GuestAddress, GuestMemoryBackend, GuestMemoryError, ReadVolatile, WriteVolatile,
+};
 
 use crate::{AccessPlatform, AccessType};
 
@@ -26,12 +27,26 @@ pub enum CheckedDescriptorError {
     InvalidAddress(GuestAddress),
 }
 
+#[derive(Debug)]
+enum DescriptorBuffer {
+    Contiguous((u64, u64)),
+    Segmented(Vec<(u64, u64)>),
+}
+
+impl DescriptorBuffer {
+    fn ranges(&self) -> &[(u64, u64)] {
+        match self {
+            Self::Contiguous(range) => slice::from_ref(range),
+            Self::Segmented(ranges) => ranges,
+        }
+    }
+}
+
 /// A descriptor whose buffer range has been validated against guest memory.
 #[derive(Debug)]
 pub struct CheckedDescriptor {
     inner: Descriptor,
-    /// The translated guest physical address.
-    addr: GuestAddress,
+    buffer: DescriptorBuffer,
 }
 
 impl CheckedDescriptor {
@@ -52,25 +67,61 @@ impl CheckedDescriptor {
             return Err(CheckedDescriptorError::ZeroLength(desc_addr));
         }
 
-        let desc_len = desc.len() as usize;
-        let addr = match access_platform {
-            Some(access_platform) => GuestAddress(
-                access_platform
-                    .translate_gva(desc_addr.0, u64::from(desc.len()), access_type)
-                    .map_err(|e| CheckedDescriptorError::Translation(desc_addr, e))?,
-            ),
-            None => desc_addr,
+        let desc_len = u64::from(desc.len());
+        let buffer = match access_platform {
+            Some(platform) => {
+                let mut ranges = platform
+                    .translate_gva_ranges(desc_addr.0, desc_len, access_type)
+                    .map_err(|e| CheckedDescriptorError::Translation(desc_addr, e))?;
+                if ranges.len() == 1 {
+                    DescriptorBuffer::Contiguous(ranges.pop().unwrap())
+                } else {
+                    DescriptorBuffer::Segmented(ranges)
+                }
+            }
+            None => DescriptorBuffer::Contiguous((desc_addr.0, desc_len)),
         };
-
-        if !memory.check_range(addr, desc_len) {
+        let mut remaining = desc_len;
+        for &(addr, len) in buffer.ranges() {
+            if len == 0 || len > remaining || !memory.check_range(GuestAddress(addr), len as usize)
+            {
+                return Err(CheckedDescriptorError::InvalidAddress(desc_addr));
+            }
+            remaining -= len;
+        }
+        if remaining != 0 {
             return Err(CheckedDescriptorError::InvalidAddress(desc_addr));
         }
 
-        Ok(Self { inner: desc, addr })
+        Ok(Self {
+            inner: desc,
+            buffer,
+        })
     }
 
-    pub fn addr(&self) -> GuestAddress {
-        self.addr
+    /// Physical segments in descriptor byte order.
+    pub fn ranges(&self) -> impl Iterator<Item = (GuestAddress, usize)> + '_ {
+        self.buffer
+            .ranges()
+            .iter()
+            .map(|&(addr, len)| (GuestAddress(addr), len as usize))
+    }
+
+    /// Return the base address only if the entire buffer is physically contiguous.
+    pub fn contiguous_addr(&self) -> Result<GuestAddress, GuestMemoryError> {
+        let mut ranges = self.ranges();
+        let (base, mut covered) = ranges.next().unwrap();
+        for (addr, len) in ranges {
+            if base.0.checked_add(covered as u64) != Some(addr.0) {
+                return Err(GuestMemoryError::IOError(io::Error::other(format!(
+                    "Descriptor buffer is not physically contiguous: addr {:#x} len {}",
+                    self.inner.addr().0,
+                    self.len()
+                ))));
+            }
+            covered += len;
+        }
+        Ok(base)
     }
 
     #[allow(clippy::len_without_is_empty)]
@@ -80,6 +131,101 @@ impl CheckedDescriptor {
 
     pub fn has_next(&self) -> bool {
         self.inner.has_next()
+    }
+
+    fn buffer_ranges(
+        &self,
+        mut offset: usize,
+        count: usize,
+        access_type: AccessType,
+    ) -> Result<impl Iterator<Item = (GuestAddress, usize)> + '_, GuestMemoryError> {
+        if self.inner.is_write_only() != (access_type == AccessType::Write) {
+            return Err(GuestMemoryError::IOError(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Descriptor access direction mismatch",
+            )));
+        }
+        if offset > self.len() as usize || count > self.len() as usize - offset {
+            return Err(GuestMemoryError::IOError(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("Descriptor buffer range is out of bounds: offset {offset} size {count}"),
+            )));
+        }
+        let mut remaining = count;
+        Ok(self.ranges().filter_map(move |(addr, len)| {
+            if offset >= len {
+                offset -= len;
+                return None;
+            }
+            let copied = (len - offset).min(remaining);
+            let addr = GuestAddress(addr.0 + offset as u64);
+            offset = 0;
+            remaining -= copied;
+            (copied > 0).then_some((addr, copied))
+        }))
+    }
+
+    /// Read at a byte offset within the descriptor.
+    pub fn read_slice<M: GuestMemoryBackend>(
+        &self,
+        mem: &M,
+        buf: &mut [u8],
+        offset: usize,
+    ) -> Result<(), GuestMemoryError> {
+        let mut copied = 0;
+        for (addr, len) in self.buffer_ranges(offset, buf.len(), AccessType::Read)? {
+            mem.read_slice(&mut buf[copied..copied + len], addr)?;
+            copied += len;
+        }
+        Ok(())
+    }
+
+    /// Write at a byte offset within the descriptor and mark the pages dirty.
+    pub fn write_slice<M: GuestMemoryBackend>(
+        &self,
+        mem: &M,
+        buf: &[u8],
+        offset: usize,
+    ) -> Result<(), GuestMemoryError> {
+        let mut copied = 0;
+        for (addr, len) in self.buffer_ranges(offset, buf.len(), AccessType::Write)? {
+            mem.write_slice(&buf[copied..copied + len], addr)?;
+            copied += len;
+        }
+        Ok(())
+    }
+
+    /// Fill the descriptor from `src`, stopping on a short read.
+    pub fn read_volatile_from<M: GuestMemoryBackend, F: ReadVolatile>(
+        &self,
+        mem: &M,
+        src: &mut F,
+        count: usize,
+        offset: usize,
+    ) -> Result<usize, GuestMemoryError> {
+        let mut copied = 0;
+        for (addr, len) in self.buffer_ranges(offset, count, AccessType::Write)? {
+            let read = mem.read_volatile_from(addr, src, len)?;
+            copied += read;
+            if read < len {
+                break;
+            }
+        }
+        Ok(copied)
+    }
+
+    /// Write to `dst` in descriptor byte order.
+    pub fn write_all_volatile_to<M: GuestMemoryBackend, F: WriteVolatile>(
+        &self,
+        mem: &M,
+        dst: &mut F,
+        count: usize,
+        offset: usize,
+    ) -> Result<(), GuestMemoryError> {
+        for (addr, len) in self.buffer_ranges(offset, count, AccessType::Read)? {
+            mem.write_all_volatile_to(addr, dst, len)?;
+        }
+        Ok(())
     }
 }
 
@@ -247,11 +393,14 @@ mod tests {
 
     use virtio_bindings::virtio_ring::{VRING_DESC_F_NEXT, VRING_DESC_F_WRITE};
     use virtio_queue::{Queue, QueueT};
-    use vm_memory::bitmap::AtomicBitmap;
-    use vm_memory::{GuestAddress, GuestAddressSpace, GuestMemoryAtomic, GuestMemoryMmap};
+    use vm_memory::bitmap::{AtomicBitmap, Bitmap, BitmapSlice};
+    use vm_memory::{
+        GuestAddress, GuestAddressSpace, GuestMemoryAtomic, GuestMemoryMmap, VolatileMemoryError,
+        VolatileSlice,
+    };
 
     use super::*;
-    use crate::queue::testing::VirtQueue as GuestQ;
+    use crate::queue::testing::{MockAccessPlatform, VirtQueue as GuestQ};
 
     type TestMmap = GuestMemoryMmap<AtomicBitmap>;
 
@@ -312,6 +461,165 @@ mod tests {
         (mem, mem_atomic, queue)
     }
 
+    fn segmented_descriptor(flags: u16) -> (TestMmap, CheckedDescriptor) {
+        let (mem, atomic, mut queue) = setup_vq(0x80000, 0x100000, 16, flags);
+        let platform = MockAccessPlatform {
+            addr: 0x100000,
+            len: 16,
+            access_type: if flags & VRING_DESC_F_WRITE as u16 != 0 {
+                AccessType::Write
+            } else {
+                AccessType::Read
+            },
+            ranges: vec![(0x40000, 8), (0x20000, 8)],
+        };
+        let desc = queue
+            .pop_descriptor_chain(atomic.memory())
+            .unwrap()
+            .next_checked(Some(&platform), platform.access_type)
+            .unwrap()
+            .unwrap();
+        (mem, desc)
+    }
+
+    #[test]
+    fn segmented_reads_preserve_descriptor_boundaries() {
+        let (mem, atomic, mut queue) =
+            setup_vq_chain(0x80000, &[(0x100000, 16, 0), (0x5000, 4, 0)]);
+        let platform = MockAccessPlatform {
+            addr: 0x100000,
+            len: 16,
+            access_type: AccessType::Read,
+            ranges: vec![(0x40000, 8), (0x20000, 8)],
+        };
+        mem.write_slice(b"abcdefgh", GuestAddress(0x40000)).unwrap();
+        mem.write_slice(b"ijklmnop", GuestAddress(0x20000)).unwrap();
+        let mut chain = queue.pop_descriptor_chain(atomic.memory()).unwrap();
+        let desc = chain
+            .next_checked(Some(&platform), AccessType::Read)
+            .unwrap()
+            .unwrap();
+        assert_eq!(desc.len(), 16);
+        assert!(desc.has_next());
+        desc.contiguous_addr().unwrap_err();
+
+        let mut bytes = [0; 6];
+        desc.read_slice(&mem, &mut bytes, 6).unwrap();
+        assert_eq!(&bytes, b"ghijkl");
+        let mut output = Vec::new();
+        desc.write_all_volatile_to(&mem, &mut output, 12, 2)
+            .unwrap();
+        assert_eq!(output, b"cdefghijklmn");
+        desc.write_slice(&mem, b"x", 0).unwrap_err();
+        desc.read_slice(&mem, &mut bytes, 12).unwrap_err();
+        assert_eq!(&bytes, b"ghijkl");
+
+        let tail = chain.next_checked(None, AccessType::Read).unwrap().unwrap();
+        assert_eq!(tail.contiguous_addr().unwrap(), GuestAddress(0x5000));
+        assert_eq!(tail.len(), 4);
+        assert!(!tail.has_next());
+        assert!(
+            chain
+                .next_checked(None, AccessType::Read)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn segmented_writes_check_bounds_and_mark_dirty_pages() {
+        let (mem, desc) = segmented_descriptor(VRING_DESC_F_WRITE as u16);
+        for addr in [0x40000, 0x20000] {
+            mem.write_slice(&[0xcd; 8], GuestAddress(addr)).unwrap();
+        }
+        let region = mem.find_region(GuestAddress(0)).unwrap().get_mmap();
+        let bitmap = region.bitmap();
+        bitmap.reset();
+        desc.write_slice(&mem, b"abcdef", 12).unwrap_err();
+        desc.read_slice(&mem, &mut [0; 1], 0).unwrap_err();
+        assert!(!bitmap.dirty_at(0x40000));
+        assert!(!bitmap.dirty_at(0x20000));
+
+        desc.write_slice(&mem, b"abcdef", 6).unwrap();
+        let mut bytes = [0; 8];
+        mem.read_slice(&mut bytes, GuestAddress(0x40000)).unwrap();
+        assert_eq!(bytes, [0xcd, 0xcd, 0xcd, 0xcd, 0xcd, 0xcd, b'a', b'b']);
+        mem.read_slice(&mut bytes, GuestAddress(0x20000)).unwrap();
+        assert_eq!(bytes, [b'c', b'd', b'e', b'f', 0xcd, 0xcd, 0xcd, 0xcd]);
+        assert!(bitmap.dirty_at(0x40000));
+        assert!(bitmap.dirty_at(0x20000));
+        assert!(!bitmap.dirty_at(0x30000));
+    }
+
+    #[test]
+    fn segmented_volatile_input_handles_short_reads() {
+        struct ShortReader {
+            calls: usize,
+        }
+        impl ReadVolatile for ShortReader {
+            fn read_volatile<B: BitmapSlice>(
+                &mut self,
+                buf: &mut VolatileSlice<B>,
+            ) -> Result<usize, VolatileMemoryError> {
+                self.calls += 1;
+                buf.copy_from(b"abc");
+                Ok(3)
+            }
+        }
+
+        let (mem, desc) = segmented_descriptor(VRING_DESC_F_WRITE as u16);
+        let mut source = ShortReader { calls: 0 };
+        assert_eq!(
+            desc.read_volatile_from(&mem, &mut source, 16, 0).unwrap(),
+            3
+        );
+        assert_eq!(source.calls, 1);
+        let mut bytes = [0; 8];
+        mem.read_slice(&mut bytes, GuestAddress(0x40000)).unwrap();
+        assert_eq!(&bytes[..3], b"abc");
+        mem.read_slice(&mut bytes, GuestAddress(0x20000)).unwrap();
+        assert_eq!(bytes, [0; 8]);
+
+        let mut source = b"abcdefghijklmnop".as_slice();
+        desc.read_volatile_from(&mem, &mut source, 17, 0)
+            .unwrap_err();
+        assert_eq!(source.len(), 16);
+        assert_eq!(
+            desc.read_volatile_from(&mem, &mut source, 16, 0).unwrap(),
+            16
+        );
+        assert!(source.is_empty());
+        mem.read_slice(&mut bytes, GuestAddress(0x20000)).unwrap();
+        assert_eq!(&bytes, b"ijklmnop");
+        desc.write_all_volatile_to(&mem, &mut Vec::new(), 16, 0)
+            .unwrap_err();
+    }
+
+    #[test]
+    fn segmented_descriptors_reject_invalid_translations() {
+        for ranges in [
+            vec![],
+            vec![(0x4000, 0)],
+            vec![(0x4000, 15)],
+            vec![(0x4000, 17)],
+            vec![(u64::MAX, 16)],
+            vec![(0x4000, 8), (0x80000, 8)],
+        ] {
+            let (_mem, atomic, mut queue) = setup_vq(0x80000, 0x100000, 16, 0);
+            let platform = MockAccessPlatform {
+                addr: 0x100000,
+                len: 16,
+                access_type: AccessType::Read,
+                ranges,
+            };
+            let mut chain = queue
+                .pop_checked_chain(atomic.memory(), Some(&platform), AccessType::Read)
+                .unwrap();
+            chain.next().unwrap().unwrap_err();
+            assert!(chain.next().is_none());
+        }
+    }
+
     #[test]
     fn yields_valid_single_descriptor() {
         let (_mem, mem_atomic, mut queue) =
@@ -323,7 +631,7 @@ mod tests {
             .next()
             .unwrap()
             .expect("valid descriptor must be yielded");
-        assert_eq!(desc.addr().0, 0x4000);
+        assert_eq!(desc.contiguous_addr().unwrap().0, 0x4000);
         assert_eq!(desc.len(), 256);
         assert!(it.next().is_none());
     }
@@ -346,7 +654,7 @@ mod tests {
         let (_mem, mem_atomic, mut queue) = setup_vq(128 * 1024, 0x4000, 0, 0);
         let mem_guard = mem_atomic.memory();
         let mut chain = queue.pop_descriptor_chain(mem_guard).unwrap();
-        let mut it = chain.checked_iter(None, AccessType::Read);
+        let mut it = chain.checked_iter(Some(&PanickingTranslator), AccessType::Read);
         let result = it.next().expect("iterator must yield an item");
         assert_matches!(
             result,
@@ -362,7 +670,7 @@ mod tests {
         let mut chain = queue.pop_descriptor_chain(mem_guard).unwrap();
         let mut it = chain.checked_iter(None, AccessType::Read);
         let first = it.next().unwrap().expect("first descriptor must be Ok");
-        assert_eq!(first.addr().0, 0x4000);
+        assert_eq!(first.contiguous_addr().unwrap().0, 0x4000);
         assert_eq!(first.len(), 256);
         let second = it.next().expect("second must yield an item");
         second.unwrap_err();
@@ -378,7 +686,7 @@ mod tests {
             .next_checked(None, AccessType::Read)
             .expect("validation must succeed")
             .expect("descriptor must be present");
-        assert_eq!(desc.addr().0, 0x4000);
+        assert_eq!(desc.contiguous_addr().unwrap().0, 0x4000);
         assert_eq!(desc.len(), 256);
     }
 
@@ -420,7 +728,7 @@ mod tests {
         let mut chain = queue.pop_descriptor_chain(mem_guard).unwrap();
         let mut it = chain.checked_iter(None, AccessType::Read);
         let desc = it.next().unwrap().expect("boundary descriptor must be Ok");
-        assert_eq!(desc.addr().0, addr);
+        assert_eq!(desc.contiguous_addr().unwrap().0, addr);
         assert_eq!(desc.len(), LEN);
     }
 
@@ -521,7 +829,7 @@ mod tests {
             .next()
             .unwrap()
             .expect("translated descriptor must be Ok");
-        assert_eq!(desc.addr().0, gpa);
+        assert_eq!(desc.contiguous_addr().unwrap().0, gpa);
         assert_eq!(desc.len(), LEN);
     }
 
@@ -544,7 +852,10 @@ mod tests {
         let mut chain = queue
             .pop_checked_chain(mem_atomic.memory(), Some(&ap), AccessType::Read)
             .unwrap();
-        assert_eq!(chain.next().unwrap().unwrap().addr(), GuestAddress(0x4000));
+        assert_eq!(
+            chain.next().unwrap().unwrap().contiguous_addr().unwrap(),
+            GuestAddress(0x4000)
+        );
         assert_matches!(
             chain.next().unwrap(),
             Err(CheckedDescriptorError::InvalidAddress(GuestAddress(address)))
@@ -613,12 +924,12 @@ mod tests {
         let mut it = chain.checked_iter(None, AccessType::Write);
 
         let head = it.next().unwrap().expect("head must be Ok");
-        assert_eq!(head.addr().0, 0x4000);
+        assert_eq!(head.contiguous_addr().unwrap().0, 0x4000);
         assert_eq!(head.len(), 256);
         assert!(head.has_next());
 
         let tail = it.next().unwrap().expect("tail must be Ok");
-        assert_eq!(tail.addr().0, 0x5000);
+        assert_eq!(tail.contiguous_addr().unwrap().0, 0x5000);
         assert_eq!(tail.len(), 128);
         assert!(!tail.has_next());
 

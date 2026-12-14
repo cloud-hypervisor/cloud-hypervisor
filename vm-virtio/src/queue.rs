@@ -9,11 +9,45 @@
 // SPDX-License-Identifier: Apache-2.0 AND BSD-3-Clause
 
 pub mod testing {
+    use std::io;
     use std::marker::PhantomData;
 
     use virtio_queue::{Queue, QueueT};
     use vm_memory::{Address, Bytes, GuestAddress, GuestMemoryBackend, GuestUsize};
     use zerocopy::{FromBytes, Immutable, IntoBytes};
+
+    use crate::{AccessPlatform, AccessType};
+
+    #[derive(Debug)]
+    pub struct MockAccessPlatform {
+        pub addr: u64,
+        pub len: u64,
+        pub access_type: AccessType,
+        pub ranges: Vec<(u64, u64)>,
+    }
+
+    impl AccessPlatform for MockAccessPlatform {
+        fn translate_gva(&self, _base: u64, _size: u64, _access: AccessType) -> io::Result<u64> {
+            Err(io::Error::from(io::ErrorKind::Unsupported))
+        }
+
+        fn translate_gva_ranges(
+            &self,
+            base: u64,
+            size: u64,
+            access_type: AccessType,
+        ) -> io::Result<Vec<(u64, u64)>> {
+            assert_eq!(
+                (base, size, access_type),
+                (self.addr, self.len, self.access_type)
+            );
+            Ok(self.ranges.clone())
+        }
+
+        fn translate_gpa(&self, _base: u64, _size: u64) -> io::Result<u64> {
+            Err(io::Error::from(io::ErrorKind::Unsupported))
+        }
+    }
 
     #[repr(C)]
     #[derive(Clone, Copy, Debug, Default, FromBytes, Immutable, IntoBytes)]

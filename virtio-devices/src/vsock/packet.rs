@@ -291,7 +291,9 @@ impl VsockPacket {
             return Err(VsockError::HdrDescTooSmall(head.len()));
         }
 
-        let guest_hdr_addr = head.addr();
+        let guest_hdr_addr = head
+            .contiguous_addr()
+            .map_err(VsockError::GuestMemoryAccess)?;
 
         // To avoid TOCTOU issues when reading/writing the VSock packet header in guest memory,
         // we need to copy the content of the header in the VMM's memory.
@@ -331,8 +333,7 @@ impl VsockPacket {
                 return Err(VsockError::BufDescTooSmall);
             }
 
-            let buf_addr = head
-                .addr()
+            let buf_addr = guest_hdr_addr
                 .checked_add(VSOCK_PKT_HDR_SIZE as u64)
                 .ok_or(VsockError::GuestMemory)?;
             pkt.buf = Some(PacketBuffer::guest(mem.clone(), buf_addr, total_len)?);
@@ -358,7 +359,11 @@ impl VsockPacket {
                     let to_copy = cmp::min(desc_len, total_len - offset);
                     desc_chain
                         .memory()
-                        .read_slice(&mut owned[offset..offset + to_copy], desc.addr())
+                        .read_slice(
+                            &mut owned[offset..offset + to_copy],
+                            desc.contiguous_addr()
+                                .map_err(VsockError::GuestMemoryAccess)?,
+                        )
                         .map_err(VsockError::GuestMemoryAccess)?;
                     offset += to_copy;
                 }
@@ -387,7 +392,9 @@ impl VsockPacket {
             }
             pkt.buf = Some(PacketBuffer::guest(
                 mem.clone(),
-                buf_desc.addr(),
+                buf_desc
+                    .contiguous_addr()
+                    .map_err(VsockError::GuestMemoryAccess)?,
                 total_len,
             )?);
         }
@@ -418,7 +425,9 @@ impl VsockPacket {
             return Err(VsockError::HdrDescTooSmall(head.len()));
         }
 
-        let guest_hdr_addr = head.addr();
+        let guest_hdr_addr = head
+            .contiguous_addr()
+            .map_err(VsockError::GuestMemoryAccess)?;
 
         // To avoid TOCTOU issues when reading/writing the VSock packet header in guest memory,
         // we need to copy the content of the header in the VMM's memory.
@@ -446,14 +455,20 @@ impl VsockPacket {
                 return Err(VsockError::BufDescTooSmall);
             }
 
-            (buf_size, Some(buf_desc.addr()))
+            (
+                buf_size,
+                Some(
+                    buf_desc
+                        .contiguous_addr()
+                        .map_err(VsockError::GuestMemoryAccess)?,
+                ),
+            )
         } else {
             let buf_size: usize = head.len() as usize - VSOCK_PKT_HDR_SIZE;
             if buf_size == 0 {
                 (0, None)
             } else {
-                let addr = head
-                    .addr()
+                let addr = guest_hdr_addr
                     .checked_add(VSOCK_PKT_HDR_SIZE as u64)
                     .ok_or(VsockError::GuestMemory)?;
                 (buf_size, Some(addr))

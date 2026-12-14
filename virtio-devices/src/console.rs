@@ -259,7 +259,10 @@ impl ConsoleEpollHandler {
             {
                 let len = cmp::min(desc.len() as usize, in_buffer.len());
                 let source: Vec<u8> = in_buffer.range(..len).copied().collect();
-                if let Err(e) = desc_chain.memory().write_slice(&source, desc.addr()) {
+                if let Err(e) = desc
+                    .contiguous_addr()
+                    .and_then(|addr| desc_chain.memory().write_slice(&source, addr))
+                {
                     warn!("Failed to write to receiveq descriptor: {e}");
                     break;
                 }
@@ -299,11 +302,13 @@ impl ConsoleEpollHandler {
             while let Some(Ok(desc)) = desc_chain.next() {
                 if let Some(out) = &mut self.out {
                     let mut buf: Vec<u8> = Vec::new();
-                    if let Err(e) = desc_chain.memory().write_all_volatile_to(
-                        desc.addr(),
-                        &mut buf,
-                        desc.len() as usize,
-                    ) {
+                    if let Err(e) = desc.contiguous_addr().and_then(|addr| {
+                        desc_chain.memory().write_all_volatile_to(
+                            addr,
+                            &mut buf,
+                            desc.len() as usize,
+                        )
+                    }) {
                         warn!("Failed to read from transmitq descriptor: {e}");
                         continue;
                     }

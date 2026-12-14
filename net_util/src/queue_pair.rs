@@ -146,7 +146,11 @@ impl TxVirtio {
                     SmallVec::new();
                 for desc in desc_chain.checked_iter(access_platform, AccessType::Read) {
                     let desc = desc.map_err(NetQueuePairError::InvalidDescriptor)?;
-                    guest_ranges.push((desc.addr(), desc.len() as usize));
+                    guest_ranges.push((
+                        desc.contiguous_addr()
+                            .map_err(NetQueuePairError::GuestMemory)?,
+                        desc.len() as usize,
+                    ));
                 }
                 // Copy the header out of the guest ranges because the guest
                 // can modify its buffers between validation and the TAP write.
@@ -311,7 +315,11 @@ impl RxVirtio {
             let parse_result: Result<Iovecs, NetQueuePairError> = (|| {
                 for desc in desc_chain.checked_iter(access_platform, AccessType::Write) {
                     let desc = desc.map_err(NetQueuePairError::InvalidDescriptor)?;
-                    guest_ranges.push((desc.addr(), desc.len() as usize));
+                    guest_ranges.push((
+                        desc.contiguous_addr()
+                            .map_err(NetQueuePairError::GuestMemory)?,
+                        desc.len() as usize,
+                    ));
                 }
                 if guest_ranges.is_empty() {
                     return Err(NetQueuePairError::DescriptorChainTooShort);

@@ -225,17 +225,17 @@ impl RtcEpollHandler {
 
         // Read the request header
         let mut req_head = VirtioRtcReqHead::new_zeroed();
+        let req_addr = req_desc.contiguous_addr().map_err(Error::GuestMemoryRead)?;
         desc_chain
             .memory()
-            .read_slice(req_head.as_mut_bytes(), req_desc.addr())
+            .read_slice(req_head.as_mut_bytes(), req_addr)
             .map_err(Error::GuestMemoryRead)?;
 
-        let body_addr = req_desc
-            .addr()
+        let body_addr = req_addr
             .checked_add(size_of::<VirtioRtcReqHead>() as u64)
-            .ok_or_else(|| {
-                Error::GuestMemoryRead(guest_memory::Error::InvalidGuestAddress(req_desc.addr()))
-            })?;
+            .ok_or(Error::GuestMemoryRead(
+                guest_memory::Error::InvalidGuestAddress(req_addr),
+            ))?;
 
         // Parse the full request based on msg_type
         let request = match req_head.msg_type {
@@ -299,6 +299,10 @@ impl RtcEpollHandler {
             .map_err(Error::InvalidDescriptor)?
             .ok_or(Error::DescriptorChainTooShort)?;
 
+        let resp_addr = resp_desc
+            .contiguous_addr()
+            .map_err(Error::GuestMemoryWrite)?;
+
         let resp_len = match &response {
             VirtioRtcResponse::Cfg(_) => size_of::<VirtioRtcRespCfg>() as u32,
             VirtioRtcResponse::ClockCap(_) => size_of::<VirtioRtcRespClockCap>() as u32,
@@ -317,7 +321,7 @@ impl RtcEpollHandler {
                 };
                 desc_chain
                     .memory()
-                    .write_slice(einval.as_bytes(), resp_desc.addr())
+                    .write_slice(einval.as_bytes(), resp_addr)
                     .map_err(Error::GuestMemoryWrite)?;
                 return Ok(size_of::<VirtioRtcRespHead>() as u32);
             }
@@ -328,32 +332,32 @@ impl RtcEpollHandler {
             VirtioRtcResponse::Cfg(resp) => {
                 desc_chain
                     .memory()
-                    .write_slice((*resp).as_bytes(), resp_desc.addr())
+                    .write_slice((*resp).as_bytes(), resp_addr)
                     .map_err(Error::GuestMemoryWrite)?;
             }
             VirtioRtcResponse::ClockCap(resp) => {
                 desc_chain
                     .memory()
-                    .write_slice((*resp).as_bytes(), resp_desc.addr())
+                    .write_slice((*resp).as_bytes(), resp_addr)
                     .map_err(Error::GuestMemoryWrite)?;
             }
             VirtioRtcResponse::Read(resp) => {
                 desc_chain
                     .memory()
-                    .write_slice((*resp).as_bytes(), resp_desc.addr())
+                    .write_slice((*resp).as_bytes(), resp_addr)
                     .map_err(Error::GuestMemoryWrite)?;
             }
             VirtioRtcResponse::CrossCap(resp) => {
                 desc_chain
                     .memory()
-                    .write_slice((*resp).as_bytes(), resp_desc.addr())
+                    .write_slice((*resp).as_bytes(), resp_addr)
                     .map_err(Error::GuestMemoryWrite)?;
             }
             VirtioRtcResponse::Error(resp) => {
                 warn!("virtio-rtc: responding with error status {}", resp.status);
                 desc_chain
                     .memory()
-                    .write_slice((*resp).as_bytes(), resp_desc.addr())
+                    .write_slice((*resp).as_bytes(), resp_addr)
                     .map_err(Error::GuestMemoryWrite)?;
             }
         }

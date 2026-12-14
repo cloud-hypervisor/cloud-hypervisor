@@ -119,7 +119,10 @@ impl Request {
         let mut request = VirtioPmemReq::new_zeroed();
         desc_chain
             .memory()
-            .read_slice(request.as_mut_bytes(), desc.addr())
+            .read_slice(
+                request.as_mut_bytes(),
+                desc.contiguous_addr().map_err(Error::GuestMemory)?,
+            )
             .map_err(Error::GuestMemory)?;
 
         let request_type = match request.type_ {
@@ -138,7 +141,7 @@ impl Request {
 
         Ok(Request {
             type_: request_type,
-            status_addr: status_desc.addr(),
+            status_addr: status_desc.contiguous_addr().map_err(Error::GuestMemory)?,
         })
     }
 }

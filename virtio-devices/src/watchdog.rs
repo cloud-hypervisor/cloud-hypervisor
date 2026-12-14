@@ -106,7 +106,10 @@ impl WatchdogEpollHandler {
 
             desc_chain
                 .memory()
-                .write_obj(1u8, desc.addr())
+                .write_obj(
+                    1u8,
+                    desc.contiguous_addr().map_err(Error::GuestMemoryWrite)?,
+                )
                 .map_err(Error::GuestMemoryWrite)?;
 
             // If this is the first "ping" then setup the timer

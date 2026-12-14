@@ -71,11 +71,13 @@ impl RngEpollHandler {
             let mut total_len: usize = 0;
 
             while let Some(Ok(desc)) = desc_chain.next() {
-                match desc_chain.memory().read_volatile_from(
-                    desc.addr(),
-                    &mut self.random_file,
-                    desc.len() as usize,
-                ) {
+                match desc.contiguous_addr().and_then(|addr| {
+                    desc_chain.memory().read_volatile_from(
+                        addr,
+                        &mut self.random_file,
+                        desc.len() as usize,
+                    )
+                }) {
                     Ok(written) => total_len += written,
                     Err(e) => {
                         warn!("Failed to read entropy into descriptor: {e}");

@@ -463,9 +463,16 @@ impl BalloonEpollHandler {
                     continue;
                 }
 
+                let desc_addr = match desc.contiguous_addr() {
+                    Ok(addr) => addr,
+                    Err(e) => {
+                        warn!("Invalid balloon descriptor buffer: {e}");
+                        break;
+                    }
+                };
                 let mut offset = 0u64;
                 while offset < desc.len() as u64 {
-                    let Some(addr) = desc.addr().checked_add(offset) else {
+                    let Some(addr) = desc_addr.checked_add(offset) else {
                         warn!("Address overflow in balloon descriptor");
                         break;
                     };
@@ -534,6 +541,9 @@ impl BalloonEpollHandler {
 
         while let Some(result) = desc_chain.next() {
             let desc = result.map_err(BalloonStatsError::InvalidDescriptor)?;
+            let desc_addr = desc
+                .contiguous_addr()
+                .map_err(BalloonStatsError::GuestMemory)?;
 
             let old_len = data.len();
             let new_len = data
@@ -546,7 +556,7 @@ impl BalloonEpollHandler {
             data.resize(new_len, 0);
             desc_chain
                 .memory()
-                .read_slice(&mut data[old_len..], desc.addr())
+                .read_slice(&mut data[old_len..], desc_addr)
                 .map_err(BalloonStatsError::GuestMemory)?;
         }
 
@@ -629,20 +639,25 @@ impl BalloonEpollHandler {
             AccessType::Write,
         ) {
             while let Some(Ok(desc)) = desc_chain.next() {
-                if !desc.addr().raw_value().is_multiple_of(page_size)
+                let desc_addr = match desc.contiguous_addr() {
+                    Ok(addr) => addr,
+                    Err(e) => {
+                        warn!("Invalid balloon reporting buffer: {e}");
+                        break;
+                    }
+                };
+                if !desc_addr.raw_value().is_multiple_of(page_size)
                     || !u64::from(desc.len()).is_multiple_of(page_size)
                 {
                     warn!(
                         "Skipping unaligned reported range at {:#x}",
-                        desc.addr().raw_value()
+                        desc_addr.raw_value()
                     );
                     continue;
                 }
-                if let Err(e) = Self::release_memory_range(
-                    desc_chain.memory(),
-                    desc.addr(),
-                    desc.len() as usize,
-                ) {
+                if let Err(e) =
+                    Self::release_memory_range(desc_chain.memory(), desc_addr, desc.len() as usize)
+                {
                     warn!("Failed to release reported memory range: {e}");
                 }
             }
