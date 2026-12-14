@@ -341,8 +341,12 @@ pub enum DeviceManagerError {
     UnRegisterIoevent(#[source] hypervisor::HypervisorVmError),
 
     /// Cannot create virtio device
-    #[error("Cannot create virtio device")]
-    VirtioDevice(#[source] transport::VirtioPciDeviceError),
+    #[error("Cannot create virtio device {id:?}")]
+    VirtioDevice {
+        id: String,
+        #[source]
+        source: Box<transport::VirtioPciDeviceError>,
+    },
 
     /// Cannot add PCI device
     #[error("Cannot add PCI device")]
@@ -411,8 +415,13 @@ pub enum DeviceManagerError {
     MissingTapFd,
 
     /// Cannot create a VFIO PCI device
-    #[error("Cannot create a VFIO PCI device")]
-    VfioPciCreate(#[source] pci::VfioPciError),
+    #[error("Cannot create VFIO PCI device {id:?} for {path:?}")]
+    VfioPciCreate {
+        id: String,
+        path: PathBuf,
+        #[source]
+        source: Box<pci::VfioPciError>,
+    },
 
     /// Failed to map VFIO MMIO region.
     #[error("Failed to map VFIO MMIO region")]
@@ -4821,10 +4830,14 @@ impl DeviceManager {
                 .iter()
                 .map(|bar| *bar as u8)
                 .collect(),
-            device_path,
+            device_path.clone(),
             extended_caps,
         )
-        .map_err(DeviceManagerError::VfioPciCreate)?;
+        .map_err(|source| DeviceManagerError::VfioPciCreate {
+            id: vfio_name.clone(),
+            path: device_path,
+            source: Box::new(source),
+        })?;
 
         let vfio_pci_device = Arc::new(Mutex::new(vfio_pci_device));
 
@@ -5196,7 +5209,10 @@ impl DeviceManager {
                 Arc::clone(&self.pending_activations),
                 vm_migration::snapshot_from_id(snapshot, id.as_str()),
             )
-            .map_err(DeviceManagerError::VirtioDevice)?,
+            .map_err(|source| DeviceManagerError::VirtioDevice {
+                id: id.clone(),
+                source: Box::new(source),
+            })?,
         ));
 
         let (bars, new_resources) = self.configure_pci_bars(
