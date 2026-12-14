@@ -262,7 +262,7 @@ struct VirtioIommuFault {
 }
 
 #[derive(Error, Debug)]
-enum Error {
+pub enum Error {
     #[error("Guest gave us bad memory addresses")]
     GuestMemory(#[source] GuestMemoryError),
     #[error("Guest gave us a write only descriptor that protocol says to read from")]
@@ -404,17 +404,6 @@ impl ExternalMapping {
                 }
                 return Err(Error::ExternalMapping(e));
             }
-        }
-        Ok(())
-    }
-
-    fn map_identity(
-        &mut self,
-        guest_memory: &GuestMemory,
-    ) -> result::Result<(), ExternalDmaMappingError> {
-        for region in guest_memory.memory().iter() {
-            let gpa = region.start_addr().raw_value();
-            self.map(gpa, gpa, region.len())?;
         }
         Ok(())
     }
@@ -997,17 +986,6 @@ impl IommuMapping {
         }
     }
 
-    fn is_endpoint_in_bypass_domain(&self, endpoint_id: EndpointId) -> bool {
-        let Some(domain_id) = self.endpoint_domain_id(endpoint_id) else {
-            return false;
-        };
-        self.domains
-            .read()
-            .unwrap()
-            .get(&domain_id)
-            .is_some_and(|domain| domain.bypass)
-    }
-
     fn map_domain(
         &self,
         req: &VirtioIommuReqMap,
@@ -1527,11 +1505,17 @@ impl Iommu {
         &mut self,
         endpoint_id: EndpointId,
         mapping: Arc<dyn ExternalDmaMapping>,
-    ) -> result::Result<(), ExternalDmaMappingError> {
+    ) -> result::Result<(), Error> {
         let mut mappings = self.ext_mapping.lock().unwrap();
         let mut backend = ExternalMapping::new(mapping);
-        if self.mapping.is_endpoint_in_bypass_domain(endpoint_id) {
-            backend.map_identity(&self.guest_memory)?;
+        let domain_id = self.mapping.endpoint_domain_id(endpoint_id);
+        let domains = self.mapping.domains.read().unwrap();
+        if let Some(domain) = domain_id.and_then(|id| domains.get(&id)) {
+            if domain.bypass {
+                backend.map_ranges(&identity_mappings_from_guest_memory(&self.guest_memory))
+            } else {
+                backend.map_ranges(&domain.mappings)
+            }?;
         }
         mappings.insert(endpoint_id, backend);
         Ok(())

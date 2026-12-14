@@ -631,7 +631,7 @@ pub enum DeviceManagerError {
     AddExternalDmaMapping {
         bdf: PciBdf,
         #[source]
-        source: ExternalDmaMappingError,
+        source: virtio_devices::IommuError,
     },
 
     /// Cannot hotplug device behind vIOMMU
