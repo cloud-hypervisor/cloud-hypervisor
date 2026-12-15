@@ -77,6 +77,9 @@ pub enum SnapshotError {
     #[error("Could not find VM config snapshot section")]
     MissingVmSnapshot,
 
+    #[error("Invalid VM snapshot section")]
+    InvalidVmSnapshot(#[source] MigratableError),
+
     #[error("Error creating VM config snapshot file {path:?}")]
     CreateConfig {
         path: PathBuf,
@@ -308,14 +311,13 @@ pub fn recv_vm_state(source_url: &str) -> result::Result<Snapshot, SnapshotError
     })
 }
 
-pub fn get_vm_snapshot(snapshot: &Snapshot) -> result::Result<VmSnapshot, MigratableError> {
-    if let Some(snapshot_data) = snapshot.snapshot_data.as_ref() {
-        return snapshot_data.to_state();
-    }
-
-    Err(MigratableError::Restore(
-        SnapshotError::MissingVmSnapshot.into(),
-    ))
+pub fn get_vm_snapshot(snapshot: &Snapshot) -> result::Result<VmSnapshot, SnapshotError> {
+    snapshot
+        .snapshot_data
+        .as_ref()
+        .ok_or(SnapshotError::MissingVmSnapshot)?
+        .to_state()
+        .map_err(SnapshotError::InvalidVmSnapshot)
 }
 
 #[cfg(test)]

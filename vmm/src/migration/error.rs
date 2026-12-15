@@ -204,6 +204,9 @@ pub enum MigrationReceiveError {
     #[error("Error deserialising snapshot")]
     DeserializeSnapshot(#[source] serde_json::Error),
 
+    #[error("Invalid VM state")]
+    InvalidState(#[source] SnapshotError),
+
     #[error("Incompatible VM state")]
     IncompatibleState(#[source] SnapshotError),
 
