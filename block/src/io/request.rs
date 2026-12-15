@@ -15,7 +15,6 @@ use std::os::unix::fs::FileExt;
 use std::sync::Arc;
 use std::time::Instant;
 
-use log::error;
 use smallvec::SmallVec;
 use virtio_bindings::virtio_blk::{
     VIRTIO_BLK_T_DISCARD, VIRTIO_BLK_T_WRITE_ZEROES, VIRTIO_BLK_WRITE_ZEROES_FLAG_UNMAP,
@@ -85,10 +84,7 @@ impl Request {
         let mut status_addr = None;
 
         let result = (|| -> Result<Request, Error> {
-            let hdr_desc = desc_chain.next().ok_or_else(|| {
-                error!("Missing head descriptor");
-                Error::DescriptorChainTooShort
-            })?;
+            let hdr_desc = desc_chain.next().ok_or(Error::DescriptorChainTooShort)?;
             let hdr_desc = CheckedDescriptor::new(
                 hdr_desc,
                 desc_chain.memory(),
@@ -112,10 +108,7 @@ impl Request {
                 start: Instant::now(),
             };
 
-            let mut desc = desc_chain.next().ok_or_else(|| {
-                error!("Only head descriptor present: request = {req:?}");
-                Error::DescriptorChainTooShort
-            })?;
+            let mut desc = desc_chain.next().ok_or(Error::DescriptorChainTooShort)?;
 
             if desc.has_next() {
                 let access_type = match req.request_type {
@@ -139,10 +132,7 @@ impl Request {
                         .map_err(Error::InvalidDescriptor)?;
                         req.data_descriptors.push((checked.addr(), checked.len()));
                     }
-                    desc = desc_chain.next().ok_or_else(|| {
-                        error!("DescriptorChain corrupted: request = {req:?}");
-                        Error::DescriptorChainTooShort
-                    })?;
+                    desc = desc_chain.next().ok_or(Error::DescriptorChainTooShort)?;
                 }
             }
 
@@ -162,7 +152,6 @@ impl Request {
                     RequestType::Flush | RequestType::Unsupported(_)
                 )
             {
-                error!("Need a data descriptor: request = {req:?}");
                 return Err(Error::DescriptorChainTooShort);
             }
 
