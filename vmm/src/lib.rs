@@ -1750,7 +1750,8 @@ impl Vmm {
         check_vm_state_origin(
             get_vm_snapshot(&snapshot)?.metadata.as_ref(),
             &self.snapshot_metadata,
-        )?;
+        )
+        .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
 
         if let Some(memory_snapshot) = snapshot.snapshots.get(MEMORY_MANAGER_SNAPSHOT_ID) {
             mm.lock().unwrap().restore_state(memory_snapshot)?;
@@ -2411,10 +2412,10 @@ impl Vmm {
             VmOwnership::Owned(_) => Err(VmError::VmAlreadyCreated),
             VmOwnership::Migration { .. } => Err(VmError::VmMigrating),
             VmOwnership::None => {
-                let snapshot = recv_vm_state(source_url).map_err(VmError::Restore)?;
+                let snapshot = recv_vm_state(source_url).map_err(VmError::SnapshotRead)?;
                 let vm_snapshot = get_vm_snapshot(&snapshot).map_err(VmError::Restore)?;
                 check_vm_state_origin(vm_snapshot.metadata.as_ref(), &self.snapshot_metadata)
-                    .map_err(VmError::Restore)?;
+                    .map_err(VmError::SnapshotRead)?;
 
                 #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
                 self.vm_check_cpuid_compatibility(&vm_config, &vm_snapshot.common_cpuid)
@@ -2925,10 +2926,7 @@ impl RequestHandler for Vmm {
                 let _ = self.console_info.take();
                 vm.snapshot_with_config(config)
                     .map_err(VmError::Snapshot)
-                    .and_then(|snapshot| {
-                        vm.send(&snapshot, &config.destination_url)
-                            .map_err(VmError::SnapshotSend)
-                    })
+                    .and_then(|snapshot| vm.send(&snapshot, &config.destination_url))
             }
             VmOwnership::Migration { .. } => Err(VmError::VmMigrating),
             VmOwnership::None => Err(VmError::VmNotRunning),
@@ -2949,7 +2947,7 @@ impl RequestHandler for Vmm {
                 };
 
                 let vm_config = Arc::new(Mutex::new(
-                    recv_vm_config(source_url).map_err(VmError::Restore)?,
+                    recv_vm_config(source_url).map_err(VmError::SnapshotRead)?,
                 ));
                 restore_cfg
                     .validate(&vm_config.lock().unwrap().clone())
