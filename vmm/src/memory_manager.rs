@@ -4627,6 +4627,7 @@ mod tests {
         assert_eq!(base_clear_of_reserved(&regions, 8 * GIB, 8 * GIB), 8 * GIB);
     }
 
+    use std::collections::VecDeque;
     use std::io::{Read, Seek, SeekFrom, Write};
     use std::os::unix::fs::FileExt;
 
@@ -4635,8 +4636,8 @@ mod tests {
     use super::*;
 
     struct RecordingUffdMemorySource {
-        attempts: Arc<Mutex<Vec<(u64, u64)>>>,
-        fail_next: bool,
+        attempts: Arc<Mutex<Vec<(u64, u64, u64)>>>,
+        results: VecDeque<io::Result<u64>>,
     }
 
     impl UffdMemorySource for RecordingUffdMemorySource {
@@ -4650,14 +4651,12 @@ mod tests {
             self.attempts
                 .lock()
                 .unwrap()
-                .push((range.host_addr, page_idx));
+                .push((range.host_addr, page_idx, num_pages));
 
-            if self.fail_next {
-                self.fail_next = false;
-                return Err(io::Error::other("test source failure"));
+            match self.results.pop_front() {
+                Some(result) => result,
+                None => Ok(num_pages),
             }
-
-            Ok(num_pages)
         }
 
         fn requires_uffd_minor_mode(&self) -> bool {
@@ -4693,7 +4692,7 @@ mod tests {
         let attempts = Arc::new(Mutex::new(Vec::new()));
         let mut source: Box<dyn UffdMemorySource> = Box::new(RecordingUffdMemorySource {
             attempts: Arc::clone(&attempts),
-            fail_next: false,
+            results: VecDeque::new(),
         });
         let uffd_file = tempfile::tempfile().unwrap();
 
@@ -4703,9 +4702,113 @@ mod tests {
         assert!(
             !MemoryManager::uffd_prefault(uffd_file.as_fd(), &ranges, &mut source, &pages).unwrap()
         );
-        assert_eq!(*attempts.lock().unwrap(), vec![(ranges[1].host_addr, 0)]);
+        assert_eq!(*attempts.lock().unwrap(), vec![(ranges[1].host_addr, 0, 1)]);
         assert!(pages.served[1].is_bit_set(0));
         assert_eq!(pages.remaining.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn uffd_prefault_batches_blocks_and_skips_holes() {
+        let page = 4096;
+        let ranges = [UffdRange {
+            host_addr: 0x10_0000,
+            length: 1026 * page,
+            source_offset: 0,
+            page_size: page,
+        }];
+        let pages = UffdPages::new(&ranges);
+        // Mark a hole in block 1 (pages 512..1024).
+        pages.served[0].set_bit(513);
+        pages.remaining.fetch_sub(1, Ordering::Relaxed);
+
+        let attempts = Arc::new(Mutex::new(Vec::new()));
+        let mut source: Box<dyn UffdMemorySource> = Box::new(RecordingUffdMemorySource {
+            attempts: Arc::clone(&attempts),
+            results: VecDeque::new(),
+        });
+        let uffd_file = tempfile::tempfile().unwrap();
+
+        while MemoryManager::uffd_prefault(uffd_file.as_fd(), &ranges, &mut source, &pages).unwrap()
+        {
+        }
+        assert_eq!(
+            *attempts.lock().unwrap(),
+            vec![
+                (ranges[0].host_addr, 0, 512),
+                (ranges[0].host_addr, 512, 1),
+                (ranges[0].host_addr, 514, 510),
+                (ranges[0].host_addr, 1024, 2),
+            ]
+        );
+        assert_eq!(pages.remaining.load(Ordering::Relaxed), 0);
+        assert!(pages.loading.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn uffd_short_install_resumes_at_the_first_unserved_page() {
+        let ranges = [UffdRange {
+            host_addr: 0x10_0000,
+            length: 8 * 4096,
+            source_offset: 0,
+            page_size: 4096,
+        }];
+        let pages = UffdPages::new(&ranges);
+        pages.served[0].set_bit(0);
+        pages.remaining.fetch_sub(1, Ordering::Relaxed);
+        let key = UffdPage {
+            range_idx: 0,
+            page_idx: 0,
+        };
+        pages.loading.lock().unwrap().insert(key);
+        let attempts = Arc::new(Mutex::new(Vec::new()));
+        let mut source: Box<dyn UffdMemorySource> = Box::new(RecordingUffdMemorySource {
+            attempts: Arc::clone(&attempts),
+            results: [Ok(2), Ok(1)].into(),
+        });
+        let uffd_file = tempfile::tempfile().unwrap();
+
+        pages
+            .resolve_pages(uffd_file.as_fd(), &ranges[0], key, 8, source.as_mut())
+            .unwrap();
+        assert_eq!(
+            *attempts.lock().unwrap(),
+            vec![
+                (ranges[0].host_addr, 1, 7),
+                (ranges[0].host_addr, 3, 5),
+                (ranges[0].host_addr, 4, 4),
+            ]
+        );
+        assert!((0..8).all(|idx| pages.served[0].is_bit_set(idx)));
+        assert_eq!(pages.remaining.load(Ordering::Relaxed), 0);
+        assert!(pages.loading.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn uffd_prefault_keeps_completed_runs_on_error() {
+        let ranges = [UffdRange {
+            host_addr: 0x10_0000,
+            length: 8 * 4096,
+            source_offset: 0,
+            page_size: 4096,
+        }];
+        let pages = UffdPages::new(&ranges);
+        pages.served[0].set_bit(2);
+        pages.remaining.fetch_sub(1, Ordering::Relaxed);
+
+        let attempts = Arc::new(Mutex::new(Vec::new()));
+        let mut source: Box<dyn UffdMemorySource> = Box::new(RecordingUffdMemorySource {
+            attempts: Arc::clone(&attempts),
+            results: [Ok(2), Err(io::Error::other("test source failure"))].into(),
+        });
+        let uffd_file = tempfile::tempfile().unwrap();
+        let error = MemoryManager::uffd_prefault(uffd_file.as_fd(), &ranges, &mut source, &pages)
+            .unwrap_err();
+        assert_eq!(error.to_string(), "test source failure");
+        assert!(pages.served[0].is_bit_set(0));
+        assert!(pages.served[0].is_bit_set(1));
+        assert!(!pages.served[0].is_bit_set(3));
+        assert_eq!(pages.remaining.load(Ordering::Relaxed), 5);
+        assert!(pages.loading.lock().unwrap().is_empty());
     }
 
     #[test]
