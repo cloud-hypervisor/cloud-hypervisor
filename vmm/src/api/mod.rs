@@ -46,14 +46,12 @@ use micro_http::Body;
 use option_parser::{OptionParser, OptionParserError, Toggle, Tuple, TupleList};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use vm_migration::MigratableError;
 use vm_migration::tls::{TlsConfigError, TlsEndpoint, validate_tls_dir};
 use vmm_sys_util::eventfd::EventFd;
 
 #[cfg(feature = "dbus_api")]
 pub use self::dbus::start_dbus_thread;
 pub use self::http::{start_http_fd_thread, start_http_path_thread};
-use crate::Error as VmmError;
 use crate::config::{
     Error as ConfigError, RestoreConfig, RestoredVfioConfig, Result as ConfigResult,
     ValidationError, VmMemoryZoneUpdateData, VmSnapshotConfig, take_inherited_fd,
@@ -69,6 +67,7 @@ use crate::vm_config::{
     ConsoleOutput, DeviceConfig, DiskConfig, ExternalFd, FsConfig, GenericVhostUserConfig,
     NetConfig, PmemConfig, UserDeviceConfig, VdpaConfig, VmConfig, VsockConfig,
 };
+use crate::{Error as VmmError, MigrationError};
 
 /// API errors are sent back from the VMM API server through the ApiResponse.
 #[derive(Error, Debug)]
@@ -196,15 +195,15 @@ pub enum ApiError {
     /// Error while receiving a migration, either because the receiver could not
     /// be started or because the migration failed mid-operation.
     #[error("Error receiving migration")]
-    VmReceiveMigration(#[source] MigratableError),
+    VmReceiveMigration(#[source] Box<MigrationError>),
 
     /// Error while dispatching the migration worker (thread).
     #[error("Error dispatching the migration worker")]
-    VmSendMigration(#[source] MigratableError),
+    VmSendMigration(#[source] Box<MigrationError>),
 
     /// Error cancelling migration
     #[error("Error cancelling migration")]
-    VmCancelMigration(#[source] MigratableError),
+    VmCancelMigration(#[source] Box<MigrationError>),
 
     /// Error triggering power button
     #[error("Error triggering power button")]
@@ -925,14 +924,14 @@ pub trait RequestHandler {
     fn vm_receive_migration(
         &mut self,
         receive_data_migration: VmReceiveMigrationData,
-    ) -> Result<(), MigratableError>;
+    ) -> Result<(), MigrationError>;
 
     fn vm_send_migration(
         &mut self,
         send_data_migration: VmSendMigrationData,
-    ) -> Result<(), MigratableError>;
+    ) -> Result<(), MigrationError>;
 
-    fn vm_cancel_migration(&mut self) -> Result<(), MigratableError>;
+    fn vm_cancel_migration(&mut self) -> Result<(), MigrationError>;
 
     fn vm_nmi(&mut self) -> Result<(), VmError>;
 }
@@ -1696,7 +1695,7 @@ impl ApiAction for VmReceiveMigration {
 
             let response = vmm
                 .vm_receive_migration(data)
-                .map_err(ApiError::VmReceiveMigration)
+                .map_err(|e| ApiError::VmReceiveMigration(Box::new(e)))
                 .map(|_| ApiResponsePayload::Empty);
 
             response_sender
@@ -1729,7 +1728,7 @@ impl ApiAction for VmCancelMigration {
 
             let response = vmm
                 .vm_cancel_migration()
-                .map_err(ApiError::VmCancelMigration)
+                .map_err(|e| ApiError::VmCancelMigration(Box::new(e)))
                 .map(|_| ApiResponsePayload::Empty);
 
             response_sender
@@ -1982,7 +1981,7 @@ impl ApiAction for VmSendMigration {
 
             let response = vmm
                 .vm_send_migration(data)
-                .map_err(ApiError::VmSendMigration)
+                .map_err(|e| ApiError::VmSendMigration(Box::new(e)))
                 .map(|_| ApiResponsePayload::Empty);
 
             response_sender

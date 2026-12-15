@@ -81,6 +81,11 @@ enum SnapshotDataError {
     },
 }
 
+/// Error of a VM component in an operation of the [`Pausable`],
+/// [`Snapshottable`], [`Transportable`], or [`Migratable`] traits.
+///
+/// Errors of the live-migration protocol itself are
+/// [`protocol::ProtocolError`] and [`tls::TlsError`].
 #[derive(Error, Debug)]
 pub enum MigratableError {
     #[error("Failed to pause migratable component")]
@@ -101,9 +106,6 @@ pub enum MigratableError {
     #[error("Failed to receive migratable component snapshot")]
     MigrateReceive(#[source] Box<dyn StdError + Send + Sync>),
 
-    #[error("Socket error")]
-    MigrateSocket(#[source] io::Error),
-
     #[error("Failed to start dirty logging for migratable component")]
     StartDirtyLog(#[source] Box<dyn StdError + Send + Sync>),
 
@@ -121,12 +123,6 @@ pub enum MigratableError {
 
     #[error("Failed to complete migration for migratable component")]
     CompleteMigration(#[source] Box<dyn StdError + Send + Sync>),
-
-    #[error("Migration was cancelled")]
-    Cancelled,
-
-    #[error("Failed to release a disk lock")]
-    UnlockError(#[source] Box<dyn StdError + Send + Sync>),
 
     #[error("Lifecycle operation skipped for disconnected component {0}")]
     DeviceDisconnected(String),
@@ -193,12 +189,6 @@ pub enum MigratableError {
         #[source]
         source: Box<dyn StdError + Send + Sync>,
     },
-
-    #[error("Error setting up a TLS-encrypted connection")]
-    Tls(#[source] tls::TlsError),
-
-    #[error("The request conflicts with current state")]
-    Conflict(#[source] Box<dyn StdError + Send + Sync>),
 }
 
 /// A Pausable component can be paused and resumed.

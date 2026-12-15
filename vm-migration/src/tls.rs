@@ -38,8 +38,6 @@ use thiserror::Error;
 use vm_memory::bitmap::BitmapSlice;
 use vm_memory::{ReadVolatile, VolatileMemoryError, VolatileSlice, WriteVolatile};
 
-use crate::MigratableError;
-
 const CA_CERT_FILE: &str = "ca-cert.pem";
 const CLIENT_CERT_FILE: &str = "client-cert.pem";
 const CLIENT_KEY_FILE: &str = "client-key.pem";
@@ -243,7 +241,7 @@ impl TlsStream {
         socket: TcpStream,
         cert_dir: &Path,
         hostname: &str,
-    ) -> result::Result<Self, MigratableError> {
+    ) -> result::Result<Self, TlsError> {
         let root_store = load_root_store(&cert_dir.join(CA_CERT_FILE))?;
         let client_certs = load_cert_chain(&cert_dir.join(CLIENT_CERT_FILE))?;
         let client_key = load_private_key(&cert_dir.join(CLIENT_KEY_FILE))?;
@@ -251,31 +249,26 @@ impl TlsStream {
         let config = ClientConfig::builder()
             .with_root_certificates(root_store)
             .with_client_auth_cert(client_certs, client_key)
-            .map_err(TlsError::RustlsError)
-            .map_err(MigratableError::Tls)?;
+            .map_err(TlsError::RustlsError)?;
         let config = Arc::new(config);
 
-        let server_name = ServerName::try_from(hostname.to_string())
-            .map_err(|e| TlsError::InvalidDnsName {
+        let server_name =
+            ServerName::try_from(hostname.to_string()).map_err(|e| TlsError::InvalidDnsName {
                 hostname: hostname.to_string(),
                 source: e,
-            })
-            .map_err(MigratableError::Tls)?;
-        let conn = ClientConnection::new(config, server_name)
-            .map_err(TlsError::RustlsError)
-            .map_err(MigratableError::Tls)?;
+            })?;
+        let conn = ClientConnection::new(config, server_name).map_err(TlsError::RustlsError)?;
 
         let mut tls = StreamOwned::new(conn, socket);
         while tls.conn.is_handshaking() {
             let (rd, wr) = tls
                 .conn
                 .complete_io(&mut tls.sock)
-                .map_err(TlsError::RustlsIoError)
-                .map_err(MigratableError::Tls)?;
+                .map_err(TlsError::RustlsIoError)?;
             // No handshake progress on a connection that should be handshaking, we treat
             // that as a failure.
             if rd == 0 && wr == 0 {
-                return Err(MigratableError::Tls(TlsError::HandshakeError));
+                return Err(TlsError::HandshakeError);
             }
         }
 
@@ -293,22 +286,20 @@ impl TlsStream {
     pub fn new_server(
         socket: TcpStream,
         config: &TlsServerConfig,
-    ) -> result::Result<Self, MigratableError> {
-        let conn = ServerConnection::new(Arc::clone(&config.config))
-            .map_err(TlsError::RustlsError)
-            .map_err(MigratableError::Tls)?;
+    ) -> result::Result<Self, TlsError> {
+        let conn =
+            ServerConnection::new(Arc::clone(&config.config)).map_err(TlsError::RustlsError)?;
 
         let mut tls = StreamOwned::new(conn, socket);
         while tls.conn.is_handshaking() {
             let (rd, wr) = tls
                 .conn
                 .complete_io(&mut tls.sock)
-                .map_err(TlsError::RustlsIoError)
-                .map_err(MigratableError::Tls)?;
+                .map_err(TlsError::RustlsIoError)?;
             // No handshake progress on a connection that should be handshaking, we treat
             // that as a failure.
             if rd == 0 && wr == 0 {
-                return Err(MigratableError::Tls(TlsError::HandshakeError));
+                return Err(TlsError::HandshakeError);
             }
         }
 
@@ -452,7 +443,7 @@ impl TlsServerConfig {
     ///
     /// Client certificates presented during the TLS handshake must chain to a CA in
     /// `ca-cert.pem`.
-    pub fn new(cert_dir: &Path) -> result::Result<Self, MigratableError> {
+    pub fn new(cert_dir: &Path) -> result::Result<Self, TlsError> {
         let server_certs = load_cert_chain(&cert_dir.join(SERVER_CERT_FILE))?;
         let server_key = load_private_key(&cert_dir.join(SERVER_KEY_FILE))?;
         // Trust anchors used to verify client certificates for mTLS.
@@ -460,14 +451,12 @@ impl TlsServerConfig {
 
         let client_verifier = WebPkiClientVerifier::builder(client_roots)
             .build()
-            .map_err(TlsError::RustlsVerifierBuilderError)
-            .map_err(MigratableError::Tls)?;
+            .map_err(TlsError::RustlsVerifierBuilderError)?;
 
         let config = ServerConfig::builder()
             .with_client_cert_verifier(client_verifier)
             .with_single_cert(server_certs, server_key)
-            .map_err(TlsError::RustlsError)
-            .map_err(MigratableError::Tls)?;
+            .map_err(TlsError::RustlsError)?;
         let config = Arc::new(config);
         Ok(Self { config })
     }
@@ -475,7 +464,7 @@ impl TlsServerConfig {
 
 /// Loads trusted CA certificates into a root store, i.e. the set of trust anchors
 /// used to verify the peer's certificate chain.
-fn load_root_store(cert_path: &Path) -> result::Result<RootCertStore, MigratableError> {
+fn load_root_store(cert_path: &Path) -> result::Result<RootCertStore, TlsError> {
     let mut root_store = RootCertStore::empty();
     let (_, ignored) = root_store.add_parsable_certificates(
         CertificateDer::pem_file_iter(cert_path)
@@ -483,8 +472,7 @@ fn load_root_store(cert_path: &Path) -> result::Result<RootCertStore, Migratable
             .map_err(|e| TlsError::RustlsPemError {
                 path: cert_path.to_path_buf(),
                 source: e,
-            })
-            .map_err(MigratableError::Tls)?,
+            })?,
     );
 
     if ignored > 0 {
@@ -498,26 +486,21 @@ fn load_root_store(cert_path: &Path) -> result::Result<RootCertStore, Migratable
 }
 
 /// Loads a certificate chain to present during the TLS handshake.
-fn load_cert_chain(
-    cert_path: &Path,
-) -> result::Result<Vec<CertificateDer<'static>>, MigratableError> {
+fn load_cert_chain(cert_path: &Path) -> result::Result<Vec<CertificateDer<'static>>, TlsError> {
     CertificateDer::pem_file_iter(cert_path)
         .and_then(Iterator::collect::<Result<Vec<CertificateDer<'static>>, _>>)
         .map_err(|e| TlsError::RustlsPemError {
             path: cert_path.to_path_buf(),
             source: e,
         })
-        .map_err(MigratableError::Tls)
 }
 
 /// Loads the private key that proves ownership of the presented certificate chain.
-fn load_private_key(key_path: &Path) -> result::Result<PrivateKeyDer<'static>, MigratableError> {
-    PrivateKeyDer::from_pem_file(key_path)
-        .map_err(|e| TlsError::RustlsPemError {
-            path: key_path.to_path_buf(),
-            source: e,
-        })
-        .map_err(MigratableError::Tls)
+fn load_private_key(key_path: &Path) -> result::Result<PrivateKeyDer<'static>, TlsError> {
+    PrivateKeyDer::from_pem_file(key_path).map_err(|e| TlsError::RustlsPemError {
+        path: key_path.to_path_buf(),
+        source: e,
+    })
 }
 
 #[cfg(test)]

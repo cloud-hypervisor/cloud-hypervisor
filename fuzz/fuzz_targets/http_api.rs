@@ -11,7 +11,6 @@ use std::thread;
 
 use libfuzzer_sys::{fuzz_target, Corpus};
 use micro_http::Request;
-use vm_migration::MigratableError;
 use vmm::api::http::*;
 use vmm::api::{
     ApiRequest, BalloonStatsResponse, RequestHandler, VmInfoResponse, VmReceiveMigrationData,
@@ -20,7 +19,7 @@ use vmm::api::{
 use vmm::config::{RestoreConfig, VmSnapshotConfig};
 use vmm::vm::{Error as VmError, VmState};
 use vmm::vm_config::*;
-use vmm::{EpollContext, EpollDispatch};
+use vmm::{EpollContext, EpollDispatch, MigrationError};
 use vmm_sys_util::eventfd::EventFd;
 
 // Need to be ordered for test case reproducibility
@@ -301,11 +300,11 @@ impl RequestHandler for StubApiRequestHandler {
         Ok(())
     }
 
-    fn vm_receive_migration(&mut self, _: VmReceiveMigrationData) -> Result<(), MigratableError> {
+    fn vm_receive_migration(&mut self, _: VmReceiveMigrationData) -> Result<(), MigrationError> {
         Ok(())
     }
 
-    fn vm_send_migration(&mut self, _: VmSendMigrationData) -> Result<(), MigratableError> {
+    fn vm_send_migration(&mut self, _: VmSendMigrationData) -> Result<(), MigrationError> {
         Ok(())
     }
 
@@ -313,7 +312,7 @@ impl RequestHandler for StubApiRequestHandler {
         Ok(())
     }
 
-    fn vm_cancel_migration(&mut self) -> Result<(), MigratableError> {
+    fn vm_cancel_migration(&mut self) -> Result<(), MigrationError> {
         Ok(())
     }
 }

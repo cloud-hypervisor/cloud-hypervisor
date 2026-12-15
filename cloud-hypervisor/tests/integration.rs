@@ -10129,7 +10129,7 @@ mod common_parallel {
         let src_output = src_child.wait_with_output().unwrap();
 
         // "Migration cancelled" is logged exclusively when the migration
-        // worker fails with `MigratableError::Cancelled`.
+        // worker fails with `MigrationError::Cancelled`.
         let r = panic::catch_unwind(panic::AssertUnwindSafe(|| {
             let expected_log = "Migration cancelled";
             assert!(
