@@ -83,7 +83,7 @@ struct UffdPages {
     // doing a wasted file read + UFFDIO_COPY.
     served: Box<[AtomicBitmap]>,
     loading: Mutex<BTreeSet<UffdPage>>,
-    // Next page to prefault, flattened across ranges
+    // Next block to prefault, flattened across ranges
     prefault_cursor: AtomicU64,
     // Pages not served yet
     remaining: AtomicU64,
@@ -1952,7 +1952,7 @@ impl MemoryManager {
 
     /// Serve UFFD faults via `source` from every userfaultfd in
     /// `uffd_registry`, re-synced on its `added_uffd_evt`. If
-    /// `background_fetch_pages`, prefault one page from the shared cursor per
+    /// `background_fetch_pages`, prefault one block from the shared cursor per
     /// idle iteration through the first userfaultfd, which `uffd_registry`
     /// must hold already. Once `source` fails, poison each faulted page
     /// instead.
@@ -2165,6 +2165,10 @@ impl MemoryManager {
                     continue;
                 }
 
+                let key = UffdPage {
+                    range_idx,
+                    page_idx: align_down(page_idx, range.pages_per_block()),
+                };
                 let (served_minor, discarded) = {
                     let mut loading = pages.loading.lock().unwrap();
                     let served = pages.served[range_idx].is_bit_set(page_idx as usize);
@@ -2235,7 +2239,9 @@ impl MemoryManager {
                     continue;
                 }
 
-                let result = pages.resolve_pages(fault_uffd.fd(), range, key, 1, source.as_mut());
+                let num_pages = range.num_pages_in_block(key.page_idx);
+                let result =
+                    pages.resolve_pages(fault_uffd.fd(), range, key, num_pages, source.as_mut());
 
                 match result {
                     Err(_) if uffd_registry.is_stopped() => {
@@ -2263,8 +2269,8 @@ impl MemoryManager {
                 if is_backend_fault && source.requires_uffd_minor_mode() {
                     uffd::uffd_continue(
                         vmm_uffd.fd(),
-                        ranges[range_idx].page_addr(page_idx),
-                        range.page_size,
+                        ranges[range_idx].page_addr(key.page_idx),
+                        num_pages * range.page_size,
                     )
                     .map(|_| ())
                     .or_else(|e| {
@@ -2301,10 +2307,10 @@ impl MemoryManager {
         pages: &UffdPages,
     ) -> Result<bool, io::Error> {
         loop {
-            let mut page_idx = pages.prefault_cursor.fetch_add(1, Ordering::Relaxed);
+            let mut block_idx = pages.prefault_cursor.fetch_add(1, Ordering::Relaxed);
             let mut range_idx = 0;
-            while range_idx < ranges.len() && page_idx >= ranges[range_idx].num_pages() {
-                page_idx -= ranges[range_idx].num_pages();
+            while range_idx < ranges.len() && block_idx >= ranges[range_idx].num_blocks() {
+                block_idx -= ranges[range_idx].num_blocks();
                 range_idx += 1;
             }
             if range_idx == ranges.len() {
@@ -2312,6 +2318,8 @@ impl MemoryManager {
             }
 
             let range = &ranges[range_idx];
+            let page_idx = block_idx * range.pages_per_block();
+            let num_pages = range.num_pages_in_block(page_idx);
             let key = UffdPage {
                 range_idx,
                 page_idx,
@@ -2319,7 +2327,9 @@ impl MemoryManager {
             let claimed = {
                 let mut loading = pages.loading.lock().unwrap();
 
-                if pages.served[range_idx].is_bit_set(page_idx as usize) {
+                let served = (page_idx..page_idx + num_pages)
+                    .all(|idx| pages.served[range_idx].is_bit_set(idx as usize));
+                if served {
                     continue;
                 }
 
@@ -2331,7 +2341,7 @@ impl MemoryManager {
                 continue;
             }
 
-            match pages.resolve_pages(uffd_fd, range, key, 1, source.as_mut()) {
+            match pages.resolve_pages(uffd_fd, range, key, num_pages, source.as_mut()) {
                 Ok(()) => return Ok(true),
                 Err(e) => {
                     let page_addr = range.page_addr(page_idx);

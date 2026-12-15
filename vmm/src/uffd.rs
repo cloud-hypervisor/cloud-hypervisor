@@ -330,6 +330,18 @@ impl UffdRange {
         (page_addr >= self.host_addr && page_addr < self.host_addr + self.length)
             .then(|| (page_addr - self.host_addr) / self.page_size)
     }
+
+    pub(crate) fn pages_per_block(&self) -> u64 {
+        1
+    }
+
+    pub(crate) fn num_blocks(&self) -> u64 {
+        self.num_pages().div_ceil(self.pages_per_block())
+    }
+
+    pub(crate) fn num_pages_in_block(&self, page_idx: u64) -> u64 {
+        self.pages_per_block().min(self.num_pages() - page_idx)
+    }
 }
 
 pub(crate) struct UffdHole {
