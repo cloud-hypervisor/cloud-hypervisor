@@ -12,7 +12,7 @@ use seccompiler::SeccompAction;
 use vhost::vhost_user::message::{VhostUserConfigFlags, VhostUserProtocolFeatures};
 use vhost::vhost_user::{FrontendReqHandler, VhostUserFrontend, VhostUserFrontendReqHandler};
 use vm_migration::protocol::MemoryRangeTable;
-use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable};
+use vm_migration::{ComponentError, Migratable, Pausable, Snapshot, Snapshottable};
 use vmm_sys_util::eventfd::EventFd;
 
 use super::vu_common_ctrl::VhostUserHandle;
@@ -177,7 +177,7 @@ impl GenericVhostUser {
         })
     }
 
-    fn state(&self) -> result::Result<State, MigratableError> {
+    fn state(&self) -> result::Result<State, ComponentError> {
         self.vu_common.state(())
     }
 
@@ -375,11 +375,11 @@ impl VirtioDevice for GenericVhostUser {
 }
 
 impl Pausable for GenericVhostUser {
-    fn pause(&mut self) -> result::Result<(), MigratableError> {
+    fn pause(&mut self) -> result::Result<(), ComponentError> {
         self.vu_common.pause()
     }
 
-    fn resume(&mut self) -> result::Result<(), MigratableError> {
+    fn resume(&mut self) -> result::Result<(), ComponentError> {
         self.vu_common.virtio_common.resume()?;
         self.vu_common.resume()
     }
@@ -390,33 +390,33 @@ impl Snapshottable for GenericVhostUser {
         self.id.clone()
     }
 
-    fn snapshot(&mut self) -> result::Result<Snapshot, MigratableError> {
+    fn snapshot(&mut self) -> result::Result<Snapshot, ComponentError> {
         self.vu_common.snapshot(&self.state()?)
     }
 }
 
 impl Migratable for GenericVhostUser {
-    fn start_dirty_log(&mut self) -> result::Result<(), MigratableError> {
+    fn start_dirty_log(&mut self) -> result::Result<(), ComponentError> {
         self.vu_common.start_dirty_log()
     }
 
-    fn stop_dirty_log(&mut self) -> result::Result<(), MigratableError> {
+    fn stop_dirty_log(&mut self) -> result::Result<(), ComponentError> {
         self.vu_common.stop_dirty_log()
     }
 
-    fn dirty_log(&mut self) -> result::Result<MemoryRangeTable, MigratableError> {
+    fn dirty_log(&mut self) -> result::Result<MemoryRangeTable, ComponentError> {
         self.vu_common.dirty_log()
     }
 
-    fn notify_started_migration(&mut self) -> result::Result<(), MigratableError> {
+    fn notify_started_migration(&mut self) -> result::Result<(), ComponentError> {
         self.vu_common.notify_started_migration()
     }
 
-    fn notify_failed_migration(&mut self) -> result::Result<(), MigratableError> {
+    fn notify_failed_migration(&mut self) -> result::Result<(), ComponentError> {
         self.vu_common.notify_failed_migration()
     }
 
-    fn notify_completed_migration(&mut self) -> result::Result<(), MigratableError> {
+    fn notify_completed_migration(&mut self) -> result::Result<(), ComponentError> {
         self.vu_common.notify_completed_migration()
     }
 }

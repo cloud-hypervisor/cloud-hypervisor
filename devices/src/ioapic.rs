@@ -20,7 +20,7 @@ use vm_device::interrupt::{
     MsiIrqGroupConfig, MsiIrqSourceConfig,
 };
 use vm_memory::GuestAddress;
-use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable};
+use vm_migration::{ComponentError, Migratable, Pausable, Snapshot, Snapshottable};
 use vmm_sys_util::eventfd::EventFd;
 
 use super::interrupt_controller::{Error, InterruptController};
@@ -440,7 +440,7 @@ impl Snapshottable for Ioapic {
         self.id.clone()
     }
 
-    fn snapshot(&mut self) -> result::Result<Snapshot, MigratableError> {
+    fn snapshot(&mut self) -> result::Result<Snapshot, ComponentError> {
         Snapshot::new_from_state(&self.state())
     }
 }

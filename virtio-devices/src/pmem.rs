@@ -22,7 +22,7 @@ use virtio_queue::{DescriptorChain, Queue, QueueT};
 use vm_memory::{
     Address, Bytes, GuestAddress, GuestAddressSpace, GuestMemoryBackend, GuestMemoryError,
 };
-use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable};
+use vm_migration::{ComponentError, Migratable, Pausable, Snapshot, Snapshottable};
 use vm_virtio::checked_descriptor::{CheckedDescriptorError, DescriptorChainExt};
 use vm_virtio::{AccessPlatform, AccessType};
 use vmm_sys_util::eventfd::EventFd;
@@ -461,11 +461,11 @@ impl VirtioDevice for Pmem {
 }
 
 impl Pausable for Pmem {
-    fn pause(&mut self) -> result::Result<(), MigratableError> {
+    fn pause(&mut self) -> result::Result<(), ComponentError> {
         self.common.pause()
     }
 
-    fn resume(&mut self) -> result::Result<(), MigratableError> {
+    fn resume(&mut self) -> result::Result<(), ComponentError> {
         self.common.resume()
     }
 }
@@ -475,7 +475,7 @@ impl Snapshottable for Pmem {
         self.id.clone()
     }
 
-    fn snapshot(&mut self) -> result::Result<Snapshot, MigratableError> {
+    fn snapshot(&mut self) -> result::Result<Snapshot, ComponentError> {
         Snapshot::new_from_state(&self.state())
     }
 }

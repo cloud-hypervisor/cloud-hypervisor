@@ -12,7 +12,7 @@ use vm_device::interrupt::{
     LegacyIrqSourceConfig, MsiIrqGroupConfig,
 };
 use vm_memory::address::Address;
-use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable};
+use vm_migration::{ComponentError, Migratable, Pausable, Snapshot, Snapshottable};
 use vmm_sys_util::eventfd::EventFd;
 
 use super::interrupt_controller::{Error, InterruptController};
@@ -162,21 +162,21 @@ impl Snapshottable for Gic {
         GIC_SNAPSHOT_ID.to_string()
     }
 
-    fn snapshot(&mut self) -> result::Result<Snapshot, MigratableError> {
+    fn snapshot(&mut self) -> result::Result<Snapshot, ComponentError> {
         let state = self.vgic.lock().unwrap().state().unwrap();
         Snapshot::new_from_state(&state)
     }
 }
 
 impl Pausable for Gic {
-    fn pause(&mut self) -> result::Result<(), MigratableError> {
+    fn pause(&mut self) -> result::Result<(), ComponentError> {
         // Flush tables to guest RAM
         self.vgic
             .lock()
             .unwrap()
             .save_data_tables()
             .map_err(Error::SaveGicPendingTables)
-            .map_err(|e| MigratableError::Pause(e.into()))?;
+            .map_err(|e| ComponentError::Pause(e.into()))?;
         Ok(())
     }
 }

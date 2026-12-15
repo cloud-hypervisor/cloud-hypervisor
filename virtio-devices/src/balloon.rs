@@ -34,7 +34,7 @@ use vm_memory::{
     Address, Bytes, GuestAddress, GuestAddressSpace, GuestMemoryBackend, GuestMemoryError,
     GuestMemoryRegion,
 };
-use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable};
+use vm_migration::{ComponentError, Migratable, Pausable, Snapshot, Snapshottable};
 use vm_virtio::checked_descriptor::{CheckedDescriptorChain, CheckedDescriptorError, QueueExt};
 use vm_virtio::{AccessPlatform, AccessType};
 use vmm_sys_util::eventfd::{EFD_NONBLOCK, EventFd};
@@ -1097,11 +1097,11 @@ impl VirtioDevice for Balloon {
 }
 
 impl Pausable for Balloon {
-    fn pause(&mut self) -> result::Result<(), MigratableError> {
+    fn pause(&mut self) -> result::Result<(), ComponentError> {
         self.common.pause()
     }
 
-    fn resume(&mut self) -> result::Result<(), MigratableError> {
+    fn resume(&mut self) -> result::Result<(), ComponentError> {
         self.common.resume()
     }
 }
@@ -1111,7 +1111,7 @@ impl Snapshottable for Balloon {
         self.id.clone()
     }
 
-    fn snapshot(&mut self) -> result::Result<Snapshot, MigratableError> {
+    fn snapshot(&mut self) -> result::Result<Snapshot, ComponentError> {
         Snapshot::new_from_state(&self.state())
     }
 }

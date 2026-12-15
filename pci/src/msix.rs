@@ -12,7 +12,7 @@ use thiserror::Error;
 use vm_device::interrupt::{
     InterruptIndex, InterruptSourceConfig, InterruptSourceGroup, MsiIrqSourceConfig,
 };
-use vm_migration::{MigratableError, Pausable, Snapshot, Snapshottable};
+use vm_migration::{ComponentError, Pausable, Snapshot, Snapshottable};
 use zerocopy::{FromBytes, Immutable, IntoBytes};
 
 use crate::{PciCapability, PciCapabilityId};
@@ -473,7 +473,7 @@ impl Snapshottable for MsixConfig {
         String::from(MSIX_CONFIG_ID)
     }
 
-    fn snapshot(&mut self) -> result::Result<Snapshot, MigratableError> {
+    fn snapshot(&mut self) -> result::Result<Snapshot, ComponentError> {
         Snapshot::new_from_state(&self.state())
     }
 }

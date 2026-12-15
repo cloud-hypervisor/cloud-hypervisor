@@ -14,7 +14,7 @@ use log::error;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use vm_device::{Bus, BusDevice, BusDeviceSync, BusError};
-use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable};
+use vm_migration::{ComponentError, Migratable, Pausable, Snapshot, Snapshottable};
 
 use crate::PciBdf;
 use crate::configuration::{
@@ -629,7 +629,7 @@ impl Snapshottable for PciConfigIo {
         PCI_CONFIG_IO_SNAPSHOT_ID.to_string()
     }
 
-    fn snapshot(&mut self) -> result::Result<Snapshot, MigratableError> {
+    fn snapshot(&mut self) -> result::Result<Snapshot, ComponentError> {
         Snapshot::new_from_state(&PciConfigIoState {
             config_address: self.config_address,
         })

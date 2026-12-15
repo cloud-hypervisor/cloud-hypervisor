@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use log::{debug, error};
 use serde::{Deserialize, Serialize};
 use virtio_queue::{Queue, QueueT};
-use vm_migration::{MigratableError, Pausable, Snapshot, Snapshottable};
+use vm_migration::{ComponentError, Pausable, Snapshot, Snapshottable};
 use vm_virtio::{AccessType, VirtioDeviceType};
 
 use super::pci_device::VIRTQ_MSI_NO_VECTOR;
@@ -547,7 +547,7 @@ impl Snapshottable for VirtioPciCommonConfig {
         String::from(VIRTIO_PCI_COMMON_CONFIG_ID)
     }
 
-    fn snapshot(&mut self) -> result::Result<Snapshot, MigratableError> {
+    fn snapshot(&mut self) -> result::Result<Snapshot, ComponentError> {
         Snapshot::new_from_state(&self.state())
     }
 }
