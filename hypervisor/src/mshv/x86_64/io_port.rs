@@ -287,7 +287,7 @@ impl MshvVcpu {
             }
 
             set_registers_64!(self.fd, regs)
-                .map_err(|e| cpu::HypervisorCpuError::SetRegister(e.into()))?;
+                .map_err(|e| cpu::HypervisorCpuError::SetRegisters(e.into()))?;
         }
 
         Ok(())

@@ -929,7 +929,7 @@ impl cpu::Vcpu for MshvVcpu {
                             let arr_reg_name_value =
                                 [(hv_register_name_HV_X64_REGISTER_GHCB, ghcb_response)];
                             set_registers_64!(self.fd, arr_reg_name_value)
-                                .map_err(|e| cpu::HypervisorCpuError::SetRegister(e.into()))?;
+                                .map_err(|e| cpu::HypervisorCpuError::SetRegisters(e.into()))?;
                         }
                         GHCB_INFO_REGISTER_REQUEST => {
                             let mut ghcb_gpa = hv_x64_register_sev_ghcb::default();
@@ -953,7 +953,7 @@ impl cpu::Vcpu for MshvVcpu {
                             };
 
                             set_registers_64!(self.fd, reg_name_value)
-                                .map_err(|e| cpu::HypervisorCpuError::SetRegister(e.into()))?;
+                                .map_err(|e| cpu::HypervisorCpuError::SetRegisters(e.into()))?;
 
                             let mut resp_ghcb_msr = svm_ghcb_msr::default();
                             // SAFETY: Accessing a union element from bindgen generated bindings.
@@ -975,7 +975,7 @@ impl cpu::Vcpu for MshvVcpu {
                             };
 
                             set_registers_64!(self.fd, reg_name_value)
-                                .map_err(|e| cpu::HypervisorCpuError::SetRegister(e.into()))?;
+                                .map_err(|e| cpu::HypervisorCpuError::SetRegisters(e.into()))?;
                         }
                         GHCB_INFO_SEV_INFO_REQUEST => {
                             let sev_cpuid_function = 0x8000_001F;
@@ -998,7 +998,7 @@ impl cpu::Vcpu for MshvVcpu {
                             let arr_reg_name_value =
                                 [(hv_register_name_HV_X64_REGISTER_GHCB, ghcb_response)];
                             set_registers_64!(self.fd, arr_reg_name_value)
-                                .map_err(|e| cpu::HypervisorCpuError::SetRegister(e.into()))?;
+                                .map_err(|e| cpu::HypervisorCpuError::SetRegisters(e.into()))?;
                         }
                         GHCB_INFO_NORMAL => {
                             let exit_code =
@@ -1040,7 +1040,7 @@ impl cpu::Vcpu for MshvVcpu {
                                                 )]
                                             };
                                             set_registers_64!(self.fd, reg_names).map_err(|e| {
-                                                cpu::HypervisorCpuError::SetRegister(e.into())
+                                                cpu::HypervisorCpuError::SetRegisters(e.into())
                                             })?;
 
                                             set_svm_field_u64_ptr!(ghcb, exit_info2, exit_info2);
@@ -1368,7 +1368,7 @@ impl cpu::Vcpu for MshvVcpu {
             regs::PSTATE_FAULT_BITS_64_EL1H,
         )];
         set_registers_64!(self.fd, arr_reg_name_value)
-            .map_err(|e| cpu::HypervisorCpuError::SetRegister(e.into()))?;
+            .map_err(|e| cpu::HypervisorCpuError::SetRegisters(e.into()))?;
 
         if cpu_id == 0 {
             let arr_reg_name_value = [
@@ -1376,7 +1376,7 @@ impl cpu::Vcpu for MshvVcpu {
                 (hv_register_name_HV_ARM64_REGISTER_X0, fdt_start),
             ];
             set_registers_64!(self.fd, arr_reg_name_value)
-                .map_err(|e| cpu::HypervisorCpuError::SetRegister(e.into()))?;
+                .map_err(|e| cpu::HypervisorCpuError::SetRegisters(e.into()))?;
         }
 
         Ok(())
@@ -1392,7 +1392,7 @@ impl cpu::Vcpu for MshvVcpu {
         }];
         self.fd
             .get_reg(&mut reg_assocs)
-            .map_err(|e| cpu::HypervisorCpuError::GetRegister(e.into()))?;
+            .map_err(|e| cpu::HypervisorCpuError::GetRegisters(e.into()))?;
 
         // SAFETY: Accessing a union element from bindgen generated definition.
         let res = unsafe { reg_assocs[0].value.reg64 };
@@ -1651,7 +1651,7 @@ impl cpu::Vcpu for MshvVcpu {
             gicr_base_addr,
         )];
         set_registers_64!(self.fd, arr_reg_name_value)
-            .map_err(|e| cpu::HypervisorCpuError::SetRegister(e.into()))?;
+            .map_err(|e| cpu::HypervisorCpuError::SetRegisters(e.into()))?;
 
         Ok(())
     }
@@ -1692,7 +1692,7 @@ impl MshvVcpu {
         };
 
         set_registers_64!(self.fd, reg_name_value)
-            .map_err(|e| cpu::HypervisorCpuError::SetRegister(e.into()))?;
+            .map_err(|e| cpu::HypervisorCpuError::SetRegisters(e.into()))?;
 
         Ok(())
     }
@@ -1797,7 +1797,7 @@ impl MshvVcpu {
                 (hv_register_name_HV_X64_REGISTER_RAX, ret_rax),
             ];
             set_registers_64!(self.fd, arr_reg_name_value)
-                .map_err(|e| cpu::HypervisorCpuError::SetRegister(e.into()))?;
+                .map_err(|e| cpu::HypervisorCpuError::SetRegisters(e.into()))?;
         }
         Ok(())
     }

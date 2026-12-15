@@ -125,12 +125,26 @@ pub enum HypervisorCpuError {
     /// Vcpu Finalize error
     #[error("Failed to finalize vcpu")]
     VcpuFinalize(#[source] Box<dyn StdError + Send + Sync>),
-    /// Setting one reg error
-    #[error("Failed to set one reg")]
-    SetRegister(#[source] Box<dyn StdError + Send + Sync>),
-    /// Getting one reg error
-    #[error("Failed to get one reg")]
-    GetRegister(#[source] Box<dyn StdError + Send + Sync>),
+    /// Setting one register error
+    #[error("Failed to set register {id:#x}")]
+    SetRegister {
+        id: u64,
+        #[source]
+        source: Box<dyn StdError + Send + Sync>,
+    },
+    /// Getting one register error
+    #[error("Failed to get register {id:#x}")]
+    GetRegister {
+        id: u64,
+        #[source]
+        source: Box<dyn StdError + Send + Sync>,
+    },
+    /// Setting several registers error
+    #[error("Failed to set registers")]
+    SetRegisters(#[source] Box<dyn StdError + Send + Sync>),
+    /// Getting several registers error
+    #[error("Failed to get registers")]
+    GetRegisters(#[source] Box<dyn StdError + Send + Sync>),
     /// Getting guest clock paused error
     #[error("Failed to notify guest its clock was paused")]
     NotifyGuestClockPaused(#[source] Box<dyn StdError + Send + Sync>),
@@ -153,49 +167,9 @@ pub enum HypervisorCpuError {
     /// Enabling HyperV SynIC error
     #[error("Failed to enable HyperV SynIC")]
     EnableHyperVSyncIc(#[source] Box<dyn StdError + Send + Sync>),
-    /// Getting AArch64 core register error
-    #[error("Failed to get aarch64 core register")]
-    GetAarchCoreRegister(#[source] Box<dyn StdError + Send + Sync>),
-    /// Setting AArch64 core register error
-    #[error("Failed to set aarch64 core register")]
-    SetAarchCoreRegister(#[source] Box<dyn StdError + Send + Sync>),
-    /// Getting extended register error
-    #[error("Failed to get extended register {id:#x}")]
-    GetExtendedRegister {
-        id: u64,
-        #[source]
-        source: Box<dyn StdError + Send + Sync>,
-    },
-    /// Setting extended register error
-    #[error("Failed to set extended register {id:#x}")]
-    SetExtendedRegister {
-        id: u64,
-        #[source]
-        source: Box<dyn StdError + Send + Sync>,
-    },
-    /// Getting RISC-V 64-bit core register error
-    #[error("Failed to get riscv64 core register")]
-    GetRiscvCoreRegister(#[source] Box<dyn StdError + Send + Sync>),
-    /// Setting RISC-V 64-bit core register error
-    #[error("Failed to set riscv64 core register")]
-    SetRiscvCoreRegister(#[source] Box<dyn StdError + Send + Sync>),
     /// Getting registers list error
     #[error("Failed to retrieve list of registers")]
     GetRegList(#[source] Box<dyn StdError + Send + Sync>),
-    /// Getting AArch64 system or RISC-V 64-bit non-core register error
-    #[error("Failed to get system register {id:#x}")]
-    GetSysRegister {
-        id: u64,
-        #[source]
-        source: Box<dyn StdError + Send + Sync>,
-    },
-    /// Setting AArch64 system or RISC-V 64-bit non-core register error
-    #[error("Failed to set system register {id:#x}")]
-    SetSysRegister {
-        id: u64,
-        #[source]
-        source: Box<dyn StdError + Send + Sync>,
-    },
     /// GVA translation error
     #[error("Failed to translate GVA")]
     TranslateVirtualAddress(#[source] Box<dyn StdError + Send + Sync>),

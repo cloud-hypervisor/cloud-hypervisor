@@ -4111,10 +4111,10 @@ mod tests {
             let error = vcpu
                 .get_regs()
                 .expect_err("should fail as vCPU is not initialized");
-            let io_error_raw = if let HypervisorCpuError::GetAarchCoreRegister(error) = error {
-                hypervisor_cpu_error_to_raw_os_error(&*error)
+            let io_error_raw = if let HypervisorCpuError::GetRegister { source, .. } = error {
+                hypervisor_cpu_error_to_raw_os_error(&*source)
             } else {
-                panic!("get_regs() must fail with error HypervisorCpuError::GetAarchCoreRegister");
+                panic!("get_regs() must fail with error HypervisorCpuError::GetRegister");
             };
             assert_eq!(io_error_raw, libc::ENOEXEC);
         }
@@ -4125,10 +4125,10 @@ mod tests {
             let error = vcpu
                 .set_regs(&state)
                 .expect_err("should fail as vCPU is not initialized");
-            let io_error_raw = if let HypervisorCpuError::SetAarchCoreRegister(error) = error {
-                hypervisor_cpu_error_to_raw_os_error(&*error)
+            let io_error_raw = if let HypervisorCpuError::SetRegister { source, .. } = error {
+                hypervisor_cpu_error_to_raw_os_error(&*source)
             } else {
-                panic!("set_regs() must fail with error HypervisorCpuError::SetAarchCoreRegister");
+                panic!("set_regs() must fail with error HypervisorCpuError::SetRegister");
             };
             assert_eq!(io_error_raw, libc::ENOEXEC);
         }
