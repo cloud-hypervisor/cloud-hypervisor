@@ -8,7 +8,7 @@ use std::ops::Deref;
 use std::os::unix::io::AsRawFd;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::{io, process, result};
+use std::{io, iter, process, result};
 
 use event_monitor::event;
 use log::{debug, error, info, warn};
@@ -457,11 +457,8 @@ impl Request {
             return Err(Error::InvalidRequest);
         };
 
-        let (msi_iova_start, msi_iova_end) = msi_iova_space;
-
         // Create the reply
         let mut reply: Vec<u8> = Vec::new();
-        let mut hdr_len = 0;
 
         // Unknown request types must leave the reply buffer untouched and
         // report a used length of zero.
@@ -579,6 +576,8 @@ impl Request {
                     mapping.unmap_domain(&req, ext_mapping)?;
                 }
                 VIRTIO_IOMMU_T_PROBE => {
+                    // Even an error status follows the advertised properties area.
+                    reply.resize(probe_size(reserved_regions) as usize, 0);
                     if desc_size_left != size_of::<VirtioIommuReqProbe>() {
                         return Err(Error::InvalidProbeRequest);
                     }
@@ -594,28 +593,24 @@ impl Request {
                         type_: VIRTIO_IOMMU_PROBE_T_RESV_MEM,
                         length: size_of::<VirtioIommuProbeResvMem>() as u16,
                     };
-                    reply.extend_from_slice(probe_prop.as_bytes());
-
-                    let resv_mem = VirtioIommuProbeResvMem {
-                        subtype: VIRTIO_IOMMU_RESV_MEM_T_MSI,
-                        start: msi_iova_start,
-                        end: msi_iova_end,
-                        ..Default::default()
-                    };
-                    reply.extend_from_slice(resv_mem.as_bytes());
-
-                    for &(start, end) in reserved_regions {
-                        reply.extend_from_slice(probe_prop.as_bytes());
+                    let msi = (VIRTIO_IOMMU_RESV_MEM_T_MSI, msi_iova_space);
+                    let reserved = reserved_regions
+                        .iter()
+                        .map(|&range| (VIRTIO_IOMMU_RESV_MEM_T_RESERVED, range));
+                    let (properties, _) = reply.as_chunks_mut::<{ PROBE_PROP_SIZE as usize }>();
+                    for (property, (subtype, (start, end))) in
+                        properties.iter_mut().zip(iter::once(msi).chain(reserved))
+                    {
+                        let (header, payload) = property.split_at_mut(probe_prop.as_bytes().len());
+                        header.copy_from_slice(probe_prop.as_bytes());
                         let resv_mem = VirtioIommuProbeResvMem {
-                            subtype: VIRTIO_IOMMU_RESV_MEM_T_RESERVED,
+                            subtype,
                             start,
                             end,
                             ..Default::default()
                         };
-                        reply.extend_from_slice(resv_mem.as_bytes());
+                        payload.copy_from_slice(resv_mem.as_bytes());
                     }
-
-                    hdr_len = reply.len() as u32;
                 }
                 _ => unreachable!(),
             }
@@ -640,9 +635,14 @@ impl Request {
             return Err(Error::UnexpectedReadOnlyDescriptor);
         }
 
-        let reply_len = (hdr_len as usize)
-            .checked_add(size_of::<VirtioIommuReqTail>())
-            .ok_or(Error::BufferLengthTooSmall)?;
+        reply.extend_from_slice(
+            VirtioIommuReqTail {
+                status,
+                ..Default::default()
+            }
+            .as_bytes(),
+        );
+        let reply_len = reply.len();
         if (status_desc.len() as usize) < reply_len {
             return Err(Error::BufferLengthTooSmall);
         }
@@ -655,12 +655,6 @@ impl Request {
                 status_desc.addr(),
             )));
         }
-
-        let tail = VirtioIommuReqTail {
-            status,
-            ..Default::default()
-        };
-        reply.extend_from_slice(tail.as_bytes());
 
         // Report the full reply length even when the request was rejected so
         // the driver copies back the status.
