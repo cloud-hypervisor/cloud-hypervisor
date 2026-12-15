@@ -8,7 +8,7 @@ use std::{io, result};
 use block::VirtioBlockConfig;
 use log::{error, info};
 use seccompiler::SeccompAction;
-use vhost::vhost_user::message::{VhostUserConfigFlags, VhostUserProtocolFeatures};
+use vhost::vhost_user::message::{FrontendReq, VhostUserConfigFlags, VhostUserProtocolFeatures};
 use vhost::vhost_user::{FrontendReqHandler, VhostUserFrontend, VhostUserFrontendReqHandler};
 use virtio_bindings::virtio_blk::{
     VIRTIO_BLK_F_BLK_SIZE, VIRTIO_BLK_F_CONFIG_WCE, VIRTIO_BLK_F_DISCARD, VIRTIO_BLK_F_FLUSH,
@@ -43,7 +43,10 @@ fn get_block_config(vu: &mut VhostUserHandle, num_queues: u16) -> Result<VirtioB
             VhostUserConfigFlags::WRITABLE,
             config_space.as_slice(),
         )
-        .map_err(Error::VhostUserGetConfig)?;
+        .map_err(|e| Error::VhostUserRequest {
+            request: FrontendReq::GET_CONFIG,
+            source: e,
+        })?;
     let mut config = VirtioBlockConfig::default();
     if let Ok(backend_config) = VirtioBlockConfig::ref_from_bytes(config_space.as_slice()) {
         config = *backend_config;
@@ -165,7 +168,10 @@ impl Blk {
                 if acked_protocol_features & VhostUserProtocolFeatures::MQ.bits() != 0 {
                     vu.socket_handle()
                         .get_queue_num()
-                        .map_err(Error::VhostUserGetQueueMaxNum)?
+                        .map_err(|e| Error::VhostUserRequest {
+                            request: FrontendReq::GET_QUEUE_NUM,
+                            source: e,
+                        })?
                 } else {
                     DEFAULT_QUEUE_NUMBER as u64
                 };
@@ -279,7 +285,10 @@ impl VirtioDevice for Blk {
             let result = vu
                 .socket_handle()
                 .set_config(offset as u32, VhostUserConfigFlags::empty(), data)
-                .map_err(Error::VhostUserSetConfig);
+                .map_err(|e| Error::VhostUserRequest {
+                    request: FrontendReq::SET_CONFIG,
+                    source: e,
+                });
             self.config.lock().unwrap().writeback = data[0];
 
             if let Err(e) = result {

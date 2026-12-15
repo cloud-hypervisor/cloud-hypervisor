@@ -9,7 +9,7 @@ use std::{io, result};
 use event_monitor::event;
 use log::{error, info, warn};
 use seccompiler::SeccompAction;
-use vhost::vhost_user::message::{VhostUserConfigFlags, VhostUserProtocolFeatures};
+use vhost::vhost_user::message::{FrontendReq, VhostUserConfigFlags, VhostUserProtocolFeatures};
 use vhost::vhost_user::{FrontendReqHandler, VhostUserFrontend, VhostUserFrontendReqHandler};
 use vm_migration::protocol::MemoryRangeTable;
 use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
@@ -120,7 +120,10 @@ impl GenericVhostUser {
                 if acked_protocol_features & VhostUserProtocolFeatures::MQ.bits() != 0 {
                     vu.socket_handle()
                         .get_queue_num()
-                        .map_err(Error::VhostUserGetQueueMaxNum)?
+                        .map_err(|e| Error::VhostUserRequest {
+                            request: FrontendReq::GET_QUEUE_NUM,
+                            source: e,
+                        })?
                 } else {
                     num_queues as u64
                 };

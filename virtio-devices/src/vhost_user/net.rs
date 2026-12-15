@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use log::info;
 use net_util::{CtrlQueue, MacAddr, VirtioNetConfig};
 use seccompiler::SeccompAction;
-use vhost::vhost_user::message::{VhostUserConfigFlags, VhostUserProtocolFeatures};
+use vhost::vhost_user::message::{FrontendReq, VhostUserConfigFlags, VhostUserProtocolFeatures};
 use vhost::vhost_user::{FrontendReqHandler, VhostUserFrontend, VhostUserFrontendReqHandler};
 use virtio_bindings::virtio_net::{
     VIRTIO_NET_F_CSUM, VIRTIO_NET_F_CTRL_VQ, VIRTIO_NET_F_GUEST_ANNOUNCE, VIRTIO_NET_F_GUEST_CSUM,
@@ -181,7 +181,10 @@ impl Net {
                 if acked_protocol_features & VhostUserProtocolFeatures::MQ.bits() != 0 {
                     vu.socket_handle()
                         .get_queue_num()
-                        .map_err(Error::VhostUserGetQueueMaxNum)?
+                        .map_err(|e| Error::VhostUserRequest {
+                            request: FrontendReq::GET_QUEUE_NUM,
+                            source: e,
+                        })?
                 } else {
                     DEFAULT_QUEUE_NUMBER as u64
                 };
@@ -206,7 +209,10 @@ impl Net {
                             VhostUserConfigFlags::WRITABLE,
                             config_space.as_slice(),
                         )
-                        .map_err(Error::VhostUserGetConfig)?;
+                        .map_err(|e| Error::VhostUserRequest {
+                            request: FrontendReq::GET_CONFIG,
+                            source: e,
+                        })?;
                     VirtioNetConfig::ref_from_bytes(config_space.as_slice())
                         .ok()
                         .copied()

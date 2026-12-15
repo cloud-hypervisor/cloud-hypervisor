@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use util::flatten_error_chain_to_string;
 use vhost::Error as VhostError;
-use vhost::vhost_user::message::{VhostUserInflight, VhostUserProtocolFeatures};
+use vhost::vhost_user::message::{FrontendReq, VhostUserInflight, VhostUserProtocolFeatures};
 use vhost::vhost_user::{Error as VhostUserError, FrontendReqHandler, VhostUserFrontendReqHandler};
 use virtio_queue::{Error as QueueError, Queue, QueueT};
 use vm_allocator::GuestMemoryNotification;
@@ -107,12 +107,12 @@ pub enum Error {
         #[source]
         source: VhostError,
     },
-    #[error("Get features failed")]
-    VhostUserGetFeatures(#[source] VhostError),
-    #[error("Get queue max number failed")]
-    VhostUserGetQueueMaxNum(#[source] VhostError),
-    #[error("Get protocol features failed")]
-    VhostUserGetProtocolFeatures(#[source] VhostError),
+    #[error("The vhost-user request {request:?} failed")]
+    VhostUserRequest {
+        request: FrontendReq,
+        #[source]
+        source: VhostError,
+    },
     #[error("Backend does not support protocol features {0:#x}")]
     UnsupportedProtocolFeatures(u64),
     #[error("Backend does not support VHOST_USER_F_PROTOCOL_FEATURES")]
@@ -121,60 +121,16 @@ pub enum Error {
         "The backend does not support PAGEFAULT, which postcopy migration and on-demand restore require"
     )]
     VhostUserPageFaultUnsupported,
-    #[error("Get vring base failed")]
-    VhostUserGetVringBase(#[source] VhostError),
-    #[error("Set owner failed")]
-    VhostUserSetOwner(#[source] VhostError),
-    #[error("Set features failed")]
-    VhostUserSetFeatures(#[source] VhostError),
-    #[error("Set protocol features failed")]
-    VhostUserSetProtocolFeatures(#[source] VhostError),
-    #[error("Postcopy advise failed")]
-    VhostUserPostcopyAdvise(#[source] VhostError),
-    #[error("Postcopy listen failed")]
-    VhostUserPostcopyListen(#[source] VhostError),
-    #[error("Postcopy end failed")]
-    VhostUserPostcopyEnd(#[source] VhostError),
     #[error("The memory table was not sent in postcopy mode")]
     PostcopyMemTableBasesMissing,
     #[error("Failed to register the backend's userfaultfd")]
     PostcopyRegister(#[source] io::Error),
     #[error("Reconnecting during postcopy is not supported")]
     PostcopyReconnect,
-    #[error("Set mem table failed")]
-    VhostUserSetMemTable(#[source] VhostError),
-    #[error("Set vring num failed")]
-    VhostUserSetVringNum(#[source] VhostError),
-    #[error("Set vring addr failed")]
-    VhostUserSetVringAddr(#[source] VhostError),
-    #[error("Set vring base failed")]
-    VhostUserSetVringBase(#[source] VhostError),
-    #[error("Set vring call failed")]
-    VhostUserSetVringCall(#[source] VhostError),
-    #[error("Set vring kick failed")]
-    VhostUserSetVringKick(#[source] VhostError),
-    #[error("Set vring enable failed")]
-    VhostUserSetVringEnable(#[source] VhostError),
     #[error("Guest memory region at {gpa:#x} has no backing file")]
     MissingRegionFile { gpa: u64 },
     #[error("Failed to create the frontend request handler from backend")]
     FrontendReqHandlerCreation(#[source] VhostUserError),
-    #[error("Set backend request fd failed")]
-    VhostUserSetBackendRequestFd(#[source] vhost::Error),
-    #[error("Add memory region failed")]
-    VhostUserAddMemReg(#[source] VhostError),
-    #[error("Remove memory region failed")]
-    VhostUserRemoveMemReg(#[source] VhostError),
-    #[error("Failed getting the configuration")]
-    VhostUserGetConfig(#[source] VhostError),
-    #[error("Failed setting the configuration")]
-    VhostUserSetConfig(#[source] VhostError),
-    #[error("Failed getting inflight shm log")]
-    VhostUserGetInflight(#[source] VhostError),
-    #[error("Failed setting inflight shm log")]
-    VhostUserSetInflight(#[source] VhostError),
-    #[error("Failed setting the log base")]
-    VhostUserSetLogBase(#[source] VhostError),
     #[error("Invalid used address")]
     UsedAddress(#[source] HostAddressRangeError),
     #[error("Failed getting the available index")]
@@ -195,10 +151,6 @@ pub enum Error {
     NewMmapRegion(#[source] MmapRegionError),
     #[error("Could not find the shm log region")]
     MissingShmLogRegion,
-    #[error("Failed setting device state fd")]
-    VhostUserSetDeviceStateFd(#[source] VhostError),
-    #[error("Failed checking device state")]
-    VhostUserCheckDeviceState(#[source] VhostError),
     #[error("Failed saving/restoring backend state")]
     SaveRestoreBackendState(#[source] io::Error),
     #[error("Vring bases count ({0}) does not match queue count ({1})")]
@@ -282,33 +234,7 @@ impl Error {
     fn is_transport_lost(&self) -> bool {
         match self {
             Error::VhostUserConnect { .. } => true,
-            Error::VhostUserGetFeatures(e)
-            | Error::VhostUserGetQueueMaxNum(e)
-            | Error::VhostUserGetProtocolFeatures(e)
-            | Error::VhostUserGetVringBase(e)
-            | Error::VhostUserSetOwner(e)
-            | Error::VhostUserSetFeatures(e)
-            | Error::VhostUserSetProtocolFeatures(e)
-            | Error::VhostUserPostcopyAdvise(e)
-            | Error::VhostUserPostcopyListen(e)
-            | Error::VhostUserPostcopyEnd(e)
-            | Error::VhostUserSetMemTable(e)
-            | Error::VhostUserSetVringNum(e)
-            | Error::VhostUserSetVringAddr(e)
-            | Error::VhostUserSetVringBase(e)
-            | Error::VhostUserSetVringCall(e)
-            | Error::VhostUserSetVringKick(e)
-            | Error::VhostUserSetVringEnable(e)
-            | Error::VhostUserSetBackendRequestFd(e)
-            | Error::VhostUserAddMemReg(e)
-            | Error::VhostUserRemoveMemReg(e)
-            | Error::VhostUserGetConfig(e)
-            | Error::VhostUserSetConfig(e)
-            | Error::VhostUserGetInflight(e)
-            | Error::VhostUserSetInflight(e)
-            | Error::VhostUserSetLogBase(e)
-            | Error::VhostUserSetDeviceStateFd(e)
-            | Error::VhostUserCheckDeviceState(e) => vhost_error_is_transport_lost(e),
+            Error::VhostUserRequest { source, .. } => vhost_error_is_transport_lost(source),
             Error::FrontendReqHandlerCreation(e) => vhost_user_error_is_transport_lost(e),
             _ => false,
         }

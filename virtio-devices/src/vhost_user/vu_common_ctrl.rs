@@ -106,7 +106,10 @@ impl VhostUserHandle {
             let bases = self
                 .vu
                 .set_mem_table(&regions)
-                .map_err(Error::VhostUserSetMemTable)?
+                .map_err(|e| Error::VhostUserRequest {
+                    request: FrontendReq::SET_MEM_TABLE,
+                    source: e,
+                })?
                 .ok_or(Error::PostcopyMemTableBasesMissing)?;
             let postcopy_regions = regions
                 .iter()
@@ -123,11 +126,17 @@ impl VhostUserHandle {
                 .map_err(Error::PostcopyRegister)?;
             self.vu
                 .postcopy_ack_mem_regions(FrontendReq::SET_MEM_TABLE)
-                .map_err(Error::VhostUserSetMemTable)?;
+                .map_err(|e| Error::VhostUserRequest {
+                    request: FrontendReq::SET_MEM_TABLE,
+                    source: e,
+                })?;
         } else {
             self.vu
                 .set_mem_table(regions.as_slice())
-                .map_err(Error::VhostUserSetMemTable)?;
+                .map_err(|e| Error::VhostUserRequest {
+                    request: FrontendReq::SET_MEM_TABLE,
+                    source: e,
+                })?;
         }
         self.mapped_regions = Some(regions.iter().map(|r| r.guest_phys_addr).collect());
         Ok(())
@@ -177,12 +186,18 @@ impl VhostUserHandle {
             if added {
                 self.vu
                     .add_mem_region(&info)
-                    .map_err(Error::VhostUserAddMemReg)?;
+                    .map_err(|e| Error::VhostUserRequest {
+                        request: FrontendReq::ADD_MEM_REG,
+                        source: e,
+                    })?;
                 mapped_regions.insert(gpa);
             } else {
                 self.vu
                     .remove_mem_region(&info)
-                    .map_err(Error::VhostUserRemoveMemReg)?;
+                    .map_err(|e| Error::VhostUserRequest {
+                        request: FrontendReq::REM_MEM_REG,
+                        source: e,
+                    })?;
                 mapped_regions.remove(&gpa);
             }
         }
@@ -191,7 +206,10 @@ impl VhostUserHandle {
         if !added && features & VhostUserProtocolFeatures::REPLY_ACK.bits() == 0 {
             self.vu
                 .get_features()
-                .map_err(Error::VhostUserGetFeatures)?;
+                .map_err(|e| Error::VhostUserRequest {
+                    request: FrontendReq::GET_FEATURES,
+                    source: e,
+                })?;
         }
         Ok(())
     }
@@ -204,10 +222,16 @@ impl VhostUserHandle {
         let uffd = self
             .vu
             .postcopy_advise()
-            .map_err(Error::VhostUserPostcopyAdvise)?;
+            .map_err(|e| Error::VhostUserRequest {
+                request: FrontendReq::POSTCOPY_ADVISE,
+                source: e,
+            })?;
         self.vu
             .postcopy_listen()
-            .map_err(Error::VhostUserPostcopyListen)?;
+            .map_err(|e| Error::VhostUserRequest {
+                request: FrontendReq::POSTCOPY_LISTEN,
+                source: e,
+            })?;
         self.postcopy_ctx = Some(PostcopyContext {
             uffd: uffd.into(),
             id,
@@ -220,7 +244,10 @@ impl VhostUserHandle {
         if self.postcopy_ctx.take().is_some() {
             self.vu
                 .postcopy_end()
-                .map_err(Error::VhostUserPostcopyEnd)?;
+                .map_err(|e| Error::VhostUserRequest {
+                    request: FrontendReq::POSTCOPY_END,
+                    source: e,
+                })?;
         }
         Ok(())
     }
@@ -233,10 +260,13 @@ impl VhostUserHandle {
     ) -> Result<(u64, u64)> {
         let acked_features = avail_features & self.backend_features;
 
-        let backend_protocol_features = self
-            .vu
-            .get_protocol_features()
-            .map_err(Error::VhostUserGetProtocolFeatures)?;
+        let backend_protocol_features =
+            self.vu
+                .get_protocol_features()
+                .map_err(|e| Error::VhostUserRequest {
+                    request: FrontendReq::GET_PROTOCOL_FEATURES,
+                    source: e,
+                })?;
         if postcopy && !backend_protocol_features.contains(VhostUserProtocolFeatures::PAGEFAULT) {
             return Err(Error::VhostUserPageFaultUnsupported);
         }
@@ -253,7 +283,10 @@ impl VhostUserHandle {
 
         self.vu
             .set_protocol_features(enabled_protocol_features)
-            .map_err(Error::VhostUserSetProtocolFeatures)?;
+            .map_err(|e| Error::VhostUserRequest {
+                request: FrontendReq::SET_PROTOCOL_FEATURES,
+                source: e,
+            })?;
 
         if avail_protocol_features.contains(VhostUserProtocolFeatures::REPLY_ACK)
             && acked_protocol_features.contains(VhostUserProtocolFeatures::REPLY_ACK)
@@ -298,7 +331,10 @@ impl VhostUserHandle {
 
         self.vu
             .set_features(acked_features)
-            .map_err(Error::VhostUserSetFeatures)?;
+            .map_err(|e| Error::VhostUserRequest {
+                request: FrontendReq::SET_FEATURES,
+                source: e,
+            })?;
 
         // Update internal value after it's been sent to the backend.
         self.acked_features = acked_features;
@@ -312,23 +348,31 @@ impl VhostUserHandle {
         for (queue_index, queue, _) in queues.iter() {
             self.vu
                 .set_vring_num(*queue_index as usize, queue.size())
-                .map_err(Error::VhostUserSetVringNum)?;
+                .map_err(|e| Error::VhostUserRequest {
+                    request: FrontendReq::SET_VRING_NUM,
+                    source: e,
+                })?;
         }
 
         // Setup for inflight I/O tracking shared memory.
         if let Some(inflight) = inflight {
             if inflight.fd.is_none() {
-                let (info, fd) = self
-                    .vu
-                    .get_inflight_fd(&inflight.info)
-                    .map_err(Error::VhostUserGetInflight)?;
+                let (info, fd) = self.vu.get_inflight_fd(&inflight.info).map_err(|e| {
+                    Error::VhostUserRequest {
+                        request: FrontendReq::GET_INFLIGHT_FD,
+                        source: e,
+                    }
+                })?;
                 inflight.info = info;
                 inflight.fd = Some(fd);
             }
             // Unwrapping the inflight fd is safe here since we know it can't be None.
             self.vu
                 .set_inflight_fd(&inflight.info, inflight.fd.as_ref().unwrap().as_raw_fd())
-                .map_err(Error::VhostUserSetInflight)?;
+                .map_err(|e| Error::VhostUserRequest {
+                    request: FrontendReq::SET_INFLIGHT_FD,
+                    source: e,
+                })?;
         }
 
         let mut vrings_info = Vec::new();
@@ -372,7 +416,10 @@ impl VhostUserHandle {
 
             self.vu
                 .set_vring_addr(*queue_index as usize, &config_data)
-                .map_err(Error::VhostUserSetVringAddr)?;
+                .map_err(|e| Error::VhostUserRequest {
+                    request: FrontendReq::SET_VRING_ADDR,
+                    source: e,
+                })?;
             let base = if let Some(bases) = vring_bases {
                 bases[i] as u16
             } else {
@@ -383,7 +430,10 @@ impl VhostUserHandle {
             };
             self.vu
                 .set_vring_base(*queue_index as usize, base)
-                .map_err(Error::VhostUserSetVringBase)?;
+                .map_err(|e| Error::VhostUserRequest {
+                    request: FrontendReq::SET_VRING_BASE,
+                    source: e,
+                })?;
 
             if let Some(eventfd) = virtio_interrupt
                 .notifier(VirtioInterruptType::Queue(*queue_index))
@@ -391,12 +441,18 @@ impl VhostUserHandle {
             {
                 self.vu
                     .set_vring_call(*queue_index as usize, &eventfd)
-                    .map_err(Error::VhostUserSetVringCall)?;
+                    .map_err(|e| Error::VhostUserRequest {
+                        request: FrontendReq::SET_VRING_CALL,
+                        source: e,
+                    })?;
             }
 
             self.vu
                 .set_vring_kick(*queue_index as usize, queue_evt)
-                .map_err(Error::VhostUserSetVringKick)?;
+                .map_err(|e| Error::VhostUserRequest {
+                    request: FrontendReq::SET_VRING_KICK,
+                    source: e,
+                })?;
 
             self.queue_indexes.push(*queue_index);
         }
@@ -406,7 +462,10 @@ impl VhostUserHandle {
         if let Some(backend_req_handler) = backend_req_handler {
             self.vu
                 .set_backend_request_fd(&backend_req_handler.get_tx_raw_fd())
-                .map_err(Error::VhostUserSetBackendRequestFd)?;
+                .map_err(|e| Error::VhostUserRequest {
+                    request: FrontendReq::SET_BACKEND_REQ_FD,
+                    source: e,
+                })?;
         }
 
         self.vrings_info = Some(vrings_info);
@@ -423,7 +482,10 @@ impl VhostUserHandle {
         for queue_index in queue_indexes {
             self.vu
                 .set_vring_enable(queue_index as usize, enable)
-                .map_err(Error::VhostUserSetVringEnable)?;
+                .map_err(|e| Error::VhostUserRequest {
+                    request: FrontendReq::SET_VRING_ENABLE,
+                    source: e,
+                })?;
         }
 
         Ok(())
@@ -433,12 +495,17 @@ impl VhostUserHandle {
         for queue_index in self.queue_indexes.drain(..) {
             self.vu
                 .set_vring_enable(queue_index as usize, false)
-                .map_err(Error::VhostUserSetVringEnable)?;
+                .map_err(|e| Error::VhostUserRequest {
+                    request: FrontendReq::SET_VRING_ENABLE,
+                    source: e,
+                })?;
 
-            let _ = self
-                .vu
-                .get_vring_base(queue_index as usize)
-                .map_err(Error::VhostUserGetVringBase)?;
+            let _ = self.vu.get_vring_base(queue_index as usize).map_err(|e| {
+                Error::VhostUserRequest {
+                    request: FrontendReq::GET_VRING_BASE,
+                    source: e,
+                }
+            })?;
         }
 
         Ok(())
@@ -449,10 +516,13 @@ impl VhostUserHandle {
         acked_protocol_features: u64,
         postcopy: bool,
     ) -> Result<()> {
-        let backend_protocol_features = self
-            .vu
-            .get_protocol_features()
-            .map_err(Error::VhostUserGetProtocolFeatures)?;
+        let backend_protocol_features =
+            self.vu
+                .get_protocol_features()
+                .map_err(|e| Error::VhostUserRequest {
+                    request: FrontendReq::GET_PROTOCOL_FEATURES,
+                    source: e,
+                })?;
         let unsupported = acked_protocol_features & !backend_protocol_features.bits();
         if unsupported != 0 {
             return Err(Error::UnsupportedProtocolFeatures(unsupported));
@@ -471,7 +541,10 @@ impl VhostUserHandle {
         }
         self.vu
             .set_protocol_features(enabled_protocol_features)
-            .map_err(Error::VhostUserSetProtocolFeatures)?;
+            .map_err(|e| Error::VhostUserRequest {
+                request: FrontendReq::SET_PROTOCOL_FEATURES,
+                source: e,
+            })?;
 
         if enabled_protocol_features.contains(VhostUserProtocolFeatures::REPLY_ACK) {
             self.vu.set_hdr_flags(VhostUserHeaderFlag::NEED_REPLY);
@@ -538,7 +611,10 @@ impl VhostUserHandle {
         let features = self
             .vu
             .get_features()
-            .map_err(Error::VhostUserGetFeatures)?;
+            .map_err(|e| Error::VhostUserRequest {
+                request: FrontendReq::GET_FEATURES,
+                source: e,
+            })?;
         // Without PROTOCOL_FEATURES, vhost-user allows neither
         // SET_VRING_ENABLE, which activation and pausing need, nor any
         // protocol feature.
@@ -643,7 +719,10 @@ impl VhostUserHandle {
             vhost_user
                 .vu
                 .set_owner()
-                .map_err(Error::VhostUserSetOwner)?;
+                .map_err(|e| Error::VhostUserRequest {
+                    request: FrontendReq::SET_OWNER,
+                    source: e,
+                })?;
             vhost_user.read_backend_features()?;
             initialize(&mut vhost_user)?;
             Ok(vhost_user)
@@ -705,7 +784,10 @@ impl VhostUserHandle {
                     Ok(mut vhost_user) => match vhost_user
                         .vu
                         .set_owner()
-                        .map_err(Error::VhostUserSetOwner)
+                        .map_err(|e| Error::VhostUserRequest {
+                            request: FrontendReq::SET_OWNER,
+                            source: e,
+                        })
                         .and_then(|()| {
                             vhost_user.read_backend_features()?;
                             initialize(&mut vhost_user)
@@ -815,10 +897,12 @@ impl VhostUserHandle {
     pub(super) fn stop_vrings(&mut self) -> Result<Vec<u64>> {
         let mut vring_bases = Vec::new();
         for queue_index in &self.queue_indexes {
-            let base = self
-                .vu
-                .get_vring_base(*queue_index as usize)
-                .map_err(Error::VhostUserGetVringBase)?;
+            let base = self.vu.get_vring_base(*queue_index as usize).map_err(|e| {
+                Error::VhostUserRequest {
+                    request: FrontendReq::GET_VRING_BASE,
+                    source: e,
+                }
+            })?;
             vring_bases.push(base as u64);
         }
 
@@ -845,8 +929,10 @@ impl VhostUserHandle {
                 VhostTransferStatePhase::STOPPED,
                 remote.into(),
             )
-            .map_err(Error::VhostUserSetDeviceStateFd)?
-        {
+            .map_err(|e| Error::VhostUserRequest {
+                request: FrontendReq::SET_DEVICE_STATE_FD,
+                source: e,
+            })? {
             Some(file) => file,
             None => OwnedFd::from(local).into(),
         };
@@ -860,7 +946,10 @@ impl VhostUserHandle {
         // Verify the transfer succeeded
         self.vu
             .check_device_state()
-            .map_err(Error::VhostUserCheckDeviceState)?;
+            .map_err(|e| Error::VhostUserRequest {
+                request: FrontendReq::CHECK_DEVICE_STATE,
+                source: e,
+            })?;
 
         self.backend_state = Some(state.clone());
 
@@ -917,8 +1006,10 @@ impl VhostUserHandle {
                     VhostTransferStatePhase::STOPPED,
                     remote.into(),
                 )
-                .map_err(Error::VhostUserSetDeviceStateFd)?
-            {
+                .map_err(|e| Error::VhostUserRequest {
+                    request: FrontendReq::SET_DEVICE_STATE_FD,
+                    source: e,
+                })? {
                 Some(file) => file,
                 None => OwnedFd::from(local).into(),
             };
@@ -932,7 +1023,10 @@ impl VhostUserHandle {
         // Verify the transfer succeeded
         self.vu
             .check_device_state()
-            .map_err(Error::VhostUserCheckDeviceState)?;
+            .map_err(|e| Error::VhostUserRequest {
+                request: FrontendReq::CHECK_DEVICE_STATE,
+                source: e,
+            })?;
 
         Ok(())
     }
@@ -994,7 +1088,10 @@ impl VhostUserHandle {
         };
         self.vu
             .set_log_base(0, Some(log))
-            .map_err(Error::VhostUserSetLogBase)?;
+            .map_err(|e| Error::VhostUserRequest {
+                request: FrontendReq::SET_LOG_BASE,
+                source: e,
+            })?;
 
         Ok(old_region)
     }
@@ -1013,7 +1110,10 @@ impl VhostUserHandle {
                 let queue_index = usize::from(vring_info.queue_index);
                 self.vu
                     .set_vring_addr(queue_index, &config_data)
-                    .map_err(Error::VhostUserSetVringAddr)?;
+                    .map_err(|e| Error::VhostUserRequest {
+                        request: FrontendReq::SET_VRING_ADDR,
+                        source: e,
+                    })?;
             }
         }
 
@@ -1032,7 +1132,10 @@ impl VhostUserHandle {
         let features = self.acked_features | VhostUserVirtioFeatures::LOG_ALL.bits();
         self.vu
             .set_features(features)
-            .map_err(Error::VhostUserSetFeatures)?;
+            .map_err(|e| Error::VhostUserRequest {
+                request: FrontendReq::SET_FEATURES,
+                source: e,
+            })?;
 
         // Enable dirty page logging of used ring for all queues
         self.set_vring_logging(true)
@@ -1049,7 +1152,10 @@ impl VhostUserHandle {
         // Disable VHOST_F_LOG_ALL feature
         self.vu
             .set_features(self.acked_features)
-            .map_err(Error::VhostUserSetFeatures)?;
+            .map_err(|e| Error::VhostUserRequest {
+                request: FrontendReq::SET_FEATURES,
+                source: e,
+            })?;
 
         // This is important here since the log region goes out of scope,
         // invoking the Drop trait, hence unmapping the memory.
@@ -1258,7 +1364,14 @@ mod tests {
         handle.ready = true;
 
         let err = handle.save_backend_state().unwrap_err();
-        assert_matches!(err, Error::VhostUserCheckDeviceState(_), "{err:?}");
+        assert_matches!(
+            err,
+            Error::VhostUserRequest {
+                request: FrontendReq::CHECK_DEVICE_STATE,
+                ..
+            },
+            "{err:?}"
+        );
 
         // GET_VRING_BASE stopped the backend
         assert!(!handle.ready);
