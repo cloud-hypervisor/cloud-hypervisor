@@ -4332,7 +4332,7 @@ impl Migratable for MemoryManager {
                     address: region.start_addr().raw_value(),
                     source,
                 })
-                .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+                .map_err(|e| MigratableError::StartDirtyLog(e.into()))?;
         }
 
         Ok(())
@@ -4347,7 +4347,7 @@ impl Migratable for MemoryManager {
                     address: region.start_addr().raw_value(),
                     source,
                 })
-                .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+                .map_err(|e| MigratableError::StopDirtyLog(e.into()))?;
         }
 
         Ok(())
@@ -4366,7 +4366,7 @@ impl Migratable for MemoryManager {
                 .vm
                 .get_dirty_log(slot, gpa, region.len())
                 .map_err(Error::GetDirtyLog)
-                .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+                .map_err(|e| MigratableError::DirtyLog(e.into()))?;
             let vmm_dirty_bitmap = region.deref().bitmap().get_and_reset();
 
             let dirty_bitmap = vm_dirty_bitmap
