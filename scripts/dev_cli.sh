@@ -68,9 +68,14 @@ cleanup() {
     echo "[$CLI_NAME] Caught signal, terminating..."
     # Disable the trap to prevent recursion
     trap - INT TERM
-    # Kill the Docker/Podman container by name
-    $DOCKER_RUNTIME kill "$CLH_CTR_NAME" 2>/dev/null
-    $DOCKER_RUNTIME kill "${CLH_CTR_NAME}-fix" 2>/dev/null
+    # Kill the Docker/Podman container by name and wait for it to stop so
+    # any bind mounts are released before EXIT traps run.
+    if $DOCKER_RUNTIME kill "$CLH_CTR_NAME" >/dev/null 2>&1; then
+        $DOCKER_RUNTIME wait "$CLH_CTR_NAME" >/dev/null 2>&1
+    fi
+    if $DOCKER_RUNTIME kill "${CLH_CTR_NAME}-fix" >/dev/null 2>&1; then
+        $DOCKER_RUNTIME wait "${CLH_CTR_NAME}-fix" >/dev/null 2>&1
+    fi
     # Kill the docker run process tracked by run_container()
     [ -n "$CLH_CTR_PID" ] && kill -TERM "$CLH_CTR_PID" 2>/dev/null
     # Kill any remaining child processes
@@ -280,7 +285,7 @@ prepare_igvm_files() {
 # exit.
 setup_ci_tmp() {
     # Remove a filesystem left behind by an earlier run that was killed.
-    teardown_ci_tmp
+    teardown_ci_tmp || die "Failed to tear down the previous CI tmp filesystem"
     trap teardown_ci_tmp EXIT
 
     local image="$CLH_CI_TMPFS_DIR/xfs.img"
@@ -299,11 +304,44 @@ setup_ci_tmp() {
 }
 
 teardown_ci_tmp() {
-    mountpoint -q "$CLH_CI_TMP_DIR" && sudo umount "$CLH_CI_TMP_DIR"
-    sudo losetup -j "$CLH_CI_TMPFS_DIR/xfs.img" | cut -d : -f 1 | while read -r loop_device; do
-        sudo losetup -d "$loop_device"
+    local image="$CLH_CI_TMPFS_DIR/xfs.img"
+    local container
+    local loop_device
+    local attempts
+
+    # Stop any container still holding the XFS bind mount in its mount
+    # namespace, otherwise losetup -d only marks the loop device autoclear
+    # and the backing tmpfs stays busy.
+    while read -r container; do
+        [ -n "$container" ] || continue
+        say "Stopping leftover container $container using $CLH_CI_TMP_DIR"
+        $DOCKER_RUNTIME kill "$container" >/dev/null 2>&1
+        $DOCKER_RUNTIME wait "$container" >/dev/null 2>&1
+    done < <($DOCKER_RUNTIME ps -q --filter "volume=$CLH_CI_TMP_DIR" 2>/dev/null)
+
+    while mountpoint -q "$CLH_CI_TMP_DIR"; do
+        sudo umount "$CLH_CI_TMP_DIR" || return 1
     done
-    mountpoint -q "$CLH_CI_TMPFS_DIR" && sudo umount "$CLH_CI_TMPFS_DIR"
+
+    while read -r loop_device; do
+        [ -n "$loop_device" ] || continue
+        sudo losetup -d "$loop_device"
+    done < <(sudo losetup -j "$image" | cut -d : -f 1)
+
+    attempts=0
+    while mountpoint -q "$CLH_CI_TMPFS_DIR"; do
+        if [ -z "$(sudo losetup -j "$image")" ] && sudo umount "$CLH_CI_TMPFS_DIR" 2>/dev/null; then
+            attempts=0
+            continue
+        fi
+        attempts=$((attempts + 1))
+        if [ "$attempts" -ge 50 ]; then
+            sudo umount "$CLH_CI_TMPFS_DIR" || return 1
+            attempts=0
+            continue
+        fi
+        sleep 0.1
+    done
 }
 
 cmd_help() {
