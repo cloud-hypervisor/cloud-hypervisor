@@ -404,19 +404,14 @@ mod tests {
     use crate::test_util::{execute_virtio_blk_request, read_disk_data};
 
     const TEST_SIZE: u64 = 0x5566_7788;
+    const CLUSTER_SIZE: usize = 1 << DEFAULT_CLUSTER_BITS;
+    const DISK_SIZE: usize = 3 * CLUSTER_SIZE;
 
     fn assert_compression_round_trip(compression: &str) {
-        const CLUSTER_SIZE: usize = 1 << DEFAULT_CLUSTER_BITS;
-        const DISK_SIZE: usize = 3 * CLUSTER_SIZE;
-        const DATA_ADDRESS: GuestAddress = GuestAddress(0x10000);
-        const WRITE_SIZE: usize = 8192;
-        const WRITE_OFFSET: usize = CLUSTER_SIZE - WRITE_SIZE / 2;
-
         let dir = TempDir::new().unwrap();
         let raw = dir.as_path().join("source.raw");
         let image = dir.as_path().join("disk.qcow2");
-        let image_path = image.to_str().unwrap();
-        let mut expected: Vec<u8> = (0..DISK_SIZE).map(|offset| (offset % 251) as u8).collect();
+        let expected = round_trip_data();
         fs::write(&raw, &expected).unwrap();
         QemuImgCommand::new()
             .convert(
@@ -424,10 +419,18 @@ mod tests {
                 "qcow2",
                 &format!("cluster_size={CLUSTER_SIZE},compression_type={compression}"),
             )
-            .args(&["-c", raw.to_str().unwrap(), image_path])
+            .args(&["-c", raw.to_str().unwrap(), image.to_str().unwrap()])
             .run("Failed to create compressed QCOW2 fixture");
+        assert_compressed_clusters(&image);
+        assert_qcow2_round_trip(&image, expected, false);
+    }
 
-        let fixture = File::open(&image).unwrap();
+    fn round_trip_data() -> Vec<u8> {
+        (0..DISK_SIZE).map(|offset| (offset % 251) as u8).collect()
+    }
+
+    fn assert_compressed_clusters(image: &Path) {
+        let fixture = File::open(image).unwrap();
         let header =
             QcowHeader::new(&AlignedFile::new(fixture.try_clone().unwrap(), false)).unwrap();
         let l2_offset = read_u64_at(&fixture, header.l1_table_offset) & L1_TABLE_OFFSET_MASK;
@@ -438,13 +441,19 @@ mod tests {
                 "Cluster {cluster} is not compressed"
             );
         }
+    }
+
+    fn assert_qcow2_round_trip(image: &Path, mut expected: Vec<u8>, backing_files: bool) {
+        const DATA_ADDRESS: GuestAddress = GuestAddress(0x10000);
+        const WRITE_SIZE: usize = 8192;
+        const WRITE_OFFSET: usize = CLUSTER_SIZE - WRITE_SIZE / 2;
 
         let options = DiskOpenOptions {
-            path: &image,
+            path: image,
             readonly: false,
             direct: false,
             sparse: true,
-            backing_files: false,
+            backing_files,
             disable_io_uring: false,
             disable_aio: false,
         };
@@ -492,14 +501,16 @@ mod tests {
         drop(io);
         drop(disk);
 
+        assert!(!dirty_bit_is_set(&File::open(image).unwrap()));
+        let image_path = image.to_str().unwrap();
         QemuImgCommand::new()
             .check(image_path)
-            .run("Compressed QCOW2 fixture failed its consistency check");
-        let readback = dir.as_path().join("readback.raw");
+            .run("QCOW2 fixture failed its consistency check");
+        let readback = image.with_file_name("readback.raw");
         QemuImgCommand::new()
             .convert("qcow2", "raw", "")
             .args(&[image_path, readback.to_str().unwrap()])
-            .run("Failed to read compressed QCOW2 fixture with qemu-img");
+            .run("Failed to read QCOW2 fixture with qemu-img");
         assert_eq!(fs::read(readback).unwrap(), expected);
     }
 
@@ -511,6 +522,63 @@ mod tests {
     #[test]
     fn qcow2_zstd_compression_round_trip() {
         assert_compression_round_trip("zstd");
+    }
+
+    fn assert_backing_round_trip(format: &str, compressed: bool) {
+        let dir = TempDir::new().unwrap();
+        let raw = dir.as_path().join("source.raw");
+        let expected = round_trip_data();
+        fs::write(&raw, &expected).unwrap();
+        let backing = if format == "raw" {
+            raw
+        } else {
+            let backing = dir.as_path().join("backing.qcow2");
+            let mut options = format!("cluster_size={CLUSTER_SIZE}");
+            if compressed {
+                options.push_str(",compression_type=zstd");
+            }
+            let mut command = QemuImgCommand::new();
+            command.convert("raw", format, &options);
+            if compressed {
+                command.args(&["-c"]);
+            }
+            command
+                .args(&[raw.to_str().unwrap(), backing.to_str().unwrap()])
+                .run("Failed to create QCOW2 backing fixture");
+            if compressed {
+                assert_compressed_clusters(&backing);
+            }
+            backing
+        };
+        let original = fs::read(&backing).unwrap();
+        let image = dir.as_path().join("overlay.qcow2");
+        QemuImgCommand::new()
+            .create("qcow2", &format!("cluster_size={CLUSTER_SIZE}"))
+            .args(&[
+                "-b",
+                backing.to_str().unwrap(),
+                "-F",
+                format,
+                image.to_str().unwrap(),
+            ])
+            .run("Failed to create QCOW2 overlay fixture");
+        assert_qcow2_round_trip(&image, expected, true);
+        assert_eq!(fs::read(backing).unwrap(), original);
+    }
+
+    #[test]
+    fn qcow2_raw_backing_round_trip() {
+        assert_backing_round_trip("raw", false);
+    }
+
+    #[test]
+    fn qcow2_uncompressed_backing_round_trip() {
+        assert_backing_round_trip("qcow2", false);
+    }
+
+    #[test]
+    fn qcow2_zstd_backing_round_trip() {
+        assert_backing_round_trip("qcow2", true);
     }
 
     fn make_qcow_file() -> File {
