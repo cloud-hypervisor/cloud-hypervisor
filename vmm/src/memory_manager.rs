@@ -108,15 +108,23 @@ impl UffdPages {
         }
     }
 
-    fn complete_loading(&self, key: UffdPage, resolved: bool) {
+    fn resolve_page(
+        &self,
+        uffd_fd: BorrowedFd<'_>,
+        range: &UffdRange,
+        key: UffdPage,
+        source: &mut dyn UffdMemorySource,
+    ) -> Result<u64, io::Error> {
+        let result = source.resolve(uffd_fd, range, key.page_idx, 1);
         let mut loading = self.loading.lock().unwrap();
 
-        if resolved {
+        if matches!(result, Ok(1)) {
             self.served[key.range_idx].set_bit(key.page_idx as usize);
             self.remaining.fetch_sub(1, Ordering::Relaxed);
         }
 
         loading.remove(&key);
+        result
     }
 }
 
@@ -2202,8 +2210,7 @@ impl MemoryManager {
                     continue;
                 }
 
-                let result = source.resolve(fault_uffd.fd(), range, page_idx, 1);
-                pages.complete_loading(key, matches!(result, Ok(1)));
+                let result = pages.resolve_page(fault_uffd.fd(), range, key, source.as_mut());
 
                 match result {
                     Err(_) if uffd_registry.is_stopped() => {
@@ -2299,10 +2306,7 @@ impl MemoryManager {
                 continue;
             }
 
-            let result = source.resolve(uffd_fd, range, page_idx, 1);
-            pages.complete_loading(key, matches!(result, Ok(1)));
-
-            match result {
+            match pages.resolve_page(uffd_fd, range, key, source.as_mut()) {
                 Ok(_) => return Ok(true),
                 Err(e) => {
                     let page_addr = range.page_addr(page_idx);
@@ -4644,13 +4648,8 @@ mod tests {
             },
         ];
         let pages = UffdPages::new(&ranges);
-        pages.complete_loading(
-            UffdPage {
-                range_idx: 0,
-                page_idx: 0,
-            },
-            true,
-        );
+        pages.served[0].set_bit(0);
+        pages.remaining.fetch_sub(1, Ordering::Relaxed);
         pages.loading.lock().unwrap().insert(UffdPage {
             range_idx: 0,
             page_idx: 1,
