@@ -972,7 +972,7 @@ impl VirtioDevice for Net {
 
         let mut taps = self.taps.clone();
         for i in 0..queues.len() / 2 {
-            let rx = RxVirtio::new();
+            let rx = RxVirtio::new(self.common.acked_features);
             let tx = TxVirtio::new(self.common.acked_features);
             let rx_tap_listening = false;
 

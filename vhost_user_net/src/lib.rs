@@ -128,7 +128,7 @@ impl VhostUserNetThread {
             net: NetQueuePair {
                 tap_for_write_epoll: tap.clone(),
                 tap,
-                rx: RxVirtio::new(),
+                rx: RxVirtio::new(0),
                 tx: TxVirtio::new(0),
                 rx_tap_listening: false,
                 tx_tap_listening: false,
