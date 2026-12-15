@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use virtio_queue::{Queue, QueueOwnedT, QueueT};
 use vm_memory::GuestAddressSpace;
-use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable};
+use vm_migration::{ComponentError, Migratable, Pausable, Snapshot, Snapshottable};
 use vm_virtio::AccessPlatform;
 use vmm_sys_util::eventfd::EventFd;
 
@@ -606,11 +606,11 @@ impl<B> Pausable for Vsock<B>
 where
     B: VsockBackend + Sync + 'static,
 {
-    fn pause(&mut self) -> result::Result<(), MigratableError> {
+    fn pause(&mut self) -> result::Result<(), ComponentError> {
         self.common.pause()
     }
 
-    fn resume(&mut self) -> result::Result<(), MigratableError> {
+    fn resume(&mut self) -> result::Result<(), ComponentError> {
         self.common.resume()
     }
 }
@@ -623,7 +623,7 @@ where
         self.id.clone()
     }
 
-    fn snapshot(&mut self) -> result::Result<Snapshot, MigratableError> {
+    fn snapshot(&mut self) -> result::Result<Snapshot, ComponentError> {
         Snapshot::new_from_state(&self.state())
     }
 }

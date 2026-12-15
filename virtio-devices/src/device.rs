@@ -19,7 +19,7 @@ use pci::PciBarRegion;
 use seccompiler::SeccompAction;
 use virtio_bindings::virtio_config::VIRTIO_F_ACCESS_PLATFORM;
 use virtio_queue::Queue;
-use vm_migration::{MigratableError, Pausable};
+use vm_migration::{ComponentError, Pausable};
 use vm_virtio::{AccessPlatform, AccessType, VirtioDeviceType};
 use vmm_sys_util::eventfd::EventFd;
 
@@ -441,7 +441,7 @@ impl VirtioCommon {
 }
 
 impl Pausable for VirtioCommon {
-    fn pause(&mut self) -> result::Result<(), MigratableError> {
+    fn pause(&mut self) -> result::Result<(), ComponentError> {
         info!(
             "Pausing virtio-{}",
             VirtioDeviceType::from(self.device_type)
@@ -449,10 +449,10 @@ impl Pausable for VirtioCommon {
 
         self.pause_common
             .pause()
-            .map_err(|e| MigratableError::Pause(e.into()))
+            .map_err(|e| ComponentError::Pause(e.into()))
     }
 
-    fn resume(&mut self) -> result::Result<(), MigratableError> {
+    fn resume(&mut self) -> result::Result<(), ComponentError> {
         info!(
             "Resuming virtio-{}",
             VirtioDeviceType::from(self.device_type)
@@ -465,7 +465,7 @@ impl Pausable for VirtioCommon {
             queue_evt
                 .write(1)
                 .map_err(Error::NotifyRestoredWorker)
-                .map_err(|e| MigratableError::Resume(e.into()))?;
+                .map_err(|e| ComponentError::Resume(e.into()))?;
         }
 
         // Also trigger interrupts into the guest to wake up the driver to avoid a "livelock"

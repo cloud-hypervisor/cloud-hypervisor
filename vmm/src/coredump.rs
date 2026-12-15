@@ -79,9 +79,9 @@ pub enum GuestDebuggableError {
         source: io::Error,
     },
     #[error("Failed to pause")]
-    Pause(#[source] vm_migration::MigratableError),
+    Pause(#[source] vm_migration::ComponentError),
     #[error("Failed to resume")]
-    Resume(#[source] vm_migration::MigratableError),
+    Resume(#[source] vm_migration::ComponentError),
 }
 
 pub(crate) trait GuestDebuggable: vm_migration::Pausable {

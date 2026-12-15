@@ -35,7 +35,7 @@ use vm_device::BusDevice;
 #[cfg(target_arch = "x86_64")]
 use vm_memory::GuestMemoryBackend;
 use vm_memory::{Bytes, GuestAddress, GuestAddressSpace};
-use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable};
+use vm_migration::{ComponentError, Migratable, Pausable, Snapshot, Snapshottable};
 use vmm_sys_util::sock_ctrl_msg::IntoIovec;
 use zerocopy::{FromBytes, FromZeros, Immutable, IntoBytes};
 
@@ -720,7 +720,7 @@ impl Snapshottable for FwCfg {
         FW_CFG_SNAPSHOT_ID.to_string()
     }
 
-    fn snapshot(&mut self) -> result::Result<Snapshot, MigratableError> {
+    fn snapshot(&mut self) -> result::Result<Snapshot, ComponentError> {
         Snapshot::new_from_state(&FwCfgState {
             selector: self.selector,
             data_offset: self.data_offset,

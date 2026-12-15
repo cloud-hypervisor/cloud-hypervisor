@@ -44,7 +44,7 @@ use vm_memory::{
 };
 use vm_migration::protocol::{MemoryRange, MemoryRangeTable};
 use vm_migration::{
-    Migratable, MigratableError, Pausable, Snapshot, SnapshotData, Snapshottable, UffdError,
+    ComponentError, Migratable, Pausable, Snapshot, SnapshotData, Snapshottable, UffdError,
     state_from_id,
 };
 use vmm_sys_util::eventfd::EventFd;
@@ -614,7 +614,7 @@ pub enum Error {
 
     /// Cannot restore VM
     #[error("Cannot restore VM")]
-    Restore(#[source] MigratableError),
+    Restore(#[source] ComponentError),
 
     /// On-demand restore of the guest memory failed
     #[error("On-demand restore failed")]
@@ -815,7 +815,7 @@ pub enum Error {
     SnapshotWriteDelta(#[source] DeltaError),
 
     #[error("Error reading the memory manager snapshot data")]
-    SnapshotData(#[source] MigratableError),
+    SnapshotData(#[source] ComponentError),
 
     #[error("Invalid restore source")]
     RestoreSource(#[source] SnapshotError),
@@ -3650,7 +3650,7 @@ impl MemoryManager {
     }
 
     /// Restore the final ACPI state after migration has populated guest memory.
-    pub(crate) fn restore_state(&mut self, snapshot: &Snapshot) -> Result<(), MigratableError> {
+    pub(crate) fn restore_state(&mut self, snapshot: &Snapshot) -> Result<(), ComponentError> {
         let state: MemoryManagerSnapshotData = snapshot.to_state()?;
         self.hotplug_slots = state.hotplug_slots;
         self.selected_slot = state.selected_slot;
@@ -4163,18 +4163,18 @@ impl MemoryManager {
     pub fn snapshot_with_mode(
         &mut self,
         mode: SnapshotMode,
-    ) -> result::Result<Snapshot, MigratableError> {
+    ) -> result::Result<Snapshot, ComponentError> {
         let memory_ranges = self.memory_range_table(MemoryRangePolicy::SkipPersisted);
 
         // A delta needs the copy-on-write restore source and its memory layout
         if mode == SnapshotMode::Delta {
             let Some(source) = &self.cow_source else {
-                return Err(MigratableError::Snapshot(
+                return Err(ComponentError::Snapshot(
                     Error::SnapshotDeltaWithoutCowRestore.into(),
                 ));
             };
             if memory_ranges != source.ranges {
-                return Err(MigratableError::Snapshot(
+                return Err(ComponentError::Snapshot(
                     Error::SnapshotDeltaLayoutChanged.into(),
                 ));
             }
@@ -4204,7 +4204,7 @@ impl Snapshottable for MemoryManager {
         MEMORY_MANAGER_SNAPSHOT_ID.to_string()
     }
 
-    fn snapshot(&mut self) -> result::Result<Snapshot, MigratableError> {
+    fn snapshot(&mut self) -> result::Result<Snapshot, ComponentError> {
         self.snapshot_with_mode(SnapshotMode::Full)
     }
 }
@@ -4320,7 +4320,7 @@ impl MemoryManager {
 
 impl Migratable for MemoryManager {
     // Track writes made while the bulk copy is in progress.
-    fn start_dirty_log(&mut self) -> result::Result<(), MigratableError> {
+    fn start_dirty_log(&mut self) -> result::Result<(), ComponentError> {
         for guest_ram_region in &self.guest_ram_regions {
             let region = &guest_ram_region.region;
             region
@@ -4329,13 +4329,13 @@ impl Migratable for MemoryManager {
                     address: region.start_addr().raw_value(),
                     source,
                 })
-                .map_err(|e| MigratableError::StartDirtyLog(e.into()))?;
+                .map_err(|e| ComponentError::StartDirtyLog(e.into()))?;
         }
 
         Ok(())
     }
 
-    fn stop_dirty_log(&mut self) -> result::Result<(), MigratableError> {
+    fn stop_dirty_log(&mut self) -> result::Result<(), ComponentError> {
         for guest_ram_region in &self.guest_ram_regions {
             let region = &guest_ram_region.region;
             region
@@ -4344,7 +4344,7 @@ impl Migratable for MemoryManager {
                     address: region.start_addr().raw_value(),
                     source,
                 })
-                .map_err(|e| MigratableError::StopDirtyLog(e.into()))?;
+                .map_err(|e| ComponentError::StopDirtyLog(e.into()))?;
         }
 
         Ok(())
@@ -4352,7 +4352,7 @@ impl Migratable for MemoryManager {
 
     // Generate a table for the pages that are dirty. The dirty pages are collapsed
     // together in the table if they are contiguous.
-    fn dirty_log(&mut self) -> result::Result<MemoryRangeTable, MigratableError> {
+    fn dirty_log(&mut self) -> result::Result<MemoryRangeTable, ComponentError> {
         let page_size = get_page_size();
         let mut table = MemoryRangeTable::default();
         for guest_ram_region in &self.guest_ram_regions {
@@ -4363,7 +4363,7 @@ impl Migratable for MemoryManager {
                 .vm
                 .get_dirty_log(slot, gpa, region.len())
                 .map_err(Error::GetDirtyLog)
-                .map_err(|e| MigratableError::DirtyLog(e.into()))?;
+                .map_err(|e| ComponentError::DirtyLog(e.into()))?;
             let vmm_dirty_bitmap = region.deref().bitmap().get_and_reset();
 
             let dirty_bitmap = vm_dirty_bitmap

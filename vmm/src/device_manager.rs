@@ -138,7 +138,7 @@ use vm_memory::guest_memory::FileOffset;
 use vm_memory::{Address, GuestAddress, GuestMemoryRegion, MmapRegion, mmap};
 use vm_migration::protocol::MemoryRangeTable;
 use vm_migration::{
-    Migratable, MigratableError, Pausable, Snapshot, SnapshotData, Snapshottable, snapshot_from_id,
+    ComponentError, Migratable, Pausable, Snapshot, SnapshotData, Snapshottable, snapshot_from_id,
     state_from_id,
 };
 use vm_virtio::{AccessPlatform, VirtioDeviceType};
@@ -658,7 +658,7 @@ pub enum DeviceManagerError {
 
     /// Failed retrieving device state from snapshot
     #[error("Failed retrieving device state from snapshot")]
-    RestoreGetState(#[source] MigratableError),
+    RestoreGetState(#[source] ComponentError),
 
     /// Cannot create a PvPanic device
     #[error("Cannot create a PvPanic device")]
@@ -6433,16 +6433,16 @@ fn create_s5_sleep_state(sink: &mut dyn acpi_tables::AmlSink) {
 }
 
 impl Pausable for DeviceManager {
-    fn pause(&mut self) -> result::Result<(), MigratableError> {
+    fn pause(&mut self) -> result::Result<(), ComponentError> {
         for (id, device_node) in self.device_tree.lock().unwrap().iter() {
             if let Some(migratable) = &device_node.migratable {
                 match migratable.lock().unwrap().pause() {
                     Ok(()) => {}
-                    Err(MigratableError::DeviceDisconnected(id)) => {
+                    Err(ComponentError::DeviceDisconnected(id)) => {
                         warn!("Skipping pause for disconnected device {id}");
                     }
                     Err(e) => {
-                        return Err(MigratableError::Device {
+                        return Err(ComponentError::Device {
                             id: id.clone(),
                             source: Box::new(e),
                         });
@@ -6465,16 +6465,16 @@ impl Pausable for DeviceManager {
         Ok(())
     }
 
-    fn resume(&mut self) -> result::Result<(), MigratableError> {
+    fn resume(&mut self) -> result::Result<(), ComponentError> {
         for (id, device_node) in self.device_tree.lock().unwrap().iter() {
             if let Some(migratable) = &device_node.migratable {
                 match migratable.lock().unwrap().resume() {
                     Ok(()) => {}
-                    Err(MigratableError::DeviceDisconnected(id)) => {
+                    Err(ComponentError::DeviceDisconnected(id)) => {
                         warn!("Skipping resume for disconnected device {id}");
                     }
                     Err(e) => {
-                        return Err(MigratableError::Device {
+                        return Err(ComponentError::Device {
                             id: id.clone(),
                             source: Box::new(e),
                         });
@@ -6488,7 +6488,7 @@ impl Pausable for DeviceManager {
             notification |= AcpiNotificationFlags::CPU_DEVICES_CHANGED;
         }
         self.notify_hotplug(notification)
-            .map_err(|e| MigratableError::Resume(e.into()))?;
+            .map_err(|e| ComponentError::Resume(e.into()))?;
         Ok(())
     }
 }
@@ -6498,7 +6498,7 @@ impl Snapshottable for DeviceManager {
         DEVICE_MANAGER_SNAPSHOT_ID.to_string()
     }
 
-    fn snapshot(&mut self) -> result::Result<Snapshot, MigratableError> {
+    fn snapshot(&mut self) -> result::Result<Snapshot, ComponentError> {
         let mut snapshot = Snapshot::from_data(SnapshotData::new_from_state(&self.state())?);
 
         // PciConfigIo refers back to the device tree through its bus and
@@ -6514,7 +6514,7 @@ impl Snapshottable for DeviceManager {
             if let Some(migratable) = &device_node.migratable {
                 let mut migratable = migratable.lock().unwrap();
                 let device_snapshot =
-                    migratable.snapshot().map_err(|e| MigratableError::Device {
+                    migratable.snapshot().map_err(|e| ComponentError::Device {
                         id: id.clone(),
                         source: Box::new(e),
                     })?;
@@ -6527,11 +6527,11 @@ impl Snapshottable for DeviceManager {
 }
 
 impl Migratable for DeviceManager {
-    fn start_dirty_log(&mut self) -> result::Result<(), MigratableError> {
+    fn start_dirty_log(&mut self) -> result::Result<(), ComponentError> {
         for (id, device_node) in self.device_tree.lock().unwrap().iter() {
             if let Some(migratable) = &device_node.migratable {
                 migratable.lock().unwrap().start_dirty_log().map_err(|e| {
-                    MigratableError::Device {
+                    ComponentError::Device {
                         id: id.clone(),
                         source: Box::new(e),
                     }
@@ -6541,11 +6541,11 @@ impl Migratable for DeviceManager {
         Ok(())
     }
 
-    fn stop_dirty_log(&mut self) -> result::Result<(), MigratableError> {
+    fn stop_dirty_log(&mut self) -> result::Result<(), ComponentError> {
         for (id, device_node) in self.device_tree.lock().unwrap().iter() {
             if let Some(migratable) = &device_node.migratable {
                 migratable.lock().unwrap().stop_dirty_log().map_err(|e| {
-                    MigratableError::Device {
+                    ComponentError::Device {
                         id: id.clone(),
                         source: Box::new(e),
                     }
@@ -6555,30 +6555,33 @@ impl Migratable for DeviceManager {
         Ok(())
     }
 
-    fn dirty_log(&mut self) -> result::Result<MemoryRangeTable, MigratableError> {
+    fn dirty_log(&mut self) -> result::Result<MemoryRangeTable, ComponentError> {
         let mut table = MemoryRangeTable::default();
         for (id, device_node) in self.device_tree.lock().unwrap().iter() {
             if let Some(migratable) = &device_node.migratable {
-                let device_table = migratable.lock().unwrap().dirty_log().map_err(|e| {
-                    MigratableError::Device {
-                        id: id.clone(),
-                        source: Box::new(e),
-                    }
-                })?;
+                let device_table =
+                    migratable
+                        .lock()
+                        .unwrap()
+                        .dirty_log()
+                        .map_err(|e| ComponentError::Device {
+                            id: id.clone(),
+                            source: Box::new(e),
+                        })?;
                 table.extend(device_table);
             }
         }
         Ok(table)
     }
 
-    fn notify_started_migration(&mut self) -> result::Result<(), MigratableError> {
+    fn notify_started_migration(&mut self) -> result::Result<(), ComponentError> {
         for (id, device_node) in self.device_tree.lock().unwrap().iter() {
             if let Some(migratable) = &device_node.migratable {
                 migratable
                     .lock()
                     .unwrap()
                     .notify_started_migration()
-                    .map_err(|e| MigratableError::Device {
+                    .map_err(|e| ComponentError::Device {
                         id: id.clone(),
                         source: Box::new(e),
                     })?;
@@ -6587,7 +6590,7 @@ impl Migratable for DeviceManager {
         Ok(())
     }
 
-    fn notify_failed_migration(&mut self) -> result::Result<(), MigratableError> {
+    fn notify_failed_migration(&mut self) -> result::Result<(), ComponentError> {
         let mut result = Ok(());
         for (id, device_node) in self.device_tree.lock().unwrap().iter() {
             if let Some(migratable) = &device_node.migratable
@@ -6597,7 +6600,7 @@ impl Migratable for DeviceManager {
                     "Failed to abort migration for device {id}: {}",
                     flatten_error_chain_to_string(&e)
                 );
-                result = result.and(Err(MigratableError::Device {
+                result = result.and(Err(ComponentError::Device {
                     id: id.clone(),
                     source: Box::new(e),
                 }));
@@ -6606,14 +6609,14 @@ impl Migratable for DeviceManager {
         result
     }
 
-    fn notify_completed_migration(&mut self) -> result::Result<(), MigratableError> {
+    fn notify_completed_migration(&mut self) -> result::Result<(), ComponentError> {
         for (id, device_node) in self.device_tree.lock().unwrap().iter() {
             if let Some(migratable) = &device_node.migratable {
                 migratable
                     .lock()
                     .unwrap()
                     .notify_completed_migration()
-                    .map_err(|e| MigratableError::Device {
+                    .map_err(|e| ComponentError::Device {
                         id: id.clone(),
                         source: Box::new(e),
                     })?;

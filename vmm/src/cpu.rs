@@ -77,7 +77,7 @@ use vm_memory::GuestMemoryError;
 #[cfg(feature = "guest_debug")]
 use vm_memory::{Bytes, GuestAddressSpace};
 use vm_migration::{
-    Migratable, MigratableError, Pausable, Snapshot, SnapshotData, Snapshottable, snapshot_from_id,
+    ComponentError, Migratable, Pausable, Snapshot, SnapshotData, Snapshottable, snapshot_from_id,
 };
 use vmm_sys_util::eventfd::EventFd;
 use vmm_sys_util::signal::{SIGRTMIN, register_signal_handler};
@@ -134,10 +134,10 @@ pub enum Error {
     VcpuCreate(#[source] hypervisor::HypervisorVmError),
 
     #[error("Error restoring vCPU state")]
-    VcpuRestore(#[source] MigratableError),
+    VcpuRestore(#[source] ComponentError),
 
     #[error("Error loading CPU manager state from snapshot")]
-    LoadState(#[source] MigratableError),
+    LoadState(#[source] ComponentError),
 
     #[error("Error running vCPU")]
     VcpuRun(#[source] hypervisor::HypervisorCpuError),
@@ -272,7 +272,7 @@ enum MigratableCpuError {
     LoadVcpuState {
         vcpu_id: u32,
         #[source]
-        source: MigratableError,
+        source: ComponentError,
     },
 
     #[cfg(target_arch = "aarch64")]
@@ -765,7 +765,7 @@ impl Snapshottable for Vcpu {
         self.id.to_string()
     }
 
-    fn snapshot(&mut self) -> result::Result<Snapshot, MigratableError> {
+    fn snapshot(&mut self) -> result::Result<Snapshot, ComponentError> {
         let saved_state = self
             .vcpu
             .state()
@@ -773,7 +773,7 @@ impl Snapshottable for Vcpu {
                 vcpu_id: self.id,
                 source,
             })
-            .map_err(|e| MigratableError::Snapshot(e.into()))?;
+            .map_err(|e| ComponentError::Snapshot(e.into()))?;
 
         Ok(Snapshot::from_data(SnapshotData::new_from_state(
             &saved_state,
@@ -782,14 +782,14 @@ impl Snapshottable for Vcpu {
 }
 
 impl Vcpu {
-    fn restore(&self, snapshot: &Snapshot) -> result::Result<(), MigratableError> {
+    fn restore(&self, snapshot: &Snapshot) -> result::Result<(), ComponentError> {
         let state: CpuState = snapshot
             .to_state()
             .map_err(|source| MigratableCpuError::LoadVcpuState {
                 vcpu_id: self.id,
                 source,
             })
-            .map_err(|e| MigratableError::Restore(e.into()))?;
+            .map_err(|e| ComponentError::Restore(e.into()))?;
 
         #[cfg(target_arch = "aarch64")]
         self.finalize(state.pre_finalize_regs())
@@ -797,7 +797,7 @@ impl Vcpu {
                 vcpu_id: self.id,
                 source,
             })
-            .map_err(|e| MigratableError::Restore(e.into()))?;
+            .map_err(|e| ComponentError::Restore(e.into()))?;
 
         self.vcpu
             .set_state(&state)
@@ -805,7 +805,7 @@ impl Vcpu {
                 vcpu_id: self.id,
                 source,
             })
-            .map_err(|e| MigratableError::Restore(e.into()))
+            .map_err(|e| ComponentError::Restore(e.into()))
     }
 }
 
@@ -2889,13 +2889,13 @@ impl Aml for CpuManager {
 }
 
 impl Pausable for CpuManager {
-    fn pause(&mut self) -> result::Result<(), MigratableError> {
+    fn pause(&mut self) -> result::Result<(), ComponentError> {
         // Tell the vCPUs to pause themselves next time they exit
         self.vcpus_pause_signalled.store(true, Ordering::SeqCst);
 
         self.signal_vcpus()
             .map_err(MigratableCpuError::SignalVcpus)
-            .map_err(|e| MigratableError::Pause(e.into()))?;
+            .map_err(|e| ComponentError::Pause(e.into()))?;
 
         // The vCPU thread will change its paused state before parking, wait here for each
         // activated vCPU change their state to ensure they have parked.
@@ -2909,7 +2909,7 @@ impl Pausable for CpuManager {
         Ok(())
     }
 
-    fn resume(&mut self) -> result::Result<(), MigratableError> {
+    fn resume(&mut self) -> result::Result<(), ComponentError> {
         // Notify all guests (including Hyper-V / Windows) that the clock was
         // paused.  KVM_KVMCLOCK_CTRL updates internal KVM state that affects
         // both pvclock (Linux) and the Hyper-V TSC reference page, so it must
@@ -2921,7 +2921,7 @@ impl Pausable for CpuManager {
             vcpu.vcpu
                 .notify_guest_clock_paused()
                 .map_err(MigratableCpuError::NotifyGuestClockPaused)
-                .map_err(|e| MigratableError::Resume(e.into()))?;
+                .map_err(|e| ComponentError::Resume(e.into()))?;
         }
 
         // Ensure that vCPUs keep running after being unpark() in
@@ -2953,7 +2953,7 @@ impl Snapshottable for CpuManager {
         CPU_MANAGER_SNAPSHOT_ID.to_string()
     }
 
-    fn snapshot(&mut self) -> result::Result<Snapshot, MigratableError> {
+    fn snapshot(&mut self) -> result::Result<Snapshot, ComponentError> {
         let snapshots = parallel_map(
             &self.vcpus,
             |vcpu| {
@@ -3532,7 +3532,7 @@ impl Snapshottable for AcpiCpuHotplugController {
         ACPI_CPU_HOTPLUG_CONTROLLER_SNAPSHOT_ID.to_string()
     }
 
-    fn snapshot(&mut self) -> result::Result<Snapshot, MigratableError> {
+    fn snapshot(&mut self) -> result::Result<Snapshot, ComponentError> {
         Snapshot::new_from_state(&AcpiCpuHotplugControllerState {
             selected_cpu: self.selected_cpu,
             hotplug_slots: self
@@ -3671,7 +3671,7 @@ mod tests {
     use hypervisor::arch::x86::{FpuState, LapicState};
     use hypervisor::{HypervisorVmConfig, StandardRegisters};
     use linux_loader::loader::bootparam::setup_header;
-    use vm_migration::MigratableError;
+    use vm_migration::ComponentError;
 
     use crate::cpu::parallel_map;
 
@@ -3852,7 +3852,7 @@ mod tests {
         let result = parallel_map(
             &items,
             |&i| match i % 30 {
-                29 => Err(MigratableError::Snapshot(
+                29 => Err(ComponentError::Snapshot(
                     io::Error::other(i.to_string()).into(),
                 )),
                 _ => Ok(i),
@@ -3860,7 +3860,7 @@ mod tests {
             10,
             7,
         );
-        assert_matches!(result, Err(MigratableError::Snapshot(e)) if e.to_string() == "29");
+        assert_matches!(result, Err(ComponentError::Snapshot(e)) if e.to_string() == "29");
         assert!(
             parallel_map::<_, _, Infallible>(&[], |&i: &u32| Ok(i), 10, 7)
                 .unwrap()

@@ -9,7 +9,7 @@ use std::result;
 
 use log::{info, warn};
 use thiserror::Error;
-use vm_migration::{MigratableError, Snapshot};
+use vm_migration::{ComponentError, Snapshot};
 
 #[cfg(all(target_arch = "x86_64", feature = "guest_debug"))]
 use crate::coredump::GuestDebuggableError;
@@ -78,7 +78,7 @@ pub enum SnapshotError {
     MissingVmSnapshot,
 
     #[error("Invalid VM snapshot section")]
-    InvalidVmSnapshot(#[source] MigratableError),
+    InvalidVmSnapshot(#[source] ComponentError),
 
     #[error("Error creating VM config snapshot file {path:?}")]
     CreateConfig {
