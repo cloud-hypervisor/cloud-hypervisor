@@ -188,8 +188,8 @@ pub enum Error {
     #[error("No device with id {0:?} to remove")]
     NoDeviceToRemove(String),
 
-    #[error("Cannot spawn a signal handler thread")]
-    SignalHandlerSpawn(#[source] io::Error),
+    #[error("Error spawning thread")]
+    ThreadSpawn(#[source] io::Error),
 
     #[error("VM config is missing")]
     VmMissingConfig,
@@ -283,9 +283,6 @@ pub enum Error {
     #[cfg(feature = "guest_debug")]
     #[error("Error debugging VM")]
     Debug(#[source] DebuggableError),
-
-    #[error("Error spawning kernel loading thread")]
-    KernelLoadThreadSpawn(#[source] io::Error),
 
     #[error("Error joining kernel loading thread")]
     KernelLoadThreadJoin,
@@ -1812,7 +1809,7 @@ impl Vm {
                             igvm_file,
                         )
                     })
-                    .map_err(Error::KernelLoadThreadSpawn)
+                    .map_err(Error::ThreadSpawn)
             })
             .transpose()
     }

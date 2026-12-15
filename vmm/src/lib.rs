@@ -144,23 +144,14 @@ pub enum Error {
     #[error("Error creating epoll context")]
     Epoll(#[source] io::Error),
 
-    /// Cannot create HTTP thread
-    #[error("Error spawning HTTP thread")]
-    HttpThreadSpawn(#[source] io::Error),
-
-    /// Cannot create D-Bus thread
-    #[cfg(feature = "dbus_api")]
-    #[error("Error spawning D-Bus thread")]
-    DBusThreadSpawn(#[source] io::Error),
+    /// Cannot create a thread
+    #[error("Error spawning thread")]
+    ThreadSpawn(#[source] io::Error),
 
     /// Cannot start D-Bus session
     #[cfg(feature = "dbus_api")]
     #[error("Error starting D-Bus session")]
     CreateDBusSession(#[source] Box<zbus::Error>),
-
-    /// Cannot create `event-monitor` thread
-    #[error("Error spawning `event-monitor` thread")]
-    EventMonitorThreadSpawn(#[source] io::Error),
 
     /// Cannot reboot the VM
     #[error("Error rebooting VM")]
@@ -169,10 +160,6 @@ pub enum Error {
     /// Cannot shut the VM down
     #[error("Error shutting down VM")]
     VmShutdown(#[source] VmError),
-
-    /// Cannot create VMM thread
-    #[error("Error spawning VMM thread")]
-    VmmThreadSpawn(#[source] io::Error),
 
     /// Cannot shut the VMM down
     #[error("Error shutting down VMM")]
@@ -208,10 +195,6 @@ pub enum Error {
     #[error("API socket {0:?} is already in use by another running instance")]
     ApiSocketInUse(path::PathBuf),
 
-    #[cfg(feature = "guest_debug")]
-    #[error("Failed to start the GDB thread")]
-    GdbThreadSpawn(#[source] io::Error),
-
     /// GDB request receive error
     #[cfg(feature = "guest_debug")]
     #[error("Error receiving GDB request")]
@@ -221,9 +204,6 @@ pub enum Error {
     #[cfg(feature = "guest_debug")]
     #[error("Error sending GDB request")]
     GdbResponseSend(#[source] SendError<gdb::GdbResponse>),
-
-    #[error("Cannot spawn a signal handler thread")]
-    SignalHandlerSpawn(#[source] io::Error),
 
     #[error("Failed to join on threads: {0:?}")]
     ThreadCleanup(Box<dyn any::Any + Send>),
@@ -417,21 +397,8 @@ enum VmSetupError {
     #[error("Error creating MemoryManager from snapshot")]
     CreateMemoryManager(#[source] MemoryManagerError),
 
-    #[error("Error cloning exit EventFd")]
-    CloneExitEvent(#[source] io::Error),
-
-    #[error("Error cloning reset EventFd")]
-    CloneResetEvent(#[source] io::Error),
-
-    #[error("Error cloning guest exit EventFd")]
-    CloneGuestExitEvent(#[source] io::Error),
-
-    #[cfg(feature = "guest_debug")]
-    #[error("Error cloning debug EventFd")]
-    CloneDebugEvent(#[source] io::Error),
-
-    #[error("Error cloning activate EventFd")]
-    CloneActivateEvent(#[source] io::Error),
+    #[error("Error cloning EventFd")]
+    CloneEventFd(#[source] io::Error),
 }
 
 #[derive(Debug, Error)]
@@ -709,7 +676,7 @@ pub fn start_event_monitor_thread(
 
             Ok(())
         })
-        .map_err(Error::EventMonitorThreadSpawn)?;
+        .map_err(Error::ThreadSpawn)?;
 
     Ok(EventMonitorThread {
         tx,
@@ -785,7 +752,7 @@ pub fn start_vmm_thread(
                     &gdb_receiver,
                 )
             })
-            .map_err(Error::VmmThreadSpawn)?
+            .map_err(Error::ThreadSpawn)?
     };
 
     // The VMM thread is started, we can start the dbus thread
@@ -838,7 +805,7 @@ pub fn start_vmm_thread(
         thread::Builder::new()
             .name("gdb".to_owned())
             .spawn(move || gdb::gdb_thread(target, &debug_path))
-            .map_err(Error::GdbThreadSpawn)?;
+            .map_err(Error::ThreadSpawn)?;
     }
 
     Ok(VmmThreadHandle {
@@ -1168,7 +1135,7 @@ impl Vmm {
                             })
                             .ok();
                         })
-                        .map_err(Error::SignalHandlerSpawn)?,
+                        .map_err(Error::ThreadSpawn)?,
                 );
             }
             Err(e) => error!("Signal not found {e}"),
@@ -1757,28 +1724,28 @@ impl Vmm {
         let exit_evt = self
             .exit_evt
             .try_clone()
-            .map_err(VmSetupError::CloneExitEvent)
+            .map_err(VmSetupError::CloneEventFd)
             .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
         let reset_evt = self
             .reset_evt
             .try_clone()
-            .map_err(VmSetupError::CloneResetEvent)
+            .map_err(VmSetupError::CloneEventFd)
             .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
         let guest_exit_evt = self
             .guest_exit_evt
             .try_clone()
-            .map_err(VmSetupError::CloneGuestExitEvent)
+            .map_err(VmSetupError::CloneEventFd)
             .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
         #[cfg(feature = "guest_debug")]
         let debug_evt = self
             .vm_debug_evt
             .try_clone()
-            .map_err(VmSetupError::CloneDebugEvent)
+            .map_err(VmSetupError::CloneEventFd)
             .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
         let activate_evt = self
             .activate_evt
             .try_clone()
-            .map_err(VmSetupError::CloneActivateEvent)
+            .map_err(VmSetupError::CloneEventFd)
             .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
 
         let (vm, restore_duration) = measure_ok(|| {

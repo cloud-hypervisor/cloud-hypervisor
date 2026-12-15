@@ -435,7 +435,7 @@ pub fn start_dbus_thread(
 
             Ok(())
         })
-        .map_err(VmmError::DBusThreadSpawn)?;
+        .map_err(VmmError::ThreadSpawn)?;
 
     Ok((thread_join_handle, (send_shutdown, recv_done)))
 }

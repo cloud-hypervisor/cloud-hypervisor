@@ -475,7 +475,7 @@ fn start_http_thread(
 
             Ok(())
         })
-        .map_err(VmmError::HttpThreadSpawn)?;
+        .map_err(VmmError::ThreadSpawn)?;
 
     Ok((thread, api_shutdown_fd, locked_listener))
 }
