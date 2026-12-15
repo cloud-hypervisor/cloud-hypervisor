@@ -101,9 +101,6 @@ pub enum MigratableError {
     #[error("Failed to receive migratable component snapshot")]
     MigrateReceive(#[source] Box<dyn StdError + Send + Sync>),
 
-    #[error("On-demand restore failed")]
-    OnDemandRestore(#[source] UffdError),
-
     #[error("Socket error")]
     MigrateSocket(#[source] io::Error),
 
