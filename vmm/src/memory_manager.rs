@@ -108,21 +108,46 @@ impl UffdPages {
         }
     }
 
-    fn resolve_page(
+    fn resolve_pages(
         &self,
         uffd_fd: BorrowedFd<'_>,
         range: &UffdRange,
         key: UffdPage,
+        num_pages: u64,
         source: &mut dyn UffdMemorySource,
-    ) -> Result<u64, io::Error> {
-        let result = source.resolve(uffd_fd, range, key.page_idx, 1);
+    ) -> Result<(), io::Error> {
+        let served = &self.served[key.range_idx];
+        let end = key.page_idx + num_pages;
+        let mut page = key.page_idx;
+        let mut installed = 0;
+        let result = loop {
+            if page == end {
+                break Ok(());
+            }
+            if served.is_bit_set(page as usize) {
+                page += 1;
+                continue;
+            }
+            let mut batch_end = page + 1;
+            while batch_end < end && !served.is_bit_set(batch_end as usize) {
+                batch_end += 1;
+            }
+
+            match source.resolve(uffd_fd, range, page, batch_end - page) {
+                Ok(count) => {
+                    page += count;
+                    installed += count;
+                }
+                Err(e) => break Err(e),
+            }
+        };
+
         let mut loading = self.loading.lock().unwrap();
-
-        if matches!(result, Ok(1)) {
-            self.served[key.range_idx].set_bit(key.page_idx as usize);
-            self.remaining.fetch_sub(1, Ordering::Relaxed);
-        }
-
+        served.set_addr_range(
+            (key.page_idx * range.page_size) as usize,
+            ((page - key.page_idx) * range.page_size) as usize,
+        );
+        self.remaining.fetch_sub(installed, Ordering::Relaxed);
         loading.remove(&key);
         result
     }
@@ -2210,7 +2235,7 @@ impl MemoryManager {
                     continue;
                 }
 
-                let result = pages.resolve_page(fault_uffd.fd(), range, key, source.as_mut());
+                let result = pages.resolve_pages(fault_uffd.fd(), range, key, 1, source.as_mut());
 
                 match result {
                     Err(_) if uffd_registry.is_stopped() => {
@@ -2306,8 +2331,8 @@ impl MemoryManager {
                 continue;
             }
 
-            match pages.resolve_page(uffd_fd, range, key, source.as_mut()) {
-                Ok(_) => return Ok(true),
+            match pages.resolve_pages(uffd_fd, range, key, 1, source.as_mut()) {
+                Ok(()) => return Ok(true),
                 Err(e) => {
                     let page_addr = range.page_addr(page_idx);
                     warn!("UFFD prefault: source error at {page_addr:#x}: {e}");
