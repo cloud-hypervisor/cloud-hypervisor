@@ -16,6 +16,7 @@ use crate::coredump::GuestDebuggableError;
 use crate::vm::{SnapshotMetadata, VmSnapshot};
 use crate::vm_config::VmConfig;
 
+pub(crate) mod error;
 pub(crate) mod transport;
 pub(crate) mod worker;
 

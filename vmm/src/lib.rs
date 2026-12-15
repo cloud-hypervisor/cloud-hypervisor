@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(feature = "guest_debug")]
 use std::sync::mpsc;
-use std::sync::mpsc::{Receiver, RecvError, RecvTimeoutError, SendError, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvError, SendError, Sender, channel};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 use std::{any, io, mem, panic, path, process, result, thread};
@@ -24,7 +24,7 @@ use std::{any, io, mem, panic, path, process, result, thread};
 #[cfg(feature = "dbus_api")]
 use api::dbus::{DBusApiOptions, DBusApiShutdownChannels};
 use api::http::HttpApiHandle;
-use console_devices::{ConsoleDeviceError, ConsoleInfo, pre_create_console_devices};
+use console_devices::{ConsoleInfo, pre_create_console_devices};
 use event_monitor::event;
 #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
 use hypervisor::arch::x86;
@@ -41,21 +41,19 @@ use thiserror::Error;
 use tracer::trace_scoped;
 use util::flatten_error_chain_to_string;
 use vm_allocator::{GuestMemory, GuestRegion};
-use vm_memory::{Bytes, GuestAddress, GuestAddressSpace, GuestMemoryError};
+use vm_memory::{Bytes, GuestAddress, GuestAddressSpace};
 use vm_migration::protocol::*;
 use vm_migration::{
     MemoryMigrationContext, Migratable, MigratableError, OngoingMigrationContext, Pausable,
     Snapshot, Snapshottable,
 };
-use vmm_sys_util::errno;
 use vmm_sys_util::eventfd::EventFd;
 use vmm_sys_util::signal::unblock_signal;
 use vmm_sys_util::sock_ctrl_msg::ScmSocket;
 
 use crate::api::{
     ApiRequest, ApiResponse, BalloonStatsResponse, MigrationMode, RequestHandler, TimeoutStrategy,
-    VmInfoResponse, VmReceiveMigrationConfigError, VmReceiveMigrationData,
-    VmSendMigrationConfigError, VmSendMigrationData, VmmPingResponse,
+    VmInfoResponse, VmReceiveMigrationData, VmSendMigrationData, VmmPingResponse,
 };
 use crate::config::{
     MemoryRestoreMode, RestoreConfig, ValidationError, VmMemoryZoneUpdateData, VmSnapshotConfig,
@@ -65,7 +63,10 @@ use crate::coredump::GuestDebuggable;
 use crate::device_manager::DeviceManager;
 use crate::landlock::Landlock;
 use crate::locked_unix_listener::LockedUnixListener;
-use crate::memory_manager::{Error as MemoryManagerError, MemoryManager, MemoryRangePolicy};
+use crate::memory_manager::{MemoryManager, MemoryRangePolicy};
+use crate::migration::error::{
+    MigrationConflictError, MigrationReceiveError, MigrationSendError, PostcopyError, VmSetupError,
+};
 use crate::migration::transport::{
     self, CONNECTION_SETUP_TIMEOUT, ReceiveAdditionalConnections, ReceiveListener,
     SendAdditionalConnections, SocketStream,
@@ -256,232 +257,6 @@ pub enum MemoryZoneUpdateError {
     /// rejected because no assumptions can be made about which update is the correct one.
     #[error("Multiple updates were specified for memory zone with ID \"{0}\"")]
     MultipleUpdates(String),
-}
-
-#[derive(Debug, Error)]
-pub(crate) enum MigrationConflictError {
-    #[error("There is already an existing VM")]
-    VmAlreadyExists,
-
-    #[error("A migration is already in progress")]
-    MigrationInProgress,
-
-    #[error("An on-demand memory restore is still in progress")]
-    OnDemandRestoreInProgress,
-
-    #[error("There is no ongoing migration")]
-    NoOngoingMigration,
-}
-
-#[derive(Debug, Error)]
-pub(crate) enum MigrationSendError {
-    #[error("VM is not running")]
-    VmNotRunning,
-
-    #[error("VM is not running or paused: {0:?}")]
-    VmNotRunningOrPaused(VmState),
-
-    #[error("Invalid send migration configuration")]
-    InvalidConfig(#[source] VmSendMigrationConfigError),
-
-    #[cfg(target_arch = "aarch64")]
-    #[error("Live migration not supported with aarch64 nested virtualization")]
-    NestedVirtualization,
-
-    #[error(
-        "Migration with memory_mode=memfds requires shared=on or hugepages=on in --memory or in every --memory-zone"
-    )]
-    MemoryFdsWithoutSharedMemory,
-
-    #[error("Failed to query VM info snapshot")]
-    QueryVmInfo(#[source] VmError),
-
-    #[error("Failed to clone check_migration_evt FD")]
-    CloneCheckMigrationEvent(#[source] io::Error),
-
-    #[error("Error creating migration seccomp filter")]
-    CreateWorkerSeccompFilter(#[source] seccompiler::Error),
-
-    #[error("Error creating migration TCP worker seccomp filter")]
-    CreateTcpWorkerSeccompFilter(#[source] seccompiler::Error),
-
-    #[error("Error applying migration seccomp filter")]
-    ApplyWorkerSeccompFilter(#[source] seccompiler::Error),
-
-    #[error("Precopy: Timeout reached: {}s: migration didn't converge in time", .0.as_secs())]
-    PrecopyTimeout(Duration),
-
-    #[error("Memory FD migration is only supported with UNIX sockets")]
-    MemoryFdsWithoutUnixSocket,
-
-    #[error("Error sending memory fd request for slot {slot}")]
-    SendMemoryFdRequest {
-        slot: u32,
-        #[source]
-        source: ProtocolError,
-    },
-
-    #[error("Error receiving the response to the memory fd for slot {slot}")]
-    MemoryFdResponse {
-        slot: u32,
-        #[source]
-        source: ProtocolError,
-    },
-
-    #[error("Error sending memory fd for slot {slot}")]
-    SendMemoryFd {
-        slot: u32,
-        #[source]
-        source: errno::Error,
-    },
-
-    #[error("Unexpected memory transfer configuration: socket:{socket}, mode:{mode:?}")]
-    UnexpectedMemoryTransfer { socket: String, mode: MigrationMode },
-}
-
-#[derive(Debug, Error)]
-enum MigrationReceiveError {
-    #[error("Invalid receive migration configuration")]
-    InvalidConfig(#[source] VmReceiveMigrationConfigError),
-
-    #[error("Error receiving slot from socket")]
-    ReceiveMemoryFd(#[source] errno::Error),
-
-    #[error("No memory FD received for memory slot {slot}")]
-    MissingMemoryFd { slot: u32 },
-
-    #[error("Cannot receive memory FDs over a {socket} socket, only over a UNIX socket")]
-    UnsupportedSocketType { socket: String },
-
-    #[error("Can't handle command {command:?} in current receive state {state}")]
-    InvalidCommand {
-        command: Command,
-        /// See [`ReceiveMigrationState::variant_name()`].
-        state: &'static str,
-    },
-
-    #[error("Failed to read migration request in state {state}{hint}")]
-    ReadRequest {
-        /// See [`ReceiveMigrationState::variant_name()`].
-        state: &'static str,
-        hint: &'static str,
-        #[source]
-        source: ProtocolError,
-    },
-
-    #[error("Migration command {command:?} failed")]
-    HandleCommand {
-        command: Command,
-        #[source]
-        source: MigratableError,
-    },
-
-    #[error("Failed to acknowledge command {command:?}")]
-    AcknowledgeCommand {
-        command: Command,
-        #[source]
-        source: ProtocolError,
-    },
-
-    #[error("Error deserialising config")]
-    DeserializeConfig(#[source] serde_json::Error),
-
-    #[error("Error deserialising snapshot")]
-    DeserializeSnapshot(#[source] serde_json::Error),
-}
-
-#[derive(Debug, Error)]
-enum VmSetupError {
-    #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
-    #[error("Error generating common cpuid")]
-    GenerateCommonCpuid(#[source] arch::Error),
-
-    #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
-    #[error("Error checking cpu feature compatibility")]
-    CheckCpuidCompatibility(#[source] arch::x86_64::Error),
-
-    #[error("Error updating memory zones")]
-    UpdateMemoryZones(#[source] MemoryZoneUpdateError),
-
-    #[error("Error updating console outputs")]
-    UpdateConsoleOutputs(#[source] ValidationError),
-
-    #[error("Error creating console devices")]
-    CreateConsoleDevices(#[source] ConsoleDeviceError),
-
-    #[error("Error applying landlock")]
-    ApplyLandlock(#[source] LandlockError),
-
-    #[error("Error creating hypervisor VM from snapshot")]
-    CreateHypervisorVm(#[source] VmError),
-
-    #[error("Error creating VM from snapshot")]
-    CreateVm(#[source] VmError),
-
-    #[error("Failed restoring the VM")]
-    RestoreVm(#[source] VmError),
-
-    #[error("Error creating MemoryManager from snapshot")]
-    CreateMemoryManager(#[source] MemoryManagerError),
-
-    #[error("Error cloning exit EventFd")]
-    CloneExitEvent(#[source] io::Error),
-
-    #[error("Error cloning reset EventFd")]
-    CloneResetEvent(#[source] io::Error),
-
-    #[error("Error cloning guest exit EventFd")]
-    CloneGuestExitEvent(#[source] io::Error),
-
-    #[cfg(feature = "guest_debug")]
-    #[error("Error cloning debug EventFd")]
-    CloneDebugEvent(#[source] io::Error),
-
-    #[error("Error cloning activate EventFd")]
-    CloneActivateEvent(#[source] io::Error),
-}
-
-#[derive(Debug, Error)]
-enum PostcopyError {
-    #[error("Timed out waiting for postcopy fault connection")]
-    WaitForFaultConnection(#[source] RecvTimeoutError),
-
-    #[error("Failed to start postcopy serving")]
-    StartServing(#[source] MemoryManagerError),
-
-    #[error("Postcopy fault connections must not exceed {0}")]
-    TooManyFaultConnections(u32),
-
-    #[error(
-        "Postcopy migration is incompatible with memory prefault: the source VM must not be configured with prefault=on"
-    )]
-    IncompatibleWithPrefault,
-
-    #[error("Error creating postcopy serve seccomp filter")]
-    CreateSeccompFilter(#[source] seccompiler::Error),
-
-    #[error("Error spawning postcopy serve thread")]
-    SpawnServeThread(#[source] io::Error),
-
-    #[error("Postcopy serve thread panicked")]
-    ServeThreadPanicked,
-
-    #[error("Error applying postcopy serve seccomp filter")]
-    ApplySeccompFilter(#[source] seccompiler::Error),
-
-    #[error("Postcopy: invalid page length {0:#x}")]
-    InvalidPageLength(usize),
-
-    #[error("Postcopy: reading guest memory gpa={gpa:#x} len={length:#x}")]
-    ReadPage {
-        gpa: u64,
-        length: u64,
-        #[source]
-        source: GuestMemoryError,
-    },
-
-    #[error("Postcopy: unexpected command in serve loop: {0:?}")]
-    UnexpectedCommand(Command),
 }
 
 impl From<&VmConfig> for hypervisor::HypervisorVmConfig {
