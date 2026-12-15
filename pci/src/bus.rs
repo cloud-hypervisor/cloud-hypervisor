@@ -299,6 +299,13 @@ impl PciBus {
         Ok(())
     }
 
+    pub fn allocated_device_ids(&self) -> impl Iterator<Item = u8> + '_ {
+        self.device_ids
+            .iter()
+            .enumerate()
+            .filter_map(|(id, &state)| (state == DeviceIdState::Allocated).then_some(id as u8))
+    }
+
     /// Returns whether the device occupying this slot supports removal.
     ///
     /// Returns `None` if the slot has no device.
@@ -906,6 +913,20 @@ mod tests {
         let mut bus = setup_bus();
         bus.reserve_device_id(0x10)?;
         assert_eq!(0x10_u8, bus.allocate_device_id(Some(0x10))?);
+        Ok(())
+    }
+
+    #[test]
+    fn allocated_device_ids() -> Result<(), Box<dyn Error>> {
+        let mut bus = setup_bus();
+        let id = bus.reserve_device_id(0x10)?;
+        assert!(bus.allocated_device_ids().eq([PCI_ROOT_DEVICE_ID]));
+
+        bus.allocate_device_id(Some(id))?;
+        assert!(bus.allocated_device_ids().eq([PCI_ROOT_DEVICE_ID, id]));
+
+        bus.free_device_id(id)?;
+        assert!(bus.allocated_device_ids().eq([PCI_ROOT_DEVICE_ID]));
         Ok(())
     }
 

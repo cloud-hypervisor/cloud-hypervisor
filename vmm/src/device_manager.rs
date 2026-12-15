@@ -1708,7 +1708,7 @@ impl DeviceManager {
             .map_err(DeviceManagerError::CreateVirtioIommu)?;
             let device = Arc::new(Mutex::new(device));
             self.iommu_device = Some(Arc::clone(&device));
-            self.iommu_mapping = Some(mapping);
+            self.iommu_mapping = Some(Arc::clone(&mapping));
 
             // Fill the device tree with a new node. In case of restore, we
             // know there is nothing to do, so we can simply override the
@@ -1718,7 +1718,7 @@ impl DeviceManager {
                 .unwrap()
                 .insert(iommu_id.clone(), device_node!(iommu_id, device));
 
-            Some(device)
+            Some((device, mapping))
         } else {
             None
         };
@@ -1762,19 +1762,30 @@ impl DeviceManager {
             let mut vfio_user_iommu_device_ids = self.add_user_devices(snapshot)?;
             iommu_attached_devices.append(&mut vfio_user_iommu_device_ids);
 
-            // Add all devices from forced iommu segments
-            if let Some(platform_config) = self.config.lock().unwrap().platform.as_ref() {
-                for segment in &platform_config.iommu_segments {
-                    for device in 0..32 {
-                        let bdf = PciBdf::new(*segment, 0, device, 0);
-                        if !iommu_attached_devices.contains(&bdf) {
-                            iommu_attached_devices.push(bdf);
+            if let Some((iommu_device, mapping)) = iommu_device {
+                // Register the devices attached to the virtio-iommu.
+                for &bdf in &iommu_attached_devices {
+                    mapping.register_valid_endpoint(bdf.into());
+                }
+
+                if let Some(platform_config) = self.config.lock().unwrap().platform.as_ref() {
+                    for &segment in &platform_config.iommu_segments {
+                        let bus = &self.pci_segments[segment as usize].pci_bus;
+                        for device in bus.lock().unwrap().allocated_device_ids() {
+                            mapping
+                                .register_valid_endpoint(PciBdf::new(segment, 0, device, 0).into());
+                        }
+
+                        // Firmware also advertises empty slots for hotplug.
+                        for device in 0..32 {
+                            let bdf = PciBdf::new(segment, 0, device, 0);
+                            if !iommu_attached_devices.contains(&bdf) {
+                                iommu_attached_devices.push(bdf);
+                            }
                         }
                     }
                 }
-            }
 
-            if let Some(iommu_device) = iommu_device {
                 let dev_id = self.add_virtio_pci_device(
                     iommu_device,
                     &None,
@@ -4745,12 +4756,22 @@ impl DeviceManager {
         bdf: PciBdf,
         bars: Vec<PciBarConfiguration>,
     ) -> DeviceManagerResult<()> {
-        self.pci_segments[segment_id as usize]
+        // Keep the PCI bus locked until the endpoint is registered so the guest
+        // cannot discover the device and issue a PROBE request prematurely.
+        let mut bus = self.pci_segments[segment_id as usize]
             .pci_bus
             .lock()
-            .unwrap()
-            .add_device(bdf.device(), pci_device, &bars)
-            .map_err(DeviceManagerError::AddPciDevice)
+            .unwrap();
+        bus.add_device(bdf.device(), pci_device, &bars)
+            .map_err(DeviceManagerError::AddPciDevice)?;
+
+        if let Some((_, devices)) = &self.iommu_attached_devices
+            && devices.contains(&bdf)
+            && let Some(mapping) = &self.iommu_mapping
+        {
+            mapping.register_valid_endpoint(bdf.into());
+        }
+        Ok(())
     }
 
     fn add_vfio_devices(
