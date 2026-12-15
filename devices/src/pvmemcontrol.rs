@@ -24,7 +24,7 @@ use vm_memory::{
     Bytes, GuestAddress, GuestAddressSpace, GuestMemoryBackend, GuestMemoryError,
     GuestMemoryRegion, VolatileMemory,
 };
-use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
+use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable};
 use zerocopy::little_endian::{U32 as Le32, U64 as Le64};
 use zerocopy::{FromBytes, FromZeros, Immutable, IntoBytes};
 
@@ -876,7 +876,6 @@ impl Snapshottable for PvmemcontrolDevice {
     }
 }
 
-impl Transportable for PvmemcontrolDevice {}
 impl Migratable for PvmemcontrolDevice {}
 
 #[cfg(test)]

@@ -12,7 +12,7 @@ use seccompiler::SeccompAction;
 use vhost::vhost_user::message::{VhostUserConfigFlags, VhostUserProtocolFeatures};
 use vhost::vhost_user::{FrontendReqHandler, VhostUserFrontend, VhostUserFrontendReqHandler};
 use vm_migration::protocol::MemoryRangeTable;
-use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
+use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable};
 use vmm_sys_util::eventfd::EventFd;
 
 use super::vu_common_ctrl::VhostUserHandle;
@@ -394,7 +394,6 @@ impl Snapshottable for GenericVhostUser {
         self.vu_common.snapshot(&self.state()?)
     }
 }
-impl Transportable for GenericVhostUser {}
 
 impl Migratable for GenericVhostUser {
     fn start_dirty_log(&mut self) -> result::Result<(), MigratableError> {

@@ -13,7 +13,7 @@ use vm_allocator::GuestMemory;
 use vm_device::BusDevice;
 use vm_device::interrupt::InterruptSourceGroup;
 use vm_memory::{Bytes, GuestAddress, GuestAddressSpace, GuestMemoryError};
-use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
+use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable};
 
 use crate::iommu::{Error as IommuError, HwInfo, Invalidation, PhysicalIommu, TableEntry};
 use crate::tegra241_cmdqv::{
@@ -1104,7 +1104,6 @@ impl Snapshottable for Smmuv3 {
     }
 }
 
-impl Transportable for Smmuv3 {}
 impl Migratable for Smmuv3 {}
 
 #[cfg(test)]

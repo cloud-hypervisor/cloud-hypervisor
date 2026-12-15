@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use vm_device::BusDevice;
 use vm_device::interrupt::InterruptSourceGroup;
-use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
+use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable};
 use vmm_sys_util::errno;
 use vmm_sys_util::eventfd::EventFd;
 
@@ -481,7 +481,6 @@ impl Snapshottable for Pl011 {
 }
 
 impl Pausable for Pl011 {}
-impl Transportable for Pl011 {}
 impl Migratable for Pl011 {}
 
 #[cfg(test)]

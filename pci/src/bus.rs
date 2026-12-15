@@ -14,7 +14,7 @@ use log::warn;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use vm_device::{BusDevice, BusDeviceSync};
-use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
+use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable};
 
 use crate::PciBdf;
 use crate::configuration::{
@@ -483,7 +483,6 @@ impl Snapshottable for PciConfigIo {
 }
 
 impl Pausable for PciConfigIo {}
-impl Transportable for PciConfigIo {}
 impl Migratable for PciConfigIo {}
 
 /// Emulates PCI memory-mapped configuration access mechanism.

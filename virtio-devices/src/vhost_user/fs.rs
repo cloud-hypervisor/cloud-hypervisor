@@ -12,7 +12,7 @@ use serde_with::{Bytes, serde_as};
 use vhost::vhost_user::message::VhostUserProtocolFeatures;
 use vhost::vhost_user::{FrontendReqHandler, VhostUserFrontend, VhostUserFrontendReqHandler};
 use vm_migration::protocol::MemoryRangeTable;
-use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
+use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable};
 use vmm_sys_util::eventfd::EventFd;
 use zerocopy::{FromBytes, Immutable, IntoBytes};
 
@@ -330,7 +330,6 @@ impl Snapshottable for Fs {
         self.vu_common.snapshot(&self.state()?)
     }
 }
-impl Transportable for Fs {}
 
 impl Migratable for Fs {
     fn start_dirty_log(&mut self) -> result::Result<(), MigratableError> {

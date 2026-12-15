@@ -12,7 +12,7 @@ use log::debug;
 use serde::{Deserialize, Serialize};
 use vm_device::BusDevice;
 use vm_memory::GuestAddress;
-use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
+use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable};
 use zerocopy::{FromBytes, Immutable, IntoBytes};
 
 pub const ACPI_TAD_MMIO_SIZE: u64 = 20;
@@ -211,5 +211,4 @@ impl Snapshottable for AcpiTadDevice {
 }
 
 impl Pausable for AcpiTadDevice {}
-impl Transportable for AcpiTadDevice {}
 impl Migratable for AcpiTadDevice {}

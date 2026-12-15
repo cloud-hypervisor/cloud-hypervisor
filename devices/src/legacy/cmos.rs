@@ -15,7 +15,7 @@ use jiff::tz::Offset;
 use log::{debug, info};
 use serde::{Deserialize, Serialize};
 use vm_device::BusDevice;
-use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
+use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable};
 use vmm_sys_util::eventfd::EventFd;
 
 const INDEX_MASK: u8 = 0x7f;
@@ -95,7 +95,6 @@ impl Snapshottable for Cmos {
 }
 
 impl Pausable for Cmos {}
-impl Transportable for Cmos {}
 impl Migratable for Cmos {}
 
 impl BusDevice for Cmos {

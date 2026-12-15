@@ -35,7 +35,7 @@ use vm_device::BusDevice;
 #[cfg(target_arch = "x86_64")]
 use vm_memory::GuestMemoryBackend;
 use vm_memory::{Bytes, GuestAddress, GuestAddressSpace};
-use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
+use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable};
 use vmm_sys_util::sock_ctrl_msg::IntoIovec;
 use zerocopy::{FromBytes, FromZeros, Immutable, IntoBytes};
 
@@ -730,7 +730,6 @@ impl Snapshottable for FwCfg {
 }
 
 impl Pausable for FwCfg {}
-impl Transportable for FwCfg {}
 impl Migratable for FwCfg {}
 
 impl Aml for FwCfg {

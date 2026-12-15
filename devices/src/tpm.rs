@@ -20,7 +20,7 @@ use tpm::TPM_CRB_BUFFER_MAX;
 use tpm::emulator::{self, Emulator, StateBlobs};
 use util::flatten_error_chain_to_string;
 use vm_device::BusDevice;
-use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
+use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable};
 
 #[derive(Error, Debug)]
 pub enum Error {
@@ -717,7 +717,6 @@ impl Snapshottable for Tpm {
     }
 }
 
-impl Transportable for Tpm {}
 impl Migratable for Tpm {}
 
 #[cfg(test)]

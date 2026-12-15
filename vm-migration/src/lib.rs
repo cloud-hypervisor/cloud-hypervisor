@@ -342,46 +342,13 @@ pub trait Snapshottable: Pausable {
     }
 }
 
-/// A transportable component can be sent or receive to a specific URL.
-///
-/// This trait is meant to be used for component that have custom
-/// transport handlers.
-pub trait Transportable: Pausable + Snapshottable {
-    /// Send a component snapshot.
-    ///
-    /// # Arguments
-    ///
-    /// * `snapshot` - The migratable component snapshot to send.
-    /// * `destination_url` - The destination URL to send the snapshot to. This
-    ///   could be an HTTP endpoint, a TCP address or a local file.
-    fn send(
-        &self,
-        _snapshot: &Snapshot,
-        _destination_url: &str,
-    ) -> result::Result<(), MigratableError> {
-        Ok(())
-    }
-
-    /// Receive a component snapshot.
-    ///
-    /// # Arguments
-    ///
-    /// * `source_url` - The source URL to fetch the snapshot from. This could be an HTTP
-    ///   endpoint, a TCP address or a local file.
-    fn recv(&self, _source_url: &str) -> result::Result<Snapshot, MigratableError> {
-        Ok(Snapshot::default())
-    }
-}
-
 /// Trait to define shared behaviors of components that can be migrated
 ///
 /// Examples are device, CPU, RAM, etc.
 /// All migratable components are paused before being snapshotted, and then
 /// eventually resumed. Thus any Migratable component must be both Pausable
 /// and Snapshottable.
-/// Moreover a migratable component can be transported to a remote or local
-/// destination and thus must be Transportable.
-pub trait Migratable: Send + Pausable + Snapshottable + Transportable {
+pub trait Migratable: Send + Pausable + Snapshottable {
     fn start_dirty_log(&mut self) -> result::Result<(), MigratableError> {
         Ok(())
     }

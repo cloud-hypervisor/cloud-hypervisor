@@ -20,7 +20,7 @@ use virtio_bindings::virtio_net::{
 use virtio_bindings::virtio_ring::VIRTIO_RING_F_EVENT_IDX;
 use virtio_queue::QueueT;
 use vm_migration::protocol::MemoryRangeTable;
-use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
+use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable};
 use vmm_sys_util::eventfd::EventFd;
 use vmm_sys_util::timerfd::TimerFd;
 use zerocopy::{FromBytes, IntoBytes};
@@ -509,7 +509,6 @@ impl Snapshottable for Net {
         self.vu_common.snapshot(&self.state()?)
     }
 }
-impl Transportable for Net {}
 
 impl Migratable for Net {
     fn start_dirty_log(&mut self) -> result::Result<(), MigratableError> {

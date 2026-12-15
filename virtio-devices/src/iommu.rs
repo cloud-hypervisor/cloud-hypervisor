@@ -21,7 +21,7 @@ use vm_memory::{
     Address, Bytes, GuestAddress, GuestAddressSpace, GuestMemoryBackend, GuestMemoryError,
     GuestMemoryRegion,
 };
-use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
+use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable};
 use vm_virtio::{AccessPlatform, AccessType};
 use vmm_sys_util::eventfd::EventFd;
 use zerocopy::{FromBytes, FromZeros, Immutable, IntoBytes};
@@ -1659,7 +1659,6 @@ impl Snapshottable for Iommu {
         Snapshot::new_from_state(&self.state())
     }
 }
-impl Transportable for Iommu {}
 impl Migratable for Iommu {}
 
 #[cfg(test)]

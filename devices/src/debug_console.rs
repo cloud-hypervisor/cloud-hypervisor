@@ -11,7 +11,7 @@ use std::sync::{Arc, Barrier};
 
 use log::error;
 use vm_device::BusDevice;
-use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
+use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable};
 
 /// I/O-port.
 pub const DEFAULT_PORT: u64 = 0xe9;
@@ -59,5 +59,4 @@ impl Snapshottable for DebugConsole {
 }
 
 impl Pausable for DebugConsole {}
-impl Transportable for DebugConsole {}
 impl Migratable for DebugConsole {}

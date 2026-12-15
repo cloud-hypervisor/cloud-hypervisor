@@ -138,8 +138,8 @@ use vm_memory::guest_memory::FileOffset;
 use vm_memory::{Address, GuestAddress, GuestMemoryRegion, MmapRegion, mmap};
 use vm_migration::protocol::MemoryRangeTable;
 use vm_migration::{
-    Migratable, MigratableError, Pausable, Snapshot, SnapshotData, Snapshottable, Transportable,
-    snapshot_from_id, state_from_id,
+    Migratable, MigratableError, Pausable, Snapshot, SnapshotData, Snapshottable, snapshot_from_id,
+    state_from_id,
 };
 use vm_virtio::{AccessPlatform, VirtioDeviceType};
 use vmm_sys_util::errno;
@@ -6532,8 +6532,6 @@ impl Snapshottable for DeviceManager {
         Ok(snapshot)
     }
 }
-
-impl Transportable for DeviceManager {}
 
 impl Migratable for DeviceManager {
     fn start_dirty_log(&mut self) -> result::Result<(), MigratableError> {

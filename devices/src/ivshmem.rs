@@ -19,7 +19,7 @@ use thiserror::Error;
 use vm_allocator::GuestRegion;
 use vm_device::Resource;
 use vm_memory::GuestAddress;
-use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
+use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable};
 
 const IVSHMEM_BAR0_IDX: usize = 0;
 const IVSHMEM_BAR1_IDX: usize = 1;
@@ -308,7 +308,5 @@ impl Snapshottable for IvshmemDevice {
         Ok(snapshot)
     }
 }
-
-impl Transportable for IvshmemDevice {}
 
 impl Migratable for IvshmemDevice {}

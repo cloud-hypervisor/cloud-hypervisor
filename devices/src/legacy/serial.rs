@@ -13,7 +13,7 @@ use log::error;
 use serde::{Deserialize, Serialize};
 use vm_device::BusDevice;
 use vm_device::interrupt::InterruptSourceGroup;
-use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
+use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable};
 use vmm_sys_util::errno::Result;
 use vmm_sys_util::eventfd::EventFd;
 
@@ -380,7 +380,6 @@ impl Snapshottable for Serial {
 }
 
 impl Pausable for Serial {}
-impl Transportable for Serial {}
 impl Migratable for Serial {}
 
 #[cfg(test)]

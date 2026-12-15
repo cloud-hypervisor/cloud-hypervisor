@@ -17,7 +17,7 @@ use pci::{
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use vm_device::Resource;
-use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
+use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable};
 
 const PVPANIC_VENDOR_ID: u16 = 0x1b36;
 const PVPANIC_DEVICE_ID: u16 = 0x0011;
@@ -240,5 +240,4 @@ impl Snapshottable for PvPanicDevice {
     }
 }
 
-impl Transportable for PvPanicDevice {}
 impl Migratable for PvPanicDevice {}

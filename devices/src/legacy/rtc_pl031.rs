@@ -18,7 +18,7 @@ use log::{debug, warn};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use vm_device::BusDevice;
-use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
+use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable};
 
 use crate::{read_le_u32, write_le_u32};
 
@@ -161,7 +161,6 @@ impl Snapshottable for Rtc {
 }
 
 impl Pausable for Rtc {}
-impl Transportable for Rtc {}
 impl Migratable for Rtc {}
 
 impl BusDevice for Rtc {

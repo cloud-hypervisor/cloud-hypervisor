@@ -44,8 +44,8 @@ use vm_memory::{
 };
 use vm_migration::protocol::{MemoryRange, MemoryRangeTable};
 use vm_migration::{
-    Migratable, MigratableError, Pausable, Snapshot, SnapshotData, Snapshottable, Transportable,
-    UffdError, state_from_id,
+    Migratable, MigratableError, Pausable, Snapshot, SnapshotData, Snapshottable, UffdError,
+    state_from_id,
 };
 use vmm_sys_util::eventfd::EventFd;
 
@@ -4173,7 +4173,7 @@ impl MemoryManager {
         }
 
         // Store locally this list of ranges as it will be used through the
-        // Transportable::send() implementation. The point is to avoid the
+        // send() method. The point is to avoid the
         // duplication of code regarding the creation of the path for each
         // region. The 'snapshot' step creates the list of memory regions,
         // including information about the need to copy a memory region or
@@ -4201,8 +4201,10 @@ impl Snapshottable for MemoryManager {
     }
 }
 
-impl Transportable for MemoryManager {
-    fn send(
+impl MemoryManager {
+    /// Writes the guest memory of the snapshot into the directory of the
+    /// `file://` URL.
+    pub(crate) fn send(
         &self,
         snapshot: &Snapshot,
         destination_url: &str,

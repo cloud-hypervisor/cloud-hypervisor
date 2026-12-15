@@ -12,7 +12,7 @@ use vm_device::interrupt::{
     LegacyIrqSourceConfig, MsiIrqGroupConfig,
 };
 use vm_memory::address::Address;
-use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
+use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable};
 use vmm_sys_util::eventfd::EventFd;
 
 use super::interrupt_controller::{Error, InterruptController};
@@ -180,7 +180,6 @@ impl Pausable for Gic {
         Ok(())
     }
 }
-impl Transportable for Gic {}
 impl Migratable for Gic {}
 
 #[cfg(test)]

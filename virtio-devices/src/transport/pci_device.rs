@@ -30,7 +30,7 @@ use vm_device::interrupt::{
 };
 use vm_device::{PciBarType, Resource};
 use vm_memory::{GuestAddress, GuestAddressSpace};
-use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
+use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable};
 use vm_virtio::AccessPlatform;
 use vmm_sys_util::eventfd::EventFd;
 use zerocopy::little_endian::U32 as Le32;
@@ -1353,7 +1353,6 @@ impl Snapshottable for VirtioPciDevice {
         Ok(virtio_pci_dev_snapshot)
     }
 }
-impl Transportable for VirtioPciDevice {}
 impl Migratable for VirtioPciDevice {}
 
 #[cfg(test)]

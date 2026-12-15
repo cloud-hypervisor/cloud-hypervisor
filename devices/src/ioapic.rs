@@ -20,7 +20,7 @@ use vm_device::interrupt::{
     MsiIrqGroupConfig, MsiIrqSourceConfig,
 };
 use vm_memory::GuestAddress;
-use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
+use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable};
 use vmm_sys_util::eventfd::EventFd;
 
 use super::interrupt_controller::{Error, InterruptController};
@@ -446,5 +446,4 @@ impl Snapshottable for Ioapic {
 }
 
 impl Pausable for Ioapic {}
-impl Transportable for Ioapic {}
 impl Migratable for Ioapic {}

@@ -22,7 +22,7 @@ use virtio_queue::{Queue, QueueT};
 use vm_allocator::{GuestMemoryNotification, GuestRegion};
 use vm_device::dma_mapping::{ExternalDmaMapping, ExternalDmaMappingError};
 use vm_memory::{Address, GuestAddress, GuestAddressSpace, GuestMemoryBackend, GuestMemoryRegion};
-use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
+use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable};
 use vm_virtio::{AccessPlatform, Translatable};
 use vmm_sys_util::eventfd::EventFd;
 use vmm_sys_util::ioctl::ioctl;
@@ -559,8 +559,6 @@ impl Snapshottable for Vdpa {
         Ok(snapshot)
     }
 }
-
-impl Transportable for Vdpa {}
 
 impl Migratable for Vdpa {
     fn notify_started_migration(&mut self) -> result::Result<(), MigratableError> {

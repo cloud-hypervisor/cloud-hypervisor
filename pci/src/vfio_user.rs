@@ -21,7 +21,7 @@ use vm_device::Resource;
 use vm_device::dma_mapping::{ExternalDmaMapping, ExternalDmaMappingError};
 use vm_device::interrupt::{InterruptManager, InterruptSourceGroup, MsiIrqGroupConfig};
 use vm_memory::{Address, GuestAddress, GuestAddressSpace, GuestMemoryBackend, GuestMemoryRegion};
-use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
+use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable};
 use vmm_sys_util::eventfd::EventFd;
 
 use crate::vfio::{
@@ -442,7 +442,6 @@ impl Snapshottable for VfioUserPciDevice {
         Ok(vfio_pci_dev_snapshot)
     }
 }
-impl Transportable for VfioUserPciDevice {}
 impl Migratable for VfioUserPciDevice {}
 
 pub struct VfioUserDmaMapping<M: GuestAddressSpace> {

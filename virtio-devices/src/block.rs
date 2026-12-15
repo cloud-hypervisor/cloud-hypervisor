@@ -46,7 +46,7 @@ use virtio_bindings::virtio_config::*;
 use virtio_bindings::virtio_ring::{VIRTIO_RING_F_EVENT_IDX, VIRTIO_RING_F_INDIRECT_DESC};
 use virtio_queue::{Queue, QueueOwnedT, QueueT};
 use vm_memory::{Bytes, GuestAddress, GuestAddressSpace, GuestMemoryError};
-use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
+use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable};
 use vm_virtio::AccessPlatform;
 use vmm_sys_util::eventfd::EventFd;
 use zerocopy::IntoBytes;
@@ -1447,7 +1447,6 @@ impl Snapshottable for Block {
         Snapshot::new_from_state(&self.state())
     }
 }
-impl Transportable for Block {}
 impl Migratable for Block {
     fn notify_started_migration(&mut self) -> result::Result<(), MigratableError> {
         if let Err(e) = self.disk_image.sync_metadata() {
