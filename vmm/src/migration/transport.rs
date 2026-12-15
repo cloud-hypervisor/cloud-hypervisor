@@ -34,7 +34,7 @@ use vm_memory::{
 use vm_migration::protocol::{
     Command, ConnectionRole, MemoryRangeTable, ProtocolError, Request, Response,
 };
-use vm_migration::tls::{TlsServerConfig, TlsStream};
+use vm_migration::tls::{TlsError, TlsServerConfig, TlsStream};
 use vm_migration::{MigratableError, Snapshot};
 use vmm_sys_util::eventfd::EventFd;
 use zerocopy::IntoBytes;
@@ -139,7 +139,7 @@ enum ConnectionError {
     },
 
     #[error("Error creating TLS server config")]
-    CreateTlsServerConfig(#[source] MigratableError),
+    CreateTlsServerConfig(#[source] TlsError),
 
     #[error("Error binding to UNIX socket {path:?}")]
     BindUnix {
@@ -1271,7 +1271,7 @@ fn set_migration_tcp_options(tcp_stream: &TcpStream) -> io::Result<()> {
 fn tls_handshake(
     socket: TcpStream,
     timeout: Duration,
-    handshake: impl FnOnce(TcpStream) -> Result<TlsStream, MigratableError>,
+    handshake: impl FnOnce(TcpStream) -> Result<TlsStream, TlsError>,
 ) -> Result<TlsStream, MigratableError> {
     // The keepalive and user timeout from set_migration_tcp_options() only
     // detect dead peers: the kernel of a live peer answers them even if the
@@ -1281,7 +1281,7 @@ fn tls_handshake(
         .and_then(|()| socket.set_write_timeout(Some(timeout)))
         .map_err(MigratableError::MigrateSocket)?;
 
-    let stream = handshake(socket)?;
+    let stream = handshake(socket).map_err(MigratableError::Tls)?;
 
     // An established connection can be idle for long, e.g. between pre-copy
     // iterations, so from now on only the keepalive and user timeout apply.
