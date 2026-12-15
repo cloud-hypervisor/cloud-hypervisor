@@ -97,7 +97,7 @@
 //! [start-command]: [`Command::Start`]
 
 use std::cmp::max;
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::iter;
 use std::ops::RangeInclusive;
 
@@ -105,11 +105,12 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use zerocopy::{FromBytes, Immutable, IntoBytes, TryFromBytes};
 
-use crate::MigratableError;
 use crate::bitpos_iterator::BitposIteratorExt;
 
 #[derive(Debug, Error)]
-enum ProtocolError {
+pub enum ProtocolError {
+    #[error("Socket error")]
+    Socket(#[source] io::Error),
     #[error("Unknown connection role {0}")]
     UnknownConnectionRole(u16),
     #[error(
@@ -189,30 +190,27 @@ pub enum ConnectionRole {
 }
 
 impl ConnectionRole {
-    pub fn write_to(self, fd: &mut dyn Write) -> Result<(), MigratableError> {
+    pub fn write_to(self, fd: &mut dyn Write) -> Result<(), ProtocolError> {
         fd.write_all(&(self as u16).to_le_bytes())
-            .map_err(MigratableError::MigrateSocket)
+            .map_err(ProtocolError::Socket)
     }
 
-    pub fn read_from(fd: &mut dyn Read) -> Result<ConnectionRole, MigratableError> {
+    pub fn read_from(fd: &mut dyn Read) -> Result<ConnectionRole, ProtocolError> {
         let mut buf = [0u8; 2];
-        fd.read_exact(&mut buf)
-            .map_err(MigratableError::MigrateSocket)?;
+        fd.read_exact(&mut buf).map_err(ProtocolError::Socket)?;
         ConnectionRole::try_from(u16::from_le_bytes(buf))
     }
 }
 
 impl TryFrom<u16> for ConnectionRole {
-    type Error = MigratableError;
+    type Error = ProtocolError;
 
     fn try_from(value: u16) -> Result<Self, Self::Error> {
         match value {
             0 => Ok(ConnectionRole::Invalid),
             1 => Ok(ConnectionRole::PrecopyMemory),
             2 => Ok(ConnectionRole::Fault),
-            _ => Err(MigratableError::MigrateReceive(
-                ProtocolError::UnknownConnectionRole(value).into(),
-            )),
+            _ => Err(ProtocolError::UnknownConnectionRole(value)),
         }
     }
 }
@@ -301,7 +299,7 @@ impl Request {
     }
 
     /// Returns the sender protocol version from a `Start` request if it is supported.
-    pub fn sender_protocol_version(&self) -> Result<u16, MigratableError> {
+    pub fn sender_protocol_version(&self) -> Result<u16, ProtocolError> {
         assert_eq!(
             self.command(),
             Command::Start,
@@ -315,32 +313,26 @@ impl Request {
                 .map(|version| version.to_string())
                 .collect::<Vec<_>>()
                 .join(", ");
-            return Err(MigratableError::MigrateReceive(
-                ProtocolError::UnsupportedVersion {
-                    version: sender_version,
-                    supported: supported_versions,
-                }
-                .into(),
-            ));
+            return Err(ProtocolError::UnsupportedVersion {
+                version: sender_version,
+                supported: supported_versions,
+            });
         }
 
         Ok(sender_version)
     }
 
-    pub fn read_from(fd: &mut dyn Read) -> Result<Request, MigratableError> {
+    pub fn read_from(fd: &mut dyn Read) -> Result<Request, ProtocolError> {
         let mut buf = [0u8; size_of::<Request>()];
-        fd.read_exact(&mut buf)
-            .map_err(MigratableError::MigrateSocket)?;
+        fd.read_exact(&mut buf).map_err(ProtocolError::Socket)?;
 
         // The command is the only field with invalid values.
         Request::try_read_from_bytes(&buf)
             .map_err(|_| ProtocolError::UnknownCommand(u16::from_ne_bytes([buf[0], buf[1]])))
-            .map_err(|e| MigratableError::MigrateReceive(e.into()))
     }
 
-    pub fn write_to(&self, fd: &mut dyn Write) -> Result<(), MigratableError> {
-        fd.write_all(self.as_bytes())
-            .map_err(MigratableError::MigrateSocket)
+    pub fn write_to(&self, fd: &mut dyn Write) -> Result<(), ProtocolError> {
+        fd.write_all(self.as_bytes()).map_err(ProtocolError::Socket)
     }
 }
 
@@ -386,34 +378,29 @@ impl Response {
         self.length
     }
 
-    pub fn read_from(fd: &mut dyn Read) -> Result<Response, MigratableError> {
+    pub fn read_from(fd: &mut dyn Read) -> Result<Response, ProtocolError> {
         let mut buf = [0u8; size_of::<Response>()];
-        fd.read_exact(&mut buf)
-            .map_err(MigratableError::MigrateSocket)?;
+        fd.read_exact(&mut buf).map_err(ProtocolError::Socket)?;
 
         // The status is the only field with invalid values.
         Response::try_read_from_bytes(&buf)
             .map_err(|_| ProtocolError::UnknownStatus(u16::from_ne_bytes([buf[0], buf[1]])))
-            .map_err(|e| MigratableError::MigrateReceive(e.into()))
     }
 
     /// Return the response if its status is `Ok`.
     ///
     /// Otherwise, returns an error saying that the receiving VMM responded
     /// with an error to the `command` request, which aborts the migration.
-    pub fn ok_or_fatal_error(self, command: Command) -> Result<Response, MigratableError> {
+    pub fn ok_or_fatal_error(self, command: Command) -> Result<Response, ProtocolError> {
         if self.status != Status::Ok {
             // The receiver's actual error is unknown to the sender VMM.
-            return Err(MigratableError::MigrateSend(
-                ProtocolError::ReceiverReportedError(command).into(),
-            ));
+            return Err(ProtocolError::ReceiverReportedError(command));
         }
         Ok(self)
     }
 
-    pub fn write_to(&self, fd: &mut dyn Write) -> Result<(), MigratableError> {
-        fd.write_all(self.as_bytes())
-            .map_err(MigratableError::MigrateSocket)
+    pub fn write_to(&self, fd: &mut dyn Write) -> Result<(), ProtocolError> {
+        fd.write_all(self.as_bytes()).map_err(ProtocolError::Socket)
     }
 }
 
@@ -437,16 +424,15 @@ pub struct MemoryRange {
 }
 
 impl MemoryRange {
-    pub fn read_from(fd: &mut dyn Read) -> Result<MemoryRange, MigratableError> {
+    pub fn read_from(fd: &mut dyn Read) -> Result<MemoryRange, ProtocolError> {
         let mut range = MemoryRange::default();
         fd.read_exact(range.as_mut_bytes())
-            .map_err(MigratableError::MigrateSocket)?;
+            .map_err(ProtocolError::Socket)?;
         Ok(range)
     }
 
-    pub fn write_to(&self, fd: &mut dyn Write) -> Result<(), MigratableError> {
-        fd.write_all(self.as_bytes())
-            .map_err(MigratableError::MigrateSocket)
+    pub fn write_to(&self, fd: &mut dyn Write) -> Result<(), ProtocolError> {
+        fd.write_all(self.as_bytes()).map_err(ProtocolError::Socket)
     }
 }
 
@@ -525,22 +511,19 @@ impl MemoryRangeTable {
         self.data.push(range);
     }
 
-    pub fn read_from(fd: &mut dyn Read, length: u64) -> Result<MemoryRangeTable, MigratableError> {
+    pub fn read_from(fd: &mut dyn Read, length: u64) -> Result<MemoryRangeTable, ProtocolError> {
         if !(length as usize).is_multiple_of(size_of::<MemoryRange>()) {
-            return Err(MigratableError::MigrateReceive(
-                ProtocolError::UnalignedMemoryRangeTable {
-                    length,
-                    range_size: size_of::<MemoryRange>(),
-                }
-                .into(),
-            ));
+            return Err(ProtocolError::UnalignedMemoryRangeTable {
+                length,
+                range_size: size_of::<MemoryRange>(),
+            });
         }
 
         let mut data: Vec<MemoryRange> =
             vec![MemoryRange::default(); length as usize / size_of::<MemoryRange>()];
 
         fd.read_exact(data.as_mut_bytes())
-            .map_err(MigratableError::MigrateSocket)?;
+            .map_err(ProtocolError::Socket)?;
 
         Ok(Self { data })
     }

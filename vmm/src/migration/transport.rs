@@ -31,7 +31,9 @@ use vm_memory::{
     Bytes, GuestAddress, GuestAddressSpace, GuestMemoryError, ReadVolatile, VolatileMemoryError,
     VolatileSlice, WriteVolatile,
 };
-use vm_migration::protocol::{Command, ConnectionRole, MemoryRangeTable, Request, Response};
+use vm_migration::protocol::{
+    Command, ConnectionRole, MemoryRangeTable, ProtocolError, Request, Response,
+};
 use vm_migration::tls::{TlsServerConfig, TlsStream};
 use vm_migration::{MigratableError, Snapshot};
 use vmm_sys_util::eventfd::EventFd;
@@ -747,7 +749,7 @@ impl ReceiveAdditionalConnections {
 
             let req = match Request::read_from(&mut socket) {
                 Ok(req) => req,
-                Err(MigratableError::MigrateSocket(io_error))
+                Err(ProtocolError::Socket(io_error))
                     if io_error.kind() == ErrorKind::UnexpectedEof =>
                 {
                     // EOF is only handled here while reading the next request
@@ -759,7 +761,7 @@ impl ReceiveAdditionalConnections {
                     debug!("Connection closed by peer");
                     return Ok(());
                 }
-                Err(e) => return Err(e),
+                Err(e) => return Err(MigratableError::Protocol(e)),
             };
 
             if req.command() != Command::Memory {
@@ -769,7 +771,9 @@ impl ReceiveAdditionalConnections {
             }
 
             receive_memory_ranges(guest_memory, &req, socket)?;
-            Response::ok().write_to(socket)?;
+            Response::ok()
+                .write_to(socket)
+                .map_err(MigratableError::Protocol)?;
         }
     }
 
@@ -893,7 +897,9 @@ impl SendAdditionalConnections {
         // this case we create one additional thread for each connection.
         for n in 0..configured_connections {
             let mut socket = connect_and_setup_socket(destination, tls_dir)?;
-            ConnectionRole::PrecopyMemory.write_to(&mut socket)?;
+            ConnectionRole::PrecopyMemory
+                .write_to(&mut socket)
+                .map_err(MigratableError::Protocol)?;
             let guest_memory = guest_memory.clone();
             let message_rx = Arc::clone(&message_rx);
             let worker_error = Arc::clone(&worker_error);
@@ -1361,7 +1367,9 @@ pub(crate) fn open_fault_connection(
     tls_dir: Option<&Path>,
 ) -> Result<SocketStream, MigratableError> {
     let mut socket = connect_and_setup_socket(destination_url, tls_dir)?;
-    ConnectionRole::Fault.write_to(&mut socket)?;
+    ConnectionRole::Fault
+        .write_to(&mut socket)
+        .map_err(MigratableError::Protocol)?;
 
     // The destination only sends a request when the guest faults on a page,
     // which can take arbitrarily long.
@@ -1408,9 +1416,10 @@ pub(crate) fn expect_ok_response(
     socket: &mut SocketStream,
     command: Command,
 ) -> Result<(), MigratableError> {
-    Response::read_from(socket)?
-        .ok_or_fatal_error(command)
+    Response::read_from(socket)
+        .and_then(|response| response.ok_or_fatal_error(command))
         .map(|_| ())
+        .map_err(MigratableError::Protocol)
 }
 
 /// Send a request and validate that the peer responds with OK.
@@ -1418,7 +1427,9 @@ pub(crate) fn send_request_expect_ok(
     socket: &mut SocketStream,
     request: Request,
 ) -> Result<(), MigratableError> {
-    request.write_to(socket)?;
+    request
+        .write_to(socket)
+        .map_err(MigratableError::Protocol)?;
     expect_ok_response(socket, request.command())
 }
 
@@ -1430,7 +1441,9 @@ pub(crate) fn send_config(
     let config_data = serde_json::to_vec(config)
         .map_err(TransportError::SerializeConfig)
         .map_err(|e| MigratableError::MigrateSend(e.into()))?;
-    Request::config(config_data.len() as u64).write_to(socket)?;
+    Request::config(config_data.len() as u64)
+        .write_to(socket)
+        .map_err(MigratableError::Protocol)?;
     socket
         .write_all(&config_data)
         .map_err(MigratableError::MigrateSocket)?;
@@ -1460,7 +1473,9 @@ pub(crate) fn send_state(
     let snapshot_data = serde_json::to_vec(snapshot)
         .map_err(TransportError::SerializeSnapshot)
         .map_err(|e| MigratableError::MigrateSend(e.into()))?;
-    Request::state(snapshot_data.len() as u64).write_to(socket)?;
+    Request::state(snapshot_data.len() as u64)
+        .write_to(socket)
+        .map_err(MigratableError::Protocol)?;
     socket
         .write_all(&snapshot_data)
         .map_err(MigratableError::MigrateSocket)?;
@@ -1587,7 +1602,8 @@ pub(crate) fn receive_memory_ranges(
 ) -> Result<(), MigratableError> {
     debug_assert_eq!(req.command(), Command::Memory);
     // Read the memory table
-    let ranges = MemoryRangeTable::read_from(socket, req.length())?;
+    let ranges =
+        MemoryRangeTable::read_from(socket, req.length()).map_err(MigratableError::Protocol)?;
 
     // And then the memory itself
     let mem = guest_memory.memory();

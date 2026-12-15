@@ -318,7 +318,14 @@ pub(crate) enum MigrationSendError {
     SendMemoryFdRequest {
         slot: u32,
         #[source]
-        source: MigratableError,
+        source: ProtocolError,
+    },
+
+    #[error("Error receiving the response to the memory fd for slot {slot}")]
+    MemoryFdResponse {
+        slot: u32,
+        #[source]
+        source: ProtocolError,
     },
 
     #[error("Error sending memory fd for slot {slot}")]
@@ -359,7 +366,7 @@ enum MigrationReceiveError {
         state: &'static str,
         hint: &'static str,
         #[source]
-        source: MigratableError,
+        source: ProtocolError,
     },
 
     #[error("Migration command {command:?} failed")]
@@ -373,7 +380,7 @@ enum MigrationReceiveError {
     AcknowledgeCommand {
         command: Command,
         #[source]
-        source: MigratableError,
+        source: ProtocolError,
     },
 
     #[error("Error deserialising config")]
@@ -1358,7 +1365,9 @@ impl Vmm {
         match state {
             Established => match req.command() {
                 Command::Start => {
-                    let migration_protocol_version = req.sender_protocol_version()?;
+                    let migration_protocol_version = req
+                        .sender_protocol_version()
+                        .map_err(MigratableError::Protocol)?;
                     debug!("Using migration protocol {migration_protocol_version}");
                     Ok(Started)
                 }
@@ -1461,7 +1470,7 @@ impl Vmm {
         while !matches!(state, ReceiveMigrationState::Completed) {
             let req = Request::read_from(&mut socket).map_err(|e| {
                 let hint = match &e {
-                    MigratableError::MigrateSocket(io_error)
+                    ProtocolError::Socket(io_error)
                         if io_error.kind() == io::ErrorKind::UnexpectedEof =>
                     {
                         " (sender likely failed)"
@@ -2306,7 +2315,7 @@ impl Vmm {
         loop {
             let req = match Request::read_from(&mut socket) {
                 Ok(r) => r,
-                Err(MigratableError::MigrateSocket(e))
+                Err(ProtocolError::Socket(e))
                     if matches!(
                         e.kind(),
                         io::ErrorKind::UnexpectedEof | io::ErrorKind::BrokenPipe
@@ -2315,12 +2324,13 @@ impl Vmm {
                     info!("Postcopy: destination closed the fault connection — drain complete");
                     return Ok(());
                 }
-                Err(e) => return Err(e),
+                Err(e) => return Err(MigratableError::Protocol(e)),
             };
 
             match req.command() {
                 Command::PageFault => {
-                    let range = MemoryRange::read_from(&mut socket)?;
+                    let range =
+                        MemoryRange::read_from(&mut socket).map_err(MigratableError::Protocol)?;
                     let len = range.length as usize;
                     const MAX_PAGE: usize = 1 << 30; // 1 GiB
                     if len == 0 || len > MAX_PAGE {
@@ -2337,7 +2347,9 @@ impl Vmm {
                             source,
                         })
                         .map_err(|e| MigratableError::MigrateSend(e.into()))?;
-                    Response::new(Status::Ok, range.length).write_to(&mut socket)?;
+                    Response::new(Status::Ok, range.length)
+                        .write_to(&mut socket)
+                        .map_err(MigratableError::Protocol)?;
                     socket
                         .write_all(&buf[..len])
                         .map_err(MigratableError::MigrateSocket)?;

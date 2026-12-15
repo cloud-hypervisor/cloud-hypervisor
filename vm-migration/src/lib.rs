@@ -104,6 +104,9 @@ pub enum MigratableError {
     #[error("Socket error")]
     MigrateSocket(#[source] io::Error),
 
+    #[error("Migration protocol error")]
+    Protocol(#[source] protocol::ProtocolError),
+
     #[error("Failed to start dirty logging for migratable component")]
     StartDirtyLog(#[source] Box<dyn StdError + Send + Sync>),
 
