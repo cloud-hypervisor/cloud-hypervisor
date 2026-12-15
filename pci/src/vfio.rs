@@ -153,20 +153,12 @@ pub enum VfioPciError {
     },
     #[error("Region size {0:#x} is not a multiple of 4 KiB")]
     RegionSize(u64),
-    #[error("Failed to retrieve MsiConfigState")]
-    RetrieveMsiConfigState(#[source] MigratableError),
-    #[error("Failed to retrieve MsixConfigState")]
-    RetrieveMsixConfigState(#[source] MigratableError),
-    #[error("Failed to retrieve PciConfigurationState")]
-    RetrievePciConfigurationState(#[source] MigratableError),
-    #[error("Failed to retrieve VfioCommonState")]
-    RetrieveVfioCommonState(#[source] MigratableError),
+    #[error("Failed to retrieve state from snapshot")]
+    RetrieveState(#[source] MigratableError),
     #[error("No space left for the extended capability {0:#x}")]
     ExtendedCapNoSpace(u16),
     #[error("Mismatched dwords and write masks for the extended capability {0:#x}")]
     ExtendedCapMismatchedWriteMasks(u16),
-    #[error("Failed to retrieve VfioMigrationData")]
-    RetrieveVfioMigrationData(#[source] MigratableError),
     #[error("Snapshot carries VFIO migration state but the device does not support migration")]
     MigrationStateWithoutSupport,
     #[error("Failed to base64-decode the VFIO migration blob: {0}")]
@@ -1222,7 +1214,7 @@ impl VfioCommon {
         config: VfioCommonConfig,
     ) -> Result<Self, VfioPciError> {
         let pci_configuration_state = vm_migration::state_from_id(snapshot, PCI_CONFIGURATION_ID)
-            .map_err(VfioPciError::RetrievePciConfigurationState)?;
+            .map_err(VfioPciError::RetrieveState)?;
 
         let configuration = PciConfiguration::new(
             0,
@@ -1287,16 +1279,16 @@ impl VfioCommon {
             .as_ref()
             .map(|s| s.to_state())
             .transpose()
-            .map_err(VfioPciError::RetrieveVfioCommonState)?;
+            .map_err(VfioPciError::RetrieveState)?;
         let msi_state = vm_migration::state_from_id(snapshot, MSI_CONFIG_ID)
-            .map_err(VfioPciError::RetrieveMsiConfigState)?;
+            .map_err(VfioPciError::RetrieveState)?;
         let msix_state = vm_migration::state_from_id(snapshot, MSIX_CONFIG_ID)
-            .map_err(VfioPciError::RetrieveMsixConfigState)?;
+            .map_err(VfioPciError::RetrieveState)?;
 
         if let Some(state) = state.as_ref() {
             let mig: Option<VfioMigrationData> =
                 vm_migration::state_from_id(snapshot, VFIO_MIGRATION_ID)
-                    .map_err(VfioPciError::RetrieveVfioMigrationData)?;
+                    .map_err(VfioPciError::RetrieveState)?;
             vfio_common.set_state(state, msi_state, msix_state, mig)?;
         } else {
             vfio_common.parse_capabilities(bdf)?;

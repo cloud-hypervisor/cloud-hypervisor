@@ -34,10 +34,8 @@ const IVSHMEM_REG_BAR_SIZE: u64 = 0x100;
 
 #[derive(Debug, Error)]
 pub enum IvshmemError {
-    #[error("Failed to retrieve PciConfigurationState")]
-    RetrievePciConfigurationState(#[source] MigratableError),
-    #[error("Failed to retrieve IvshmemDeviceState")]
-    RetrieveIvshmemDeviceStateState(#[source] MigratableError),
+    #[error("Failed to retrieve state from snapshot")]
+    RetrieveState(#[source] MigratableError),
 }
 
 #[derive(Copy, Clone)]
@@ -90,13 +88,13 @@ impl IvshmemDevice {
     ) -> Result<Self, IvshmemError> {
         let region = PciBarRegion::new(region);
         let pci_configuration_state = vm_migration::state_from_id(snapshot, PCI_CONFIGURATION_ID)
-            .map_err(IvshmemError::RetrievePciConfigurationState)?;
+            .map_err(IvshmemError::RetrieveState)?;
 
         let state: Option<IvshmemDeviceState> = snapshot
             .as_ref()
             .map(|s| s.to_state())
             .transpose()
-            .map_err(IvshmemError::RetrieveIvshmemDeviceStateState)?;
+            .map_err(IvshmemError::RetrieveState)?;
 
         let configuration = PciConfiguration::new(
             IVSHMEM_VENDOR_ID,

@@ -34,8 +34,8 @@ const PVPANIC_CRASH_LOADED: u8 = 1 << 1;
 pub enum PvPanicError {
     #[error("Failed creating PvPanicDevice")]
     CreatePvPanicDevice(#[source] MigratableError),
-    #[error("Failed to retrieve PciConfigurationState")]
-    RetrievePciConfigurationState(#[source] MigratableError),
+    #[error("Failed to retrieve state from snapshot")]
+    RetrieveState(#[source] MigratableError),
 }
 
 #[derive(Copy, Clone)]
@@ -67,7 +67,7 @@ pub struct PvPanicDeviceState {
 impl PvPanicDevice {
     pub fn new(id: String, bdf: PciBdf, snapshot: Option<&Snapshot>) -> Result<Self, PvPanicError> {
         let pci_configuration_state = vm_migration::state_from_id(snapshot, PCI_CONFIGURATION_ID)
-            .map_err(PvPanicError::RetrievePciConfigurationState)?;
+            .map_err(PvPanicError::RetrieveState)?;
 
         let configuration = PciConfiguration::new(
             PVPANIC_VENDOR_ID,
