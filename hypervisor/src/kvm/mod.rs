@@ -3632,7 +3632,7 @@ impl cpu::Vcpu for KvmVcpu {
         let mut regs = self
             .fd
             .get_regs()
-            .map_err(|e: kvm_ioctls::Error| cpu::HypervisorCpuError::GetRegister(e.into()))?;
+            .map_err(|e| cpu::HypervisorCpuError::GetStandardRegs(e.into()))?;
         regs.rip = vmsa.rip;
         regs.rdx = vmsa.rdx;
         regs.rflags = vmsa.rflags;
@@ -3654,7 +3654,7 @@ impl cpu::Vcpu for KvmVcpu {
 
         self.fd
             .set_regs(&regs)
-            .map_err(|e: kvm_ioctls::Error| cpu::HypervisorCpuError::SetRegister(e.into()))?;
+            .map_err(|e| cpu::HypervisorCpuError::SetStandardRegs(e.into()))?;
 
         Ok(())
     }
