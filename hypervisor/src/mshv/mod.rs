@@ -563,7 +563,10 @@ impl cpu::Vcpu for MshvVcpu {
         Ok(self
             .fd
             .get_regs()
-            .map_err(|e| cpu::HypervisorCpuError::GetStandardRegs(e.into()))?
+            .map_err(|e| cpu::HypervisorCpuError::StandardRegs {
+                access: cpu::Access::Get,
+                source: e.into(),
+            })?
             .into())
     }
 
@@ -572,7 +575,10 @@ impl cpu::Vcpu for MshvVcpu {
         let regs = (*regs).into();
         self.fd
             .set_regs(&regs)
-            .map_err(|e| cpu::HypervisorCpuError::SetStandardRegs(e.into()))
+            .map_err(|e| cpu::HypervisorCpuError::StandardRegs {
+                access: cpu::Access::Set,
+                source: e.into(),
+            })
     }
 
     #[cfg(target_arch = "x86_64")]
@@ -581,7 +587,10 @@ impl cpu::Vcpu for MshvVcpu {
         Ok(self
             .fd
             .get_sregs()
-            .map_err(|e| cpu::HypervisorCpuError::GetSpecialRegs(e.into()))?
+            .map_err(|e| cpu::HypervisorCpuError::SpecialRegs {
+                access: cpu::Access::Get,
+                source: e.into(),
+            })?
             .into())
     }
 
@@ -591,7 +600,10 @@ impl cpu::Vcpu for MshvVcpu {
         let sregs = (*sregs).into();
         self.fd
             .set_sregs(&sregs)
-            .map_err(|e| cpu::HypervisorCpuError::SetSpecialRegs(e.into()))
+            .map_err(|e| cpu::HypervisorCpuError::SpecialRegs {
+                access: cpu::Access::Set,
+                source: e.into(),
+            })
     }
 
     #[cfg(target_arch = "x86_64")]
@@ -600,7 +612,10 @@ impl cpu::Vcpu for MshvVcpu {
         Ok(self
             .fd
             .get_fpu()
-            .map_err(|e| cpu::HypervisorCpuError::GetFloatingPointRegs(e.into()))?
+            .map_err(|e| cpu::HypervisorCpuError::FloatingPointRegs {
+                access: cpu::Access::Get,
+                source: e.into(),
+            })?
             .into())
     }
 
@@ -610,7 +625,10 @@ impl cpu::Vcpu for MshvVcpu {
         let fpu: mshv_bindings::FloatingPointUnit = (*fpu).clone().into();
         self.fd
             .set_fpu(&fpu)
-            .map_err(|e| cpu::HypervisorCpuError::SetFloatingPointRegs(e.into()))
+            .map_err(|e| cpu::HypervisorCpuError::FloatingPointRegs {
+                access: cpu::Access::Set,
+                source: e.into(),
+            })
     }
 
     #[cfg(target_arch = "x86_64")]
@@ -618,10 +636,13 @@ impl cpu::Vcpu for MshvVcpu {
     fn get_msrs(&self, msrs: &mut Vec<MsrEntry>) -> cpu::Result<usize> {
         let mshv_msrs: Vec<msr_entry> = msrs.iter().map(|e| (*e).into()).collect();
         let mut mshv_msrs = MsrEntries::from_entries(&mshv_msrs).unwrap();
-        let succ = self
-            .fd
-            .get_msrs(&mut mshv_msrs)
-            .map_err(|e| cpu::HypervisorCpuError::GetMsrEntries(e.into()))?;
+        let succ =
+            self.fd
+                .get_msrs(&mut mshv_msrs)
+                .map_err(|e| cpu::HypervisorCpuError::MsrEntries {
+                    access: cpu::Access::Get,
+                    source: e.into(),
+                })?;
 
         msrs[..succ].copy_from_slice(
             &mshv_msrs.as_slice()[..succ]
@@ -641,7 +662,10 @@ impl cpu::Vcpu for MshvVcpu {
         let mshv_msrs = MsrEntries::from_entries(&mshv_msrs).unwrap();
         self.fd
             .set_msrs(&mshv_msrs)
-            .map_err(|e| cpu::HypervisorCpuError::SetMsrEntries(e.into()))
+            .map_err(|e| cpu::HypervisorCpuError::MsrEntries {
+                access: cpu::Access::Set,
+                source: e.into(),
+            })
     }
 
     #[cfg(target_arch = "x86_64")]
@@ -928,8 +952,12 @@ impl cpu::Vcpu for MshvVcpu {
                             );
                             let arr_reg_name_value =
                                 [(hv_register_name_HV_X64_REGISTER_GHCB, ghcb_response)];
-                            set_registers_64!(self.fd, arr_reg_name_value)
-                                .map_err(|e| cpu::HypervisorCpuError::SetRegisters(e.into()))?;
+                            set_registers_64!(self.fd, arr_reg_name_value).map_err(|e| {
+                                cpu::HypervisorCpuError::Registers {
+                                    access: cpu::Access::Set,
+                                    source: e.into(),
+                                }
+                            })?;
                         }
                         GHCB_INFO_REGISTER_REQUEST => {
                             let mut ghcb_gpa = hv_x64_register_sev_ghcb::default();
@@ -952,8 +980,12 @@ impl cpu::Vcpu for MshvVcpu {
                                 )]
                             };
 
-                            set_registers_64!(self.fd, reg_name_value)
-                                .map_err(|e| cpu::HypervisorCpuError::SetRegisters(e.into()))?;
+                            set_registers_64!(self.fd, reg_name_value).map_err(|e| {
+                                cpu::HypervisorCpuError::Registers {
+                                    access: cpu::Access::Set,
+                                    source: e.into(),
+                                }
+                            })?;
 
                             let mut resp_ghcb_msr = svm_ghcb_msr::default();
                             // SAFETY: Accessing a union element from bindgen generated bindings.
@@ -974,8 +1006,12 @@ impl cpu::Vcpu for MshvVcpu {
                                 )]
                             };
 
-                            set_registers_64!(self.fd, reg_name_value)
-                                .map_err(|e| cpu::HypervisorCpuError::SetRegisters(e.into()))?;
+                            set_registers_64!(self.fd, reg_name_value).map_err(|e| {
+                                cpu::HypervisorCpuError::Registers {
+                                    access: cpu::Access::Set,
+                                    source: e.into(),
+                                }
+                            })?;
                         }
                         GHCB_INFO_SEV_INFO_REQUEST => {
                             let sev_cpuid_function = 0x8000_001F;
@@ -997,8 +1033,12 @@ impl cpu::Vcpu for MshvVcpu {
 
                             let arr_reg_name_value =
                                 [(hv_register_name_HV_X64_REGISTER_GHCB, ghcb_response)];
-                            set_registers_64!(self.fd, arr_reg_name_value)
-                                .map_err(|e| cpu::HypervisorCpuError::SetRegisters(e.into()))?;
+                            set_registers_64!(self.fd, arr_reg_name_value).map_err(|e| {
+                                cpu::HypervisorCpuError::Registers {
+                                    access: cpu::Access::Set,
+                                    source: e.into(),
+                                }
+                            })?;
                         }
                         GHCB_INFO_NORMAL => {
                             let exit_code =
@@ -1040,7 +1080,10 @@ impl cpu::Vcpu for MshvVcpu {
                                                 )]
                                             };
                                             set_registers_64!(self.fd, reg_names).map_err(|e| {
-                                                cpu::HypervisorCpuError::SetRegisters(e.into())
+                                                cpu::HypervisorCpuError::Registers {
+                                                    access: cpu::Access::Set,
+                                                    source: e.into(),
+                                                }
                                             })?;
 
                                             set_svm_field_u64_ptr!(ghcb, exit_info2, exit_info2);
@@ -1367,16 +1410,24 @@ impl cpu::Vcpu for MshvVcpu {
             hv_register_name_HV_ARM64_REGISTER_PSTATE,
             regs::PSTATE_FAULT_BITS_64_EL1H,
         )];
-        set_registers_64!(self.fd, arr_reg_name_value)
-            .map_err(|e| cpu::HypervisorCpuError::SetRegisters(e.into()))?;
+        set_registers_64!(self.fd, arr_reg_name_value).map_err(|e| {
+            cpu::HypervisorCpuError::Registers {
+                access: cpu::Access::Set,
+                source: e.into(),
+            }
+        })?;
 
         if cpu_id == 0 {
             let arr_reg_name_value = [
                 (hv_register_name_HV_ARM64_REGISTER_PC, boot_ip),
                 (hv_register_name_HV_ARM64_REGISTER_X0, fdt_start),
             ];
-            set_registers_64!(self.fd, arr_reg_name_value)
-                .map_err(|e| cpu::HypervisorCpuError::SetRegisters(e.into()))?;
+            set_registers_64!(self.fd, arr_reg_name_value).map_err(|e| {
+                cpu::HypervisorCpuError::Registers {
+                    access: cpu::Access::Set,
+                    source: e.into(),
+                }
+            })?;
         }
 
         Ok(())
@@ -1392,7 +1443,10 @@ impl cpu::Vcpu for MshvVcpu {
         }];
         self.fd
             .get_reg(&mut reg_assocs)
-            .map_err(|e| cpu::HypervisorCpuError::GetRegisters(e.into()))?;
+            .map_err(|e| cpu::HypervisorCpuError::Registers {
+                access: cpu::Access::Get,
+                source: e.into(),
+            })?;
 
         // SAFETY: Accessing a union element from bindgen generated definition.
         let res = unsafe { reg_assocs[0].value.reg64 };
@@ -1451,11 +1505,17 @@ impl cpu::Vcpu for MshvVcpu {
         let cpuid: Vec<mshv_bindings::hv_cpuid_entry> = cpuid.iter().map(|e| (*e).into()).collect();
         let mshv_cpuid = <CpuId>::from_entries(&cpuid)
             .map_err(Error::CreateCpuId)
-            .map_err(|e| cpu::HypervisorCpuError::SetCpuid(e.into()))?;
+            .map_err(|e| cpu::HypervisorCpuError::Cpuid {
+                access: cpu::Access::Set,
+                source: e.into(),
+            })?;
 
         self.fd
             .register_intercept_result_cpuid(&mshv_cpuid)
-            .map_err(|e| cpu::HypervisorCpuError::SetCpuid(e.into()))
+            .map_err(|e| cpu::HypervisorCpuError::Cpuid {
+                access: cpu::Access::Set,
+                source: e.into(),
+            })
     }
 
     #[cfg(target_arch = "x86_64")]
@@ -1475,7 +1535,10 @@ impl cpu::Vcpu for MshvVcpu {
     ) -> cpu::Result<[u32; 4]> {
         self.fd
             .get_cpuid_values(function, index, xfem, xss)
-            .map_err(|e| cpu::HypervisorCpuError::GetCpuid(e.into()))
+            .map_err(|e| cpu::HypervisorCpuError::Cpuid {
+                access: cpu::Access::Get,
+                source: e.into(),
+            })
     }
 
     #[cfg(target_arch = "x86_64")]
@@ -1484,7 +1547,10 @@ impl cpu::Vcpu for MshvVcpu {
         Ok(self
             .fd
             .get_lapic()
-            .map_err(|e| cpu::HypervisorCpuError::GetlapicState(e.into()))?
+            .map_err(|e| cpu::HypervisorCpuError::LapicState {
+                access: cpu::Access::Get,
+                source: e.into(),
+            })?
             .into())
     }
 
@@ -1494,7 +1560,10 @@ impl cpu::Vcpu for MshvVcpu {
         let lapic: mshv_bindings::LapicState = (*lapic).clone().into();
         self.fd
             .set_lapic(&lapic)
-            .map_err(|e| cpu::HypervisorCpuError::SetLapicState(e.into()))
+            .map_err(|e| cpu::HypervisorCpuError::LapicState {
+                access: cpu::Access::Set,
+                source: e.into(),
+            })
     }
 
     /// Returns the vcpu's current "multiprocessing state".
@@ -1522,14 +1591,23 @@ impl cpu::Vcpu for MshvVcpu {
         if self.vp_index == 0 {
             self.fd
                 .set_misc_regs(&state.misc)
-                .map_err(|e| cpu::HypervisorCpuError::SetMiscRegs(e.into()))?;
+                .map_err(|e| cpu::HypervisorCpuError::MiscRegs {
+                    access: cpu::Access::Set,
+                    source: e.into(),
+                })?;
         }
         self.fd
             .set_debug_regs(&state.dbg)
-            .map_err(|e| cpu::HypervisorCpuError::SetDebugRegs(e.into()))?;
+            .map_err(|e| cpu::HypervisorCpuError::DebugRegs {
+                access: cpu::Access::Set,
+                source: e.into(),
+            })?;
         self.fd
             .set_all_vp_state_components(&mut state.vp_states)
-            .map_err(|e| cpu::HypervisorCpuError::SetAllVpStateComponents(e.into()))?;
+            .map_err(|e| cpu::HypervisorCpuError::VpStateComponents {
+                access: cpu::Access::Set,
+                source: e.into(),
+            })?;
         Ok(())
     }
 
@@ -1552,15 +1630,23 @@ impl cpu::Vcpu for MshvVcpu {
         let misc = self
             .fd
             .get_misc_regs()
-            .map_err(|e| cpu::HypervisorCpuError::GetMiscRegs(e.into()))?;
+            .map_err(|e| cpu::HypervisorCpuError::MiscRegs {
+                access: cpu::Access::Get,
+                source: e.into(),
+            })?;
         let dbg = self
             .fd
             .get_debug_regs()
-            .map_err(|e| cpu::HypervisorCpuError::GetDebugRegs(e.into()))?;
-        let vp_states = self
-            .fd
-            .get_all_vp_state_components()
-            .map_err(|e| cpu::HypervisorCpuError::GetAllVpStateComponents(e.into()))?;
+            .map_err(|e| cpu::HypervisorCpuError::DebugRegs {
+                access: cpu::Access::Get,
+                source: e.into(),
+            })?;
+        let vp_states = self.fd.get_all_vp_state_components().map_err(|e| {
+            cpu::HypervisorCpuError::VpStateComponents {
+                access: cpu::Access::Get,
+                source: e.into(),
+            }
+        })?;
 
         Ok(VcpuMshvState {
             msrs,
@@ -1650,8 +1736,12 @@ impl cpu::Vcpu for MshvVcpu {
             hv_register_name_HV_ARM64_REGISTER_GICR_BASE_GPA,
             gicr_base_addr,
         )];
-        set_registers_64!(self.fd, arr_reg_name_value)
-            .map_err(|e| cpu::HypervisorCpuError::SetRegisters(e.into()))?;
+        set_registers_64!(self.fd, arr_reg_name_value).map_err(|e| {
+            cpu::HypervisorCpuError::Registers {
+                access: cpu::Access::Set,
+                source: e.into(),
+            }
+        })?;
 
         Ok(())
     }
@@ -1691,8 +1781,12 @@ impl MshvVcpu {
             )]
         };
 
-        set_registers_64!(self.fd, reg_name_value)
-            .map_err(|e| cpu::HypervisorCpuError::SetRegisters(e.into()))?;
+        set_registers_64!(self.fd, reg_name_value).map_err(|e| {
+            cpu::HypervisorCpuError::Registers {
+                access: cpu::Access::Set,
+                source: e.into(),
+            }
+        })?;
 
         Ok(())
     }
@@ -1701,7 +1795,10 @@ impl MshvVcpu {
     fn get_xcrs(&self) -> cpu::Result<ExtendedControlRegisters> {
         self.fd
             .get_xcrs()
-            .map_err(|e| cpu::HypervisorCpuError::GetXcsr(e.into()))
+            .map_err(|e| cpu::HypervisorCpuError::Xcrs {
+                access: cpu::Access::Get,
+                source: e.into(),
+            })
     }
 
     #[cfg(target_arch = "x86_64")]
@@ -1709,7 +1806,10 @@ impl MshvVcpu {
     fn set_xcrs(&self, xcrs: &ExtendedControlRegisters) -> cpu::Result<()> {
         self.fd
             .set_xcrs(xcrs)
-            .map_err(|e| cpu::HypervisorCpuError::SetXcsr(e.into()))
+            .map_err(|e| cpu::HypervisorCpuError::Xcrs {
+                access: cpu::Access::Set,
+                source: e.into(),
+            })
     }
 
     #[cfg(target_arch = "x86_64")]
@@ -1718,7 +1818,10 @@ impl MshvVcpu {
     fn get_vcpu_events(&self) -> cpu::Result<VcpuEvents> {
         self.fd
             .get_vcpu_events()
-            .map_err(|e| cpu::HypervisorCpuError::GetVcpuEvents(e.into()))
+            .map_err(|e| cpu::HypervisorCpuError::VcpuEvents {
+                access: cpu::Access::Get,
+                source: e.into(),
+            })
     }
 
     #[cfg(target_arch = "x86_64")]
@@ -1727,7 +1830,10 @@ impl MshvVcpu {
     fn set_vcpu_events(&self, events: &VcpuEvents) -> cpu::Result<()> {
         self.fd
             .set_vcpu_events(events)
-            .map_err(|e| cpu::HypervisorCpuError::SetVcpuEvents(e.into()))
+            .map_err(|e| cpu::HypervisorCpuError::VcpuEvents {
+                access: cpu::Access::Set,
+                source: e.into(),
+            })
     }
 
     /// Clear SW_EXIT_INFO1 register for SEV-SNP guests.
@@ -1796,8 +1902,12 @@ impl MshvVcpu {
                 ),
                 (hv_register_name_HV_X64_REGISTER_RAX, ret_rax),
             ];
-            set_registers_64!(self.fd, arr_reg_name_value)
-                .map_err(|e| cpu::HypervisorCpuError::SetRegisters(e.into()))?;
+            set_registers_64!(self.fd, arr_reg_name_value).map_err(|e| {
+                cpu::HypervisorCpuError::Registers {
+                    access: cpu::Access::Set,
+                    source: e.into(),
+                }
+            })?;
         }
         Ok(())
     }

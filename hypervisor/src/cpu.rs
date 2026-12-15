@@ -11,7 +11,7 @@
 //
 
 use std::error::Error as StdError;
-use std::result;
+use std::{fmt, result};
 
 #[cfg(feature = "sev_snp")]
 use igvm::snp_defs::SevVmsa;
@@ -40,130 +40,152 @@ pub enum CpuVendor {
     AMD,
 }
 
+/// Whether reading or writing vCPU state failed, see [`HypervisorCpuError`].
+#[derive(Clone, Copy, Debug)]
+pub enum Access {
+    Get,
+    Set,
+}
+
+impl fmt::Display for Access {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Access::Get => "get",
+            Access::Set => "set",
+        })
+    }
+}
+
 #[derive(Error, Debug)]
 /// Enum for CPU error
 pub enum HypervisorCpuError {
-    /// Setting standard registers error
-    #[error("Failed to set standard register")]
-    SetStandardRegs(#[source] Box<dyn StdError + Send + Sync>),
-    /// Setting standard registers error
-    #[error("Failed to get standard registers")]
-    GetStandardRegs(#[source] Box<dyn StdError + Send + Sync>),
-    /// Setting special register error
-    #[error("Failed to set special registers")]
-    SetSpecialRegs(#[source] Box<dyn StdError + Send + Sync>),
-    /// Getting standard register error
-    #[error("Failed to get special registers")]
-    GetSpecialRegs(#[source] Box<dyn StdError + Send + Sync>),
-    /// Setting floating point registers error
-    #[error("Failed to set floating point registers")]
-    SetFloatingPointRegs(#[source] Box<dyn StdError + Send + Sync>),
-    /// Getting floating point register error
-    #[error("Failed to get floating points registers")]
-    GetFloatingPointRegs(#[source] Box<dyn StdError + Send + Sync>),
-    /// Setting Cpuid error
-    #[error("Failed to set Cpuid")]
-    SetCpuid(#[source] Box<dyn StdError + Send + Sync>),
-    /// Getting Cpuid error
-    #[error("Failed to get CPUID entries")]
-    GetCpuid(#[source] Box<dyn StdError + Send + Sync>),
-    /// Setting lapic state error
-    #[error("Failed to set Lapic state")]
-    SetLapicState(#[source] Box<dyn StdError + Send + Sync>),
-    /// Getting Lapic state error
-    #[error("Failed to get Lapic state")]
-    GetlapicState(#[source] Box<dyn StdError + Send + Sync>),
-    /// Setting MSR entries error
-    #[error("Failed to set Msr entries")]
-    SetMsrEntries(#[source] Box<dyn StdError + Send + Sync>),
+    /// Getting or setting standard registers error
+    #[error("Failed to {access} standard registers")]
+    StandardRegs {
+        access: Access,
+        #[source]
+        source: Box<dyn StdError + Send + Sync>,
+    },
+    /// Getting or setting special registers error
+    #[error("Failed to {access} special registers")]
+    SpecialRegs {
+        access: Access,
+        #[source]
+        source: Box<dyn StdError + Send + Sync>,
+    },
+    /// Getting or setting floating point registers error
+    #[error("Failed to {access} floating point registers")]
+    FloatingPointRegs {
+        access: Access,
+        #[source]
+        source: Box<dyn StdError + Send + Sync>,
+    },
+    /// Getting or setting CPUID entries error
+    #[error("Failed to {access} CPUID entries")]
+    Cpuid {
+        access: Access,
+        #[source]
+        source: Box<dyn StdError + Send + Sync>,
+    },
+    /// Getting or setting LAPIC state error
+    #[error("Failed to {access} LAPIC state")]
+    LapicState {
+        access: Access,
+        #[source]
+        source: Box<dyn StdError + Send + Sync>,
+    },
+    /// Getting or setting MSR entries error
+    #[error("Failed to {access} MSR entries")]
+    MsrEntries {
+        access: Access,
+        #[source]
+        source: Box<dyn StdError + Send + Sync>,
+    },
     /// Restoring required feature MSR
     #[error("Failed to restore required feature MSR")]
     RestoreFeatureMsr,
-    /// Getting Msr entries error
-    #[error("Failed to get Msr entries")]
-    GetMsrEntries(#[source] Box<dyn StdError + Send + Sync>),
-    /// Setting multi-processing  state error
-    #[error("Failed to set MP state")]
-    SetMpState(#[source] Box<dyn StdError + Send + Sync>),
-    /// Getting multi-processing  state error
-    #[error("Failed to get MP state")]
-    GetMpState(#[source] Box<dyn StdError + Send + Sync>),
-    /// Setting Saved Processor Extended States error
+    /// Getting or setting MP state error
+    #[error("Failed to {access} MP state")]
+    MpState {
+        access: Access,
+        #[source]
+        source: Box<dyn StdError + Send + Sync>,
+    },
+    /// Getting or setting saved processor extended states error
     #[cfg(feature = "kvm")]
-    #[error("Failed to set Saved Processor Extended States")]
-    SetXsaveState(#[source] Box<dyn StdError + Send + Sync>),
-    /// Getting Saved Processor Extended States error
-    #[cfg(feature = "kvm")]
-    #[error("Failed to get Saved Processor Extended States")]
-    GetXsaveState(#[source] Box<dyn StdError + Send + Sync>),
-    /// Getting the VP state components error
+    #[error("Failed to {access} saved processor extended states")]
+    XsaveState {
+        access: Access,
+        #[source]
+        source: Box<dyn StdError + Send + Sync>,
+    },
+    /// Getting or setting VP state components error
     #[cfg(feature = "mshv")]
-    #[error("Failed to get VP State Components")]
-    GetAllVpStateComponents(#[source] Box<dyn StdError + Send + Sync>),
-    /// Setting the VP state components error
-    #[cfg(feature = "mshv")]
-    #[error("Failed to set VP State Components")]
-    SetAllVpStateComponents(#[source] Box<dyn StdError + Send + Sync>),
-    /// Setting Extended Control Registers error
-    #[error("Failed to set Extended Control Registers")]
-    SetXcsr(#[source] Box<dyn StdError + Send + Sync>),
-    /// Getting Extended Control Registers error
-    #[error("Failed to get Extended Control Registers")]
-    GetXcsr(#[source] Box<dyn StdError + Send + Sync>),
+    #[error("Failed to {access} VP state components")]
+    VpStateComponents {
+        access: Access,
+        #[source]
+        source: Box<dyn StdError + Send + Sync>,
+    },
+    /// Getting or setting extended control registers error
+    #[error("Failed to {access} extended control registers")]
+    Xcrs {
+        access: Access,
+        #[source]
+        source: Box<dyn StdError + Send + Sync>,
+    },
     /// Running Vcpu error
     #[error("Failed to run vcpu")]
     RunVcpu(#[source] Box<dyn StdError + Send + Sync>),
-    /// Getting Vcpu events error
-    #[error("Failed to get Vcpu events")]
-    GetVcpuEvents(#[source] Box<dyn StdError + Send + Sync>),
-    /// Setting Vcpu events error
-    #[error("Failed to set Vcpu events")]
-    SetVcpuEvents(#[source] Box<dyn StdError + Send + Sync>),
+    /// Getting or setting vCPU events error
+    #[error("Failed to {access} vCPU events")]
+    VcpuEvents {
+        access: Access,
+        #[source]
+        source: Box<dyn StdError + Send + Sync>,
+    },
     /// Vcpu Init error
     #[error("Failed to init vcpu")]
     VcpuInit(#[source] Box<dyn StdError + Send + Sync>),
     /// Vcpu Finalize error
     #[error("Failed to finalize vcpu")]
     VcpuFinalize(#[source] Box<dyn StdError + Send + Sync>),
-    /// Setting one register error
-    #[error("Failed to set register {id:#x}")]
-    SetRegister {
+    /// Getting or setting register error
+    #[error("Failed to {access} register {id:#x}")]
+    Register {
+        access: Access,
         id: u64,
         #[source]
         source: Box<dyn StdError + Send + Sync>,
     },
-    /// Getting one register error
-    #[error("Failed to get register {id:#x}")]
-    GetRegister {
-        id: u64,
+    /// Getting or setting registers error
+    #[error("Failed to {access} registers")]
+    Registers {
+        access: Access,
         #[source]
         source: Box<dyn StdError + Send + Sync>,
     },
-    /// Setting several registers error
-    #[error("Failed to set registers")]
-    SetRegisters(#[source] Box<dyn StdError + Send + Sync>),
-    /// Getting several registers error
-    #[error("Failed to get registers")]
-    GetRegisters(#[source] Box<dyn StdError + Send + Sync>),
     /// Getting guest clock paused error
     #[error("Failed to notify guest its clock was paused")]
     NotifyGuestClockPaused(#[source] Box<dyn StdError + Send + Sync>),
-    /// Setting debug register error
-    #[error("Failed to set debug registers")]
-    SetDebugRegs(#[source] Box<dyn StdError + Send + Sync>),
+    /// Getting or setting debug registers error
+    #[error("Failed to {access} debug registers")]
+    DebugRegs {
+        access: Access,
+        #[source]
+        source: Box<dyn StdError + Send + Sync>,
+    },
     /// Setting debug registers is not implemented by the hypervisor
     #[cfg(not(target_arch = "riscv64"))]
     #[error("Setting debug registers is not implemented")]
     SetDebugRegsUnimplemented,
-    /// Getting debug register error
-    #[error("Failed to get debug registers")]
-    GetDebugRegs(#[source] Box<dyn StdError + Send + Sync>),
-    /// Setting misc register error
-    #[error("Failed to set misc registers")]
-    SetMiscRegs(#[source] Box<dyn StdError + Send + Sync>),
-    /// Getting misc register error
-    #[error("Failed to get misc registers")]
-    GetMiscRegs(#[source] Box<dyn StdError + Send + Sync>),
+    /// Getting or setting misc registers error
+    #[error("Failed to {access} misc registers")]
+    MiscRegs {
+        access: Access,
+        #[source]
+        source: Box<dyn StdError + Send + Sync>,
+    },
     /// Enabling HyperV SynIC error
     #[error("Failed to enable HyperV SynIC")]
     EnableHyperVSyncIc(#[source] Box<dyn StdError + Send + Sync>),
@@ -177,21 +199,21 @@ pub enum HypervisorCpuError {
     /// Failed to initialize PMU
     #[error("Failed to initialize PMU")]
     InitializePmu(#[source] Box<dyn StdError + Send + Sync>),
+    /// Getting or setting TSC frequency error
+    #[error("Failed to {access} TSC frequency")]
+    TscKhz {
+        access: Access,
+        #[source]
+        source: Box<dyn StdError + Send + Sync>,
+    },
+    /// Getting or setting TSC offset error
     #[cfg(target_arch = "x86_64")]
-    /// Error getting TSC frequency
-    #[error("Failed to get TSC frequency")]
-    GetTscKhz(#[source] Box<dyn StdError + Send + Sync>),
-    /// Error setting TSC frequency
-    #[error("Failed to set TSC frequency")]
-    SetTscKhz(#[source] Box<dyn StdError + Send + Sync>),
-    #[cfg(target_arch = "x86_64")]
-    /// Error getting TSC offset
-    #[error("Failed to get TSC offset")]
-    GetTscOffset(#[source] Box<dyn StdError + Send + Sync>),
-    #[cfg(target_arch = "x86_64")]
-    /// Error setting TSC offset
-    #[error("Failed to set TSC offset")]
-    SetTscOffset(#[source] Box<dyn StdError + Send + Sync>),
+    #[error("Failed to {access} TSC offset")]
+    TscOffset {
+        access: Access,
+        #[source]
+        source: Box<dyn StdError + Send + Sync>,
+    },
     /// Error writing value at given GPA
     #[error("Failed to write to GPA")]
     GpaWrite(#[source] Box<dyn StdError + Send + Sync>),
@@ -206,10 +228,13 @@ pub enum HypervisorCpuError {
     /// Error injecting NMI
     #[error("Failed to inject NMI")]
     Nmi(#[source] Box<dyn StdError + Send + Sync>),
-    #[error("Failed to get nested guest state")]
-    GetNestedState(#[source] Box<dyn StdError + Send + Sync>),
-    #[error("Failed to set nested guest state")]
-    SetNestedState(#[source] Box<dyn StdError + Send + Sync>),
+    /// Getting or setting nested guest state error
+    #[error("Failed to {access} nested guest state")]
+    NestedState {
+        access: Access,
+        #[source]
+        source: Box<dyn StdError + Send + Sync>,
+    },
     /// Error returned if validating the guest GPA range when serving KVM_HC_MAP_GPA_RANGE fails.
     #[cfg(all(feature = "kvm", feature = "sev_snp"))]
     #[error("Failed to validate the guest address range")]

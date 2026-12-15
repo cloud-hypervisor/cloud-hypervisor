@@ -286,8 +286,10 @@ impl MshvVcpu {
                 regs.push((hv_register_name_HV_X64_REGISTER_RDI, rdi));
             }
 
-            set_registers_64!(self.fd, regs)
-                .map_err(|e| cpu::HypervisorCpuError::SetRegisters(e.into()))?;
+            set_registers_64!(self.fd, regs).map_err(|e| cpu::HypervisorCpuError::Registers {
+                access: cpu::Access::Set,
+                source: e.into(),
+            })?;
         }
 
         Ok(())
