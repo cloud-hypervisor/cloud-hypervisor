@@ -42,8 +42,6 @@ use tracer::trace_scoped;
 use util::flatten_error_chain_to_string;
 use vm_allocator::{GuestMemory, GuestRegion};
 use vm_memory::{Bytes, GuestAddress, GuestAddressSpace};
-#[cfg(all(feature = "kvm", target_arch = "x86_64"))]
-use vm_migration::MigratableError;
 use vm_migration::protocol::*;
 use vm_migration::{
     MemoryMigrationContext, Migratable, OngoingMigrationContext, Pausable, Snapshot, Snapshottable,
@@ -2207,8 +2205,7 @@ impl Vmm {
 
                 #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
                 self.vm_check_cpuid_compatibility(&vm_config, &vm_snapshot.common_cpuid)
-                    .map_err(|e| MigratableError::Restore(e.into()))
-                    .map_err(VmError::Restore)?;
+                    .map_err(|e| VmError::CpuidCompatibility(Box::new(e)))?;
 
                 self.vm_config = Some(Arc::clone(&vm_config));
 

@@ -105,7 +105,7 @@ use crate::landlock::LandlockError;
 use crate::memory_manager::{
     Error as MemoryManagerError, MemoryManager, MemoryManagerSnapshotData, MemoryRangePolicy,
 };
-use crate::migration::error::MigrationSendError;
+use crate::migration::error::{MigrationSendError, VmSetupError};
 #[cfg(all(target_arch = "x86_64", feature = "guest_debug"))]
 use crate::migration::url_to_file;
 use crate::migration::{
@@ -238,6 +238,9 @@ pub enum Error {
 
     #[error("Cannot read VM snapshot")]
     SnapshotRead(#[source] SnapshotError),
+
+    #[error("Error checking the CPU compatibility of the VM snapshot")]
+    CpuidCompatibility(#[source] Box<VmSetupError>),
 
     #[error("Invalid restore source URL")]
     InvalidRestoreSourceUrl,
