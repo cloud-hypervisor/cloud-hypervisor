@@ -1924,6 +1924,19 @@ impl DiskConfig {
             ));
         }
 
+        let max_affinity = 8 * size_of::<libc::cpu_set_t>();
+        if let Some(&host_cpu) = self
+            .queue_affinity
+            .iter()
+            .flat_map(|a| &a.host_cpus)
+            .find(|&&host_cpu| host_cpu >= max_affinity)
+        {
+            return Err(ValidationError::CpuAffinityExceedsMax(
+                host_cpu,
+                max_affinity,
+            ));
+        }
+
         if self.vhost_user && self.pci_common.iommu.attached() {
             return Err(ValidationError::IommuNotSupported("vhost-user-blk"));
         }
@@ -8800,6 +8813,19 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         assert_eq!(
             invalid_config.validate(),
             Err(ValidationError::InvalidQueueAffinity(1, 1))
+        );
+
+        let mut invalid_config = valid_config.clone();
+        invalid_config.disks = vec![DiskConfig {
+            queue_affinity: Box::new([VirtQueueAffinity {
+                queue_index: 0,
+                host_cpus: Box::new([1024]),
+            }]),
+            ..raw_disk_fixture()
+        }];
+        assert_eq!(
+            invalid_config.validate(),
+            Err(ValidationError::CpuAffinityExceedsMax(1024, 1024))
         );
 
         // A block queue size that is not a power of 2 is rejected.
