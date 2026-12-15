@@ -23,7 +23,7 @@ pub const SNAPSHOT_STATE_FILE: &str = "state.json";
 pub const SNAPSHOT_CONFIG_FILE: &str = "config.json";
 
 #[derive(Debug, Error)]
-pub(crate) enum Error {
+pub(crate) enum SnapshotError {
     #[error("Snapshot URL {0:?} does not start with file://")]
     SnapshotUrlScheme(String),
 
@@ -168,7 +168,7 @@ pub(crate) fn check_vm_state_origin(
         .map(|source| {
             major_version(&source.compat.version).ok_or_else(|| {
                 MigratableError::Restore(
-                    Error::InvalidStateVersion(source.compat.version.clone()).into(),
+                    SnapshotError::InvalidStateVersion(source.compat.version.clone()).into(),
                 )
             })
         })
@@ -216,7 +216,7 @@ pub(crate) fn check_vm_state_origin(
     let target = &target_metadata.compat;
     if source.compat.arch != target.arch {
         return Err(MigratableError::Restore(
-            Error::StateArchitectureMismatch {
+            SnapshotError::StateArchitectureMismatch {
                 state: source.compat.arch.clone(),
                 host: target.arch.clone(),
             }
@@ -225,7 +225,7 @@ pub(crate) fn check_vm_state_origin(
     }
     if source.compat.hypervisor != target.hypervisor {
         return Err(MigratableError::Restore(
-            Error::StateHypervisorMismatch {
+            SnapshotError::StateHypervisorMismatch {
                 state: source.compat.hypervisor.clone(),
                 host: target.hypervisor.clone(),
             }
@@ -239,13 +239,13 @@ pub fn url_to_path(url: &str) -> result::Result<PathBuf, MigratableError> {
     let path: PathBuf = url
         .strip_prefix("file://")
         .ok_or_else(|| {
-            MigratableError::MigrateSend(Error::SnapshotUrlScheme(url.to_owned()).into())
+            MigratableError::MigrateSend(SnapshotError::SnapshotUrlScheme(url.to_owned()).into())
         })
         .map(|s| s.into())?;
 
     if !path.is_dir() {
         return Err(MigratableError::MigrateSend(
-            Error::SnapshotPathNotDirectory(path).into(),
+            SnapshotError::SnapshotPathNotDirectory(path).into(),
         ));
     }
 
@@ -269,7 +269,7 @@ pub fn recv_vm_config(source_url: &str) -> result::Result<VmConfig, MigratableEr
 
     // Try opening the snapshot file
     let mut vm_config_file = File::open(&vm_config_path)
-        .map_err(|source| Error::OpenConfig {
+        .map_err(|source| SnapshotError::OpenConfig {
             path: vm_config_path.clone(),
             source,
         })
@@ -277,14 +277,14 @@ pub fn recv_vm_config(source_url: &str) -> result::Result<VmConfig, MigratableEr
     let mut bytes = Vec::new();
     vm_config_file
         .read_to_end(&mut bytes)
-        .map_err(|source| Error::ReadConfig {
+        .map_err(|source| SnapshotError::ReadConfig {
             path: vm_config_path.clone(),
             source,
         })
         .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
 
     let mut config: VmConfig = serde_json::from_slice(&bytes)
-        .map_err(|source| Error::DeserializeConfig {
+        .map_err(|source| SnapshotError::DeserializeConfig {
             path: vm_config_path.clone(),
             source,
         })
@@ -304,7 +304,7 @@ pub fn recv_vm_state(source_url: &str) -> result::Result<Snapshot, MigratableErr
 
     // Try opening the snapshot file
     let mut vm_state_file = File::open(&vm_state_path)
-        .map_err(|source| Error::OpenState {
+        .map_err(|source| SnapshotError::OpenState {
             path: vm_state_path.clone(),
             source,
         })
@@ -312,14 +312,14 @@ pub fn recv_vm_state(source_url: &str) -> result::Result<Snapshot, MigratableErr
     let mut bytes = Vec::new();
     vm_state_file
         .read_to_end(&mut bytes)
-        .map_err(|source| Error::ReadState {
+        .map_err(|source| SnapshotError::ReadState {
             path: vm_state_path.clone(),
             source,
         })
         .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
 
     serde_json::from_slice(&bytes)
-        .map_err(|source| Error::DeserializeState {
+        .map_err(|source| SnapshotError::DeserializeState {
             path: vm_state_path,
             source,
         })
@@ -331,7 +331,9 @@ pub fn get_vm_snapshot(snapshot: &Snapshot) -> result::Result<VmSnapshot, Migrat
         return snapshot_data.to_state();
     }
 
-    Err(MigratableError::Restore(Error::MissingVmSnapshot.into()))
+    Err(MigratableError::Restore(
+        SnapshotError::MissingVmSnapshot.into(),
+    ))
 }
 
 #[cfg(test)]
