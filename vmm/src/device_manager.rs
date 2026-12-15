@@ -6441,13 +6441,12 @@ impl Pausable for DeviceManager {
                     Err(MigratableError::DeviceDisconnected(id)) => {
                         warn!("Skipping pause for disconnected device {id}");
                     }
-                    Err(MigratableError::Pause(source)) => {
-                        return Err(MigratableError::PauseComponent {
+                    Err(e) => {
+                        return Err(MigratableError::Device {
                             id: id.clone(),
-                            source,
+                            source: Box::new(e),
                         });
                     }
-                    Err(e) => return Err(e),
                 }
             }
         }
@@ -6474,13 +6473,12 @@ impl Pausable for DeviceManager {
                     Err(MigratableError::DeviceDisconnected(id)) => {
                         warn!("Skipping resume for disconnected device {id}");
                     }
-                    Err(MigratableError::Resume(source)) => {
-                        return Err(MigratableError::ResumeComponent {
+                    Err(e) => {
+                        return Err(MigratableError::Device {
                             id: id.clone(),
-                            source,
+                            source: Box::new(e),
                         });
                     }
-                    Err(e) => return Err(e),
                 }
             }
         }
@@ -6515,16 +6513,11 @@ impl Snapshottable for DeviceManager {
         for (id, device_node) in self.device_tree.lock().unwrap().iter() {
             if let Some(migratable) = &device_node.migratable {
                 let mut migratable = migratable.lock().unwrap();
-                let device_snapshot = match migratable.snapshot() {
-                    Ok(device_snapshot) => device_snapshot,
-                    Err(MigratableError::Snapshot(source)) => {
-                        return Err(MigratableError::SnapshotComponent {
-                            id: id.clone(),
-                            source,
-                        });
-                    }
-                    Err(e) => return Err(e),
-                };
+                let device_snapshot =
+                    migratable.snapshot().map_err(|e| MigratableError::Device {
+                        id: id.clone(),
+                        source: Box::new(e),
+                    })?;
                 snapshot.add_snapshot(migratable.id(), device_snapshot);
             }
         }
@@ -6537,16 +6530,12 @@ impl Migratable for DeviceManager {
     fn start_dirty_log(&mut self) -> result::Result<(), MigratableError> {
         for (id, device_node) in self.device_tree.lock().unwrap().iter() {
             if let Some(migratable) = &device_node.migratable {
-                match migratable.lock().unwrap().start_dirty_log() {
-                    Ok(()) => {}
-                    Err(MigratableError::StartDirtyLog(source)) => {
-                        return Err(MigratableError::StartDirtyLogComponent {
-                            id: id.clone(),
-                            source,
-                        });
+                migratable.lock().unwrap().start_dirty_log().map_err(|e| {
+                    MigratableError::Device {
+                        id: id.clone(),
+                        source: Box::new(e),
                     }
-                    Err(e) => return Err(e),
-                }
+                })?;
             }
         }
         Ok(())
@@ -6555,16 +6544,12 @@ impl Migratable for DeviceManager {
     fn stop_dirty_log(&mut self) -> result::Result<(), MigratableError> {
         for (id, device_node) in self.device_tree.lock().unwrap().iter() {
             if let Some(migratable) = &device_node.migratable {
-                match migratable.lock().unwrap().stop_dirty_log() {
-                    Ok(()) => {}
-                    Err(MigratableError::StopDirtyLog(source)) => {
-                        return Err(MigratableError::StopDirtyLogComponent {
-                            id: id.clone(),
-                            source,
-                        });
+                migratable.lock().unwrap().stop_dirty_log().map_err(|e| {
+                    MigratableError::Device {
+                        id: id.clone(),
+                        source: Box::new(e),
                     }
-                    Err(e) => return Err(e),
-                }
+                })?;
             }
         }
         Ok(())
@@ -6574,16 +6559,13 @@ impl Migratable for DeviceManager {
         let mut table = MemoryRangeTable::default();
         for (id, device_node) in self.device_tree.lock().unwrap().iter() {
             if let Some(migratable) = &device_node.migratable {
-                match migratable.lock().unwrap().dirty_log() {
-                    Ok(device_table) => table.extend(device_table),
-                    Err(MigratableError::DirtyLog(source)) => {
-                        return Err(MigratableError::DirtyLogComponent {
-                            id: id.clone(),
-                            source,
-                        });
+                let device_table = migratable.lock().unwrap().dirty_log().map_err(|e| {
+                    MigratableError::Device {
+                        id: id.clone(),
+                        source: Box::new(e),
                     }
-                    Err(e) => return Err(e),
-                }
+                })?;
+                table.extend(device_table);
             }
         }
         Ok(table)
@@ -6592,16 +6574,14 @@ impl Migratable for DeviceManager {
     fn notify_started_migration(&mut self) -> result::Result<(), MigratableError> {
         for (id, device_node) in self.device_tree.lock().unwrap().iter() {
             if let Some(migratable) = &device_node.migratable {
-                match migratable.lock().unwrap().notify_started_migration() {
-                    Ok(()) => {}
-                    Err(MigratableError::StartMigration(source)) => {
-                        return Err(MigratableError::StartMigrationComponent {
-                            id: id.clone(),
-                            source,
-                        });
-                    }
-                    Err(e) => return Err(e),
-                }
+                migratable
+                    .lock()
+                    .unwrap()
+                    .notify_started_migration()
+                    .map_err(|e| MigratableError::Device {
+                        id: id.clone(),
+                        source: Box::new(e),
+                    })?;
             }
         }
         Ok(())
@@ -6617,16 +6597,10 @@ impl Migratable for DeviceManager {
                     "Failed to abort migration for device {id}: {}",
                     flatten_error_chain_to_string(&e)
                 );
-                let e = match e {
-                    MigratableError::AbortMigration(source) => {
-                        MigratableError::AbortMigrationComponent {
-                            id: id.clone(),
-                            source,
-                        }
-                    }
-                    e => e,
-                };
-                result = result.and(Err(e));
+                result = result.and(Err(MigratableError::Device {
+                    id: id.clone(),
+                    source: Box::new(e),
+                }));
             }
         }
         result
@@ -6635,16 +6609,14 @@ impl Migratable for DeviceManager {
     fn notify_completed_migration(&mut self) -> result::Result<(), MigratableError> {
         for (id, device_node) in self.device_tree.lock().unwrap().iter() {
             if let Some(migratable) = &device_node.migratable {
-                match migratable.lock().unwrap().notify_completed_migration() {
-                    Ok(()) => {}
-                    Err(MigratableError::CompleteMigration(source)) => {
-                        return Err(MigratableError::CompleteMigrationComponent {
-                            id: id.clone(),
-                            source,
-                        });
-                    }
-                    Err(e) => return Err(e),
-                }
+                migratable
+                    .lock()
+                    .unwrap()
+                    .notify_completed_migration()
+                    .map_err(|e| MigratableError::Device {
+                        id: id.clone(),
+                        source: Box::new(e),
+                    })?;
             }
         }
         Ok(())
