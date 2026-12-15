@@ -64,6 +64,10 @@ const _EVENT_Q_EVENT: u16 = EPOLL_HELPER_EVENT_LAST + 2;
 const PROBE_PROP_SIZE: u32 =
     (size_of::<VirtioIommuProbeProperty>() + size_of::<VirtioIommuProbeResvMem>()) as u32;
 
+fn probe_size(reserved_regions: &[(u64, u64)]) -> u32 {
+    PROBE_PROP_SIZE * (1 + reserved_regions.len() as u32)
+}
+
 // Virtio IOMMU features
 
 const VIRTIO_IOMMU_F_INPUT_RANGE: u32 = 0;
@@ -1388,7 +1392,7 @@ impl Iommu {
 
         let mut config = VirtioIommuConfig {
             page_size_mask: VIRTIO_IOMMU_PAGE_SIZE_MASK,
-            probe_size: PROBE_PROP_SIZE * (1 + reserved_regions.len() as u32),
+            probe_size: probe_size(&reserved_regions),
             ..Default::default()
         };
 
