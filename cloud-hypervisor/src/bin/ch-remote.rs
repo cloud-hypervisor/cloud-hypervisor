@@ -45,26 +45,8 @@ enum Error {
     #[cfg(feature = "dbus_api")]
     #[error("D-Bus API Client Error")]
     DBusApiClient(#[source] zbus::Error),
-    #[error("Error parsing device syntax")]
-    AddDeviceConfig(#[source] config::Error),
-    #[error("Error parsing disk syntax")]
-    AddDiskConfig(#[source] config::Error),
-    #[error("Error parsing filesystem syntax")]
-    AddFsConfig(#[source] config::Error),
-    #[error("Error parsing generic vhost-user syntax")]
-    AddGenericVhostUserConfig(#[source] config::Error),
-    #[error("Error parsing persistent memory syntax")]
-    AddPmemConfig(#[source] config::Error),
-    #[error("Error parsing network syntax")]
-    AddNetConfig(#[source] config::Error),
-    #[error("Error parsing user device syntax")]
-    AddUserDeviceConfig(#[source] config::Error),
-    #[error("Error parsing vDPA device syntax")]
-    AddVdpaConfig(#[source] config::Error),
-    #[error("Error parsing vsock syntax")]
-    AddVsockConfig(#[source] config::Error),
-    #[error("Error parsing restore syntax")]
-    Restore(#[source] config::Error),
+    #[error("Invalid configuration")]
+    ParseConfig(#[source] config::Error),
     #[error("Error reading from stdin")]
     ReadingStdin(#[source] io::Error),
     #[error("Error reading from file {path:?}")]
@@ -672,7 +654,7 @@ fn resize_zone_config(id: &str, size: ByteSized) -> String {
 fn add_device_config(config: &str) -> Result<FdCommand, Error> {
     let mut device_config =
         // SAFETY: The CLI transfers ownership of the inherited descriptors.
-        unsafe { DeviceConfig::parse(config) }.map_err(Error::AddDeviceConfig)?;
+        unsafe { DeviceConfig::parse(config) }.map_err(Error::ParseConfig)?;
 
     // DeviceConfig is modified on purpose to take out the file descriptors.
     // These fds are passed to the server side process via SCM_RIGHTS.
@@ -687,7 +669,7 @@ fn add_device_config(config: &str) -> Result<FdCommand, Error> {
 }
 
 fn add_user_device_config(config: &str) -> Result<String, Error> {
-    let device_config = UserDeviceConfig::parse(config).map_err(Error::AddUserDeviceConfig)?;
+    let device_config = UserDeviceConfig::parse(config).map_err(Error::ParseConfig)?;
     let device_config = serde_json::to_string(&device_config).unwrap();
 
     Ok(device_config)
@@ -700,14 +682,14 @@ fn remove_device_config(id: &str) -> String {
 }
 
 fn add_disk_config(config: &str) -> Result<String, Error> {
-    let disk_config = DiskConfig::parse(config).map_err(Error::AddDiskConfig)?;
+    let disk_config = DiskConfig::parse(config).map_err(Error::ParseConfig)?;
     let disk_config = serde_json::to_string(&disk_config).unwrap();
 
     Ok(disk_config)
 }
 
 fn add_fs_config(config: &str) -> Result<String, Error> {
-    let fs_config = FsConfig::parse(config).map_err(Error::AddFsConfig)?;
+    let fs_config = FsConfig::parse(config).map_err(Error::ParseConfig)?;
     let fs_config = serde_json::to_string(&fs_config).unwrap();
 
     Ok(fs_config)
@@ -715,14 +697,14 @@ fn add_fs_config(config: &str) -> Result<String, Error> {
 
 fn add_generic_vhost_user_config(config: &str) -> Result<String, Error> {
     let generic_vhost_user_config =
-        GenericVhostUserConfig::parse(config).map_err(Error::AddGenericVhostUserConfig)?;
+        GenericVhostUserConfig::parse(config).map_err(Error::ParseConfig)?;
     let generic_vhost_user_config = serde_json::to_string(&generic_vhost_user_config).unwrap();
 
     Ok(generic_vhost_user_config)
 }
 
 fn add_pmem_config(config: &str) -> Result<String, Error> {
-    let pmem_config = PmemConfig::parse(config).map_err(Error::AddPmemConfig)?;
+    let pmem_config = PmemConfig::parse(config).map_err(Error::ParseConfig)?;
     let pmem_config = serde_json::to_string(&pmem_config).unwrap();
 
     Ok(pmem_config)
@@ -730,7 +712,7 @@ fn add_pmem_config(config: &str) -> Result<String, Error> {
 
 fn add_net_config(config: &str) -> Result<FdCommand, Error> {
     // SAFETY: The CLI transfers ownership of the inherited descriptors.
-    let mut net_config = unsafe { NetConfig::parse(config) }.map_err(Error::AddNetConfig)?;
+    let mut net_config = unsafe { NetConfig::parse(config) }.map_err(Error::ParseConfig)?;
 
     // NetConfig is modified on purpose to take out the file descriptors.
     // These fds are passed to the server side process via SCM_RIGHTS.
@@ -744,14 +726,14 @@ fn add_net_config(config: &str) -> Result<FdCommand, Error> {
 }
 
 fn add_vdpa_config(config: &str) -> Result<String, Error> {
-    let vdpa_config = VdpaConfig::parse(config).map_err(Error::AddVdpaConfig)?;
+    let vdpa_config = VdpaConfig::parse(config).map_err(Error::ParseConfig)?;
     let vdpa_config = serde_json::to_string(&vdpa_config).unwrap();
 
     Ok(vdpa_config)
 }
 
 fn add_vsock_config(config: &str) -> Result<String, Error> {
-    let vsock_config = VsockConfig::parse(config).map_err(Error::AddVsockConfig)?;
+    let vsock_config = VsockConfig::parse(config).map_err(Error::ParseConfig)?;
     let vsock_config = serde_json::to_string(&vsock_config).unwrap();
 
     Ok(vsock_config)
@@ -771,7 +753,7 @@ fn snapshot_config(url: &str, mode: Option<&str>) -> String {
 
 fn restore_config(config: &str) -> Result<FdCommand, Error> {
     // SAFETY: The CLI transfers ownership of the inherited descriptors.
-    let mut restore_config = unsafe { RestoreConfig::parse(config) }.map_err(Error::Restore)?;
+    let mut restore_config = unsafe { RestoreConfig::parse(config) }.map_err(Error::ParseConfig)?;
 
     // RestoreConfig is modified on purpose to take out the file descriptors.
     // These fds are passed to the server side process via SCM_RIGHTS.
