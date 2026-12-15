@@ -19,7 +19,7 @@ use virtio_bindings::virtio_net::{
     VIRTIO_NET_HDR_GSO_ECN, VIRTIO_NET_HDR_GSO_NONE, VIRTIO_NET_HDR_GSO_TCPV4,
     VIRTIO_NET_HDR_GSO_TCPV6, VIRTIO_NET_HDR_GSO_UDP, VIRTIO_NET_HDR_GSO_UDP_L4, virtio_net_hdr_v1,
 };
-use virtio_queue::{Queue, QueueOwnedT, QueueT};
+use virtio_queue::{DescriptorChain, Queue, QueueOwnedT, QueueT};
 use vm_memory::bitmap::Bitmap;
 use vm_memory::{Bytes, GuestAddress, GuestMemoryBackend};
 use vm_virtio::{AccessPlatform, AccessType, Translatable};
@@ -59,6 +59,93 @@ fn guest_ranges_to_iovecs<M: GuestMemoryBackend>(
             })
         })
         .collect()
+}
+
+/// Parses an RX chain into translated guest ranges. The chain must be
+/// device-writable and hold at least the virtio-net header.
+fn rx_chain_ranges<M, A>(
+    desc_chain: &mut DescriptorChain<&M>,
+    access_platform: Option<&dyn AccessPlatform>,
+) -> Result<SmallVec<A>, NetQueuePairError>
+where
+    M: GuestMemoryBackend,
+    A: smallvec::Array<Item = (GuestAddress, usize)>,
+{
+    let mut guest_ranges = SmallVec::new();
+    let mut next_desc = Some(
+        desc_chain
+            .next()
+            .ok_or(NetQueuePairError::DescriptorChainTooShort)?,
+    );
+
+    while let Some(desc) = next_desc {
+        if !desc.is_write_only() || desc.len() == 0 {
+            error!(
+                "Invalid descriptor chain: address = 0x{:x} length = {} write_only = {}",
+                desc.addr().0,
+                desc.len(),
+                desc.is_write_only()
+            );
+            return Err(NetQueuePairError::DescriptorChainInvalid);
+        }
+        let desc_addr = desc
+            .addr()
+            .translate_gva(access_platform, desc.len() as usize, AccessType::Write)
+            .map_err(|e| NetQueuePairError::GuestMemory(vm_memory::GuestMemoryError::IOError(e)))?;
+        guest_ranges.push((desc_addr, desc.len() as usize));
+        next_desc = desc_chain.next();
+    }
+
+    if guest_ranges.iter().map(|(_, len)| *len).sum::<usize>() < vnet_hdr_len() {
+        return Err(NetQueuePairError::DescriptorInvalidHeader);
+    }
+
+    Ok(guest_ranges)
+}
+
+/// readv() bypasses the dirty bitmap, so mark the first `len` bytes of the
+/// guest ranges dirty manually.
+fn mark_rx_dirty<M: GuestMemoryBackend>(
+    mem: &M,
+    guest_ranges: &[(GuestAddress, usize)],
+    mut len: usize,
+) {
+    for (addr, range_len) in guest_ranges {
+        if len == 0 {
+            break;
+        }
+        let n = len.min(*range_len);
+        if let Ok(buf) = mem.get_slice(*addr, n) {
+            buf.bitmap().mark_dirty(0, n);
+        }
+        len -= n;
+    }
+}
+
+/// Writes num_buffers into the virtio-net header at the start of the guest
+/// ranges. The field can straddle descriptors.
+fn write_num_buffers<M: GuestMemoryBackend>(
+    mem: &M,
+    guest_ranges: &[(GuestAddress, usize)],
+    num_buffers: u16,
+) -> Result<(), vm_memory::GuestMemoryError> {
+    let num_buffers = num_buffers.to_le_bytes();
+    let mut remaining = num_buffers.as_slice();
+    let mut offset = offset_of!(virtio_net_hdr_v1, num_buffers);
+    for (addr, range_len) in guest_ranges {
+        if offset >= *range_len {
+            offset -= *range_len;
+            continue;
+        }
+        let copied = remaining.len().min(*range_len - offset);
+        mem.write_slice(&remaining[..copied], GuestAddress(addr.0 + offset as u64))?;
+        remaining = &remaining[copied..];
+        if remaining.is_empty() {
+            break;
+        }
+        offset = 0;
+    }
+    Ok(())
 }
 
 #[derive(Clone)]
@@ -317,47 +404,18 @@ impl RxVirtio {
                 break;
             }
 
-            // Ranges for translation into host iovecs and for dirty tracking after readv()
-            let mut guest_ranges: SmallVec<[(GuestAddress, usize); CHAIN_INLINE_DESCS]> =
-                SmallVec::new();
-
-            // Parse the descriptor chain into iovecs. On error, the offending
+            // Parse the descriptor chain into guest ranges, kept for dirty
+            // tracking after readv(), and host iovecs. On error, the offending
             // head descriptor is still added to the used ring with len 0
             // below, so the guest does not see a descriptor leak.
-            let parse_result: Result<Iovecs, NetQueuePairError> = (|| {
-                let desc = desc_chain
-                    .next()
-                    .ok_or(NetQueuePairError::DescriptorChainTooShort)?;
-                let mut next_desc = Some(desc);
+            let parse_result =
+                rx_chain_ranges::<_, [_; CHAIN_INLINE_DESCS]>(&mut desc_chain, access_platform)
+                    .and_then(|guest_ranges| {
+                        let iovecs = guest_ranges_to_iovecs(&guest_ranges, desc_chain.memory())?;
+                        Ok((guest_ranges, iovecs))
+                    });
 
-                while let Some(desc) = next_desc {
-                    if !desc.is_write_only() || desc.len() == 0 {
-                        error!(
-                            "Invalid descriptor chain: address = 0x{:x} length = {} write_only = {}",
-                            desc.addr().0,
-                            desc.len(),
-                            desc.is_write_only()
-                        );
-                        return Err(NetQueuePairError::DescriptorChainInvalid);
-                    }
-                    let desc_addr = desc
-                        .addr()
-                        .translate_gva(access_platform, desc.len() as usize, AccessType::Write)
-                        .map_err(|e| {
-                            NetQueuePairError::GuestMemory(vm_memory::GuestMemoryError::IOError(e))
-                        })?;
-                    guest_ranges.push((desc_addr, desc.len() as usize));
-                    next_desc = desc_chain.next();
-                }
-
-                if guest_ranges.iter().map(|(_, len)| *len).sum::<usize>() < vnet_hdr_len() {
-                    return Err(NetQueuePairError::DescriptorInvalidHeader);
-                }
-
-                guest_ranges_to_iovecs(&guest_ranges, desc_chain.memory())
-            })();
-
-            let iovecs = match parse_result {
+            let (guest_ranges, iovecs) = match parse_result {
                 Ok(parsed) => parsed,
                 Err(e) => {
                     queue
@@ -403,51 +461,20 @@ impl RxVirtio {
                     );
                     0
                 } else {
-                    // readv() bypasses dirty bitmap. Update the touched pages manually
-                    let mut remaining = result as usize;
-                    for (addr, len) in &guest_ranges {
-                        if *len == 0 {
-                            continue;
-                        }
-                        if remaining == 0 {
-                            break;
-                        }
-                        let n = remaining.min(*len);
-                        if let Ok(buf) = desc_chain.memory().get_slice(*addr, n) {
-                            buf.bitmap().mark_dirty(0, n);
-                        }
-                        remaining -= n;
-                    }
-
+                    mark_rx_dirty(desc_chain.memory(), &guest_ranges, result as usize);
                     result as u32
                 }
             };
 
-            // num_buffers can straddle descriptors. A received frame uses
-            // one chain even when its header is split across several buffers.
-            let num_buffers = u16::from(len != 0).to_le_bytes();
-            let mut remaining = num_buffers.as_slice();
-            let mut offset = offset_of!(virtio_net_hdr_v1, num_buffers);
-            for (addr, range_len) in &guest_ranges {
-                if offset >= *range_len {
-                    offset -= *range_len;
-                    continue;
-                }
-                let copied = remaining.len().min(*range_len - offset);
-                if let Err(e) = desc_chain
-                    .memory()
-                    .write_slice(&remaining[..copied], GuestAddress(addr.0 + offset as u64))
-                {
-                    queue
-                        .add_used(desc_chain.memory(), desc_chain.head_index(), 0)
-                        .map_err(NetQueuePairError::QueueAddUsed)?;
-                    return Err(NetQueuePairError::GuestMemory(e));
-                }
-                remaining = &remaining[copied..];
-                if remaining.is_empty() {
-                    break;
-                }
-                offset = 0;
+            // A received frame uses one chain even when its header is split
+            // across several buffers.
+            if let Err(e) =
+                write_num_buffers(desc_chain.memory(), &guest_ranges, u16::from(len != 0))
+            {
+                queue
+                    .add_used(desc_chain.memory(), desc_chain.head_index(), 0)
+                    .map_err(NetQueuePairError::QueueAddUsed)?;
+                return Err(NetQueuePairError::GuestMemory(e));
             }
 
             if len != 0 {
