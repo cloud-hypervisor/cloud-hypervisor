@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0 AND BSD-3-Clause
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Deref;
 use std::os::unix::io::AsRawFd;
@@ -839,6 +840,18 @@ impl Domain {
         }
     }
 
+    fn map_backend(
+        &self,
+        backend: &mut ExternalMapping,
+        guest_memory: &GuestMemory,
+    ) -> result::Result<(), Error> {
+        if self.bypass {
+            backend.map_ranges(&identity_mappings_from_guest_memory(guest_memory))
+        } else {
+            backend.map_ranges(&self.mappings)
+        }
+    }
+
     fn overlapping_mappings(
         &self,
         virt_start: u64,
@@ -938,33 +951,26 @@ impl IommuMapping {
             self.detach_endpoint(endpoint_id, old_domain_id, ext_mapping);
         }
 
-        if let Some(backend) = ext_mapping.get_mut(&endpoint_id) {
-            if bypass {
-                backend.map_ranges(&identity_mappings_from_guest_memory(guest_memory))?;
-            } else if let Some(domain) = self.domains.read().unwrap().get(&domain_id) {
-                backend.map_ranges(&domain.mappings)?;
-            }
-        }
-
-        self.attach_to_domain(endpoint_id, domain_id, bypass)
-    }
-
-    fn attach_to_domain(
-        &self,
-        endpoint_id: EndpointId,
-        domain_id: DomainId,
-        bypass: bool,
-    ) -> result::Result<(), Error> {
+        let backend = ext_mapping.get_mut(&endpoint_id);
         let mut endpoints = self.endpoints.write().unwrap();
         let mut domains = self.domains.write().unwrap();
-        if !domains.contains_key(&domain_id) && domains.len() >= MAX_DOMAINS {
-            return Err(Error::DomainCountExceeded(domains.len()));
-        }
-        domains
-            .entry(domain_id)
-            .or_insert_with(|| Domain::new(BTreeMap::new(), bypass))
-            .endpoint_ids
-            .insert(endpoint_id);
+        let domain = match domains.entry(domain_id) {
+            Entry::Occupied(entry) => {
+                let domain = entry.into_mut();
+                if let Some(backend) = backend {
+                    domain.map_backend(backend, guest_memory)?;
+                }
+                domain
+            }
+            Entry::Vacant(entry) => {
+                let domain = Domain::new(BTreeMap::new(), bypass);
+                if let Some(backend) = backend {
+                    domain.map_backend(backend, guest_memory)?;
+                }
+                entry.insert(domain)
+            }
+        };
+        domain.endpoint_ids.insert(endpoint_id);
         endpoints.insert(endpoint_id, domain_id);
         Ok(())
     }
@@ -1680,11 +1686,12 @@ mod tests {
     use zerocopy::{FromBytes, Immutable, IntoBytes};
 
     use super::{
-        Domain, EndpointId, Error, ExternalMapping, ExternalMappings, Iommu, IommuMapping, Mapping,
-        Request, VIRTIO_IOMMU_S_DEVERR, VIRTIO_IOMMU_S_INVAL, VIRTIO_IOMMU_S_NOENT,
-        VIRTIO_IOMMU_S_OK, VIRTIO_IOMMU_S_RANGE, VIRTIO_IOMMU_T_ATTACH, VIRTIO_IOMMU_T_DETACH,
-        VIRTIO_IOMMU_T_MAP, VIRTIO_IOMMU_T_UNMAP, VirtioIommuReqAttach, VirtioIommuReqDetach,
-        VirtioIommuReqHead, VirtioIommuReqMap, VirtioIommuReqTail, VirtioIommuReqUnmap,
+        Domain, DomainId, EndpointId, Error, ExternalMapping, ExternalMappings, Iommu,
+        IommuMapping, Mapping, Request, VIRTIO_IOMMU_S_DEVERR, VIRTIO_IOMMU_S_INVAL,
+        VIRTIO_IOMMU_S_NOENT, VIRTIO_IOMMU_S_OK, VIRTIO_IOMMU_S_RANGE, VIRTIO_IOMMU_T_ATTACH,
+        VIRTIO_IOMMU_T_DETACH, VIRTIO_IOMMU_T_MAP, VIRTIO_IOMMU_T_UNMAP, VirtioIommuReqAttach,
+        VirtioIommuReqDetach, VirtioIommuReqHead, VirtioIommuReqMap, VirtioIommuReqTail,
+        VirtioIommuReqUnmap,
     };
     use crate::{DmaRemapping, GuestMemory};
 
@@ -1770,6 +1777,22 @@ mod tests {
             bypass: AtomicBool::new(false),
             msi_iova_space: (0, 0),
         }
+    }
+
+    fn attach_test_endpoint(mapping: &IommuMapping, endpoint_id: EndpointId, domain_id: DomainId) {
+        mapping
+            .endpoints
+            .write()
+            .unwrap()
+            .insert(endpoint_id, domain_id);
+        mapping
+            .domains
+            .write()
+            .unwrap()
+            .get_mut(&domain_id)
+            .unwrap()
+            .endpoint_ids
+            .insert(endpoint_id);
     }
 
     #[test]
@@ -2287,7 +2310,7 @@ mod tests {
     fn eject_unmaps_only_remaining_backend_ranges() {
         let mut iommu = new_iommu();
         iommu.mapping = Arc::new(iommu_mapping(&[]));
-        iommu.mapping.attach_to_domain(7, 0, false).unwrap();
+        attach_test_endpoint(&iommu.mapping, 7, 0);
         let calls = Arc::new(Mutex::new(Vec::new()));
         for endpoint_id in [0, 7] {
             iommu
@@ -2369,7 +2392,7 @@ mod tests {
             (0x2000, 0x5000, 0x2000),
             (0x5000, 0x8000, 0x1000),
         ]));
-        mapping.attach_to_domain(7, 0, false).unwrap();
+        attach_test_endpoint(&mapping, 7, 0);
         let calls = Arc::new(Mutex::new(Vec::new()));
         let mut ext = BTreeMap::from([0, 7].map(|endpoint_id| {
             (
@@ -2447,7 +2470,7 @@ mod tests {
     #[test]
     fn unmap_only_removes_whole_tracked_ranges() {
         let mapping = Arc::new(iommu_mapping(&[(0x1000, 0x4000, 0x1000)]));
-        mapping.attach_to_domain(7, 0, false).unwrap();
+        attach_test_endpoint(&mapping, 7, 0);
         let calls = Arc::new(Mutex::new(Vec::new()));
         let mut backends = ExternalMappings::new();
         for (endpoint_id, size) in [(0, 0x1000), (7, 0x2000)] {
