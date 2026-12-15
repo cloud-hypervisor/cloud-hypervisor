@@ -16,8 +16,10 @@ use vmm_sys_util::errno;
 
 use crate::api::{MigrationMode, VmReceiveMigrationConfigError, VmSendMigrationConfigError};
 use crate::console_devices::ConsoleDeviceError;
+use crate::external_fds::UpdateFdsError;
 use crate::landlock::LandlockError;
 use crate::memory_manager::Error as MemoryManagerError;
+use crate::migration::SnapshotError;
 use crate::migration::transport::{ConnectionError, TransportError, WorkerError};
 use crate::vm::{Error as VmError, VmState};
 use crate::{MemoryZoneUpdateError, ValidationError};
@@ -144,6 +146,12 @@ pub enum MigrationSendError {
 
     #[error("Unexpected memory transfer configuration: socket:{socket}, mode:{mode:?}")]
     UnexpectedMemoryTransfer { socket: String, mode: MigrationMode },
+
+    #[error("Error spawning the migration worker")]
+    SpawnWorker(#[source] io::Error),
+
+    #[error("Failed to release a disk lock")]
+    ReleaseDiskLocks(#[source] VmError),
 }
 
 #[derive(Debug, Error)]
@@ -180,7 +188,7 @@ pub enum MigrationReceiveError {
     HandleCommand {
         command: Command,
         #[source]
-        source: MigratableError,
+        source: Box<MigrationError>,
     },
 
     #[error("Failed to acknowledge command {command:?}")]
@@ -195,10 +203,20 @@ pub enum MigrationReceiveError {
 
     #[error("Error deserialising snapshot")]
     DeserializeSnapshot(#[source] serde_json::Error),
+
+    #[error("Incompatible VM state")]
+    IncompatibleState(#[source] SnapshotError),
+
+    #[error("Error updating the external FDs")]
+    UpdateFds(#[source] UpdateFdsError),
 }
 
 #[derive(Debug, Error)]
 pub enum VmSetupError {
+    #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
+    #[error("Error enabling AMX state components")]
+    EnableAmxStateComponents(#[source] hypervisor::HypervisorError),
+
     #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
     #[error("Error generating common cpuid")]
     GenerateCommonCpuid(#[source] arch::Error),
@@ -263,6 +281,9 @@ pub enum PostcopyError {
         "Postcopy migration is incompatible with memory prefault: the source VM must not be configured with prefault=on"
     )]
     IncompatibleWithPrefault,
+
+    #[error("Postcopy migration is incompatible with the VM configuration")]
+    IncompatibleConfig(#[source] ValidationError),
 
     #[error("Error creating postcopy serve seccomp filter")]
     CreateSeccompFilter(#[source] seccompiler::Error),

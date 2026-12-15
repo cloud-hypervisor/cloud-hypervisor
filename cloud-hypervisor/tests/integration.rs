@@ -8686,7 +8686,7 @@ mod common_parallel {
 
         // The migration must fail in the TLS setup, not later in the protocol.
         let (output, expected_error) = match tls_only_on {
-            TlsOnlyOn::Sender => (&src_output, "Error creating TLS migration stream"),
+            TlsOnlyOn::Sender => (&src_output, "Error setting up a TLS-encrypted connection"),
             TlsOnlyOn::Receiver => (&dest_output, "Error setting up a TLS-encrypted connection"),
         };
         let r = panic::catch_unwind(|| {
@@ -10129,7 +10129,7 @@ mod common_parallel {
         let src_output = src_child.wait_with_output().unwrap();
 
         // "Migration cancelled" is logged exclusively when the migration
-        // worker fails with `MigratableError::Cancelled`.
+        // worker fails with `MigrationError::Cancelled`.
         let r = panic::catch_unwind(panic::AssertUnwindSafe(|| {
             let expected_log = "Migration cancelled";
             assert!(

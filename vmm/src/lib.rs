@@ -42,10 +42,11 @@ use tracer::trace_scoped;
 use util::flatten_error_chain_to_string;
 use vm_allocator::{GuestMemory, GuestRegion};
 use vm_memory::{Bytes, GuestAddress, GuestAddressSpace};
+#[cfg(all(feature = "kvm", target_arch = "x86_64"))]
+use vm_migration::MigratableError;
 use vm_migration::protocol::*;
 use vm_migration::{
-    MemoryMigrationContext, Migratable, MigratableError, OngoingMigrationContext, Pausable,
-    Snapshot, Snapshottable,
+    MemoryMigrationContext, Migratable, OngoingMigrationContext, Pausable, Snapshot, Snapshottable,
 };
 use vmm_sys_util::eventfd::EventFd;
 use vmm_sys_util::signal::unblock_signal;
@@ -74,7 +75,9 @@ use crate::migration::transport::{
 use crate::migration::worker::{
     MigrationSeccompFilters, MigrationWorker, MigrationWorkerHandle, MigrationWorkerResult,
 };
-use crate::migration::{check_vm_state_origin, get_vm_snapshot, recv_vm_config, recv_vm_state};
+use crate::migration::{
+    MigrationError, check_vm_state_origin, get_vm_snapshot, recv_vm_config, recv_vm_state,
+};
 use crate::seccomp_filters::{Thread, get_seccomp_filter};
 use crate::vm::{Error as VmError, SnapshotCompat, SnapshotInfo, SnapshotMetadata, Vm, VmState};
 use crate::vm_config::{
@@ -1051,24 +1054,23 @@ impl Vmm {
     /// Try to receive a file descriptor from a socket. Returns the slot number and the file descriptor.
     fn vm_receive_memory_fd(
         socket: &mut SocketStream,
-    ) -> result::Result<(u32, File), MigratableError> {
+    ) -> result::Result<(u32, File), MigrationError> {
         if let SocketStream::Unix(unix_socket) = socket {
             let mut buf = [0u8; 4];
             let (_, file) = unix_socket
                 .recv_with_fd(&mut buf)
                 .map_err(MigrationReceiveError::ReceiveMemoryFd)
-                .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
+                .map_err(MigrationError::Receive)?;
             let slot = u32::from_le_bytes(buf);
 
             file.ok_or(MigrationReceiveError::MissingMemoryFd { slot })
-                .map_err(|e| MigratableError::MigrateReceive(e.into()))
+                .map_err(MigrationError::Receive)
                 .map(|file| (slot, file))
         } else {
-            Err(MigratableError::MigrateReceive(
+            Err(MigrationError::Receive(
                 MigrationReceiveError::UnsupportedSocketType {
                     socket: format!("{socket:?}"),
-                }
-                .into(),
+                },
             ))
         }
     }
@@ -1084,19 +1086,19 @@ impl Vmm {
         state: ReceiveMigrationState,
         req: &Request,
         receive_data_migration: &mut VmReceiveMigrationData,
-    ) -> result::Result<ReceiveMigrationState, MigratableError> {
+    ) -> result::Result<ReceiveMigrationState, MigrationError> {
         use ReceiveMigrationState::*;
 
         let invalid_command = |state: &'static str, command: Command| {
-            Err(MigratableError::MigrateReceive(
-                MigrationReceiveError::InvalidCommand { command, state }.into(),
+            Err(MigrationError::Receive(
+                MigrationReceiveError::InvalidCommand { command, state },
             ))
         };
 
         let mut configure_vm =
             |socket: &mut SocketStream,
              memory_files: HashMap<u32, File>|
-             -> result::Result<ReceiveMigrationConfiguredData, MigratableError> {
+             -> result::Result<ReceiveMigrationConfiguredData, MigrationError> {
                 let shared_backing = !memory_files.is_empty();
                 let (memory_manager, memory_mode, postcopy_connections) =
                     self.vm_receive_config(req, socket, memory_files, receive_data_migration)?;
@@ -1129,7 +1131,7 @@ impl Vmm {
 
         let recv_memory_fd = |socket: &mut SocketStream,
                               mut memory_files: Vec<(u32, File)>|
-         -> result::Result<Vec<(u32, File)>, MigratableError> {
+         -> result::Result<Vec<(u32, File)>, MigrationError> {
             let (slot, file) = Self::vm_receive_memory_fd(socket)?;
 
             memory_files.push((slot, file));
@@ -1142,7 +1144,7 @@ impl Vmm {
                 Command::Start => {
                     let migration_protocol_version = req
                         .sender_protocol_version()
-                        .map_err(MigratableError::Protocol)?;
+                        .map_err(MigrationError::Protocol)?;
                     debug!("Using migration protocol {migration_protocol_version}");
                     Ok(Started)
                 }
@@ -1199,7 +1201,8 @@ impl Vmm {
                         .vm
                         .as_mut()
                         .expect("VM should have been created by now");
-                    let (_, resume_duration) = measure_ok(|| vm.resume())?;
+                    let (_, resume_duration) =
+                        measure_ok(|| vm.resume()).map_err(MigrationError::Component)?;
                     debug!(
                         "Migration (incoming): resume:{}ms",
                         resume_duration.as_millis()
@@ -1229,7 +1232,7 @@ impl Vmm {
         &mut self,
         mut listener: ReceiveListener,
         receive_data_migration: &mut VmReceiveMigrationData,
-    ) -> result::Result<(), MigratableError> {
+    ) -> result::Result<(), MigrationError> {
         event!("vm", "migration-receive-ready");
         // Accept the connection and get the socket
         let mut socket = listener.accept()?;
@@ -1237,7 +1240,7 @@ impl Vmm {
         // a timeout, a peer that stays silent blocks the receiver forever.
         socket
             .set_read_timeout(Some(CONNECTION_SETUP_TIMEOUT))
-            .map_err(MigratableError::MigrateSocket)?;
+            .map_err(MigrationError::Socket)?;
 
         event!("vm", "migration-receive-starting");
         let mut state = ReceiveMigrationState::Established;
@@ -1252,14 +1255,11 @@ impl Vmm {
                     }
                     _ => "",
                 };
-                MigratableError::MigrateReceive(
-                    MigrationReceiveError::ReadRequest {
-                        state: state.variant_name(),
-                        hint,
-                        source: e,
-                    }
-                    .into(),
-                )
+                MigrationError::Receive(MigrationReceiveError::ReadRequest {
+                    state: state.variant_name(),
+                    hint,
+                    source: e,
+                })
             })?;
             debug!("Command '{:?}' received", req.command());
 
@@ -1268,7 +1268,7 @@ impl Vmm {
                 // the additional connections.
                 socket
                     .set_read_timeout(None)
-                    .map_err(MigratableError::MigrateSocket)?;
+                    .map_err(MigrationError::Socket)?;
             }
 
             state = self
@@ -1289,9 +1289,9 @@ impl Vmm {
                 })
                 .map_err(|source| MigrationReceiveError::HandleCommand {
                     command: req.command(),
-                    source,
+                    source: Box::new(source),
                 })
-                .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
+                .map_err(MigrationError::Receive)?;
 
             Response::ok()
                 .write_to(&mut socket)
@@ -1299,7 +1299,7 @@ impl Vmm {
                     command: req.command(),
                     source,
                 })
-                .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
+                .map_err(MigrationError::Receive)?;
 
             // Connection and handshake established
             if matches!(state, ReceiveMigrationState::Started) {
@@ -1319,7 +1319,7 @@ impl Vmm {
         socket: &mut SocketStream,
         mut config_data: ReceiveMigrationConfiguredData,
         clock_restore_mode: hypervisor::SnapshotClockMode,
-    ) -> result::Result<ReceiveMigrationState, MigratableError> {
+    ) -> result::Result<ReceiveMigrationState, MigrationError> {
         let state_receive_begin = Instant::now();
 
         // Serve faults before restore so accesses during restore resolve on demand.
@@ -1333,14 +1333,14 @@ impl Vmm {
                     .recv_timeout(deadline.saturating_duration_since(Instant::now()))
                     .map_err(|e| {
                         config_data.connections.cleanup().ok();
-                        MigratableError::MigrateReceive(
-                            PostcopyError::WaitForFaultConnection(e).into(),
-                        )
+                        MigrationError::Postcopy(PostcopyError::WaitForFaultConnection(e))
                     })?;
                 fault_streams.push(fault_stream);
             }
             let mut mm = config_data.memory_manager.lock().unwrap();
-            let saved_regions = mm.memory_range_table(MemoryRangePolicy::Full)?;
+            let saved_regions = mm
+                .memory_range_table(MemoryRangePolicy::Full)
+                .map_err(MigrationError::Component)?;
             mm.start_postcopy_serving(
                 &saved_regions,
                 shared_backing,
@@ -1352,7 +1352,7 @@ impl Vmm {
                 config_data.connections.cleanup().ok();
             })
             .map_err(PostcopyError::StartServing)
-            .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
+            .map_err(MigrationError::Postcopy)?;
         }
 
         // The fault connection is in hand, so stop the accept thread.
@@ -1377,7 +1377,7 @@ impl Vmm {
         socket: &mut T,
         existing_memory_files: HashMap<u32, File>,
         receive_data_migration: &mut VmReceiveMigrationData,
-    ) -> result::Result<(Arc<Mutex<MemoryManager>>, MigrationMode, NonZeroU32), MigratableError>
+    ) -> result::Result<(Arc<Mutex<MemoryManager>>, MigrationMode, NonZeroU32), MigrationError>
     where
         T: Read,
     {
@@ -1388,11 +1388,11 @@ impl Vmm {
         data.resize_with(req.length() as usize, Default::default);
         socket
             .read_exact(&mut data)
-            .map_err(MigratableError::MigrateSocket)?;
+            .map_err(MigrationError::Socket)?;
 
         let vm_migration_config: VmMigrationConfig = serde_json::from_slice(&data)
             .map_err(MigrationReceiveError::DeserializeConfig)
-            .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
+            .map_err(MigrationError::Receive)?;
 
         {
             let mut vm_config = vm_migration_config.vm_config.lock().unwrap();
@@ -1404,14 +1404,15 @@ impl Vmm {
                 .for_each(|device| device.path = None);
             vm_config
                 .update_fds(mem::take(&mut receive_data_migration.external_fds))
-                .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
+                .map_err(MigrationReceiveError::UpdateFds)
+                .map_err(MigrationError::Receive)?;
         }
 
         let mode = vm_migration_config.memory_mode();
         let postcopy_connections = vm_migration_config.postcopy_connections;
         if postcopy_connections.get() > transport::MAX_MIGRATION_CONNECTIONS {
-            return Err(MigratableError::MigrateReceive(
-                PostcopyError::TooManyFaultConnections(transport::MAX_MIGRATION_CONNECTIONS).into(),
+            return Err(MigrationError::Postcopy(
+                PostcopyError::TooManyFaultConnections(transport::MAX_MIGRATION_CONNECTIONS),
             ));
         }
 
@@ -1422,12 +1423,13 @@ impl Vmm {
             let vm_config = vm_migration_config.vm_config.lock().unwrap();
             vm_config
                 .check_postcopy_incompatible_device()
-                .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
+                .map_err(PostcopyError::IncompatibleConfig)
+                .map_err(MigrationError::Postcopy)?;
             let memory = &vm_config.memory;
             let prefault_enabled = memory.prefault || memory.zones.iter().any(|zone| zone.prefault);
             if prefault_enabled {
-                return Err(MigratableError::MigrateReceive(
-                    PostcopyError::IncompatibleWithPrefault.into(),
+                return Err(MigrationError::Postcopy(
+                    PostcopyError::IncompatibleWithPrefault,
                 ));
             }
         }
@@ -1436,11 +1438,12 @@ impl Vmm {
         self.vm_check_cpuid_compatibility(
             &vm_migration_config.vm_config,
             &vm_migration_config.common_cpuid,
-        )?;
+        )
+        .map_err(MigrationError::VmSetup)?;
 
         update_memory_zones(zone_updates, &vm_migration_config.vm_config)
             .map_err(VmSetupError::UpdateMemoryZones)
-            .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
+            .map_err(MigrationError::VmSetup)?;
 
         let config = Arc::clone(&vm_migration_config.vm_config);
         self.vm_config = Some(vm_migration_config.vm_config);
@@ -1455,12 +1458,12 @@ impl Vmm {
                     receive_data_migration.console.as_ref(),
                 )
                 .map_err(VmSetupError::UpdateConsoleOutputs)
-                .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
+                .map_err(MigrationError::VmSetup)?;
 
             self.console_info = Some(
                 pre_create_console_devices(self)
                     .map_err(VmSetupError::CreateConsoleDevices)
-                    .map_err(|e| MigratableError::MigrateReceive(e.into()))?,
+                    .map_err(MigrationError::VmSetup)?,
             );
         }
 
@@ -1469,12 +1472,11 @@ impl Vmm {
         if vm_config.landlock_enable {
             apply_landlock(&mut vm_config)
                 .map_err(VmSetupError::ApplyLandlock)
-                .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
+                .map_err(MigrationError::VmSetup)?;
         }
 
-        let vm = Vm::create_hypervisor_vm(self.hypervisor.as_ref(), (&*vm_config).into()).map_err(
-            |e| MigratableError::MigrateReceive(VmSetupError::CreateHypervisorVm(e).into()),
-        )?;
+        let vm = Vm::create_hypervisor_vm(self.hypervisor.as_ref(), (&*vm_config).into())
+            .map_err(|e| MigrationError::VmSetup(VmSetupError::CreateHypervisorVm(e)))?;
 
         #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
         if vm_config.max_apic_id() > arch::x86_64::MAX_SUPPORTED_CPUS_LEGACY {
@@ -1495,7 +1497,7 @@ impl Vmm {
             existing_memory_files,
         )
         .map_err(VmSetupError::CreateMemoryManager)
-        .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
+        .map_err(MigrationError::VmSetup)?;
 
         Ok((memory_manager, mode, postcopy_connections))
     }
@@ -1514,7 +1516,7 @@ impl Vmm {
             Duration, /* state receive + deserialize */
             Duration, /* restoring */
         ),
-        MigratableError,
+        MigrationError,
     >
     where
         T: Read,
@@ -1524,47 +1526,54 @@ impl Vmm {
             data.resize_with(req.length() as usize, Default::default);
             socket
                 .read_exact(&mut data)
-                .map_err(MigratableError::MigrateSocket)?;
+                .map_err(MigrationError::Socket)?;
             serde_json::from_slice(&data)
                 .map_err(MigrationReceiveError::DeserializeSnapshot)
-                .map_err(|e| MigratableError::MigrateReceive(e.into()))
+                .map_err(MigrationError::Receive)
         })?;
         check_vm_state_origin(
-            get_vm_snapshot(&snapshot)?.metadata.as_ref(),
+            get_vm_snapshot(&snapshot)
+                .map_err(MigrationError::Component)?
+                .metadata
+                .as_ref(),
             &self.snapshot_metadata,
         )
-        .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
+        .map_err(MigrationReceiveError::IncompatibleState)
+        .map_err(MigrationError::Receive)?;
 
         if let Some(memory_snapshot) = snapshot.snapshots.get(MEMORY_MANAGER_SNAPSHOT_ID) {
-            mm.lock().unwrap().restore_state(memory_snapshot)?;
+            mm.lock()
+                .unwrap()
+                .restore_state(memory_snapshot)
+                .map_err(MigrationError::Component)?;
         }
 
         let exit_evt = self
             .exit_evt
             .try_clone()
             .map_err(VmSetupError::CloneExitEvent)
-            .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
+            .map_err(MigrationError::VmSetup)?;
         let reset_evt = self
             .reset_evt
             .try_clone()
             .map_err(VmSetupError::CloneResetEvent)
-            .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
+            .map_err(MigrationError::VmSetup)?;
         let guest_exit_evt = self
             .guest_exit_evt
             .try_clone()
             .map_err(VmSetupError::CloneGuestExitEvent)
-            .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
+            .map_err(MigrationError::VmSetup)?;
         #[cfg(feature = "guest_debug")]
         let debug_evt = self
             .vm_debug_evt
             .try_clone()
             .map_err(VmSetupError::CloneDebugEvent)
-            .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
+            .map_err(MigrationError::VmSetup)?;
         let activate_evt = self
             .activate_evt
             .try_clone()
             .map_err(VmSetupError::CloneActivateEvent)
-            .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
+            .map_err(MigrationError::VmSetup)?;
 
         let (vm, restore_duration) = measure_ok(|| {
             #[cfg(not(target_arch = "riscv64"))]
@@ -1594,12 +1603,12 @@ impl Vmm {
                 None,
             )
             .map_err(VmSetupError::CreateVm)
-            .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
+            .map_err(MigrationError::VmSetup)?;
 
             // Create VM
             vm.restore(&snapshot, clock_restore_mode)
                 .map_err(VmSetupError::RestoreVm)
-                .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
+                .map_err(MigrationError::VmSetup)?;
 
             Ok(vm)
         })?;
@@ -1619,18 +1628,19 @@ impl Vmm {
         vm: &mut Vm,
         socket: &mut SocketStream,
         ctx: &mut MemoryMigrationContext,
-        is_converged: impl Fn(&MemoryMigrationContext) -> result::Result<bool, MigratableError>,
+        is_converged: impl Fn(&MemoryMigrationContext) -> result::Result<bool, MigrationError>,
         mem_send: &mut SendAdditionalConnections,
         cancel_migration: &AtomicBool,
-    ) -> result::Result<MemoryRangeTable /* remaining */, MigratableError> {
+    ) -> result::Result<MemoryRangeTable /* remaining */, MigrationError> {
         loop {
             let iteration_begin = Instant::now();
 
             let iteration_table = if ctx.iteration == 0 {
-                vm.memory_range_table(MemoryRangePolicy::Sparse)?
+                vm.memory_range_table(MemoryRangePolicy::Sparse)
+                    .map_err(MigrationError::Component)?
             } else {
                 // TODO do this in a thread #7816
-                vm.dirty_log()?
+                vm.dirty_log().map_err(MigrationError::Component)?
             };
 
             ctx.update_metrics_before_transfer(iteration_begin, &iteration_table);
@@ -1678,10 +1688,10 @@ impl Vmm {
     ///    [`VmSendMigrationData::timeout`]. The outcome depends on
     ///    [`VmSendMigrationData::timeout_strategy`]:
     ///    - [`TimeoutStrategy::Cancel`] – returns
+    ///      [`MigrationSendError::PrecopyTimeout`] so the caller can abort the
+    ///      migration cleanly.
     ///    - [`TimeoutStrategy::Ignore`] – the migration completes despite not
     ///      meeting the downtime budget.
-    ///      [`MigratableError::MigrateSend`] so the caller can abort the
-    ///      migration cleanly.
     ///
     /// # Returns
     ///
@@ -1694,7 +1704,7 @@ impl Vmm {
     fn is_precopy_converged(
         ctx: &MemoryMigrationContext,
         send_data_migration: &VmSendMigrationData,
-    ) -> result::Result<bool, MigratableError> {
+    ) -> result::Result<bool, MigrationError> {
         if ctx.current_iteration_total_bytes == 0 {
             debug!("Precopy: No more memory to transfer");
             return Ok(true);
@@ -1727,8 +1737,8 @@ impl Vmm {
         // this is fine: precopy takes the longest and the earlier steps are negligible.
         if ctx.migration_begin.elapsed() >= send_data_migration.timeout() {
             return match send_data_migration.timeout_strategy {
-                TimeoutStrategy::Cancel => Err(MigratableError::MigrateSend(
-                    MigrationSendError::PrecopyTimeout(send_data_migration.timeout()).into(),
+                TimeoutStrategy::Cancel => Err(MigrationError::Send(
+                    MigrationSendError::PrecopyTimeout(send_data_migration.timeout()),
                 )),
                 TimeoutStrategy::Ignore => {
                     info!(
@@ -1765,10 +1775,10 @@ impl Vmm {
         mem_send: &mut SendAdditionalConnections,
         ctx: &mut OngoingMigrationContext,
         cancel_migration: &AtomicBool,
-    ) -> result::Result<(), MigratableError> {
+    ) -> result::Result<(), MigrationError> {
         let mut mem_ctx = MemoryMigrationContext::new();
 
-        vm.start_dirty_log()?;
+        vm.start_dirty_log().map_err(MigrationError::Component)?;
         let remaining = Self::do_memory_iterations(
             vm,
             socket,
@@ -1780,14 +1790,14 @@ impl Vmm {
         )?;
         let downtime_begin = Instant::now();
         if vm.get_state() != VmState::Paused {
-            vm.pause()?;
+            vm.pause().map_err(MigrationError::Component)?;
         }
 
         // Send last batch of dirty pages: final iteration
         {
             let iteration_begin = Instant::now();
 
-            let final_dirty_log = vm.dirty_log()?;
+            let final_dirty_log = vm.dirty_log().map_err(MigrationError::Component)?;
             let final_table = remaining.merge(final_dirty_log);
 
             mem_ctx.update_metrics_before_transfer(iteration_begin, &final_table);
@@ -1816,7 +1826,7 @@ impl Vmm {
         seccomp_filters: &MigrationSeccompFilters,
         vm_moved_to_destination: &mut bool,
         cancel_migration: &Arc<AtomicBool>,
-    ) -> result::Result<(), MigratableError> {
+    ) -> result::Result<(), MigrationError> {
         // State machine that is updated with more context as we progress.
         let mut ctx = OngoingMigrationContext::new();
 
@@ -1844,11 +1854,12 @@ impl Vmm {
         // Send memory FDs
         match (&mut socket, memory_mode) {
             (SocketStream::Unix(unix_socket), MigrationMode::MemFDs) => {
-                vm.send_memory_fds(unix_socket)?;
+                vm.send_memory_fds(unix_socket)
+                    .map_err(MigrationError::Send)?;
             }
             (_, MigrationMode::MemFDs) => {
-                return Err(MigratableError::MigrateSend(
-                    MigrationSendError::MemoryFdsWithoutUnixSocket.into(),
+                return Err(MigrationError::Send(
+                    MigrationSendError::MemoryFdsWithoutUnixSocket,
                 ));
             }
             (_, _) => (),
@@ -1872,7 +1883,8 @@ impl Vmm {
         // Let every Migratable object know about the migration being started
         // unless the source VM must be preserved.
         if !send_data_migration.preserve_source {
-            vm.notify_started_migration()?;
+            vm.notify_started_migration()
+                .map_err(MigrationError::Component)?;
         }
 
         // For postcopy, serve faults before sending State so the destination
@@ -1897,7 +1909,7 @@ impl Vmm {
                         )
                     })
                     .map_err(PostcopyError::SpawnServeThread)
-                    .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+                    .map_err(MigrationError::Postcopy)?;
                 handles.push(handle);
             }
             Some(handles)
@@ -1941,7 +1953,7 @@ impl Vmm {
             (MigrationMode::MemFDs, SocketStream::Unix(_)) | (MigrationMode::Postcopy, _) => {
                 let downtime_begin = Instant::now();
                 if vm.get_state() != VmState::Paused {
-                    vm.pause()?;
+                    vm.pause().map_err(MigrationError::Component)?;
                 }
                 ctx.set_vm_paused(
                     downtime_begin,
@@ -1953,19 +1965,18 @@ impl Vmm {
                 );
             }
             (mode, socket) => {
-                return Err(MigratableError::MigrateSend(
+                return Err(MigrationError::Send(
                     MigrationSendError::UnexpectedMemoryTransfer {
                         socket: format!("{socket:?}"),
                         mode,
-                    }
-                    .into(),
+                    },
                 ));
             }
         }
 
         // Final cancellation check before releasing disk locks
         if cancel_migration.load(Ordering::Acquire) {
-            return Err(MigratableError::Cancelled);
+            return Err(MigrationError::Cancelled);
         }
 
         // We release the locks early to enable locking them on the destination host.
@@ -1973,16 +1984,17 @@ impl Vmm {
         // Keep the locks held if the source VM must be preserved.
         if !send_data_migration.preserve_source {
             vm.release_disk_locks()
-                .map_err(|e| MigratableError::UnlockError(e.into()))?;
+                .map_err(MigrationSendError::ReleaseDiskLocks)
+                .map_err(MigrationError::Send)?;
         }
 
         let (vm_snapshot, snapshot_duration) = measure_ok(|| {
             // Capture snapshot. This may have side effects, e.g. vhost-user backend inflight drain
-            let snapshot = vm.snapshot()?;
+            let snapshot = vm.snapshot().map_err(MigrationError::Component)?;
 
             // One final memory iteration to handle side effects from snapshot.
             if matches!(memory_mode, MigrationMode::Precopy) {
-                let memory_ranges = vm.dirty_log()?;
+                let memory_ranges = vm.dirty_log().map_err(MigrationError::Component)?;
                 transport::send_memory_ranges(
                     &vm.guest_memory(),
                     &memory_ranges,
@@ -2011,7 +2023,7 @@ impl Vmm {
         // This needs a more careful investigation, see #9208.
         socket
             .set_read_timeout(None)
-            .map_err(MigratableError::MigrateSocket)?;
+            .map_err(MigrationError::Socket)?;
         let (_, complete_duration) = measure_ok(|| {
             // We might lose an ACK, but this is preferable to an inconsistent
             // source VM or both VMs running. This is a known postcopy tradeoff.
@@ -2033,7 +2045,7 @@ impl Vmm {
 
         // Stop logging dirty pages
         if matches!(memory_mode, MigrationMode::Precopy) {
-            vm.stop_dirty_log()?;
+            vm.stop_dirty_log().map_err(MigrationError::Component)?;
         }
 
         // Wait for the serve threads to drain every page
@@ -2042,9 +2054,7 @@ impl Vmm {
             for handle in handles {
                 let thread_result = match handle.join() {
                     Ok(thread_result) => thread_result,
-                    Err(_) => Err(MigratableError::MigrateSend(
-                        PostcopyError::ServeThreadPanicked.into(),
-                    )),
+                    Err(_) => Err(MigrationError::Postcopy(PostcopyError::ServeThreadPanicked)),
                 };
                 if result.is_ok() {
                     result = thread_result;
@@ -2061,6 +2071,7 @@ impl Vmm {
             Ok(())
         } else {
             vm.notify_completed_migration()
+                .map_err(MigrationError::Component)
         }
     }
 
@@ -2074,14 +2085,14 @@ impl Vmm {
         seccomp_filter: &BpfProgram,
         mut socket: SocketStream,
         guest_memory: GuestMemory,
-    ) -> result::Result<(), MigratableError> {
+    ) -> result::Result<(), MigrationError> {
         // Apply the dedicated seccomp filter for this thread. It is empty when
         // seccomp is disabled (SeccompAction::Allow), in which case there is
         // nothing to apply.
         if !seccomp_filter.is_empty() {
             apply_filter(seccomp_filter)
                 .map_err(PostcopyError::ApplySeccompFilter)
-                .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+                .map_err(MigrationError::Postcopy)?;
         }
 
         let mut buf: Vec<u8> = Vec::new();
@@ -2099,19 +2110,19 @@ impl Vmm {
                     info!("Postcopy: destination closed the fault connection — drain complete");
                     return Ok(());
                 }
-                Err(e) => return Err(MigratableError::Protocol(e)),
+                Err(e) => return Err(MigrationError::Protocol(e)),
             };
 
             match req.command() {
                 Command::PageFault => {
                     let range =
-                        MemoryRange::read_from(&mut socket).map_err(MigratableError::Protocol)?;
+                        MemoryRange::read_from(&mut socket).map_err(MigrationError::Protocol)?;
                     let len = range.length as usize;
                     const MAX_PAGE: usize = 1 << 30; // 1 GiB
                     if len == 0 || len > MAX_PAGE {
-                        return Err(MigratableError::MigrateSend(
-                            PostcopyError::InvalidPageLength(len).into(),
-                        ));
+                        return Err(MigrationError::Postcopy(PostcopyError::InvalidPageLength(
+                            len,
+                        )));
                     }
                     buf.resize(len, 0);
                     let mem = guest_memory.memory();
@@ -2121,18 +2132,18 @@ impl Vmm {
                             length: range.length,
                             source,
                         })
-                        .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+                        .map_err(MigrationError::Postcopy)?;
                     Response::new(Status::Ok, range.length)
                         .write_to(&mut socket)
-                        .map_err(MigratableError::Protocol)?;
+                        .map_err(MigrationError::Protocol)?;
                     socket
                         .write_all(&buf[..len])
-                        .map_err(MigratableError::MigrateSocket)?;
+                        .map_err(MigrationError::Socket)?;
                 }
                 c => {
-                    return Err(MigratableError::MigrateSend(
-                        PostcopyError::UnexpectedCommand(c).into(),
-                    ));
+                    return Err(MigrationError::Postcopy(PostcopyError::UnexpectedCommand(
+                        c,
+                    )));
                 }
             }
         }
@@ -2143,7 +2154,7 @@ impl Vmm {
         &self,
         src_vm_config: &Arc<Mutex<VmConfig>>,
         src_vm_cpuid: &[x86::CpuIdEntry],
-    ) -> result::Result<(), MigratableError> {
+    ) -> result::Result<(), VmSetupError> {
         // We check the `CPUID` compatibility of between the source vm and destination, which is
         // mostly about feature compatibility.
         let (dest_cpuid, nested) = {
@@ -2155,7 +2166,7 @@ impl Vmm {
                 // as this affects what Hypervisor::get_supported_cpuid returns.
                 self.hypervisor
                     .enable_amx_state_components()
-                    .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
+                    .map_err(VmSetupError::EnableAmxStateComponents)?;
             }
 
             let phys_bits =
@@ -2174,14 +2185,12 @@ impl Vmm {
                     },
                     None,
                 )
-                .map_err(VmSetupError::GenerateCommonCpuid)
-                .map_err(|e| MigratableError::MigrateReceive(e.into()))?,
+                .map_err(VmSetupError::GenerateCommonCpuid)?,
                 nested,
             )
         };
         arch::CpuidFeatureEntry::check_cpuid_compatibility(src_vm_cpuid, &dest_cpuid, nested)
             .map_err(VmSetupError::CheckCpuidCompatibility)
-            .map_err(|e| MigratableError::MigrateReceive(e.into()))
     }
 
     fn vm_restore(
@@ -2204,6 +2213,7 @@ impl Vmm {
 
                 #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
                 self.vm_check_cpuid_compatibility(&vm_config, &vm_snapshot.common_cpuid)
+                    .map_err(|e| MigratableError::Restore(e.into()))
                     .map_err(VmError::Restore)?;
 
                 self.vm_config = Some(Arc::clone(&vm_config));
@@ -2335,7 +2345,7 @@ impl Vmm {
                     error!("Failed exiting the VMM after migration: {e}");
                 }
             }
-            Err(MigratableError::Cancelled) => {
+            Err(MigrationError::Cancelled) => {
                 warn!("Migration cancelled");
                 try_resume_vm_after_failed_migration(vm);
             }
@@ -3467,16 +3477,16 @@ impl RequestHandler for Vmm {
     fn vm_receive_migration(
         &mut self,
         mut receive_data_migration: VmReceiveMigrationData,
-    ) -> result::Result<(), MigratableError> {
+    ) -> result::Result<(), MigrationError> {
         match &self.vm {
             VmOwnership::Owned(_vm) => {
-                return Err(MigratableError::Conflict(
-                    MigrationConflictError::VmAlreadyExists.into(),
+                return Err(MigrationError::Conflict(
+                    MigrationConflictError::VmAlreadyExists,
                 ));
             }
             VmOwnership::Migration { .. } => {
-                return Err(MigratableError::Conflict(
-                    MigrationConflictError::MigrationInProgress.into(),
+                return Err(MigrationError::Conflict(
+                    MigrationConflictError::MigrationInProgress,
                 ));
             }
             VmOwnership::None => {}
@@ -3485,7 +3495,7 @@ impl RequestHandler for Vmm {
         receive_data_migration
             .validate()
             .map_err(MigrationReceiveError::InvalidConfig)
-            .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
+            .map_err(MigrationError::Receive)?;
 
         info!(
             "Receiving migration: receiver_url={},tls={},zone_updates={:?}",
@@ -3538,31 +3548,29 @@ impl RequestHandler for Vmm {
     fn vm_send_migration(
         &mut self,
         send_data_migration: VmSendMigrationData,
-    ) -> result::Result<(), MigratableError> {
+    ) -> result::Result<(), MigrationError> {
         match self.vm {
             VmOwnership::Owned(ref vm) => {
                 if vm.restoring() {
-                    return Err(MigratableError::Conflict(
-                        MigrationConflictError::OnDemandRestoreInProgress.into(),
+                    return Err(MigrationError::Conflict(
+                        MigrationConflictError::OnDemandRestoreInProgress,
                     ));
                 }
             }
             VmOwnership::Migration { .. } => {
-                return Err(MigratableError::Conflict(
-                    MigrationConflictError::MigrationInProgress.into(),
+                return Err(MigrationError::Conflict(
+                    MigrationConflictError::MigrationInProgress,
                 ));
             }
             VmOwnership::None => {
-                return Err(MigratableError::MigrateSend(
-                    MigrationSendError::VmNotRunning.into(),
-                ));
+                return Err(MigrationError::Send(MigrationSendError::VmNotRunning));
             }
         }
 
         send_data_migration
             .validate()
             .map_err(MigrationSendError::InvalidConfig)
-            .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+            .map_err(MigrationError::Send)?;
 
         info!(
             "Sending migration: destination_url={},memory_mode={:?},tls={},downtime={}ms,timeout={}s,timeout_strategy={:?}",
@@ -3586,46 +3594,47 @@ impl RequestHandler for Vmm {
             let vm_config = self.vm_config.as_ref().unwrap().lock().unwrap();
             #[cfg(target_arch = "aarch64")]
             if vm_config.cpus.nested {
-                return Err(MigratableError::MigrateSend(
-                    MigrationSendError::NestedVirtualization.into(),
+                return Err(MigrationError::Send(
+                    MigrationSendError::NestedVirtualization,
                 ));
             }
             if !vm_config.backed_by_shared_memory()
                 && send_data_migration.effective_memory_mode() == MigrationMode::MemFDs
             {
-                return Err(MigratableError::MigrateSend(
-                    MigrationSendError::MemoryFdsWithoutSharedMemory.into(),
+                return Err(MigrationError::Send(
+                    MigrationSendError::MemoryFdsWithoutSharedMemory,
                 ));
             }
             if send_data_migration.effective_memory_mode() == MigrationMode::Postcopy {
                 vm_config
                     .check_postcopy_incompatible_device()
-                    .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+                    .map_err(PostcopyError::IncompatibleConfig)
+                    .map_err(MigrationError::Postcopy)?;
             }
         }
 
         let vm = self
             .vm
             .as_mut()
-            .ok_or_else(|| MigratableError::MigrateSend(MigrationSendError::VmNotRunning.into()))?;
+            .ok_or_else(|| MigrationError::Send(MigrationSendError::VmNotRunning))?;
 
         let initial_vm_state = vm.get_state();
         if initial_vm_state != VmState::Running && initial_vm_state != VmState::Paused {
-            return Err(MigratableError::MigrateSend(
-                MigrationSendError::VmNotRunningOrPaused(initial_vm_state).into(),
+            return Err(MigrationError::Send(
+                MigrationSendError::VmNotRunningOrPaused(initial_vm_state),
             ));
         }
 
         let vm_info_snapshot = self
             .vm_info()
             .map_err(MigrationSendError::QueryVmInfo)
-            .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+            .map_err(MigrationError::Send)?;
 
         let check_migration_evt = self
             .check_migration_evt
             .try_clone()
             .map_err(MigrationSendError::CloneCheckMigrationEvent)
-            .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+            .map_err(MigrationError::Send)?;
 
         // We are creating all seccomp filters beforehand, as:
         // - this simplifies the code (especially error propagation)
@@ -3633,19 +3642,19 @@ impl RequestHandler for Vmm {
         let seccomp_filters = {
             let worker = get_seccomp_filter(&self.seccomp_action, Thread::MigrationWorker, None)
                 .map_err(MigrationSendError::CreateWorkerSeccompFilter)
-                .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+                .map_err(MigrationError::Send)?;
 
             let tcp_worker =
                 get_seccomp_filter(&self.seccomp_action, Thread::MigrationTcpWorker, None)
                     .map_err(MigrationSendError::CreateTcpWorkerSeccompFilter)
-                    .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+                    .map_err(MigrationError::Send)?;
 
             // Build the seccomp filter on the parent thread so any failure aborts
             // the migration before the serve threads are spawned.
             let postcopy_server =
                 get_seccomp_filter(&self.seccomp_action, Thread::MigrateSendPostcopy, None)
                     .map_err(PostcopyError::CreateSeccompFilter)
-                    .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+                    .map_err(MigrationError::Postcopy)?;
 
             MigrationSeccompFilters {
                 worker,
@@ -3680,7 +3689,9 @@ impl RequestHandler for Vmm {
             }
             Err(e) => {
                 self.vm = VmOwnership::Owned(e.vm);
-                Err(MigratableError::MigrateSend(e.spawn_error.into()))
+                Err(MigrationError::Send(MigrationSendError::SpawnWorker(
+                    e.spawn_error,
+                )))
             }
         }
     }
@@ -3688,14 +3699,14 @@ impl RequestHandler for Vmm {
     /// Tries to cancel the currently active migration.
     ///
     /// Determining the outcome requires external observation.
-    fn vm_cancel_migration(&mut self) -> result::Result<(), MigratableError> {
+    fn vm_cancel_migration(&mut self) -> result::Result<(), MigrationError> {
         let VmOwnership::Migration {
             migration_worker_handle,
             ..
         } = &self.vm
         else {
-            return Err(MigratableError::Conflict(
-                MigrationConflictError::NoOngoingMigration.into(),
+            return Err(MigrationError::Conflict(
+                MigrationConflictError::NoOngoingMigration,
             ));
         };
 
