@@ -689,7 +689,7 @@ jobs:
           if [[ "${{ matrix.libc }}" == gnu ]]; then
             coverage_args=(--coverage -- -- lcov)
           fi
-          scripts/dev_cli.sh tests --unit --libc "${{ matrix.libc }}" "${coverage_args[@]}"
+          exec scripts/dev_cli.sh tests --unit --libc "${{ matrix.libc }}" "${coverage_args[@]}"
       - name: Summarize unit test line coverage
         if: matrix.libc == 'gnu'
         continue-on-error: true
@@ -735,7 +735,7 @@ jobs:
         run: sudo modprobe openvswitch
       - name: Run integration tests
         timeout-minutes: 60
-        run: scripts/dev_cli.sh tests --integration --ci --libc ${{ matrix.libc }}
+        run: exec scripts/dev_cli.sh tests --integration --ci --libc ${{ matrix.libc }}
       - *cancel-run-on-failure
   # MQ and dev branch pushes start all four matrix entries after preflight, in
   # parallel with the build and quality jobs. The PR job keeps existing gates.
@@ -835,14 +835,14 @@ jobs:
         with:
           fetch-depth: 0
       - name: Run unit tests (musl)
-        run: scripts/dev_cli.sh tests --unit --libc musl
+        run: exec scripts/dev_cli.sh tests --unit --libc musl
       - name: Install xfsprogs
         run: sudo apt-get update && sudo apt-get -y install xfsprogs
       - name: Load openvswitch module
         run: sudo modprobe openvswitch
       - name: Run integration tests (musl)
         timeout-minutes: 60
-        run: scripts/dev_cli.sh tests --integration --ci --libc musl
+        run: exec scripts/dev_cli.sh tests --integration --ci --libc musl
       - *cancel-run-on-failure
   # integration-vfio:
   #   name: integration-vfio
@@ -917,7 +917,7 @@ jobs:
           wait
       - name: Run Windows guest integration tests
         timeout-minutes: 30
-        run: scripts/dev_cli.sh tests --integration-windows --libc ${{ matrix.libc }}
+        run: exec scripts/dev_cli.sh tests --integration-windows --libc ${{ matrix.libc }}
       - *cancel-run-on-failure
   integration-mshv-x86-64:
     name: integration-mshv-x86-64
@@ -945,7 +945,7 @@ jobs:
         run: sudo tdnf -y install xfsprogs
       - name: Run integration tests
         timeout-minutes: 45
-        run: scripts/dev_cli.sh tests --integration --ci
+        run: exec scripts/dev_cli.sh tests --integration --ci
       - *cancel-run-on-failure
   # Rate-limiter host is not available
   # integration-rate-limiter:
@@ -987,7 +987,7 @@ jobs:
           test -e /dev/sev || { echo "::error::/dev/sev missing"; exit 1; }
       - name: Run CVM (SEV-SNP) integration tests
         timeout-minutes: 20
-        run: scripts/dev_cli.sh tests --integration-cvm --hypervisor kvm
+        run: exec scripts/dev_cli.sh tests --integration-cvm --hypervisor kvm
       - *cancel-run-on-failure
   virt-villain:
     name: virt-villain
