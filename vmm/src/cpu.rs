@@ -172,10 +172,6 @@ pub enum Error {
     VcpuArmInit(#[source] hypervisor::HypervisorCpuError),
 
     #[cfg(target_arch = "aarch64")]
-    #[error("Error finalising vCPU")]
-    VcpuArmFinalize(#[source] hypervisor::HypervisorCpuError),
-
-    #[cfg(target_arch = "aarch64")]
     #[error("Error setting pre-finalize registers")]
     VcpuSetPreFinalizeRegs(#[source] hypervisor::HypervisorCpuError),
 
@@ -207,10 +203,6 @@ pub enum Error {
     #[error("Error starting vCPU after restore")]
     StartRestoreVcpu(#[source] Box<Error>),
 
-    #[cfg(target_arch = "aarch64")]
-    #[error("Error initializing PMU")]
-    InitPmu(#[source] hypervisor::HypervisorCpuError),
-
     #[cfg(feature = "guest_debug")]
     #[error("Error during CPU debug")]
     CpuDebug(#[source] hypervisor::HypervisorCpuError),
@@ -239,11 +231,8 @@ pub enum Error {
     MaximumVcpusExceeded(u32, u32),
 
     #[cfg(feature = "sev_snp")]
-    #[error("Failed to set sev control register")]
-    SetSevControlRegister(#[source] hypervisor::HypervisorCpuError),
-    #[cfg(feature = "sev_snp")]
-    #[error("Failed to set up SEV-SNP vCPU registers")]
-    SetupSevSnpRegs(#[source] hypervisor::HypervisorCpuError),
+    #[error("Failed to set up SEV-SNP for the vCPU")]
+    SetupSevSnp(#[source] hypervisor::HypervisorCpuError),
 
     #[cfg(feature = "mshv")]
     #[error("Failed to set partition property")]
@@ -702,7 +691,7 @@ impl Vcpu {
             let finalized_features = self.vcpu.vcpu_get_finalized_features();
             self.vcpu
                 .vcpu_finalize(finalized_features)
-                .map_err(Error::VcpuArmFinalize)?;
+                .map_err(Error::VcpuArmInit)?;
         }
         Ok(())
     }
@@ -734,14 +723,14 @@ impl Vcpu {
     pub fn set_sev_control_register(&self, vmsa_pfn: u64) -> Result<()> {
         self.vcpu
             .set_sev_control_register(vmsa_pfn)
-            .map_err(Error::SetSevControlRegister)
+            .map_err(Error::SetupSevSnp)
     }
 
     #[cfg(feature = "sev_snp")]
     pub fn setup_sev_snp_regs(&self, vmsa: snp_defs::SevVmsa, nested: bool) -> Result<()> {
         self.vcpu
             .setup_sev_snp_regs(vmsa, nested)
-            .map_err(Error::SetupSevSnpRegs)
+            .map_err(Error::SetupSevSnp)
     }
 
     /// Sets the vCPU's GIC redistributor base address.
@@ -1311,7 +1300,7 @@ impl CpuManager {
             let cpu = cpu.lock().unwrap();
             // Check if PMU attr is available, if not, log the information.
             if cpu.vcpu.has_pmu_support() {
-                cpu.vcpu.init_pmu(irq).map_err(Error::InitPmu)?;
+                cpu.vcpu.init_pmu(irq).map_err(Error::VcpuArmInit)?;
             } else {
                 debug!(
                     "PMU attribute is not supported in vCPU{}, skip PMU init!",
