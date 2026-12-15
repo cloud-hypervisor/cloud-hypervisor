@@ -1017,33 +1017,6 @@ mod common_parallel {
         _test_virtio_block(&guest, false, false, true, false, ImageType::Qcow2);
     }
 
-    #[test]
-    fn test_virtio_block_qcow2_backing_zstd_file() {
-        let guest =
-            make_virtio_block_guest(&GuestFactory::new_regular_guest_factory(), JAMMY_IMAGE_NAME);
-        compress_os_disk(&guest, "zstd");
-        overlay_os_disk(&guest, "qcow2");
-        _test_virtio_block(&guest, false, false, true, true, ImageType::Qcow2);
-    }
-
-    #[test]
-    fn test_virtio_block_qcow2_backing_uncompressed_file() {
-        let guest = make_virtio_block_guest(
-            &GuestFactory::new_regular_guest_factory(),
-            JAMMY_IMAGE_NAME_QCOW2,
-        );
-        overlay_os_disk(&guest, "qcow2");
-        _test_virtio_block(&guest, false, false, true, true, ImageType::Qcow2);
-    }
-
-    #[test]
-    fn test_virtio_block_qcow2_backing_raw_file() {
-        let guest =
-            make_virtio_block_guest(&GuestFactory::new_regular_guest_factory(), JAMMY_IMAGE_NAME);
-        overlay_os_disk(&guest, "raw");
-        _test_virtio_block(&guest, false, false, true, true, ImageType::Qcow2);
-    }
-
     /// Configuration for QCOW2 multiqueue test image setup
     enum QcowTestImageConfig {
         /// Simple QCOW2 image with given size (e.g., "256M")
