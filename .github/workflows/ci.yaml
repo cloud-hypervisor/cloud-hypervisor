@@ -997,7 +997,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       VILLAIN_REPO: https://github.com/weltling/virt-villain.git
-      VILLAIN_REF: v2.0.2
+      VILLAIN_REF: v2.0.3
     steps:
       - name: Code checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
