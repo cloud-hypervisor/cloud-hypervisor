@@ -86,8 +86,8 @@ pub enum Error {
     QueueAddUsed(#[source] virtio_queue::Error),
     #[error("Failed creating an iterator over the queue")]
     QueueIterator(#[source] virtio_queue::Error),
-    #[error("Duplicated head index in the queue")]
-    QueueDuplicatedHeadIndex,
+    #[error("Duplicated head index {0} in the queue")]
+    QueueDuplicatedHeadIndex(u16),
     #[error("Failed to update request status")]
     RequestStatus(#[source] GuestMemoryError),
     #[error("Failed to enable notification")]
@@ -307,7 +307,7 @@ impl BlockEpollHandler {
             let head = desc_chain.head_index();
             if Self::is_head_in_flight(&self.inflight_requests, &batch_inflight_requests, head) {
                 warn!("Guest reused virtio-blk head_index {head} while the chain was used");
-                return Err(Error::QueueDuplicatedHeadIndex);
+                return Err(Error::QueueDuplicatedHeadIndex(head));
             }
 
             let result = Request::parse(&mut desc_chain, self.access_platform.as_deref());
@@ -500,7 +500,7 @@ impl BlockEpollHandler {
     fn process_queue_submit_and_signal(&mut self) -> result::Result<(), EpollHelperError> {
         match self.process_queue_submit() {
             Ok(()) => {}
-            Err(e @ (Error::QueueIterator(_) | Error::QueueDuplicatedHeadIndex)) => {
+            Err(e @ (Error::QueueIterator(_) | Error::QueueDuplicatedHeadIndex(_))) => {
                 // Virtqueue is corrupted or guest driver is misbehaving; exit
                 // the worker so spawn_worker marks the device NEEDS_RESET.
                 return Err(EpollHelperError::ProcessQueue(e.into()));
@@ -1099,7 +1099,6 @@ impl Block {
             };
             match current_lock {
                 Some(current_lock @ (LockState::SharedRead | LockState::ExclusiveWrite)) => {
-                    error!("Can't get {lock_type:?} lock for {} as there is already a {current_lock:?} lock", self.disk_path.display());
                     Error::DiskImageAlreadyLocked {
                         path: self.disk_path.clone(),
                         lock_type,
@@ -1107,14 +1106,11 @@ impl Block {
                         source: error,
                     }
                 }
-                _ => {
-                    error!("Can't get {lock_type:?} lock for {}: {error}", self.disk_path.display());
-                    Error::LockDiskImage {
-                        path: self.disk_path.clone(),
-                        error,
-                        lock_type,
-                    }
-                }
+                _ => Error::LockDiskImage {
+                    path: self.disk_path.clone(),
+                    error,
+                    lock_type,
+                },
             }
         })?;
         info!(
