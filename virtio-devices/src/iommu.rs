@@ -307,6 +307,8 @@ pub enum Error {
     InvalidProbeRequest,
     #[error("Failed to perform external mapping")]
     ExternalMapping(#[source] ExternalDmaMappingError),
+    #[error("DMA backend already registered for IOMMU endpoint {0}")]
+    ExternalDmaMappingAlreadyRegistered(EndpointId),
     #[error("Failed adding used index")]
     QueueAddUsed(#[source] virtio_queue::Error),
     #[error("Failed to get queue event")]
@@ -343,6 +345,7 @@ impl Error {
             | Self::DescriptorChainTooShort
             | Self::BufferLengthTooSmall
             | Self::InvalidRequest
+            | Self::ExternalDmaMappingAlreadyRegistered(_)
             | Self::QueueAddUsed(_)
             | Self::ReadQueueEvent(_)
             | Self::SignalUsedQueue(_) => None,
@@ -1507,6 +1510,10 @@ impl Iommu {
         mapping: Arc<dyn ExternalDmaMapping>,
     ) -> result::Result<(), Error> {
         let mut mappings = self.ext_mapping.lock().unwrap();
+        if mappings.contains_key(&endpoint_id) {
+            return Err(Error::ExternalDmaMappingAlreadyRegistered(endpoint_id));
+        }
+
         let mut backend = ExternalMapping::new(mapping);
         let domain_id = self.mapping.endpoint_domain_id(endpoint_id);
         let domains = self.mapping.domains.read().unwrap();
