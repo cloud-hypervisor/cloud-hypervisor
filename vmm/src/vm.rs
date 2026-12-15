@@ -108,8 +108,7 @@ use crate::memory_manager::{
 #[cfg(all(target_arch = "x86_64", feature = "guest_debug"))]
 use crate::migration::url_to_file;
 use crate::migration::{
-    Error as MigrationError, SNAPSHOT_CONFIG_FILE, SNAPSHOT_STATE_FILE, get_vm_snapshot,
-    url_to_path,
+    SNAPSHOT_CONFIG_FILE, SNAPSHOT_STATE_FILE, SnapshotError, get_vm_snapshot, url_to_path,
 };
 #[cfg(feature = "fw_cfg")]
 use crate::vm_config::FwCfgConfig;
@@ -3106,7 +3105,7 @@ impl Vm {
             .write(true)
             .create_new(true)
             .open(&snapshot_config_path)
-            .map_err(|source| MigrationError::CreateConfig {
+            .map_err(|source| SnapshotError::CreateConfig {
                 path: snapshot_config_path.clone(),
                 source,
             })
@@ -3114,12 +3113,12 @@ impl Vm {
 
         // Serialize and write the snapshot config
         let vm_config = serde_json::to_string(self.config.lock().unwrap().deref())
-            .map_err(MigrationError::SerializeConfig)
+            .map_err(SnapshotError::SerializeConfig)
             .map_err(|e| MigratableError::MigrateSend(e.into()))?;
 
         snapshot_config_file
             .write_all(vm_config.as_bytes())
-            .map_err(|source| MigrationError::WriteConfig {
+            .map_err(|source| SnapshotError::WriteConfig {
                 path: snapshot_config_path,
                 source,
             })
@@ -3134,7 +3133,7 @@ impl Vm {
             .write(true)
             .create_new(true)
             .open(&snapshot_state_path)
-            .map_err(|source| MigrationError::CreateState {
+            .map_err(|source| SnapshotError::CreateState {
                 path: snapshot_state_path.clone(),
                 source,
             })
@@ -3142,12 +3141,12 @@ impl Vm {
 
         // Serialize and write the snapshot state
         let vm_state = serde_json::to_vec(snapshot)
-            .map_err(MigrationError::SerializeState)
+            .map_err(SnapshotError::SerializeState)
             .map_err(|e| MigratableError::MigrateSend(e.into()))?;
 
         snapshot_state_file
             .write_all(&vm_state)
-            .map_err(|source| MigrationError::WriteState {
+            .map_err(|source| SnapshotError::WriteState {
                 path: snapshot_state_path,
                 source,
             })
@@ -3161,7 +3160,7 @@ impl Vm {
                 .send(&memory_manager_snapshot.clone(), destination_url)?;
         } else {
             return Err(MigratableError::Restore(
-                MigrationError::MissingMemoryManagerSnapshot.into(),
+                SnapshotError::MissingMemoryManagerSnapshot.into(),
             ));
         }
 
