@@ -2689,7 +2689,10 @@ impl Vm {
                 .map_err(|source| MigrationSendError::SendMemoryFd { slot, source })
                 .map_err(|e| MigratableError::MigrateSend(e.into()))?;
 
-            Response::read_from(socket)?.ok_or_fatal_error(Command::MemoryFd)?;
+            Response::read_from(socket)
+                .and_then(|response| response.ok_or_fatal_error(Command::MemoryFd))
+                .map_err(|source| MigrationSendError::MemoryFdResponse { slot, source })
+                .map_err(|e| MigratableError::MigrateSend(e.into()))?;
         }
 
         Ok(())
