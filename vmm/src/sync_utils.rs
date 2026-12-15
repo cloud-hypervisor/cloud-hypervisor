@@ -11,7 +11,7 @@ use std::sync::{Condvar, Mutex};
 /// there, e.g. if one worker signals that an error occurred and thus cannot
 /// continue.
 #[derive(Debug)]
-pub(crate) struct Gate {
+pub struct Gate {
     /// True if the gate is open, false otherwise.
     open: Mutex<bool>,
     /// Used to notify waiting threads.
