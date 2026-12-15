@@ -23,24 +23,12 @@ use crate::layout::{
 
 #[derive(Debug, Error)]
 pub enum Error {
-    /// Failed to get SREGs for this CPU.
-    #[error("Failed to get SREGs for this CPU")]
-    GetStatusRegisters(#[source] hypervisor::HypervisorCpuError),
-    /// Failed to set base registers for this CPU.
-    #[error("Failed to set base registers for this CPU")]
-    SetBaseRegisters(#[source] hypervisor::HypervisorCpuError),
-    /// Failed to configure the FPU.
-    #[error("Failed to configure the FPU")]
-    SetFpuRegisters(#[source] hypervisor::HypervisorCpuError),
-    /// Setting up MSRs failed.
-    #[error("Setting up MSRs failed")]
-    SetModelSpecificRegisters(#[source] hypervisor::HypervisorCpuError),
+    /// Failed to access the vCPU registers.
+    #[error("Failed to access the vCPU registers")]
+    AccessRegisters(#[source] hypervisor::HypervisorCpuError),
     /// Setting up MSRs failed because not all setup entries were set.
     #[error("Failed to set MSR {index:#x} to {data:#x}")]
     SetModelSpecificRegistersAll { index: u32, data: u64 },
-    /// Failed to set SREGs for this CPU.
-    #[error("Failed to set SREGs for this CPU")]
-    SetStatusRegisters(#[source] hypervisor::HypervisorCpuError),
     /// Checking the GDT address failed.
     #[error("Checking the GDT address failed")]
     CheckGdtAddr,
@@ -66,7 +54,7 @@ pub fn setup_fpu(vcpu: &dyn hypervisor::Vcpu) -> Result<()> {
         ..Default::default()
     };
 
-    vcpu.set_fpu(&fpu).map_err(Error::SetFpuRegisters)
+    vcpu.set_fpu(&fpu).map_err(Error::AccessRegisters)
 }
 
 /// Configure Model Specific Registers (MSRs) for a given CPU.
@@ -82,7 +70,7 @@ pub fn setup_msrs(vcpu: &dyn hypervisor::Vcpu) -> Result<()> {
     let setup_entries = vcpu.boot_msr_entries();
     let num_msrs_set = vcpu
         .set_msrs(&setup_entries)
-        .map_err(Error::SetModelSpecificRegisters)?;
+        .map_err(Error::AccessRegisters)?;
 
     // Check that all setup entries were set. We can only do this for KVM
     // (when SEV-SNP is not enabled) as MSHV always returns Ok(0) on success.
@@ -126,7 +114,7 @@ pub fn setup_regs(vcpu: &dyn hypervisor::Vcpu, entry_point: EntryPoint) -> Resul
             regs.set_rsi(ZERO_PAGE_START.raw_value());
         }
     }
-    vcpu.set_regs(&regs).map_err(Error::SetBaseRegisters)
+    vcpu.set_regs(&regs).map_err(Error::AccessRegisters)
 }
 
 /// Configures the segment registers and system page tables for a given CPU.
@@ -140,9 +128,9 @@ pub fn setup_sregs<M: GuestMemoryBackend>(
     vcpu: &dyn hypervisor::Vcpu,
     enable_x2_apic_mode: bool,
 ) -> Result<()> {
-    let mut sregs: SpecialRegisters = vcpu.get_sregs().map_err(Error::GetStatusRegisters)?;
+    let mut sregs: SpecialRegisters = vcpu.get_sregs().map_err(Error::AccessRegisters)?;
     configure_segments_and_sregs(mem, &mut sregs, enable_x2_apic_mode)?;
-    vcpu.set_sregs(&sregs).map_err(Error::SetStatusRegisters)
+    vcpu.set_sregs(&sregs).map_err(Error::AccessRegisters)
 }
 
 const BOOT_GDT_MAX: usize = 4;
