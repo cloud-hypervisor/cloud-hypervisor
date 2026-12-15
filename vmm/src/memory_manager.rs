@@ -616,6 +616,10 @@ pub enum Error {
     #[error("Cannot restore VM")]
     Restore(#[source] MigratableError),
 
+    /// On-demand restore of the guest memory failed
+    #[error("On-demand restore failed")]
+    OnDemandRestore(#[source] UffdError),
+
     /// Cannot restore VM because source URL is missing
     #[error("Cannot restore VM because source URL is missing")]
     RestoreMissingSourceUrl,
@@ -827,7 +831,7 @@ pub enum Error {
 
 impl From<UffdError> for Error {
     fn from(e: UffdError) -> Self {
-        Error::Restore(MigratableError::OnDemandRestore(e))
+        Error::OnDemandRestore(e)
     }
 }
 
