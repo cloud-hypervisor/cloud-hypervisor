@@ -401,6 +401,33 @@ impl Uffd {
     }
 }
 
+fn install_pages(
+    uffd_fd: BorrowedFd<'_>,
+    page_addr: u64,
+    page_size: u64,
+    len: u64,
+    data: Option<&[u8]>,
+) -> Result<u64, io::Error> {
+    let result = match data {
+        Some(bytes) => copy(uffd_fd, page_addr, bytes.as_ptr(), len),
+        None => uffd_continue(uffd_fd, page_addr, len),
+    };
+    match result {
+        Ok(bytes) => {
+            debug_assert_eq!(bytes % page_size, 0);
+            Ok(bytes / page_size)
+        }
+        Err(e) if len == page_size && e.raw_os_error() == Some(libc::EEXIST) => {
+            // Installed concurrently. Wake any blocked threads.
+            if let Err(e) = wake(uffd_fd, page_addr, len) {
+                log::warn!("UFFDIO_WAKE failed at {page_addr:#x}: {e}");
+            }
+            Ok(1)
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// Provider of guest-memory page contents for a UFFD handler.
 pub(crate) trait UffdMemorySource: Send {
     fn resolve(
@@ -408,7 +435,8 @@ pub(crate) trait UffdMemorySource: Send {
         uffd_fd: BorrowedFd<'_>,
         range: &UffdRange,
         page_idx: u64,
-    ) -> Result<(), io::Error>;
+        num_pages: u64,
+    ) -> Result<u64, io::Error>;
 
     fn requires_uffd_minor_mode(&self) -> bool;
 }
@@ -434,28 +462,41 @@ impl UffdMemorySource for FileUffdMemorySource {
         uffd_fd: BorrowedFd<'_>,
         range: &UffdRange,
         page_idx: u64,
-    ) -> Result<(), io::Error> {
-        let page_size = range.page_size as usize;
+        num_pages: u64,
+    ) -> Result<u64, io::Error> {
+        if num_pages == 0
+            || page_idx
+                .checked_add(num_pages)
+                .is_none_or(|end| end > range.num_pages())
+        {
+            return Err(io::Error::other(format!(
+                "pages {page_idx}+{num_pages} are outside UFFD range {:#x} of {} pages",
+                range.host_addr,
+                range.num_pages()
+            )));
+        }
+        let Some(len) = num_pages.checked_mul(range.page_size) else {
+            return Err(io::Error::other(format!(
+                "pages {page_idx}+{num_pages} overflow UFFD range {:#x}",
+                range.host_addr,
+            )));
+        };
         let page_addr = range.page_addr(page_idx);
         let file_pos = range.page_source_offset(page_idx);
 
-        if self.buf.len() < page_size {
-            self.buf.resize(page_size, 0);
+        if self.buf.len() < len as usize {
+            self.buf.resize(len as usize, 0);
         }
         self.file
-            .read_exact_at(&mut self.buf[..page_size], file_pos)?;
+            .read_exact_at(&mut self.buf[..len as usize], file_pos)?;
 
-        match copy(uffd_fd, page_addr, self.buf.as_ptr(), range.page_size) {
-            Ok(_) => Ok(()),
-            Err(e) if e.raw_os_error() == Some(libc::EEXIST) => {
-                // Installed concurrently. Wake any blocked threads.
-                if let Err(e) = wake(uffd_fd, page_addr, range.page_size) {
-                    log::warn!("UFFDIO_WAKE failed at {page_addr:#x}: {e}");
-                }
-                Ok(())
-            }
-            Err(e) => Err(e),
-        }
+        install_pages(
+            uffd_fd,
+            page_addr,
+            range.page_size,
+            len,
+            Some(&self.buf[..len as usize]),
+        )
     }
 
     fn requires_uffd_minor_mode(&self) -> bool {
@@ -505,12 +546,29 @@ impl UffdMemorySource for SocketUffdMemorySource {
         uffd_fd: BorrowedFd<'_>,
         range: &UffdRange,
         page_idx: u64,
-    ) -> Result<(), io::Error> {
-        let page_size = range.page_size;
+        num_pages: u64,
+    ) -> Result<u64, io::Error> {
+        if num_pages == 0
+            || page_idx
+                .checked_add(num_pages)
+                .is_none_or(|end| end > range.num_pages())
+        {
+            return Err(io::Error::other(format!(
+                "pages {page_idx}+{num_pages} are outside UFFD range {:#x} of {} pages",
+                range.host_addr,
+                range.num_pages()
+            )));
+        }
+        let Some(len) = num_pages.checked_mul(range.page_size) else {
+            return Err(io::Error::other(format!(
+                "pages {page_idx}+{num_pages} overflow UFFD range {:#x}",
+                range.host_addr,
+            )));
+        };
         let page_addr = range.page_addr(page_idx);
         let page_gpa = range.page_source_offset(page_idx);
 
-        let resp_len = self.request_page(page_gpa, page_size)?;
+        let resp_len = self.request_page(page_gpa, len)?;
 
         if self.shared_backing {
             if resp_len != 0 {
@@ -518,38 +576,24 @@ impl UffdMemorySource for SocketUffdMemorySource {
                     "shared-backing PageFault response carried {resp_len} unexpected bytes",
                 )));
             }
-            match uffd_continue(uffd_fd, page_addr, page_size) {
-                Ok(_) => Ok(()),
-                // This is fine, someone mapped the page before us.
-                Err(e) if e.raw_os_error() == Some(libc::EEXIST) => {
-                    if let Err(e) = wake(uffd_fd, page_addr, page_size) {
-                        log::warn!("UFFDIO_WAKE failed at {page_addr:#x}: {e}");
-                    }
-                    Ok(())
-                }
-                Err(e) => Err(e),
-            }
+            install_pages(uffd_fd, page_addr, range.page_size, len, None)
         } else {
-            if resp_len != page_size {
+            if resp_len != len {
                 return Err(io::Error::other(format!(
-                    "inline PageFault response length {resp_len} != page size {page_size}",
+                    "inline PageFault response length {resp_len} != requested length {len}",
                 )));
             }
-            let len = page_size as usize;
-            if self.buf.len() < len {
-                self.buf.resize(len, 0);
+            if self.buf.len() < len as usize {
+                self.buf.resize(len as usize, 0);
             }
-            self.stream.read_exact(&mut self.buf[..len])?;
-            match copy(uffd_fd, page_addr, self.buf.as_ptr(), page_size) {
-                Ok(_) => Ok(()),
-                Err(e) if e.raw_os_error() == Some(libc::EEXIST) => {
-                    if let Err(e) = wake(uffd_fd, page_addr, page_size) {
-                        log::warn!("UFFDIO_WAKE failed at {page_addr:#x}: {e}");
-                    }
-                    Ok(())
-                }
-                Err(e) => Err(e),
-            }
+            self.stream.read_exact(&mut self.buf[..len as usize])?;
+            install_pages(
+                uffd_fd,
+                page_addr,
+                range.page_size,
+                len,
+                Some(&self.buf[..len as usize]),
+            )
         }
     }
 

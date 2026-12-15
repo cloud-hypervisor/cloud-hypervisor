@@ -2202,8 +2202,8 @@ impl MemoryManager {
                     continue;
                 }
 
-                let result = source.resolve(fault_uffd.fd(), range, page_idx);
-                pages.complete_loading(key, result.is_ok());
+                let result = source.resolve(fault_uffd.fd(), range, page_idx, 1);
+                pages.complete_loading(key, matches!(result, Ok(1)));
 
                 match result {
                     Err(_) if uffd_registry.is_stopped() => {
@@ -2299,11 +2299,11 @@ impl MemoryManager {
                 continue;
             }
 
-            let result = source.resolve(uffd_fd, range, page_idx);
-            pages.complete_loading(key, result.is_ok());
+            let result = source.resolve(uffd_fd, range, page_idx, 1);
+            pages.complete_loading(key, matches!(result, Ok(1)));
 
             match result {
-                Ok(()) => return Ok(true),
+                Ok(_) => return Ok(true),
                 Err(e) => {
                     let page_addr = range.page_addr(page_idx);
                     warn!("UFFD prefault: source error at {page_addr:#x}: {e}");
@@ -4606,7 +4606,8 @@ mod tests {
             _uffd_fd: BorrowedFd<'_>,
             range: &UffdRange,
             page_idx: u64,
-        ) -> Result<(), io::Error> {
+            num_pages: u64,
+        ) -> Result<u64, io::Error> {
             self.attempts
                 .lock()
                 .unwrap()
@@ -4617,7 +4618,7 @@ mod tests {
                 return Err(io::Error::other("test source failure"));
             }
 
-            Ok(())
+            Ok(num_pages)
         }
 
         fn requires_uffd_minor_mode(&self) -> bool {
