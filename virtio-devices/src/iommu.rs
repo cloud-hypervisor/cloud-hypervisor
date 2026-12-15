@@ -1681,9 +1681,9 @@ mod tests {
         Domain, DomainId, EndpointId, Error, ExternalMapping, ExternalMappings, Iommu,
         IommuEpollHandler, IommuMapping, Mapping, Request, VIRTIO_IOMMU_S_DEVERR,
         VIRTIO_IOMMU_S_INVAL, VIRTIO_IOMMU_S_NOENT, VIRTIO_IOMMU_S_OK, VIRTIO_IOMMU_S_RANGE,
-        VIRTIO_IOMMU_T_ATTACH, VIRTIO_IOMMU_T_DETACH, VIRTIO_IOMMU_T_MAP, VIRTIO_IOMMU_T_UNMAP,
-        VirtioIommuReqAttach, VirtioIommuReqDetach, VirtioIommuReqHead, VirtioIommuReqMap,
-        VirtioIommuReqTail, VirtioIommuReqUnmap,
+        VIRTIO_IOMMU_T_ATTACH, VIRTIO_IOMMU_T_DETACH, VIRTIO_IOMMU_T_MAP, VIRTIO_IOMMU_T_PROBE,
+        VIRTIO_IOMMU_T_UNMAP, VirtioIommuReqAttach, VirtioIommuReqDetach, VirtioIommuReqHead,
+        VirtioIommuReqMap, VirtioIommuReqProbe, VirtioIommuReqTail, VirtioIommuReqUnmap,
     };
     use crate::seccomp_filters::{Thread, get_seccomp_filter};
     use crate::{DmaRemapping, GuestMemory, VirtioInterrupt, VirtioInterruptType};
@@ -1746,6 +1746,10 @@ mod tests {
 
         iommu.mapping = Arc::new(iommu_mapping(&[]));
         iommu.eject_endpoint(0);
+        assert!(matches!(
+            iommu.mapping.check_valid_endpoint(0),
+            Err(Error::MissingEndpoint(0))
+        ));
         assert_eq!(iommu.mapping.endpoint_domain_id(0), None);
         assert!(iommu.mapping.domains.read().unwrap().is_empty());
     }
@@ -1883,7 +1887,10 @@ mod tests {
         mapping: &Arc<IommuMapping>,
         ext_mapping: &ExternalMappings,
     ) -> (Result<usize, Error>, u8) {
-        process_request_with_memory(type_, body, mapping, ext_mapping, None)
+        let mut reply = [INITIAL_STATUS; TAIL_LEN];
+        let result =
+            process_request_with_memory(type_, body, mapping, ext_mapping, None, &[], &mut reply);
+        (result, reply[0])
     }
 
     fn process_request_with_memory<T: FromBytes + IntoBytes + Immutable + Copy + Send + Sync>(
@@ -1892,9 +1899,11 @@ mod tests {
         mapping: &Arc<IommuMapping>,
         ext_mapping: &ExternalMappings,
         dma_memory: Option<&GuestMemory>,
-    ) -> (Result<usize, Error>, u8) {
+        reserved_regions: &[(u64, u64)],
+        reply: &mut [u8],
+    ) -> Result<usize, Error> {
         let guest_memory = GuestMemory::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
-        let (mut queue, tail_addr) = queue_request(&guest_memory, type_, &body);
+        let (mut queue, reply_addr) = queue_request(&guest_memory, type_, &body, reply);
         let mut desc_chain = queue.pop_descriptor_chain(guest_memory.memory()).unwrap();
         let result = Request::parse(
             &mut desc_chain,
@@ -1902,21 +1911,23 @@ mod tests {
             mapping,
             ext_mapping,
             (0, 0),
-            &[],
+            reserved_regions,
             None,
         );
-        (result, guest_memory.memory().read_obj(tail_addr).unwrap())
+        guest_memory.memory().read_slice(reply, reply_addr).unwrap();
+        result
     }
 
     fn queue_request<T: IntoBytes + Immutable>(
         guest_memory: &GuestMemory,
         type_: u8,
         body: &T,
+        reply: &[u8],
     ) -> (Queue, GuestAddress) {
         let mem = guest_memory.memory();
         let vq = VirtQueue::new(GuestAddress(0x1000), &*mem, 2);
         let req_addr = GuestAddress(0x2000);
-        let tail_addr = GuestAddress(0x3000);
+        let reply_addr = GuestAddress(0x3000);
         let head = VirtioIommuReqHead {
             type_,
             ..Default::default()
@@ -1927,15 +1938,19 @@ mod tests {
             GuestAddress(req_addr.0 + size_of::<VirtioIommuReqHead>() as u64),
         )
         .unwrap();
-        mem.write_slice(INITIAL_STATUS.as_bytes(), tail_addr)
-            .unwrap();
+        mem.write_slice(reply, reply_addr).unwrap();
         let req_len = (size_of::<VirtioIommuReqHead>() + size_of::<T>()) as u32;
         vq.dtable[0].set(req_addr.0, req_len, VRING_DESC_F_NEXT as u16, 1);
-        vq.dtable[1].set(tail_addr.0, TAIL_LEN as u32, VRING_DESC_F_WRITE as u16, 0);
+        vq.dtable[1].set(
+            reply_addr.0,
+            reply.len() as u32,
+            VRING_DESC_F_WRITE as u16,
+            0,
+        );
         vq.avail.ring[0].set(0);
         vq.avail.idx.set(1);
 
-        (vq.create_queue(), tail_addr)
+        (vq.create_queue(), reply_addr)
     }
 
     #[test]
@@ -2099,6 +2114,121 @@ mod tests {
         assert_eq!(len.unwrap(), 0);
         assert_eq!(status, INITIAL_STATUS);
         assert_eq!(mapping.endpoint_domain_id(0), Some(0));
+    }
+
+    #[test]
+    fn attach_and_detach_require_a_registered_endpoint() {
+        let mapping = Arc::new(iommu_mapping(&[]));
+        let ext_mapping = BTreeMap::new();
+
+        let (len, status) = process_request(
+            VIRTIO_IOMMU_T_ATTACH,
+            VirtioIommuReqAttach {
+                domain: 0,
+                endpoint: 0xdead,
+                ..Default::default()
+            },
+            &mapping,
+            &ext_mapping,
+        );
+        assert_eq!(len.unwrap(), TAIL_LEN);
+        assert_eq!(status, VIRTIO_IOMMU_S_NOENT);
+        assert_eq!(mapping.endpoint_domain_id(0xdead), None);
+
+        let (len, status) = process_request(
+            VIRTIO_IOMMU_T_DETACH,
+            VirtioIommuReqDetach {
+                endpoint: 0xdead,
+                ..Default::default()
+            },
+            &mapping,
+            &ext_mapping,
+        );
+        assert_eq!(len.unwrap(), TAIL_LEN);
+        assert_eq!(status, VIRTIO_IOMMU_S_NOENT);
+
+        let (len, status) = process_request(
+            VIRTIO_IOMMU_T_ATTACH,
+            VirtioIommuReqAttach {
+                domain: 1,
+                endpoint: 0,
+                ..Default::default()
+            },
+            &mapping,
+            &ext_mapping,
+        );
+        assert_eq!(len.unwrap(), TAIL_LEN);
+        assert_eq!(status, VIRTIO_IOMMU_S_OK);
+        assert_eq!(mapping.endpoint_domain_id(0), Some(1));
+    }
+
+    fn probe_endpoint(
+        mapping: &Arc<IommuMapping>,
+        endpoint: EndpointId,
+        reserved_regions: &[(u64, u64)],
+    ) -> (usize, Vec<u8>) {
+        let mut reply =
+            vec![INITIAL_STATUS; super::probe_size(reserved_regions) as usize + TAIL_LEN];
+        let used = process_request_with_memory(
+            VIRTIO_IOMMU_T_PROBE,
+            VirtioIommuReqProbe {
+                endpoint,
+                ..Default::default()
+            },
+            mapping,
+            &BTreeMap::new(),
+            None,
+            reserved_regions,
+            &mut reply,
+        )
+        .unwrap();
+        (used, reply)
+    }
+
+    fn assert_resv_mem_property(property: &[u8], subtype: u8, start: u64, end: u64) {
+        let (header, payload) = property.split_at(size_of::<super::VirtioIommuProbeProperty>());
+        let header = super::VirtioIommuProbeProperty::read_from_bytes(header).unwrap();
+        let region = super::VirtioIommuProbeResvMem::read_from_bytes(payload).unwrap();
+        assert_eq!(
+            (header.type_, header.length as usize),
+            (super::VIRTIO_IOMMU_PROBE_T_RESV_MEM, payload.len())
+        );
+        assert_eq!(
+            (region.subtype, region.start, region.end),
+            (subtype, start, end)
+        );
+    }
+
+    #[test]
+    fn probe_unknown_endpoint_returns_full_reply_with_noent() {
+        let mapping = new_iommu().mapping;
+        let (used, reply) = probe_endpoint(&mapping, 1, &[(0x1000, 0x1fff)]);
+        let (properties, tail) = reply.split_at(2 * super::PROBE_PROP_SIZE as usize);
+
+        // Linux copies the status back only when the full writable length is used.
+        assert_eq!(used, reply.len());
+        assert!(properties.iter().all(|&b| b == 0));
+        assert_eq!(tail, &[VIRTIO_IOMMU_S_NOENT, 0, 0, 0]);
+    }
+
+    #[test]
+    fn probe_registered_endpoint_returns_reserved_regions() {
+        let mapping = new_iommu().mapping;
+        mapping.register_valid_endpoint(1);
+        let (used, reply) = probe_endpoint(&mapping, 1, &[(0x1000, 0x1fff)]);
+        let property_len = super::PROBE_PROP_SIZE as usize;
+        let (properties, tail) = reply.split_at(2 * property_len);
+        let (msi, reserved) = properties.split_at(property_len);
+
+        assert_eq!(used, reply.len());
+        assert_eq!(tail, &[VIRTIO_IOMMU_S_OK, 0, 0, 0]);
+        assert_resv_mem_property(msi, super::VIRTIO_IOMMU_RESV_MEM_T_MSI, 0, 0);
+        assert_resv_mem_property(
+            reserved,
+            super::VIRTIO_IOMMU_RESV_MEM_T_RESERVED,
+            0x1000,
+            0x1fff,
+        );
     }
 
     #[test]
@@ -2305,7 +2435,12 @@ mod tests {
             phys_start: 0x4000,
             flags: Mapping::unrestricted_flags(),
         };
-        let (request_queue, _) = queue_request(&mem, VIRTIO_IOMMU_T_MAP, &request);
+        let (request_queue, _) = queue_request(
+            &mem,
+            VIRTIO_IOMMU_T_MAP,
+            &request,
+            &[INITIAL_STATUS; TAIL_LEN],
+        );
         let event_fd = || EventFd::new(EFD_NONBLOCK).unwrap();
         let mut handler = IommuEpollHandler {
             mem,
@@ -2388,7 +2523,8 @@ mod tests {
 
     fn bypass_attach(iommu: &Iommu, memory: &GuestMemory) -> u8 {
         iommu.mapping.register_valid_endpoint(0);
-        let (len, status) = process_request_with_memory(
+        let mut reply = [INITIAL_STATUS; TAIL_LEN];
+        let len = process_request_with_memory(
             VIRTIO_IOMMU_T_ATTACH,
             VirtioIommuReqAttach {
                 flags: super::VIRTIO_IOMMU_ATTACH_F_BYPASS,
@@ -2397,9 +2533,11 @@ mod tests {
             &iommu.mapping,
             &iommu.ext_mapping.lock().unwrap(),
             Some(memory),
+            &[],
+            &mut reply,
         );
-        len.unwrap();
-        status
+        assert_eq!(len.unwrap(), TAIL_LEN);
+        reply[0]
     }
 
     #[test]
@@ -2494,7 +2632,8 @@ mod tests {
             .add_external_mapping(7, Arc::<DmaRecorder>::clone(&second))
             .unwrap();
         iommu.mapping.register_valid_endpoint(7);
-        let (len, status) = process_request_with_memory(
+        let mut reply = [INITIAL_STATUS; TAIL_LEN];
+        let len = process_request_with_memory(
             VIRTIO_IOMMU_T_ATTACH,
             VirtioIommuReqAttach {
                 endpoint: 7,
@@ -2504,9 +2643,11 @@ mod tests {
             &iommu.mapping,
             &iommu.ext_mapping.lock().unwrap(),
             Some(&memory),
+            &[],
+            &mut reply,
         );
         assert_eq!(len.unwrap(), TAIL_LEN);
-        assert_eq!(status, VIRTIO_IOMMU_S_OK);
+        assert_eq!(reply[0], VIRTIO_IOMMU_S_OK);
 
         iommu.eject_endpoint(0);
         iommu.eject_endpoint(7);
