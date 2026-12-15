@@ -4667,27 +4667,27 @@ mod tests {
 
     #[test]
     fn uffd_prefault_skips_served_and_loading_pages_across_ranges() {
-        let page = get_page_size();
+        let page = 4096;
         let ranges = [
             UffdRange {
                 host_addr: 0x10_0000,
-                length: 2 * page,
+                length: 513 * page,
                 source_offset: 0,
                 page_size: page,
             },
             UffdRange {
-                host_addr: 0x20_0000,
+                host_addr: 0x40_0000,
                 length: page,
-                source_offset: 2 * page,
+                source_offset: 513 * page,
                 page_size: page,
             },
         ];
         let pages = UffdPages::new(&ranges);
-        pages.served[0].set_bit(0);
-        pages.remaining.fetch_sub(1, Ordering::Relaxed);
+        pages.served[0].set_addr_range(0, (512 * page) as usize);
+        pages.remaining.fetch_sub(512, Ordering::Relaxed);
         pages.loading.lock().unwrap().insert(UffdPage {
             range_idx: 0,
-            page_idx: 1,
+            page_idx: 512,
         });
 
         let attempts = Arc::new(Mutex::new(Vec::new()));

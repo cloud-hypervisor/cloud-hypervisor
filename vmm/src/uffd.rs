@@ -302,6 +302,9 @@ struct UffdioPoison {
     updated: i64,
 }
 
+/// If possible, UFFD fetches will be at least this size
+const UFFD_FETCH_SIZE: u64 = 2 << 20;
+
 /// A guest memory range registered with userfaultfd, plus where its bytes
 /// live for the data source.
 #[derive(Clone)]
@@ -332,7 +335,7 @@ impl UffdRange {
     }
 
     pub(crate) fn pages_per_block(&self) -> u64 {
-        1
+        (UFFD_FETCH_SIZE / self.page_size).max(1)
     }
 
     pub(crate) fn num_blocks(&self) -> u64 {
