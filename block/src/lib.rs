@@ -135,16 +135,8 @@ pub enum ExecuteError {
     UnsupportedFlags { request_type: u32, flags: u32 },
     #[error("Failed to get guest address")]
     GetHostAddress(#[source] GuestMemoryError),
-    #[error("Failed to async read")]
-    AsyncRead(#[source] AsyncIoError),
-    #[error("Failed to async write")]
-    AsyncWrite(#[source] AsyncIoError),
-    #[error("Failed to async flush")]
-    AsyncFlush(#[source] AsyncIoError),
-    #[error("Failed to async punch hole")]
-    AsyncPunchHole(#[source] AsyncIoError),
-    #[error("Failed to async write zeroes")]
-    AsyncWriteZeroes(#[source] AsyncIoError),
+    #[error("Failed to execute async I/O")]
+    AsyncIo(#[source] AsyncIoError),
     #[error("Failed allocating a temporary buffer")]
     TemporaryBufferAllocation(#[source] io::Error),
 }
@@ -162,11 +154,7 @@ impl ExecuteError {
             ExecuteError::Unsupported(_) => VIRTIO_BLK_S_UNSUPP,
             ExecuteError::UnsupportedFlags { .. } => VIRTIO_BLK_S_UNSUPP,
             ExecuteError::GetHostAddress(_) => VIRTIO_BLK_S_IOERR,
-            ExecuteError::AsyncRead(_) => VIRTIO_BLK_S_IOERR,
-            ExecuteError::AsyncWrite(_) => VIRTIO_BLK_S_IOERR,
-            ExecuteError::AsyncFlush(_) => VIRTIO_BLK_S_IOERR,
-            ExecuteError::AsyncPunchHole(_) => VIRTIO_BLK_S_IOERR,
-            ExecuteError::AsyncWriteZeroes(_) => VIRTIO_BLK_S_IOERR,
+            ExecuteError::AsyncIo(_) => VIRTIO_BLK_S_IOERR,
             ExecuteError::TemporaryBufferAllocation(_) => VIRTIO_BLK_S_IOERR,
         };
         status as u8

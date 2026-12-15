@@ -284,19 +284,15 @@ impl Request {
                 if disk_image.batch_requests_enabled() {
                     ret.batch_request = Some(op);
                 } else {
-                    disk_image.submit_data_operation(op).map_err(|e| {
-                        if request_type == RequestType::In {
-                            ExecuteError::AsyncRead(e)
-                        } else {
-                            ExecuteError::AsyncWrite(e)
-                        }
-                    })?;
+                    disk_image
+                        .submit_data_operation(op)
+                        .map_err(ExecuteError::AsyncIo)?;
                 }
             }
             RequestType::Flush => {
                 disk_image
                     .fsync(Some(user_data))
-                    .map_err(ExecuteError::AsyncFlush)?;
+                    .map_err(ExecuteError::AsyncIo)?;
             }
             RequestType::GetDeviceId => {
                 let (data_addr, data_len) = if self.data_descriptors.len() == 1 {
@@ -373,7 +369,7 @@ impl Request {
 
                 disk_image
                     .punch_hole(discard_offset, discard_length, user_data)
-                    .map_err(ExecuteError::AsyncPunchHole)?;
+                    .map_err(ExecuteError::AsyncIo)?;
             }
             RequestType::WriteZeroes => {
                 let (data_addr, data_len) = if self.data_descriptors.len() == 1 {
@@ -435,11 +431,11 @@ impl Request {
                 if wz_flags & VIRTIO_BLK_WRITE_ZEROES_FLAG_UNMAP != 0 && self.may_unmap {
                     disk_image
                         .punch_hole(wz_offset, wz_length, user_data)
-                        .map_err(ExecuteError::AsyncPunchHole)?;
+                        .map_err(ExecuteError::AsyncIo)?;
                 } else {
                     disk_image
                         .write_zeroes(wz_offset, wz_length, user_data)
-                        .map_err(ExecuteError::AsyncWriteZeroes)?;
+                        .map_err(ExecuteError::AsyncIo)?;
                 }
             }
             RequestType::Unsupported(t) => return Err(ExecuteError::Unsupported(t)),
