@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use thiserror::Error;
 use vm_memory::GuestMemoryError;
-use vm_migration::MigratableError;
+use vm_migration::ComponentError;
 use vm_migration::protocol::{Command, ProtocolError};
 use vm_migration::tls::TlsError;
 use vmm_sys_util::errno;
@@ -64,7 +64,7 @@ pub enum MigrationError {
     Socket(#[source] io::Error),
 
     #[error("Error in a VM component")]
-    Component(#[source] MigratableError),
+    Component(#[source] ComponentError),
 }
 
 #[derive(Debug, Error)]

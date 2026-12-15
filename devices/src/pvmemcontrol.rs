@@ -23,7 +23,7 @@ use vm_memory::{
     Bytes, GuestAddress, GuestAddressSpace, GuestMemoryBackend, GuestMemoryError,
     GuestMemoryRegion, VolatileMemory,
 };
-use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable};
+use vm_migration::{ComponentError, Migratable, Pausable, Snapshot, Snapshottable};
 use zerocopy::little_endian::{U32 as Le32, U64 as Le64};
 use zerocopy::{FromBytes, FromZeros, Immutable, IntoBytes};
 
@@ -52,7 +52,7 @@ pub enum Error {
     #[error("Libc call fail")]
     LibcFail(#[source] io::Error),
     #[error("Failed to retrieve PCI configuration state")]
-    RetrievePciConfigurationState(#[source] MigratableError),
+    RetrievePciConfigurationState(#[source] ComponentError),
 }
 
 #[derive(Copy, Clone)]
@@ -858,11 +858,11 @@ impl PciDevice for PvmemcontrolDevice {
 }
 
 impl Pausable for PvmemcontrolDevice {
-    fn pause(&mut self) -> result::Result<(), MigratableError> {
+    fn pause(&mut self) -> result::Result<(), ComponentError> {
         Ok(())
     }
 
-    fn resume(&mut self) -> result::Result<(), MigratableError> {
+    fn resume(&mut self) -> result::Result<(), ComponentError> {
         Ok(())
     }
 }
@@ -872,7 +872,7 @@ impl Snapshottable for PvmemcontrolDevice {
         self.id.clone()
     }
 
-    fn snapshot(&mut self) -> result::Result<Snapshot, MigratableError> {
+    fn snapshot(&mut self) -> result::Result<Snapshot, ComponentError> {
         let mut snapshot = Snapshot::new_from_state(&())?;
 
         // Snapshot PciConfiguration
