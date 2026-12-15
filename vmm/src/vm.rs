@@ -2604,7 +2604,7 @@ impl Vm {
     ) -> Result<()> {
         event!("vm", "restoring");
 
-        let vm_snapshot = get_vm_snapshot(snapshot).map_err(Error::Restore)?;
+        let vm_snapshot = get_vm_snapshot(snapshot).map_err(Error::SnapshotRead)?;
         self.saved_clock = vm_snapshot.clock.map(|state| SavedClock {
             state,
             mode: hypervisor::ClockRestoreMode::SnapshotRestore(clock_restore_mode),

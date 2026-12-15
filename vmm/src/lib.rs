@@ -1529,15 +1529,12 @@ impl Vmm {
                 .map_err(MigrationReceiveError::DeserializeSnapshot)
                 .map_err(MigrationError::Receive)
         })?;
-        check_vm_state_origin(
-            get_vm_snapshot(&snapshot)
-                .map_err(MigrationError::Component)?
-                .metadata
-                .as_ref(),
-            &self.snapshot_metadata,
-        )
-        .map_err(MigrationReceiveError::IncompatibleState)
-        .map_err(MigrationError::Receive)?;
+        let vm_snapshot = get_vm_snapshot(&snapshot)
+            .map_err(MigrationReceiveError::InvalidState)
+            .map_err(MigrationError::Receive)?;
+        check_vm_state_origin(vm_snapshot.metadata.as_ref(), &self.snapshot_metadata)
+            .map_err(MigrationReceiveError::IncompatibleState)
+            .map_err(MigrationError::Receive)?;
 
         if let Some(memory_snapshot) = snapshot.snapshots.get(MEMORY_MANAGER_SNAPSHOT_ID) {
             mm.lock()
@@ -2204,7 +2201,7 @@ impl Vmm {
             VmOwnership::Migration { .. } => Err(VmError::VmMigrating),
             VmOwnership::None => {
                 let snapshot = recv_vm_state(source_url).map_err(VmError::SnapshotRead)?;
-                let vm_snapshot = get_vm_snapshot(&snapshot).map_err(VmError::Restore)?;
+                let vm_snapshot = get_vm_snapshot(&snapshot).map_err(VmError::SnapshotRead)?;
                 check_vm_state_origin(vm_snapshot.metadata.as_ref(), &self.snapshot_metadata)
                     .map_err(VmError::SnapshotRead)?;
 
