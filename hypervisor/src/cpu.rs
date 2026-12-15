@@ -65,7 +65,7 @@ pub enum HypervisorCpuError {
     #[error("Failed to set Cpuid")]
     SetCpuid(#[source] Box<dyn StdError + Send + Sync>),
     /// Getting Cpuid error
-    #[error("Failed to get Cpuid")]
+    #[error("Failed to get CPUID entries")]
     GetCpuid(#[source] Box<dyn StdError + Send + Sync>),
     /// Setting lapic state error
     #[error("Failed to set Lapic state")]
@@ -195,9 +195,6 @@ pub enum HypervisorCpuError {
     /// Error writing value at given GPA
     #[error("Failed to write to GPA")]
     GpaWrite(#[source] Box<dyn StdError + Send + Sync>),
-    /// Error getting CPUID leaf
-    #[error("Failed to get CPUID entries")]
-    GetCpuidVales(#[source] Box<dyn StdError + Send + Sync>),
     /// Setting SEV control register error
     #[cfg(feature = "sev_snp")]
     #[error("Failed to set sev control register")]

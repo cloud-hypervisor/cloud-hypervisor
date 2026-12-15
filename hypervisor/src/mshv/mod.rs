@@ -1475,7 +1475,7 @@ impl cpu::Vcpu for MshvVcpu {
     ) -> cpu::Result<[u32; 4]> {
         self.fd
             .get_cpuid_values(function, index, xfem, xss)
-            .map_err(|e| cpu::HypervisorCpuError::GetCpuidVales(e.into()))
+            .map_err(|e| cpu::HypervisorCpuError::GetCpuid(e.into()))
     }
 
     #[cfg(target_arch = "x86_64")]
