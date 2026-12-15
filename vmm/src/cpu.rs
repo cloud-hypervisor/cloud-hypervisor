@@ -1367,7 +1367,8 @@ impl CpuManager {
             // SAFETY: FFI call, trivially safe
             unsafe { libc::CPU_ZERO(&mut cpuset) };
             for host_cpu in host_cpus {
-                // SAFETY: FFI call, trivially safe
+                // SAFETY: host_cpu is below the capacity of cpu_set_t, which
+                // VmConfig::validate() checks
                 unsafe { libc::CPU_SET(*host_cpu, &mut cpuset) };
             }
             cpuset
