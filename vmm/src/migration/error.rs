@@ -11,17 +11,62 @@ use thiserror::Error;
 use vm_memory::GuestMemoryError;
 use vm_migration::MigratableError;
 use vm_migration::protocol::{Command, ProtocolError};
+use vm_migration::tls::TlsError;
 use vmm_sys_util::errno;
 
 use crate::api::{MigrationMode, VmReceiveMigrationConfigError, VmSendMigrationConfigError};
 use crate::console_devices::ConsoleDeviceError;
 use crate::landlock::LandlockError;
 use crate::memory_manager::Error as MemoryManagerError;
+use crate::migration::transport::{ConnectionError, TransportError, WorkerError};
 use crate::vm::{Error as VmError, VmState};
 use crate::{MemoryZoneUpdateError, ValidationError};
 
+/// Error of a live migration, on the sending or the receiving side.
 #[derive(Debug, Error)]
-pub(crate) enum MigrationConflictError {
+pub enum MigrationError {
+    #[error("Migration was cancelled")]
+    Cancelled,
+
+    #[error("The request conflicts with current state")]
+    Conflict(#[source] MigrationConflictError),
+
+    #[error("Error sending the VM")]
+    Send(#[source] MigrationSendError),
+
+    #[error("Error receiving the VM")]
+    Receive(#[source] MigrationReceiveError),
+
+    #[error("Error setting up the received VM")]
+    VmSetup(#[source] VmSetupError),
+
+    #[error("Postcopy migration failed")]
+    Postcopy(#[source] PostcopyError),
+
+    #[error("Error transferring the migration data")]
+    Transport(#[source] TransportError),
+
+    #[error("Migration connection failed")]
+    Connection(#[source] ConnectionError),
+
+    #[error("Migration worker failed")]
+    Worker(#[source] WorkerError),
+
+    #[error("Migration protocol error")]
+    Protocol(#[source] ProtocolError),
+
+    #[error("Error setting up a TLS-encrypted connection")]
+    Tls(#[source] TlsError),
+
+    #[error("Socket error")]
+    Socket(#[source] io::Error),
+
+    #[error("Error in a VM component")]
+    Component(#[source] MigratableError),
+}
+
+#[derive(Debug, Error)]
+pub enum MigrationConflictError {
     #[error("There is already an existing VM")]
     VmAlreadyExists,
 
@@ -36,7 +81,7 @@ pub(crate) enum MigrationConflictError {
 }
 
 #[derive(Debug, Error)]
-pub(crate) enum MigrationSendError {
+pub enum MigrationSendError {
     #[error("VM is not running")]
     VmNotRunning,
 
@@ -102,7 +147,7 @@ pub(crate) enum MigrationSendError {
 }
 
 #[derive(Debug, Error)]
-pub(crate) enum MigrationReceiveError {
+pub enum MigrationReceiveError {
     #[error("Invalid receive migration configuration")]
     InvalidConfig(#[source] VmReceiveMigrationConfigError),
 
@@ -153,7 +198,7 @@ pub(crate) enum MigrationReceiveError {
 }
 
 #[derive(Debug, Error)]
-pub(crate) enum VmSetupError {
+pub enum VmSetupError {
     #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
     #[error("Error generating common cpuid")]
     GenerateCommonCpuid(#[source] arch::Error),
@@ -204,7 +249,7 @@ pub(crate) enum VmSetupError {
 }
 
 #[derive(Debug, Error)]
-pub(crate) enum PostcopyError {
+pub enum PostcopyError {
     #[error("Timed out waiting for postcopy fault connection")]
     WaitForFaultConnection(#[source] RecvTimeoutError),
 

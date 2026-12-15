@@ -56,7 +56,7 @@ pub(crate) const CONNECTION_SETUP_TIMEOUT: Duration = Duration::from_secs(10);
 const UNRESPONSIVE_PEER_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Debug, Error)]
-enum TransportError {
+pub enum TransportError {
     #[error("Received non memory command on migration receive worker: {0:?}")]
     NonMemoryCommand(Command),
 
@@ -83,7 +83,7 @@ enum TransportError {
 }
 
 #[derive(Debug, Error)]
-enum ConnectionError {
+pub enum ConnectionError {
     #[error("Failed to accept TCP migration connection")]
     AcceptTcp(#[source] io::Error),
 
@@ -150,7 +150,7 @@ enum ConnectionError {
 }
 
 #[derive(Debug, Error)]
-enum WorkerError {
+pub enum WorkerError {
     #[error("Error creating kill_evt fd")]
     CreateKillEvent(#[source] io::Error),
 
@@ -810,7 +810,7 @@ impl Drop for ReceiveAdditionalConnections {
 
 /// The different kinds of messages we can send to memory sending threads.
 #[derive(Debug)]
-enum SendMemoryThreadMessage {
+pub enum SendMemoryThreadMessage {
     /// A chunk of memory that the thread should send to the receiving side of the
     /// live migration.
     Memory(MemoryRangeTable),
@@ -824,7 +824,7 @@ enum SendMemoryThreadMessage {
 /// The different kinds of messages the main thread can receive from a memory
 /// sending thread.
 #[derive(Debug)]
-enum SendMemoryThreadNotify {
+pub enum SendMemoryThreadNotify {
     /// A sending thread arrived at the gate. The main thread does not wait at the
     /// gate, otherwise we could miss error messages.
     Gate,
