@@ -226,9 +226,13 @@ pub enum DeviceManagerError {
     #[error("Cannot create vhost-user-net device")]
     CreateVhostUserNet(#[source] vhost_user::Error),
 
-    /// Cannot create virtio-blk device
-    #[error("Cannot create virtio-blk device")]
-    CreateVirtioBlock(#[source] io::Error),
+    /// Cannot create a virtio device
+    #[error("Cannot create virtio-{device_type} device")]
+    CreateVirtioDevice {
+        device_type: VirtioDeviceType,
+        #[source]
+        source: io::Error,
+    },
 
     /// Unsupported under direct I/O
     #[error(
@@ -243,18 +247,6 @@ pub enum DeviceManagerError {
     /// Cannot create virtio-net device
     #[error("Cannot create virtio-net device")]
     CreateVirtioNet(#[source] net::Error),
-
-    /// Cannot create virtio-console device
-    #[error("Cannot create virtio-console device")]
-    CreateVirtioConsole(#[source] io::Error),
-
-    /// Cannot create virtio-rng device
-    #[error("Cannot create virtio-rng device")]
-    CreateVirtioRng(#[source] io::Error),
-
-    /// Cannot create virtio-rtc device
-    #[error("Cannot create virtio-rtc device")]
-    CreateVirtioRtc(#[source] io::Error),
 
     /// Cannot create generic vhost-user device
     #[error("Cannot create generic vhost-user device")]
@@ -276,17 +268,9 @@ pub enum DeviceManagerError {
     #[error("Cannot create vhost-user-blk device")]
     CreateVhostUserBlk(#[source] vhost_user::Error),
 
-    /// Cannot create virtio-pmem device
-    #[error("Cannot create virtio-pmem device")]
-    CreateVirtioPmem(#[source] io::Error),
-
     /// Cannot create vDPA device
     #[error("Cannot create vdpa device")]
     CreateVdpa(#[source] vdpa::Error),
-
-    /// Cannot create virtio-vsock device
-    #[error("Cannot create virtio-vsock device")]
-    CreateVirtioVsock(#[source] io::Error),
 
     /// Cannot create tpm device
     #[cfg(not(target_arch = "riscv64"))]
@@ -304,18 +288,6 @@ pub enum DeviceManagerError {
     /// Cannot create virtio-vsock backend
     #[error("Cannot create virtio-vsock backend")]
     CreateVsockBackend(#[source] vsock::VsockUnixError),
-
-    /// Cannot create virtio-iommu device
-    #[error("Cannot create virtio-iommu device")]
-    CreateVirtioIommu(#[source] io::Error),
-
-    /// Cannot create virtio-balloon device
-    #[error("Cannot create virtio-balloon device")]
-    CreateVirtioBalloon(#[source] io::Error),
-
-    /// Cannot create virtio-watchdog device
-    #[error("Cannot create virtio-watchdog device")]
-    CreateVirtioWatchdog(#[source] io::Error),
 
     /// Cannot create serial manager
     #[error("Cannot create serial manager")]
@@ -518,10 +490,6 @@ pub enum DeviceManagerError {
     /// No disk path was specified when one was expected
     #[error("No disk path was specified when one was expected")]
     NoDiskPath,
-
-    /// Cannot create virtio-mem device
-    #[error("Cannot create virtio-mem device")]
-    CreateVirtioMem(#[source] io::Error),
 
     /// Trying to use a directory for pmem but no size specified
     #[error("Trying to use directory {0:?} for pmem but no size specified")]
@@ -1881,7 +1849,10 @@ impl DeviceManager {
                 state_from_id(snapshot, iommu_id.as_str())
                     .map_err(DeviceManagerError::RestoreGetState)?,
             )
-            .map_err(DeviceManagerError::CreateVirtioIommu)?;
+            .map_err(|e| DeviceManagerError::CreateVirtioDevice {
+                device_type: VirtioDeviceType::Iommu,
+                source: e,
+            })?;
             let device = Arc::new(Mutex::new(device));
             self.iommu_device = Some(Arc::clone(&device));
             self.iommu_mapping = Some(mapping);
@@ -2790,10 +2761,12 @@ impl DeviceManager {
                 }
             }
             ConsoleTransport::Socket(listener) => {
-                let inner = listener
-                    .listener()
-                    .try_clone()
-                    .map_err(DeviceManagerError::CreateVirtioConsole)?;
+                let inner = listener.listener().try_clone().map_err(|e| {
+                    DeviceManagerError::CreateVirtioDevice {
+                        device_type: VirtioDeviceType::Console,
+                        source: e,
+                    }
+                })?;
                 self.console.socket = Some(listener);
                 Endpoint::Socket(Arc::new(inner))
             }
@@ -2826,7 +2799,10 @@ impl DeviceManager {
                 .map_err(DeviceManagerError::EventFd)?,
             state_from_id(snapshot, id.as_str()).map_err(DeviceManagerError::RestoreGetState)?,
         )
-        .map_err(DeviceManagerError::CreateVirtioConsole)?;
+        .map_err(|e| DeviceManagerError::CreateVirtioDevice {
+            device_type: VirtioDeviceType::Console,
+            source: e,
+        })?;
         let virtio_console_device = Arc::new(Mutex::new(virtio_console_device));
         self.virtio_devices.push(MetaVirtioDevice {
             virtio_device: Arc::clone(&virtio_console_device)
@@ -3191,7 +3167,10 @@ impl DeviceManager {
                 disk_cfg.lock_granularity,
                 disk_cfg.guest_block_size,
             )
-            .map_err(DeviceManagerError::CreateVirtioBlock)?;
+            .map_err(|e| DeviceManagerError::CreateVirtioDevice {
+                device_type: VirtioDeviceType::Block,
+                source: e,
+            })?;
 
             // We lock the file here only for hotplugging. In normal operation,
             // state save/resume, and live-migration, locking is part of the outer control flow
@@ -3463,7 +3442,10 @@ impl DeviceManager {
                     state_from_id(snapshot, id.as_str())
                         .map_err(DeviceManagerError::RestoreGetState)?,
                 )
-                .map_err(DeviceManagerError::CreateVirtioRng)?,
+                .map_err(|e| DeviceManagerError::CreateVirtioDevice {
+                    device_type: VirtioDeviceType::Rng,
+                    source: e,
+                })?,
             ));
             self.virtio_devices.push(MetaVirtioDevice {
                 virtio_device: Arc::clone(&virtio_rng_device)
@@ -3511,7 +3493,10 @@ impl DeviceManager {
                 state_from_id(snapshot, id.as_str())
                     .map_err(DeviceManagerError::RestoreGetState)?,
             )
-            .map_err(DeviceManagerError::CreateVirtioRtc)?,
+            .map_err(|e| DeviceManagerError::CreateVirtioDevice {
+                device_type: VirtioDeviceType::Rtc,
+                source: e,
+            })?,
         ));
         self.virtio_devices.push(MetaVirtioDevice {
             virtio_device: Arc::clone(&virtio_rtc_device)
@@ -3814,7 +3799,10 @@ impl DeviceManager {
                 state_from_id(snapshot, id.as_str())
                     .map_err(DeviceManagerError::RestoreGetState)?,
             )
-            .map_err(DeviceManagerError::CreateVirtioPmem)?,
+            .map_err(|e| DeviceManagerError::CreateVirtioDevice {
+                device_type: VirtioDeviceType::Pmem,
+                source: e,
+            })?,
         ));
 
         node.migratable = Some(Arc::clone(&virtio_pmem_device) as Arc<Mutex<dyn Migratable>>);
@@ -3890,7 +3878,10 @@ impl DeviceManager {
                 state_from_id(snapshot, id.as_str())
                     .map_err(DeviceManagerError::RestoreGetState)?,
             )
-            .map_err(DeviceManagerError::CreateVirtioVsock)?,
+            .map_err(|e| DeviceManagerError::CreateVirtioDevice {
+                device_type: VirtioDeviceType::Vsock,
+                source: e,
+            })?,
         ));
 
         // Fill the device tree with a new node. In case of restore, we
@@ -3955,7 +3946,10 @@ impl DeviceManager {
                         state_from_id(snapshot, memory_zone_id.as_str())
                             .map_err(DeviceManagerError::RestoreGetState)?,
                     )
-                    .map_err(DeviceManagerError::CreateVirtioMem)?,
+                    .map_err(|e| DeviceManagerError::CreateVirtioDevice {
+                        device_type: VirtioDeviceType::Mem,
+                        source: e,
+                    })?,
                 ));
 
                 // Update the virtio-mem zone so that it has a handle onto the
@@ -4049,7 +4043,10 @@ impl DeviceManager {
                     state_from_id(snapshot, id.as_str())
                         .map_err(DeviceManagerError::RestoreGetState)?,
                 )
-                .map_err(DeviceManagerError::CreateVirtioBalloon)?,
+                .map_err(|e| DeviceManagerError::CreateVirtioDevice {
+                    device_type: VirtioDeviceType::Balloon,
+                    source: e,
+                })?,
             ));
 
             self.balloon = Some(Arc::clone(&virtio_balloon_device));
@@ -4093,7 +4090,10 @@ impl DeviceManager {
                 state_from_id(snapshot, id.as_str())
                     .map_err(DeviceManagerError::RestoreGetState)?,
             )
-            .map_err(DeviceManagerError::CreateVirtioWatchdog)?,
+            .map_err(|e| DeviceManagerError::CreateVirtioDevice {
+                device_type: VirtioDeviceType::Watchdog,
+                source: e,
+            })?,
         ));
         self.virtio_devices.push(MetaVirtioDevice {
             virtio_device: Arc::clone(&virtio_watchdog_device)
