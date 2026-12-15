@@ -77,7 +77,7 @@ use vm_device::Bus;
 use vm_memory::{Bytes, GuestAddress, GuestAddressSpace, GuestMemoryBackend};
 use vm_migration::protocol::{Command, MemoryRangeTable, Request, Response};
 use vm_migration::{
-    Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable, snapshot_from_id,
+    ComponentError, Migratable, Pausable, Snapshot, Snapshottable, snapshot_from_id,
 };
 use vmm_sys_util::eventfd::EventFd;
 use vmm_sys_util::sock_ctrl_msg::ScmSocket;
@@ -105,11 +105,11 @@ use crate::landlock::LandlockError;
 use crate::memory_manager::{
     Error as MemoryManagerError, MemoryManager, MemoryManagerSnapshotData, MemoryRangePolicy,
 };
+use crate::migration::error::{MigrationSendError, VmSetupError};
 #[cfg(all(target_arch = "x86_64", feature = "guest_debug"))]
 use crate::migration::url_to_file;
 use crate::migration::{
-    Error as MigrationError, SNAPSHOT_CONFIG_FILE, SNAPSHOT_STATE_FILE, get_vm_snapshot,
-    url_to_path,
+    SNAPSHOT_CONFIG_FILE, SNAPSHOT_STATE_FILE, SnapshotError, get_vm_snapshot, url_to_path,
 };
 #[cfg(feature = "fw_cfg")]
 use crate::vm_config::FwCfgConfig;
@@ -121,7 +121,7 @@ use crate::vm_config::{
 };
 use crate::{
     CPU_MANAGER_SNAPSHOT_ID, DEVICE_MANAGER_SNAPSHOT_ID, GuestMemory, MEMORY_MANAGER_SNAPSHOT_ID,
-    MemoryZoneUpdateError, MigrationSendError, PciDeviceInfo, acpi, cpu,
+    MemoryZoneUpdateError, PciDeviceInfo, acpi, cpu,
 };
 
 /// Errors associated with VM management
@@ -219,22 +219,28 @@ pub enum Error {
     CpuManager(#[source] cpu::Error),
 
     #[error("Cannot pause VM")]
-    Pause(#[source] MigratableError),
+    Pause(#[source] ComponentError),
 
     #[error("Cannot resume VM")]
-    Resume(#[source] MigratableError),
+    Resume(#[source] ComponentError),
 
     #[error("Memory manager error")]
     MemoryManager(#[source] MemoryManagerError),
 
     #[error("Cannot snapshot VM")]
-    Snapshot(#[source] MigratableError),
+    Snapshot(#[source] ComponentError),
 
     #[error("Cannot restore VM")]
-    Restore(#[source] MigratableError),
+    Restore(#[source] ComponentError),
 
     #[error("Cannot send VM snapshot")]
-    SnapshotSend(#[source] MigratableError),
+    SnapshotSend(#[source] SnapshotError),
+
+    #[error("Cannot read VM snapshot")]
+    SnapshotRead(#[source] SnapshotError),
+
+    #[error("Error checking the CPU compatibility of the VM snapshot")]
+    CpuidCompatibility(#[source] Box<VmSetupError>),
 
     #[error("Invalid restore source URL")]
     InvalidRestoreSourceUrl,
@@ -2601,7 +2607,7 @@ impl Vm {
     ) -> Result<()> {
         event!("vm", "restoring");
 
-        let vm_snapshot = get_vm_snapshot(snapshot).map_err(Error::Restore)?;
+        let vm_snapshot = get_vm_snapshot(snapshot).map_err(Error::SnapshotRead)?;
         self.saved_clock = vm_snapshot.clock.map(|state| SavedClock {
             state,
             mode: hypervisor::ClockRestoreMode::SnapshotRestore(clock_restore_mode),
@@ -2667,10 +2673,10 @@ impl Vm {
             .virtio_mem_plugged_size()
     }
 
-    pub fn send_memory_fds(
+    pub(crate) fn send_memory_fds(
         &mut self,
         socket: &mut UnixStream,
-    ) -> result::Result<(), MigratableError> {
+    ) -> result::Result<(), MigrationSendError> {
         for (slot, fd) in self
             .memory_manager
             .lock()
@@ -2680,23 +2686,20 @@ impl Vm {
         {
             Request::memory_fd(size_of_val(&slot) as u64)
                 .write_to(socket)
-                .map_err(|source| MigrationSendError::SendMemoryFdRequest { slot, source })
-                .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+                .map_err(|source| MigrationSendError::SendMemoryFdRequest { slot, source })?;
             socket
                 .send_with_fd(&slot.to_le_bytes()[..], fd)
-                .map_err(|source| MigrationSendError::SendMemoryFd { slot, source })
-                .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+                .map_err(|source| MigrationSendError::SendMemoryFd { slot, source })?;
 
-            Response::read_from(socket)?.ok_or_fatal_error(Command::MemoryFd)?;
+            Response::read_from(socket)
+                .and_then(|response| response.ok_or_fatal_error(Command::MemoryFd))
+                .map_err(|source| MigrationSendError::MemoryFdResponse { slot, source })?;
         }
 
         Ok(())
     }
 
-    pub fn memory_range_table(
-        &self,
-        mode: MemoryRangePolicy,
-    ) -> result::Result<MemoryRangeTable, MigratableError> {
+    pub fn memory_range_table(&self, mode: MemoryRangePolicy) -> MemoryRangeTable {
         self.memory_manager.lock().unwrap().memory_range_table(mode)
     }
 
@@ -2875,7 +2878,7 @@ impl Vm {
 
     /// Capture the guest clock for a same-host resume (mode `SameHostResume`).
     /// `None` if the VM is not booted or the backend has no guest clock.
-    fn capture_guest_clock(&self) -> result::Result<Option<SavedClock>, MigratableError> {
+    fn capture_guest_clock(&self) -> result::Result<Option<SavedClock>, ComponentError> {
         let Some(boot_vcpu) = self.cpu_manager.lock().unwrap().boot_vcpu() else {
             return Ok(None);
         };
@@ -2884,7 +2887,7 @@ impl Vm {
             .vm
             .snapshot_clock(boot_vcpu.hypervisor_vcpu())
             .map_err(MigratableVmError::CaptureGuestClock)
-            .map_err(|e| MigratableError::Pause(e.into()))?
+            .map_err(|e| ComponentError::Pause(e.into()))?
             .map(|state| SavedClock {
                 mode: hypervisor::ClockRestoreMode::SameHostResume,
                 state,
@@ -2892,7 +2895,7 @@ impl Vm {
     }
 
     /// Re-establish the guest clock before the vCPUs resume. No-op if none captured.
-    fn restore_guest_clock(&self) -> result::Result<(), MigratableError> {
+    fn restore_guest_clock(&self) -> result::Result<(), ComponentError> {
         let Some(saved) = &self.saved_clock else {
             return Ok(());
         };
@@ -2903,7 +2906,7 @@ impl Vm {
         self.vm
             .restore_clock(&hv_vcpus, &saved.state, saved.mode)
             .map_err(MigratableVmError::RestoreGuestClock)
-            .map_err(|e| MigratableError::Resume(e.into()))
+            .map_err(|e| ComponentError::Resume(e.into()))
     }
 
     pub fn cpu_manager(&self) -> &Arc<Mutex<cpu::CpuManager>> {
@@ -2916,19 +2919,19 @@ impl Vm {
 }
 
 impl Pausable for Vm {
-    fn pause(&mut self) -> result::Result<(), MigratableError> {
+    fn pause(&mut self) -> result::Result<(), ComponentError> {
         event!("vm", "pausing");
         let new_state = VmState::Paused;
         self.state
             .valid_transition(new_state)
             .map_err(MigratableVmError::InvalidTransition)
-            .map_err(|e| MigratableError::Pause(e.into()))?;
+            .map_err(|e| ComponentError::Pause(e.into()))?;
 
         // Before pausing the vCPUs activate any pending virtio devices that might
         // need activation between starting the pause (or e.g. a migration it's part of)
         self.activate_virtio_devices()
             .map_err(MigratableVmError::ActivateVirtioDevices)
-            .map_err(|e| MigratableError::Pause(e.into()))?;
+            .map_err(|e| ComponentError::Pause(e.into()))?;
 
         self.cpu_manager.lock().unwrap().pause()?;
 
@@ -2940,7 +2943,7 @@ impl Pausable for Vm {
         self.vm
             .pause()
             .map_err(MigratableVmError::PauseVm)
-            .map_err(|e| MigratableError::Pause(e.into()))?;
+            .map_err(|e| ComponentError::Pause(e.into()))?;
 
         self.state = new_state;
 
@@ -2948,7 +2951,7 @@ impl Pausable for Vm {
         Ok(())
     }
 
-    fn resume(&mut self) -> result::Result<(), MigratableError> {
+    fn resume(&mut self) -> result::Result<(), ComponentError> {
         event!("vm", "resuming");
         let current_state = self.get_state();
         let new_state = VmState::Running;
@@ -2956,7 +2959,7 @@ impl Pausable for Vm {
         self.state
             .valid_transition(new_state)
             .map_err(MigratableVmError::InvalidTransition)
-            .map_err(|e| MigratableError::Resume(e.into()))?;
+            .map_err(|e| ComponentError::Resume(e.into()))?;
 
         // Restore the guest clock before the vCPUs start running.
         self.restore_guest_clock()?;
@@ -2965,7 +2968,7 @@ impl Pausable for Vm {
             self.vm
                 .resume()
                 .map_err(MigratableVmError::ResumeVm)
-                .map_err(|e| MigratableError::Resume(e.into()))?;
+                .map_err(|e| ComponentError::Resume(e.into()))?;
         }
 
         self.device_manager.lock().unwrap().resume()?;
@@ -3025,19 +3028,19 @@ impl Vm {
     pub fn snapshot_with_config(
         &mut self,
         config: &VmSnapshotConfig,
-    ) -> result::Result<Snapshot, MigratableError> {
+    ) -> result::Result<Snapshot, ComponentError> {
         event!("vm", "snapshotting");
 
         #[cfg(target_arch = "aarch64")]
         if self.cpu_manager.lock().unwrap().nested() {
-            return Err(MigratableError::Snapshot(
+            return Err(ComponentError::Snapshot(
                 MigratableVmError::SnapshotNestedVirtualization.into(),
             ));
         }
 
         let state = self.get_state();
         if state != VmState::Paused {
-            return Err(MigratableError::Snapshot(
+            return Err(ComponentError::Snapshot(
                 MigratableVmError::SnapshotNotPaused(state).into(),
             ));
         }
@@ -3085,19 +3088,20 @@ impl Snapshottable for Vm {
         VM_SNAPSHOT_ID.to_string()
     }
 
-    fn snapshot(&mut self) -> result::Result<Snapshot, MigratableError> {
+    fn snapshot(&mut self) -> result::Result<Snapshot, ComponentError> {
         self.snapshot_with_config(&VmSnapshotConfig::default())
     }
 }
 
-impl Transportable for Vm {
-    fn send(
+impl Vm {
+    /// Writes the snapshot into the directory of the `file://` URL.
+    pub(crate) fn send(
         &self,
         snapshot: &Snapshot,
         destination_url: &str,
-    ) -> result::Result<(), MigratableError> {
-        let mut snapshot_config_path = url_to_path(destination_url)?;
-        snapshot_config_path.push(SNAPSHOT_CONFIG_FILE);
+    ) -> result::Result<(), Error> {
+        let dir = url_to_path(destination_url).map_err(Error::SnapshotSend)?;
+        let snapshot_config_path = dir.join(SNAPSHOT_CONFIG_FILE);
 
         // Create the snapshot config file
         let mut snapshot_config_file = OpenOptions::new()
@@ -3105,27 +3109,26 @@ impl Transportable for Vm {
             .write(true)
             .create_new(true)
             .open(&snapshot_config_path)
-            .map_err(|source| MigrationError::CreateConfig {
+            .map_err(|source| SnapshotError::CreateConfig {
                 path: snapshot_config_path.clone(),
                 source,
             })
-            .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+            .map_err(Error::SnapshotSend)?;
 
         // Serialize and write the snapshot config
         let vm_config = serde_json::to_string(self.config.lock().unwrap().deref())
-            .map_err(MigrationError::SerializeConfig)
-            .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+            .map_err(SnapshotError::SerializeConfig)
+            .map_err(Error::SnapshotSend)?;
 
         snapshot_config_file
             .write_all(vm_config.as_bytes())
-            .map_err(|source| MigrationError::WriteConfig {
+            .map_err(|source| SnapshotError::WriteConfig {
                 path: snapshot_config_path,
                 source,
             })
-            .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+            .map_err(Error::SnapshotSend)?;
 
-        let mut snapshot_state_path = url_to_path(destination_url)?;
-        snapshot_state_path.push(SNAPSHOT_STATE_FILE);
+        let snapshot_state_path = dir.join(SNAPSHOT_STATE_FILE);
 
         // Create the snapshot state file
         let mut snapshot_state_file = OpenOptions::new()
@@ -3133,34 +3136,35 @@ impl Transportable for Vm {
             .write(true)
             .create_new(true)
             .open(&snapshot_state_path)
-            .map_err(|source| MigrationError::CreateState {
+            .map_err(|source| SnapshotError::CreateState {
                 path: snapshot_state_path.clone(),
                 source,
             })
-            .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+            .map_err(Error::SnapshotSend)?;
 
         // Serialize and write the snapshot state
         let vm_state = serde_json::to_vec(snapshot)
-            .map_err(MigrationError::SerializeState)
-            .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+            .map_err(SnapshotError::SerializeState)
+            .map_err(Error::SnapshotSend)?;
 
         snapshot_state_file
             .write_all(&vm_state)
-            .map_err(|source| MigrationError::WriteState {
+            .map_err(|source| SnapshotError::WriteState {
                 path: snapshot_state_path,
                 source,
             })
-            .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+            .map_err(Error::SnapshotSend)?;
 
         // Tell the memory manager to also send/write its own snapshot.
         if let Some(memory_manager_snapshot) = snapshot.snapshots.get(MEMORY_MANAGER_SNAPSHOT_ID) {
             self.memory_manager
                 .lock()
                 .unwrap()
-                .send(&memory_manager_snapshot.clone(), destination_url)?;
+                .send(&memory_manager_snapshot.clone(), &dir)
+                .map_err(Error::MemoryManager)?;
         } else {
-            return Err(MigratableError::Restore(
-                MigrationError::MissingMemoryManagerSnapshot.into(),
+            return Err(Error::SnapshotSend(
+                SnapshotError::MissingMemoryManagerSnapshot,
             ));
         }
 
@@ -3169,24 +3173,24 @@ impl Transportable for Vm {
 }
 
 impl Migratable for Vm {
-    fn start_dirty_log(&mut self) -> result::Result<(), MigratableError> {
+    fn start_dirty_log(&mut self) -> result::Result<(), ComponentError> {
         self.memory_manager.lock().unwrap().start_dirty_log()?;
         self.device_manager.lock().unwrap().start_dirty_log()
     }
 
-    fn stop_dirty_log(&mut self) -> result::Result<(), MigratableError> {
+    fn stop_dirty_log(&mut self) -> result::Result<(), ComponentError> {
         self.memory_manager.lock().unwrap().stop_dirty_log()?;
         self.device_manager.lock().unwrap().stop_dirty_log()
     }
 
-    fn dirty_log(&mut self) -> result::Result<MemoryRangeTable, MigratableError> {
+    fn dirty_log(&mut self) -> result::Result<MemoryRangeTable, ComponentError> {
         // memory manager reports by far the most dirty ranges: extend into it
         let mut table = self.memory_manager.lock().unwrap().dirty_log()?;
         table.extend(self.device_manager.lock().unwrap().dirty_log()?);
         Ok(table)
     }
 
-    fn notify_started_migration(&mut self) -> result::Result<(), MigratableError> {
+    fn notify_started_migration(&mut self) -> result::Result<(), ComponentError> {
         self.memory_manager
             .lock()
             .unwrap()
@@ -3197,7 +3201,7 @@ impl Migratable for Vm {
             .notify_started_migration()
     }
 
-    fn notify_failed_migration(&mut self) -> result::Result<(), MigratableError> {
+    fn notify_failed_migration(&mut self) -> result::Result<(), ComponentError> {
         self.memory_manager
             .lock()
             .unwrap()
@@ -3208,7 +3212,7 @@ impl Migratable for Vm {
             .notify_failed_migration()
     }
 
-    fn notify_completed_migration(&mut self) -> result::Result<(), MigratableError> {
+    fn notify_completed_migration(&mut self) -> result::Result<(), ComponentError> {
         self.memory_manager
             .lock()
             .unwrap()

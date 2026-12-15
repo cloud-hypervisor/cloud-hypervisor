@@ -31,12 +31,15 @@ use vm_memory::{
     Bytes, GuestAddress, GuestAddressSpace, GuestMemoryError, ReadVolatile, VolatileMemoryError,
     VolatileSlice, WriteVolatile,
 };
-use vm_migration::protocol::{Command, ConnectionRole, MemoryRangeTable, Request, Response};
-use vm_migration::tls::{TlsServerConfig, TlsStream};
-use vm_migration::{MigratableError, Snapshot};
+use vm_migration::Snapshot;
+use vm_migration::protocol::{
+    Command, ConnectionRole, MemoryRangeTable, ProtocolError, Request, Response,
+};
+use vm_migration::tls::{TlsError, TlsServerConfig, TlsStream};
 use vmm_sys_util::eventfd::EventFd;
 use zerocopy::IntoBytes;
 
+use crate::migration::MigrationError;
 use crate::seccomp_filters::{Thread, get_seccomp_filter};
 use crate::sync_utils::Gate;
 use crate::{GuestMemory, VmMigrationConfig};
@@ -54,12 +57,9 @@ pub(crate) const CONNECTION_SETUP_TIMEOUT: Duration = Duration::from_secs(10);
 const UNRESPONSIVE_PEER_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Debug, Error)]
-enum TransportError {
+pub enum TransportError {
     #[error("Received non memory command on migration receive worker: {0:?}")]
     NonMemoryCommand(Command),
-
-    #[error("Error sending memory to receiver side")]
-    SendMemory(#[source] MigratableError),
 
     #[error("Error serializing VM migration config")]
     SerializeConfig(#[source] serde_json::Error),
@@ -81,7 +81,7 @@ enum TransportError {
 }
 
 #[derive(Debug, Error)]
-enum ConnectionError {
+pub enum ConnectionError {
     #[error("Failed to accept TCP migration connection")]
     AcceptTcp(#[source] io::Error),
 
@@ -119,9 +119,6 @@ enum ConnectionError {
         source: io::Error,
     },
 
-    #[error("Error creating TLS migration stream")]
-    CreateTlsStream(#[source] MigratableError),
-
     #[error("Error connecting to UNIX socket {path:?}")]
     ConnectUnix {
         path: PathBuf,
@@ -137,7 +134,7 @@ enum ConnectionError {
     },
 
     #[error("Error creating TLS server config")]
-    CreateTlsServerConfig(#[source] MigratableError),
+    CreateTlsServerConfig(#[source] TlsError),
 
     #[error("Error binding to UNIX socket {path:?}")]
     BindUnix {
@@ -148,7 +145,7 @@ enum ConnectionError {
 }
 
 #[derive(Debug, Error)]
-enum WorkerError {
+pub enum WorkerError {
     #[error("Error creating kill_evt fd")]
     CreateKillEvent(#[source] io::Error),
 
@@ -220,17 +217,17 @@ pub(crate) enum ReceiveListener {
 
 impl ReceiveListener {
     /// Block until a connection is accepted.
-    pub(crate) fn accept(&mut self) -> Result<SocketStream, MigratableError> {
+    pub(crate) fn accept(&mut self) -> Result<SocketStream, MigrationError> {
         match self {
             ReceiveListener::Tcp(listener) => {
                 let (socket, _) = listener
                     .accept()
                     .map_err(ConnectionError::AcceptTcp)
-                    .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
+                    .map_err(MigrationError::Connection)?;
 
                 set_migration_tcp_options(&socket)
                     .map_err(ConnectionError::SetSocketOptions)
-                    .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
+                    .map_err(MigrationError::Connection)?;
 
                 Ok(SocketStream::Tcp(socket))
             }
@@ -238,16 +235,16 @@ impl ReceiveListener {
                 .accept()
                 .map(|(socket, _)| SocketStream::Unix(socket))
                 .map_err(ConnectionError::AcceptUnix)
-                .map_err(|e| MigratableError::MigrateReceive(e.into())),
+                .map_err(MigrationError::Connection),
             ReceiveListener::Tls(listener, config) => {
                 let (socket, _) = listener
                     .accept()
                     .map_err(ConnectionError::AcceptTcp)
-                    .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
+                    .map_err(MigrationError::Connection)?;
 
                 set_migration_tcp_options(&socket)
                     .map_err(ConnectionError::SetSocketOptions)
-                    .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
+                    .map_err(MigrationError::Connection)?;
 
                 let stream = tls_handshake(socket, CONNECTION_SETUP_TIMEOUT, |socket| {
                     TlsStream::new_server(socket, config)
@@ -262,10 +259,10 @@ impl ReceiveListener {
     fn abortable_accept(
         &mut self,
         abort_event: &impl AsRawFd,
-    ) -> Result<Option<SocketStream>, MigratableError> {
+    ) -> Result<Option<SocketStream>, MigrationError> {
         if wait_for_readable(&self, abort_event)
             .map_err(ConnectionError::WaitForReadable)
-            .map_err(|e| MigratableError::MigrateReceive(e.into()))?
+            .map_err(MigrationError::Connection)?
         {
             // The listener is readable; accept the connection.
             Ok(Some(self.accept()?))
@@ -276,23 +273,23 @@ impl ReceiveListener {
     }
 
     /// Tries to clone a [`ReceiveListener`].
-    pub(crate) fn try_clone(&self) -> Result<Self, MigratableError> {
+    pub(crate) fn try_clone(&self) -> Result<Self, MigrationError> {
         match self {
             ReceiveListener::Tcp(listener) => listener
                 .try_clone()
                 .map(ReceiveListener::Tcp)
                 .map_err(ConnectionError::CloneTcpListener)
-                .map_err(|e| MigratableError::MigrateReceive(e.into())),
+                .map_err(MigrationError::Connection),
             ReceiveListener::Unix(listener) => listener
                 .try_clone()
                 .map(ReceiveListener::Unix)
                 .map_err(ConnectionError::CloneUnixListener)
-                .map_err(|e| MigratableError::MigrateReceive(e.into())),
+                .map_err(MigrationError::Connection),
             ReceiveListener::Tls(listener, config) => listener
                 .try_clone()
                 .map(|listener| ReceiveListener::Tls(listener, config.clone()))
                 .map_err(ConnectionError::CloneTlsListener)
-                .map_err(|e| MigratableError::MigrateReceive(e.into())),
+                .map_err(MigrationError::Connection),
         }
     }
 }
@@ -478,7 +475,7 @@ fn wait_for_readable(fd: &impl AsFd, abort_event: &impl AsRawFd) -> Result<bool,
 /// [`Self::cleanup`] is called.
 #[derive(Debug)]
 pub(crate) struct ReceiveAdditionalConnections {
-    accept_thread: Option<JoinHandle<Result<(), MigratableError>>>,
+    accept_thread: Option<JoinHandle<Result<(), MigrationError>>>,
 
     /// Shared kill eventfd for the accept thread and memory workers.
     kill_evt: EventFd,
@@ -494,19 +491,19 @@ impl ReceiveAdditionalConnections {
         guest_memory: GuestMemory,
         fault_tx: Sender<SocketStream>,
         seccomp_action: &SeccompAction,
-    ) -> Result<Self, MigratableError> {
+    ) -> Result<Self, MigrationError> {
         let event_fd = EventFd::new(0)
             .map_err(WorkerError::CreateKillEvent)
-            .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
+            .map_err(MigrationError::Worker)?;
 
         let kill_evt = event_fd
             .try_clone()
             .map_err(WorkerError::CloneKillEvent)
-            .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
+            .map_err(MigrationError::Worker)?;
 
         let seccomp_filter = get_seccomp_filter(seccomp_action, Thread::MigrationTcpWorker, None)
             .map_err(WorkerError::CreateTcpWorkerSeccompFilter)
-            .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
+            .map_err(MigrationError::Worker)?;
 
         let accept_thread = thread::Builder::new()
             .name("migrate-receive-accept-connections".to_owned())
@@ -514,7 +511,7 @@ impl ReceiveAdditionalConnections {
                 if !seccomp_filter.is_empty() {
                     apply_filter(&seccomp_filter)
                         .map_err(WorkerError::ApplyTcpWorkerSeccompFilter)
-                        .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
+                        .map_err(MigrationError::Worker)?;
                 }
 
                 Self::accept_connections(
@@ -526,7 +523,7 @@ impl ReceiveAdditionalConnections {
                 )
             })
             .map_err(WorkerError::SpawnAcceptThread)
-            .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
+            .map_err(MigrationError::Worker)?;
 
         Ok(Self {
             accept_thread: Some(accept_thread),
@@ -551,7 +548,7 @@ impl ReceiveAdditionalConnections {
         guest_memory: &GuestMemory,
         fault_tx: &Sender<SocketStream>,
         seccomp_filter: &BpfProgram,
-    ) -> Result<(), MigratableError> {
+    ) -> Result<(), MigrationError> {
         let mut threads = Vec::new();
         let first_err = Self::accept_connections_loop(
             &mut listener,
@@ -588,13 +585,13 @@ impl ReceiveAdditionalConnections {
         kill_evt: &EventFd,
         guest_memory: &GuestMemory,
         fault_tx: &Sender<SocketStream>,
-        threads: &mut Vec<JoinHandle<Result<(), MigratableError>>>,
+        threads: &mut Vec<JoinHandle<Result<(), MigrationError>>>,
         seccomp_filter: &BpfProgram,
-    ) -> Result<(), MigratableError> {
+    ) -> Result<(), MigrationError> {
         loop {
             let socket = match listener.abortable_accept(kill_evt) {
                 // A failed TLS handshake only concerns that connection.
-                Err(e @ MigratableError::Tls(_)) => {
+                Err(e @ MigrationError::Tls(_)) => {
                     warn!(
                         "TLS handshake failed, dropping connection: {}",
                         flatten_error_chain_to_string(&e)
@@ -608,8 +605,8 @@ impl ReceiveAdditionalConnections {
             };
 
             if threads.len() >= MAX_MIGRATION_CONNECTIONS as usize {
-                return Err(MigratableError::MigrateReceive(
-                    ConnectionError::TooManyConnections(MAX_MIGRATION_CONNECTIONS).into(),
+                return Err(MigrationError::Connection(
+                    ConnectionError::TooManyConnections(MAX_MIGRATION_CONNECTIONS),
                 ));
             }
 
@@ -636,12 +633,12 @@ impl ReceiveAdditionalConnections {
     fn handle_accepted_connection(
         mut socket: SocketStream,
         fault_tx: &Sender<SocketStream>,
-    ) -> Result<Option<SocketStream>, MigratableError> {
+    ) -> Result<Option<SocketStream>, MigrationError> {
         // Timeout the role header so one stalled peer cannot block the accept
         // thread from handling other connections.
         socket
             .set_read_timeout(Some(CONNECTION_SETUP_TIMEOUT))
-            .map_err(MigratableError::MigrateSocket)?;
+            .map_err(MigrationError::Socket)?;
 
         let role = match ConnectionRole::read_from(&mut socket) {
             Ok(role) => role,
@@ -656,7 +653,7 @@ impl ReceiveAdditionalConnections {
 
         socket
             .set_read_timeout(None)
-            .map_err(MigratableError::MigrateSocket)?;
+            .map_err(MigrationError::Socket)?;
 
         match role {
             ConnectionRole::Invalid => {
@@ -667,7 +664,7 @@ impl ReceiveAdditionalConnections {
                 fault_tx
                     .send(socket)
                     .map_err(|_| ConnectionError::HandOffFaultConnection)
-                    .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
+                    .map_err(MigrationError::Connection)?;
                 Ok(None)
             }
             ConnectionRole::PrecopyMemory => Ok(Some(socket)),
@@ -680,11 +677,11 @@ impl ReceiveAdditionalConnections {
         kill_evt: &EventFd,
         guest_memory: GuestMemory,
         seccomp_filter: &BpfProgram,
-    ) -> Result<JoinHandle<Result<(), MigratableError>>, MigratableError> {
+    ) -> Result<JoinHandle<Result<(), MigrationError>>, MigrationError> {
         let kill_evt = kill_evt
             .try_clone()
             .map_err(WorkerError::CloneKillEvent)
-            .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
+            .map_err(MigrationError::Worker)?;
 
         let seccomp_filter_t = seccomp_filter.clone();
         thread::Builder::new()
@@ -693,24 +690,24 @@ impl ReceiveAdditionalConnections {
                 if !seccomp_filter_t.is_empty() {
                     apply_filter(&seccomp_filter_t)
                         .map_err(WorkerError::ApplyReceiveMemorySeccompFilter)
-                        .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
+                        .map_err(MigrationError::Worker)?;
                 }
                 Self::worker_receive_memory(&mut socket, &kill_evt, &guest_memory)
             })
             .map_err(WorkerError::SpawnReceiveMemoryWorker)
-            .map_err(|e| MigratableError::MigrateReceive(e.into()))
+            .map_err(MigrationError::Worker)
     }
 
     fn join_memory_threads(
-        threads: Vec<JoinHandle<Result<(), MigratableError>>>,
-        mut first_err: Result<(), MigratableError>,
-    ) -> Result<(), MigratableError> {
+        threads: Vec<JoinHandle<Result<(), MigrationError>>>,
+        mut first_err: Result<(), MigrationError>,
+    ) -> Result<(), MigrationError> {
         for (idx, thread) in threads.into_iter().enumerate() {
             let err = match thread.join() {
                 Ok(Ok(())) => None,
                 Ok(Err(e)) => Some(e),
-                Err(_) => Some(MigratableError::MigrateReceive(
-                    WorkerError::ReceiveMemoryWorkerPanicked(idx).into(),
+                Err(_) => Some(MigrationError::Worker(
+                    WorkerError::ReceiveMemoryWorkerPanicked(idx),
                 )),
             };
 
@@ -733,13 +730,13 @@ impl ReceiveAdditionalConnections {
         mut socket: &mut SocketStream,
         kill_evt: &EventFd,
         guest_memory: &GuestMemory,
-    ) -> Result<(), MigratableError> {
+    ) -> Result<(), MigrationError> {
         loop {
             // We only check whether we should abort when waiting for a new request. If the
             // sender stops sending data mid-request, we will hang forever.
             if !wait_for_readable(socket, kill_evt)
                 .map_err(ConnectionError::WaitForReadable)
-                .map_err(|e| MigratableError::MigrateReceive(e.into()))?
+                .map_err(MigrationError::Connection)?
             {
                 debug!("Got signal to tear down connection.");
                 return Ok(());
@@ -747,7 +744,7 @@ impl ReceiveAdditionalConnections {
 
             let req = match Request::read_from(&mut socket) {
                 Ok(req) => req,
-                Err(MigratableError::MigrateSocket(io_error))
+                Err(ProtocolError::Socket(io_error))
                     if io_error.kind() == ErrorKind::UnexpectedEof =>
                 {
                     // EOF is only handled here while reading the next request
@@ -759,34 +756,37 @@ impl ReceiveAdditionalConnections {
                     debug!("Connection closed by peer");
                     return Ok(());
                 }
-                Err(e) => return Err(e),
+                Err(e) => return Err(MigrationError::Protocol(e)),
             };
 
             if req.command() != Command::Memory {
-                return Err(MigratableError::MigrateReceive(
-                    TransportError::NonMemoryCommand(req.command()).into(),
-                ));
+                return Err(MigrationError::Transport(TransportError::NonMemoryCommand(
+                    req.command(),
+                )));
             }
 
             receive_memory_ranges(guest_memory, &req, socket)?;
-            Response::ok().write_to(socket)?;
+            Response::ok()
+                .write_to(socket)
+                .map_err(MigrationError::Protocol)?;
         }
     }
 
     /// Signals to the worker threads that the migration is finished and joins them.
     /// If any thread encountered an error, this error is returned by this function.
-    pub(crate) fn cleanup(&mut self) -> Result<(), MigratableError> {
+    pub(crate) fn cleanup(&mut self) -> Result<(), MigrationError> {
         self.kill_evt
             .write(1)
             .map_err(WorkerError::WriteKillEvent)
-            .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
-        let accept_thread = self.accept_thread.take().ok_or_else(|| {
-            MigratableError::MigrateReceive(WorkerError::AcceptThreadTaken.into())
-        })?;
+            .map_err(MigrationError::Worker)?;
+        let accept_thread = self
+            .accept_thread
+            .take()
+            .ok_or_else(|| MigrationError::Worker(WorkerError::AcceptThreadTaken))?;
         accept_thread
             .join()
             .map_err(|_| WorkerError::AcceptThreadPanicked)
-            .map_err(|e| MigratableError::MigrateReceive(e.into()))
+            .map_err(MigrationError::Worker)
             .flatten()
     }
 }
@@ -806,7 +806,7 @@ impl Drop for ReceiveAdditionalConnections {
 
 /// The different kinds of messages we can send to memory sending threads.
 #[derive(Debug)]
-enum SendMemoryThreadMessage {
+pub enum SendMemoryThreadMessage {
     /// A chunk of memory that the thread should send to the receiving side of the
     /// live migration.
     Memory(MemoryRangeTable),
@@ -820,7 +820,7 @@ enum SendMemoryThreadMessage {
 /// The different kinds of messages the main thread can receive from a memory
 /// sending thread.
 #[derive(Debug)]
-enum SendMemoryThreadNotify {
+pub enum SendMemoryThreadNotify {
     /// A sending thread arrived at the gate. The main thread does not wait at the
     /// gate, otherwise we could miss error messages.
     Gate,
@@ -831,7 +831,7 @@ enum SendMemoryThreadNotify {
 /// This struct keeps track of additional threads we use to send VM memory.
 pub(crate) struct SendAdditionalConnections {
     guest_memory: GuestMemory,
-    threads: Vec<JoinHandle<Result<(), MigratableError>>>,
+    threads: Vec<JoinHandle<Result<(), MigrationError>>>,
     /// Sender to all workers. The receiver is shared by all workers.
     message_tx: SyncSender<SendMemoryThreadMessage>,
     /// If an error occurs in one of the memory sending threads, the main thread signals
@@ -867,7 +867,7 @@ impl SendAdditionalConnections {
         guest_memory: &GuestMemory,
         seccomp_filter: &BpfProgram,
         cancel_migration: &Arc<AtomicBool>,
-    ) -> Result<Self, MigratableError> {
+    ) -> Result<Self, MigrationError> {
         let mut threads = Vec::new();
         let configured_connections = connections.get();
         let buffer_size = Self::BUFFERED_REQUESTS_PER_THREAD * configured_connections as usize;
@@ -893,7 +893,9 @@ impl SendAdditionalConnections {
         // this case we create one additional thread for each connection.
         for n in 0..configured_connections {
             let mut socket = connect_and_setup_socket(destination, tls_dir)?;
-            ConnectionRole::PrecopyMemory.write_to(&mut socket)?;
+            ConnectionRole::PrecopyMemory
+                .write_to(&mut socket)
+                .map_err(MigrationError::Protocol)?;
             let guest_memory = guest_memory.clone();
             let message_rx = Arc::clone(&message_rx);
             let worker_error = Arc::clone(&worker_error);
@@ -907,7 +909,7 @@ impl SendAdditionalConnections {
                     if !seccomp_filter.is_empty() {
                         apply_filter(&seccomp_filter)
                             .map_err(WorkerError::ApplySendMemorySeccompFilter)
-                            .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+                            .map_err(MigrationError::Worker)?;
                     }
 
                     Self::worker_send_memory(
@@ -923,7 +925,7 @@ impl SendAdditionalConnections {
                     Self::cleanup_workers_internal(&mut threads, &message_tx).ok();
                 })
                 .map_err(WorkerError::SpawnSendMemoryWorker)
-                .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+                .map_err(MigrationError::Worker)?;
             threads.push(thread);
         }
 
@@ -944,7 +946,7 @@ impl SendAdditionalConnections {
         worker_error: &AtomicBool,
         notify_tx: &Sender<SendMemoryThreadNotify>,
         cancel_migration: &AtomicBool,
-    ) -> Result<(), MigratableError> {
+    ) -> Result<(), MigrationError> {
         loop {
             // Every memory sending thread receives messages from the main thread through this
             // channel. The lock is necessary to synchronize the multiple consumers. If the
@@ -952,7 +954,7 @@ impl SendAdditionalConnections {
             let message = message_rx
                 .lock()
                 .map_err(|_| WorkerError::MessageReceiverPoisoned)
-                .map_err(|e| MigratableError::MigrateSend(e.into()))
+                .map_err(MigrationError::Worker)
                 .inspect_err(|_| {
                     worker_error.store(true, Ordering::Release);
                     // We ignore errors during error handling.
@@ -960,7 +962,7 @@ impl SendAdditionalConnections {
                 })?
                 .recv()
                 .map_err(WorkerError::ReceiveCoordinationMessage)
-                .map_err(|e| MigratableError::MigrateSend(e.into()))
+                .map_err(MigrationError::Worker)
                 .inspect_err(|_| {
                     worker_error.store(true, Ordering::Release);
                     notify_tx.send(SendMemoryThreadNotify::Error).ok();
@@ -975,17 +977,13 @@ impl SendAdditionalConnections {
                         .inspect_err(|_| {
                             worker_error.store(true, Ordering::Release);
                             notify_tx.send(SendMemoryThreadNotify::Error).ok();
-                        })
-                        .map_err(|e| match e {
-                            MigratableError::Cancelled => MigratableError::Cancelled,
-                            e => MigratableError::MigrateSend(TransportError::SendMemory(e).into()),
                         })?;
                 }
                 SendMemoryThreadMessage::Gate(gate) => {
                     notify_tx
                         .send(SendMemoryThreadNotify::Gate)
                         .map_err(WorkerError::SendGateNotification)
-                        .map_err(|e| MigratableError::MigrateSend(e.into()))
+                        .map_err(MigrationError::Worker)
                         .inspect_err(|_| {
                             // Sending via `notify_tx` just failed, so we don't try to send another
                             // message via it.
@@ -1010,7 +1008,7 @@ impl SendAdditionalConnections {
         table: MemoryRangeTable,
         socket: &mut SocketStream,
         cancel_migration: &AtomicBool,
-    ) -> Result<bool, MigratableError> {
+    ) -> Result<bool, MigrationError> {
         if table.ranges().is_empty() {
             return Ok(false);
         }
@@ -1038,7 +1036,7 @@ impl SendAdditionalConnections {
     }
 
     /// Enqueues a request to send a memory range table for the send workers.
-    fn enqueue_chunk(&mut self, chunk: MemoryRangeTable) -> Result<(), MigratableError> {
+    fn enqueue_chunk(&mut self, chunk: MemoryRangeTable) -> Result<(), MigrationError> {
         let mut chunk = SendMemoryThreadMessage::Memory(chunk);
         // `message_tx` has a limited size, so we may have to retry sending the chunk
         loop {
@@ -1060,22 +1058,23 @@ impl SendAdditionalConnections {
                 }
                 Err(TrySendError::Disconnected(_)) => {
                     // The workers didn't disconnect for no reason, thus we do a cleanup.
-                    return Err(self.cleanup_workers().err().unwrap_or(
-                        MigratableError::MigrateSend(WorkerError::SendersDisconnected.into()),
-                    ));
+                    return Err(self
+                        .cleanup_workers()
+                        .err()
+                        .unwrap_or(MigrationError::Worker(WorkerError::SendersDisconnected)));
                 }
             }
         }
     }
 
     /// Wait until all data that is in-flight has actually been sent and acknowledged.
-    fn wait_for_pending_data(&mut self) -> Result<(), MigratableError> {
+    fn wait_for_pending_data(&mut self) -> Result<(), MigrationError> {
         let gate = Arc::new(Gate::new());
         for _ in 0..self.threads.len() {
             self.message_tx
                 .send(SendMemoryThreadMessage::Gate(Arc::clone(&gate)))
                 .map_err(WorkerError::SendGateMessage)
-                .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+                .map_err(MigrationError::Worker)?;
         }
 
         // We cannot simply wait at the gate, otherwise we might miss it when a sender
@@ -1087,7 +1086,7 @@ impl SendAdditionalConnections {
                 .notify_rx
                 .recv()
                 .map_err(WorkerError::ReceiveWorkerNotification)
-                .map_err(|e| MigratableError::MigrateSend(e.into()))?
+                .map_err(MigrationError::Worker)?
             {
                 SendMemoryThreadNotify::Gate => {
                     seen_threads += 1;
@@ -1107,9 +1106,9 @@ impl SendAdditionalConnections {
     }
 
     fn cleanup_workers_internal(
-        threads: &mut Vec<JoinHandle<Result<(), MigratableError>>>,
+        threads: &mut Vec<JoinHandle<Result<(), MigrationError>>>,
         message_tx: &SyncSender<SendMemoryThreadMessage>,
-    ) -> Result<(), MigratableError> {
+    ) -> Result<(), MigrationError> {
         // Send disconnect messages to all workers.
         for _ in 0..threads.len() {
             // Use send() over try_send() as the bounded queue may be still
@@ -1127,9 +1126,7 @@ impl SendAdditionalConnections {
             let err = match thread.join() {
                 Ok(Ok(())) => continue,
                 Ok(Err(e)) => e,
-                Err(_) => {
-                    MigratableError::MigrateSend(WorkerError::SendMemoryWorkerPanicked(idx).into())
-                }
+                Err(_) => MigrationError::Worker(WorkerError::SendMemoryWorkerPanicked(idx)),
             };
 
             let err_msg = flatten_error_chain_to_string(&err);
@@ -1146,7 +1143,7 @@ impl SendAdditionalConnections {
     ///
     /// Returns the first error that any worker encounters. Calling this is
     /// idempotent.
-    pub(crate) fn cleanup_workers(&mut self) -> Result<(), MigratableError> {
+    pub(crate) fn cleanup_workers(&mut self) -> Result<(), MigrationError> {
         Self::cleanup_workers_internal(&mut self.threads, &self.message_tx)
     }
 }
@@ -1265,17 +1262,17 @@ fn set_migration_tcp_options(tcp_stream: &TcpStream) -> io::Result<()> {
 fn tls_handshake(
     socket: TcpStream,
     timeout: Duration,
-    handshake: impl FnOnce(TcpStream) -> Result<TlsStream, MigratableError>,
-) -> Result<TlsStream, MigratableError> {
+    handshake: impl FnOnce(TcpStream) -> Result<TlsStream, TlsError>,
+) -> Result<TlsStream, MigrationError> {
     // The keepalive and user timeout from set_migration_tcp_options() only
     // detect dead peers: the kernel of a live peer answers them even if the
     // peer sends no payload. A read and write timeout bounds that case.
     socket
         .set_read_timeout(Some(timeout))
         .and_then(|()| socket.set_write_timeout(Some(timeout)))
-        .map_err(MigratableError::MigrateSocket)?;
+        .map_err(MigrationError::Socket)?;
 
-    let stream = handshake(socket)?;
+    let stream = handshake(socket).map_err(MigrationError::Tls)?;
 
     // An established connection can be idle for long, e.g. between pre-copy
     // iterations, so from now on only the keepalive and user timeout apply.
@@ -1283,7 +1280,7 @@ fn tls_handshake(
     socket
         .set_read_timeout(None)
         .and_then(|()| socket.set_write_timeout(None))
-        .map_err(MigratableError::MigrateSocket)?;
+        .map_err(MigrationError::Socket)?;
 
     Ok(stream)
 }
@@ -1291,7 +1288,7 @@ fn tls_handshake(
 pub(crate) fn connect_and_setup_socket(
     destination_url: &str,
     tls_dir: Option<&Path>,
-) -> Result<SocketStream, MigratableError> {
+) -> Result<SocketStream, MigrationError> {
     let socket = connect_migration_socket(destination_url, tls_dir)?;
 
     // A hung destination must not block the sender forever, e.g. while the
@@ -1299,7 +1296,7 @@ pub(crate) fn connect_and_setup_socket(
     socket
         .set_read_timeout(Some(UNRESPONSIVE_PEER_TIMEOUT))
         .and_then(|()| socket.set_write_timeout(Some(UNRESPONSIVE_PEER_TIMEOUT)))
-        .map_err(MigratableError::MigrateSocket)?;
+        .map_err(MigrationError::Socket)?;
 
     Ok(socket)
 }
@@ -1307,7 +1304,7 @@ pub(crate) fn connect_and_setup_socket(
 fn connect_migration_socket(
     destination_url: &str,
     tls_dir: Option<&Path>,
-) -> Result<SocketStream, MigratableError> {
+) -> Result<SocketStream, MigrationError> {
     if let Some(address) = destination_url.strip_prefix("tcp:") {
         info!("Connecting to TCP socket at {address}");
 
@@ -1316,11 +1313,11 @@ fn connect_migration_socket(
                 address: address.to_owned(),
                 source,
             })
-            .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+            .map_err(MigrationError::Connection)?;
 
         set_migration_tcp_options(&socket)
             .map_err(ConnectionError::SetSocketOptions)
-            .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+            .map_err(MigrationError::Connection)?;
 
         if let Some(tls_dir) = tls_dir {
             // The address should have been validated by the API using this exact function.
@@ -1335,19 +1332,16 @@ fn connect_migration_socket(
             })
             .map(Box::new)
             .map(SocketStream::Tls)
-            .map_err(ConnectionError::CreateTlsStream)
-            .map_err(|e| MigratableError::MigrateSend(e.into()))
         } else {
             Ok(SocketStream::Tcp(socket))
         }
     } else {
-        let path = socket_url_to_path(destination_url)
-            .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+        let path = socket_url_to_path(destination_url).map_err(MigrationError::Connection)?;
         info!("Connecting to UNIX socket at {path:?}");
 
         let socket = UnixStream::connect(&path)
             .map_err(|source| ConnectionError::ConnectUnix { path, source })
-            .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+            .map_err(MigrationError::Connection)?;
 
         Ok(SocketStream::Unix(socket))
     }
@@ -1359,15 +1353,17 @@ fn connect_migration_socket(
 pub(crate) fn open_fault_connection(
     destination_url: &str,
     tls_dir: Option<&Path>,
-) -> Result<SocketStream, MigratableError> {
+) -> Result<SocketStream, MigrationError> {
     let mut socket = connect_and_setup_socket(destination_url, tls_dir)?;
-    ConnectionRole::Fault.write_to(&mut socket)?;
+    ConnectionRole::Fault
+        .write_to(&mut socket)
+        .map_err(MigrationError::Protocol)?;
 
     // The destination only sends a request when the guest faults on a page,
     // which can take arbitrarily long.
     socket
         .set_read_timeout(None)
-        .map_err(MigratableError::MigrateSocket)?;
+        .map_err(MigrationError::Socket)?;
 
     Ok(socket)
 }
@@ -1376,30 +1372,29 @@ pub(crate) fn open_fault_connection(
 pub(crate) fn receive_migration_listener(
     receiver_url: &str,
     tls_dir: Option<&Path>,
-) -> Result<ReceiveListener, MigratableError> {
+) -> Result<ReceiveListener, MigrationError> {
     if let Some(address) = receiver_url.strip_prefix("tcp:") {
         let listener = TcpListener::bind(address)
             .map_err(|source| ConnectionError::BindTcp {
                 address: address.to_owned(),
                 source,
             })
-            .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
+            .map_err(MigrationError::Connection)?;
 
         if let Some(tls_dir) = tls_dir {
             let config = TlsServerConfig::new(tls_dir)
                 .map_err(ConnectionError::CreateTlsServerConfig)
-                .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
+                .map_err(MigrationError::Connection)?;
             Ok(ReceiveListener::Tls(listener, config))
         } else {
             Ok(ReceiveListener::Tcp(listener))
         }
     } else {
-        let path = socket_url_to_path(receiver_url)
-            .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
+        let path = socket_url_to_path(receiver_url).map_err(MigrationError::Connection)?;
         UnixListener::bind(&path)
             .map(ReceiveListener::Unix)
             .map_err(|source| ConnectionError::BindUnix { path, source })
-            .map_err(|e| MigratableError::MigrateReceive(e.into()))
+            .map_err(MigrationError::Connection)
     }
 }
 
@@ -1407,18 +1402,19 @@ pub(crate) fn receive_migration_listener(
 pub(crate) fn expect_ok_response(
     socket: &mut SocketStream,
     command: Command,
-) -> Result<(), MigratableError> {
-    Response::read_from(socket)?
-        .ok_or_fatal_error(command)
+) -> Result<(), MigrationError> {
+    Response::read_from(socket)
+        .and_then(|response| response.ok_or_fatal_error(command))
         .map(|_| ())
+        .map_err(MigrationError::Protocol)
 }
 
 /// Send a request and validate that the peer responds with OK.
 pub(crate) fn send_request_expect_ok(
     socket: &mut SocketStream,
     request: Request,
-) -> Result<(), MigratableError> {
-    request.write_to(socket)?;
+) -> Result<(), MigrationError> {
+    request.write_to(socket).map_err(MigrationError::Protocol)?;
     expect_ok_response(socket, request.command())
 }
 
@@ -1426,21 +1422,23 @@ pub(crate) fn send_request_expect_ok(
 pub(crate) fn send_config(
     socket: &mut SocketStream,
     config: &VmMigrationConfig,
-) -> Result<(), MigratableError> {
+) -> Result<(), MigrationError> {
     let config_data = serde_json::to_vec(config)
         .map_err(TransportError::SerializeConfig)
-        .map_err(|e| MigratableError::MigrateSend(e.into()))?;
-    Request::config(config_data.len() as u64).write_to(socket)?;
+        .map_err(MigrationError::Transport)?;
+    Request::config(config_data.len() as u64)
+        .write_to(socket)
+        .map_err(MigrationError::Protocol)?;
     socket
         .write_all(&config_data)
-        .map_err(MigratableError::MigrateSocket)?;
+        .map_err(MigrationError::Socket)?;
 
     expect_ok_response(socket, Command::Config)
     .inspect_err(|e| {
         let memory = &config.vm_config.lock().unwrap().memory;
         let prefault = memory.prefault || memory.zones.iter().any(|zone| zone.prefault);
         if prefault
-            && let MigratableError::MigrateSocket(e) = e
+            && let MigrationError::Socket(e) = e
             && matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut)
         {
             warn!(
@@ -1456,14 +1454,16 @@ pub(crate) fn send_config(
 pub(crate) fn send_state(
     socket: &mut SocketStream,
     snapshot: &Snapshot,
-) -> Result<(), MigratableError> {
+) -> Result<(), MigrationError> {
     let snapshot_data = serde_json::to_vec(snapshot)
         .map_err(TransportError::SerializeSnapshot)
-        .map_err(|e| MigratableError::MigrateSend(e.into()))?;
-    Request::state(snapshot_data.len() as u64).write_to(socket)?;
+        .map_err(MigrationError::Transport)?;
+    Request::state(snapshot_data.len() as u64)
+        .write_to(socket)
+        .map_err(MigrationError::Protocol)?;
     socket
         .write_all(&snapshot_data)
-        .map_err(MigratableError::MigrateSocket)?;
+        .map_err(MigrationError::Socket)?;
     expect_ok_response(socket, Command::State)
 }
 
@@ -1492,7 +1492,7 @@ impl TransmissionBuffer {
         &mut self,
         socket: &mut SocketStream,
         len: usize,
-    ) -> Result<&mut [u8], MigratableError> {
+    ) -> Result<&mut [u8], MigrationError> {
         assert!(len <= Self::SIZE);
 
         if self.filled + len > Self::SIZE {
@@ -1504,7 +1504,7 @@ impl TransmissionBuffer {
         Ok(&mut self.buffer[start..self.filled])
     }
 
-    fn push(&mut self, socket: &mut SocketStream, bytes: &[u8]) -> Result<(), MigratableError> {
+    fn push(&mut self, socket: &mut SocketStream, bytes: &[u8]) -> Result<(), MigrationError> {
         for chunk in bytes.chunks(Self::SIZE) {
             self.reserve(socket, chunk.len())?.copy_from_slice(chunk);
         }
@@ -1512,11 +1512,11 @@ impl TransmissionBuffer {
         Ok(())
     }
 
-    fn flush(&mut self, socket: &mut SocketStream) -> Result<(), MigratableError> {
+    fn flush(&mut self, socket: &mut SocketStream) -> Result<(), MigrationError> {
         let filled = mem::take(&mut self.filled);
         socket
             .write_all(&self.buffer[..filled])
-            .map_err(MigratableError::MigrateSocket)
+            .map_err(MigrationError::Socket)
     }
 }
 
@@ -1533,7 +1533,7 @@ pub(crate) fn send_memory_ranges(
     range_table: &MemoryRangeTable,
     socket: &mut SocketStream,
     cancel_migration: &AtomicBool,
-) -> Result<(), MigratableError> {
+) -> Result<(), MigrationError> {
     if range_table.ranges().is_empty() {
         return Ok(());
     }
@@ -1545,7 +1545,7 @@ pub(crate) fn send_memory_ranges(
     let mem = guest_memory.memory();
     for range in range_table.ranges() {
         if cancel_migration.load(Ordering::Acquire) {
-            return Err(MigratableError::Cancelled);
+            return Err(MigrationError::Cancelled);
         }
 
         if range.length >= TransmissionBuffer::SIZE as u64 {
@@ -1554,7 +1554,7 @@ pub(crate) fn send_memory_ranges(
             let mut offset = 0;
             while offset < range.length {
                 if cancel_migration.load(Ordering::Acquire) {
-                    return Err(MigratableError::Cancelled);
+                    return Err(MigrationError::Cancelled);
                 }
 
                 let bytes_written = mem
@@ -1564,14 +1564,14 @@ pub(crate) fn send_memory_ranges(
                         (range.length - offset) as usize,
                     )
                     .map_err(TransportError::WriteMemoryToSocket)
-                    .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+                    .map_err(MigrationError::Transport)?;
                 offset += bytes_written as u64;
             }
         } else {
             let target = tx_buffer.reserve(socket, range.length as usize)?;
             mem.read_slice(target, GuestAddress(range.gpa))
                 .map_err(TransportError::ReadGuestMemory)
-                .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+                .map_err(MigrationError::Transport)?;
         }
     }
     tx_buffer.flush(socket)?;
@@ -1584,10 +1584,11 @@ pub(crate) fn receive_memory_ranges(
     guest_memory: &GuestMemory,
     req: &Request,
     socket: &mut SocketStream,
-) -> Result<(), MigratableError> {
+) -> Result<(), MigrationError> {
     debug_assert_eq!(req.command(), Command::Memory);
     // Read the memory table
-    let ranges = MemoryRangeTable::read_from(socket, req.length())?;
+    let ranges =
+        MemoryRangeTable::read_from(socket, req.length()).map_err(MigrationError::Protocol)?;
 
     // And then the memory itself
     let mem = guest_memory.memory();
@@ -1607,12 +1608,12 @@ pub(crate) fn receive_memory_ranges(
                     (range.length - offset) as usize,
                 )
                 .map_err(TransportError::ReadMemoryFromSocket)
-                .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
+                .map_err(MigrationError::Transport)?;
 
             // EOF: Don't spin forever on closed connection
             if bytes_read == 0 {
-                return Err(MigratableError::MigrateReceive(
-                    TransportError::MemoryConnectionClosed.into(),
+                return Err(MigrationError::Transport(
+                    TransportError::MemoryConnectionClosed,
                 ));
             }
 

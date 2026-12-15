@@ -19,7 +19,7 @@ use thiserror::Error;
 use vm_allocator::GuestRegion;
 use vm_device::Resource;
 use vm_memory::GuestAddress;
-use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
+use vm_migration::{ComponentError, Migratable, Pausable, Snapshot, Snapshottable};
 
 const IVSHMEM_BAR0_IDX: usize = 0;
 const IVSHMEM_BAR1_IDX: usize = 1;
@@ -35,9 +35,9 @@ const IVSHMEM_REG_BAR_SIZE: u64 = 0x100;
 #[derive(Debug, Error)]
 pub enum IvshmemError {
     #[error("Failed to retrieve PciConfigurationState")]
-    RetrievePciConfigurationState(#[source] MigratableError),
+    RetrievePciConfigurationState(#[source] ComponentError),
     #[error("Failed to retrieve IvshmemDeviceState")]
-    RetrieveIvshmemDeviceStateState(#[source] MigratableError),
+    RetrieveIvshmemDeviceStateState(#[source] ComponentError),
 }
 
 #[derive(Copy, Clone)]
@@ -299,7 +299,7 @@ impl Snapshottable for IvshmemDevice {
 
     // The snapshot/restore (also live migration) support only work for ivshmem-plain mode.
     // Additional work is needed for supporting ivshmem-doorbell.
-    fn snapshot(&mut self) -> result::Result<Snapshot, MigratableError> {
+    fn snapshot(&mut self) -> result::Result<Snapshot, ComponentError> {
         let mut snapshot = Snapshot::new_from_state(&self.state())?;
 
         // Snapshot PciConfiguration
@@ -308,7 +308,5 @@ impl Snapshottable for IvshmemDevice {
         Ok(snapshot)
     }
 }
-
-impl Transportable for IvshmemDevice {}
 
 impl Migratable for IvshmemDevice {}

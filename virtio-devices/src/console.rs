@@ -21,7 +21,7 @@ use serial_buffer::{SerialBuffer, SocketConsole, TeeWriter};
 use thiserror::Error;
 use virtio_queue::{Queue, QueueT};
 use vm_memory::{Bytes, GuestAddressSpace};
-use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
+use vm_migration::{ComponentError, Migratable, Pausable, Snapshot, Snapshottable};
 use vm_virtio::AccessPlatform;
 use vm_virtio::checked_descriptor::QueueExt;
 use vmm_sys_util::eventfd::EventFd;
@@ -946,11 +946,11 @@ impl VirtioDevice for Console {
 }
 
 impl Pausable for Console {
-    fn pause(&mut self) -> result::Result<(), MigratableError> {
+    fn pause(&mut self) -> result::Result<(), ComponentError> {
         self.common.pause()
     }
 
-    fn resume(&mut self) -> result::Result<(), MigratableError> {
+    fn resume(&mut self) -> result::Result<(), ComponentError> {
         self.common.resume()
     }
 }
@@ -960,11 +960,10 @@ impl Snapshottable for Console {
         self.id.clone()
     }
 
-    fn snapshot(&mut self) -> result::Result<Snapshot, MigratableError> {
+    fn snapshot(&mut self) -> result::Result<Snapshot, ComponentError> {
         Snapshot::new_from_state(&self.state())
     }
 }
-impl Transportable for Console {}
 impl Migratable for Console {}
 
 #[cfg(test)]

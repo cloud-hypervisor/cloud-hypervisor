@@ -22,12 +22,13 @@ use std::{io, thread};
 use event_monitor::event;
 use log::warn;
 use seccompiler::{BpfProgram, apply_filter};
-use vm_migration::MigratableError;
 use vmm_sys_util::eventfd::EventFd;
 
+use crate::Vmm;
 use crate::api::VmSendMigrationData;
+use crate::migration::MigrationError;
+use crate::migration::error::MigrationSendError;
 use crate::vm::{Vm, VmState};
-use crate::{MigrationSendError, Vmm};
 
 #[derive(thiserror::Error)]
 #[error("Migration worker could not be spawned: {spawn_error}")]
@@ -100,7 +101,7 @@ impl MigrationWorker {
         } else {
             apply_filter(&self.seccomp_filters.worker)
                 .map_err(MigrationSendError::ApplyWorkerSeccompFilter)
-                .map_err(|e| MigratableError::MigrateSend(e.into()))
+                .map_err(MigrationError::Send)
         };
 
         let mut vm = self.vm_receiver.recv().expect("VMM should send VM");
@@ -123,7 +124,7 @@ impl MigrationWorker {
                 event!("vm", "migration-finished");
             })
             .inspect_err(|e| match e {
-                MigratableError::Cancelled => {
+                MigrationError::Cancelled => {
                     event!("vm", "migration-cancelled");
                 }
                 _ => {
@@ -199,7 +200,7 @@ pub(crate) struct MigrationWorkerResult {
     /// If `Err`, the VM can be resumed and given back to the VMM.
     pub vm: Vm,
     /// The result of [`Vmm::send_migration`].
-    pub migration_result: Result<(), MigratableError>,
+    pub migration_result: Result<(), MigrationError>,
     pub initial_vm_state: VmState,
     pub config: VmSendMigrationData,
     pub vm_moved_to_destination: bool,

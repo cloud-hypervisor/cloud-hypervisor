@@ -22,7 +22,7 @@ use vm_memory::GuestAddress;
 use vm_memory::VolatileMemory;
 #[cfg(not(target_arch = "riscv64"))]
 use vm_memory::volatile_memory::Error as VolatileMemoryError;
-use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
+use vm_migration::{ComponentError, Migratable, Pausable, Snapshot, Snapshottable};
 use vmm_sys_util::eventfd::EventFd;
 
 use super::AcpiNotificationFlags;
@@ -166,7 +166,7 @@ impl Snapshottable for AcpiGedDevice {
         ACPI_GED_SNAPSHOT_ID.to_string()
     }
 
-    fn snapshot(&mut self) -> Result<Snapshot, MigratableError> {
+    fn snapshot(&mut self) -> Result<Snapshot, ComponentError> {
         Snapshot::new_from_state(&AcpiGedState {
             notification_type: self.notification_type.bits(),
         })
@@ -174,7 +174,6 @@ impl Snapshottable for AcpiGedDevice {
 }
 
 impl Pausable for AcpiGedDevice {}
-impl Transportable for AcpiGedDevice {}
 impl Migratable for AcpiGedDevice {}
 
 impl Aml for AcpiGedDevice {
@@ -382,7 +381,7 @@ impl Snapshottable for AcpiPmTimerDevice {
         ACPI_PM_TIMER_SNAPSHOT_ID.to_string()
     }
 
-    fn snapshot(&mut self) -> Result<Snapshot, MigratableError> {
+    fn snapshot(&mut self) -> Result<Snapshot, ComponentError> {
         Snapshot::new_from_state(&AcpiPmTimerState {
             elapsed: self.elapsed(),
         })
@@ -390,7 +389,7 @@ impl Snapshottable for AcpiPmTimerDevice {
 }
 
 impl Pausable for AcpiPmTimerDevice {
-    fn pause(&mut self) -> Result<(), MigratableError> {
+    fn pause(&mut self) -> Result<(), ComponentError> {
         if !self.paused {
             self.elapsed += self.start.elapsed();
             self.paused = true;
@@ -398,7 +397,7 @@ impl Pausable for AcpiPmTimerDevice {
         Ok(())
     }
 
-    fn resume(&mut self) -> Result<(), MigratableError> {
+    fn resume(&mut self) -> Result<(), ComponentError> {
         if self.paused {
             self.start = Instant::now();
             self.paused = false;
@@ -407,7 +406,6 @@ impl Pausable for AcpiPmTimerDevice {
     }
 }
 
-impl Transportable for AcpiPmTimerDevice {}
 impl Migratable for AcpiPmTimerDevice {}
 
 impl BusDevice for AcpiPmTimerDevice {

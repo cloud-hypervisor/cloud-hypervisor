@@ -35,8 +35,9 @@ use vm_memory::{
     Address, Bytes, FileOffset, GuestAddress, GuestMemoryError, GuestMemoryRegion, GuestRegionMmap,
     MemoryRegionAddress,
 };
-use vm_migration::MigratableError;
-use vm_migration::protocol::{Command, ConnectionRole, MemoryRange, Request, Response, Status};
+use vm_migration::protocol::{
+    Command, ConnectionRole, MemoryRange, ProtocolError, Request, Response, Status,
+};
 use vmm::VmMigrationConfig;
 use vmm::api::MigrationMode;
 use vmm::migration::SNAPSHOT_STATE_FILE;
@@ -80,7 +81,7 @@ enum Error {
     #[error("Accepting CH connection")]
     Accept(#[source] io::Error),
     #[error("Migration protocol")]
-    Protocol(#[source] MigratableError),
+    Protocol(#[source] ProtocolError),
     #[error("Receiving memory fd")]
     RecvMemoryFd(#[source] errno::Error),
     #[error("MemoryFd command carried no file descriptor")]

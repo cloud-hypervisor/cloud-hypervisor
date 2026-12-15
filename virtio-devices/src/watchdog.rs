@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use virtio_queue::{Queue, QueueT};
 use vm_memory::{Bytes, GuestAddressSpace, guest_memory};
-use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
+use vm_migration::{ComponentError, Migratable, Pausable, Snapshot, Snapshottable};
 use vm_virtio::AccessPlatform;
 use vm_virtio::checked_descriptor::QueueExt;
 use vmm_sys_util::eventfd::EventFd;
@@ -442,15 +442,15 @@ impl VirtioDevice for Watchdog {
 }
 
 impl Pausable for Watchdog {
-    fn pause(&mut self) -> result::Result<(), MigratableError> {
+    fn pause(&mut self) -> result::Result<(), ComponentError> {
         info!("Watchdog paused - disabling timer");
         timerfd_setup(&self.timer, 0)
             .map_err(Error::ClearTimer)
-            .map_err(|e| MigratableError::Pause(e.into()))?;
+            .map_err(|e| ComponentError::Pause(e.into()))?;
         self.common.pause()
     }
 
-    fn resume(&mut self) -> result::Result<(), MigratableError> {
+    fn resume(&mut self) -> result::Result<(), ComponentError> {
         // Reset the timer on pause if it was previously used
         if let Some(last_ping_time) = self.last_ping_time.lock().unwrap().as_mut() {
             info!("Watchdog resumed - enabling timer (every {WATCHDOG_TIMER_INTERVAL} seconds)");
@@ -465,7 +465,7 @@ impl Pausable for Watchdog {
             let setup = timerfd_setup(&self.timer, WATCHDOG_TIMER_INTERVAL);
             setup
                 .map_err(Error::SetTimer)
-                .map_err(|e| MigratableError::Resume(e.into()))?;
+                .map_err(|e| ComponentError::Resume(e.into()))?;
         }
         self.common.resume()
     }
@@ -476,10 +476,9 @@ impl Snapshottable for Watchdog {
         self.id.clone()
     }
 
-    fn snapshot(&mut self) -> result::Result<Snapshot, MigratableError> {
+    fn snapshot(&mut self) -> result::Result<Snapshot, ComponentError> {
         Snapshot::new_from_state(&self.state())
     }
 }
 
-impl Transportable for Watchdog {}
 impl Migratable for Watchdog {}

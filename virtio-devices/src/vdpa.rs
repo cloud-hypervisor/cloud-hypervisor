@@ -22,7 +22,7 @@ use virtio_queue::{Queue, QueueT};
 use vm_allocator::{GuestMemoryNotification, GuestRegion};
 use vm_device::dma_mapping::{ExternalDmaMapping, ExternalDmaMappingError};
 use vm_memory::{Address, GuestAddress, GuestAddressSpace, GuestMemoryBackend, GuestMemoryRegion};
-use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
+use vm_migration::{ComponentError, Migratable, Pausable, Snapshot, Snapshottable};
 use vm_virtio::{AccessPlatform, Translatable};
 use vmm_sys_util::eventfd::EventFd;
 use vmm_sys_util::ioctl::ioctl;
@@ -511,15 +511,15 @@ impl VirtioDevice for Vdpa {
 }
 
 impl Pausable for Vdpa {
-    fn pause(&mut self) -> result::Result<(), MigratableError> {
+    fn pause(&mut self) -> result::Result<(), ComponentError> {
         if self.migrating {
             Ok(())
         } else {
-            Err(MigratableError::Pause(Error::PauseOutsideMigration.into()))
+            Err(ComponentError::Pause(Error::PauseOutsideMigration.into()))
         }
     }
 
-    fn resume(&mut self) -> result::Result<(), MigratableError> {
+    fn resume(&mut self) -> result::Result<(), ComponentError> {
         if !self.common.pause_common.pause_requested() {
             return Ok(());
         }
@@ -527,9 +527,7 @@ impl Pausable for Vdpa {
         if self.migrating {
             Ok(())
         } else {
-            Err(MigratableError::Resume(
-                Error::ResumeOutsideMigration.into(),
-            ))
+            Err(ComponentError::Resume(Error::ResumeOutsideMigration.into()))
         }
     }
 }
@@ -539,16 +537,16 @@ impl Snapshottable for Vdpa {
         self.id.clone()
     }
 
-    fn snapshot(&mut self) -> result::Result<Snapshot, MigratableError> {
+    fn snapshot(&mut self) -> result::Result<Snapshot, ComponentError> {
         if !self.migrating {
-            return Err(MigratableError::Snapshot(
+            return Err(ComponentError::Snapshot(
                 Error::SnapshotOutsideMigration.into(),
             ));
         }
 
         let state = self
             .state()
-            .map_err(|e| MigratableError::Snapshot(e.into()))?;
+            .map_err(|e| ComponentError::Snapshot(e.into()))?;
         let snapshot = Snapshot::new_from_state(&state)?;
 
         // Force the vhost handler to be dropped in order to close the vDPA
@@ -560,10 +558,8 @@ impl Snapshottable for Vdpa {
     }
 }
 
-impl Transportable for Vdpa {}
-
 impl Migratable for Vdpa {
-    fn notify_started_migration(&mut self) -> result::Result<(), MigratableError> {
+    fn notify_started_migration(&mut self) -> result::Result<(), ComponentError> {
         if self.backend_features & (1 << VHOST_BACKEND_F_RESUME) == 0 {
             warn!(
                 "vDPA device {} isn't capable of being resumed after a failed migration",
@@ -577,21 +573,21 @@ impl Migratable for Vdpa {
             let vhost = self
                 .vhost
                 .as_ref()
-                .ok_or_else(|| MigratableError::StartMigration(Error::MissingDevice.into()))?;
+                .ok_or_else(|| ComponentError::StartMigration(Error::MissingDevice.into()))?;
             vhost
                 .suspend()
                 .map_err(Error::Suspend)
-                .map_err(|e| MigratableError::StartMigration(e.into()))?;
+                .map_err(|e| ComponentError::StartMigration(e.into()))?;
             self.migrating = true;
             Ok(())
         } else {
-            Err(MigratableError::StartMigration(
+            Err(ComponentError::StartMigration(
                 Error::SuspendNotSupported.into(),
             ))
         }
     }
 
-    fn notify_failed_migration(&mut self) -> result::Result<(), MigratableError> {
+    fn notify_failed_migration(&mut self) -> result::Result<(), ComponentError> {
         if !self.migrating {
             return Ok(());
         }
@@ -600,10 +596,10 @@ impl Migratable for Vdpa {
         let vhost = self
             .vhost
             .as_ref()
-            .ok_or_else(|| MigratableError::AbortMigration(Error::MissingDevice.into()))?;
+            .ok_or_else(|| ComponentError::AbortMigration(Error::MissingDevice.into()))?;
         // SAFETY: vhost owns a valid vDPA fd and this ioctl takes no arguments.
         if unsafe { ioctl(vhost, VHOST_VDPA_RESUME()) } < 0 {
-            return Err(MigratableError::AbortMigration(
+            return Err(ComponentError::AbortMigration(
                 Error::Resume(io::Error::last_os_error()).into(),
             ));
         }
@@ -611,7 +607,7 @@ impl Migratable for Vdpa {
         Ok(())
     }
 
-    fn notify_completed_migration(&mut self) -> result::Result<(), MigratableError> {
+    fn notify_completed_migration(&mut self) -> result::Result<(), ComponentError> {
         self.migrating = false;
         Ok(())
     }

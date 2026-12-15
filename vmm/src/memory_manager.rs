@@ -44,8 +44,8 @@ use vm_memory::{
 };
 use vm_migration::protocol::{MemoryRange, MemoryRangeTable};
 use vm_migration::{
-    Migratable, MigratableError, Pausable, Snapshot, SnapshotData, Snapshottable, Transportable,
-    UffdError, state_from_id,
+    ComponentError, Migratable, Pausable, Snapshot, SnapshotData, Snapshottable, UffdError,
+    state_from_id,
 };
 use vmm_sys_util::eventfd::EventFd;
 
@@ -56,7 +56,7 @@ use crate::coredump::{
 };
 use crate::guest_memory_delta::{DeltaError, apply_memory_delta, write_memory_delta};
 use crate::migration::transport::SocketStream;
-use crate::migration::url_to_path;
+use crate::migration::{SnapshotError, url_to_path};
 use crate::pagemap::PageMap;
 use crate::sparse::{clone_file_range, next_data_extent, write_region_sparse};
 use crate::uffd::{
@@ -614,7 +614,11 @@ pub enum Error {
 
     /// Cannot restore VM
     #[error("Cannot restore VM")]
-    Restore(#[source] MigratableError),
+    Restore(#[source] ComponentError),
+
+    /// On-demand restore of the guest memory failed
+    #[error("On-demand restore failed")]
+    OnDemandRestore(#[source] UffdError),
 
     /// Cannot restore VM because source URL is missing
     #[error("Cannot restore VM because source URL is missing")]
@@ -807,6 +811,15 @@ pub enum Error {
     #[error("Error reading the pagemap")]
     ReadPagemap(#[source] io::Error),
 
+    #[error("Error writing memory delta file")]
+    SnapshotWriteDelta(#[source] DeltaError),
+
+    #[error("Error reading the memory manager snapshot data")]
+    SnapshotData(#[source] ComponentError),
+
+    #[error("Invalid restore source")]
+    RestoreSource(#[source] SnapshotError),
+
     #[error("Error starting dirty log at {address:#x}")]
     StartDirtyLog {
         address: u64,
@@ -827,7 +840,7 @@ pub enum Error {
 
 impl From<UffdError> for Error {
     fn from(e: UffdError) -> Self {
-        Error::Restore(MigratableError::OnDemandRestore(e))
+        Error::OnDemandRestore(e)
     }
 }
 
@@ -2852,7 +2865,7 @@ impl MemoryManager {
         #[cfg(feature = "sev_snp")] sev_snp_enabled: bool,
     ) -> Result<Arc<Mutex<MemoryManager>>, Error> {
         if let Some(source_url) = source_url {
-            let dir = url_to_path(source_url).map_err(Error::Restore)?;
+            let dir = url_to_path(source_url).map_err(Error::RestoreSource)?;
             let memory_file_path = dir.join(SNAPSHOT_FILENAME);
 
             let mem_snapshot: MemoryManagerSnapshotData =
@@ -3528,17 +3541,14 @@ impl MemoryManager {
         &mut self.memory_zones
     }
 
-    pub fn memory_range_table(
-        &self,
-        mode: MemoryRangePolicy,
-    ) -> result::Result<MemoryRangeTable, MigratableError> {
+    pub fn memory_range_table(&self, mode: MemoryRangePolicy) -> MemoryRangeTable {
         Self::memory_range_table_from_zones(&self.memory_zones, mode)
     }
 
     fn memory_range_table_from_zones(
         memory_zones: &MemoryZones,
         mode: MemoryRangePolicy,
-    ) -> result::Result<MemoryRangeTable, MigratableError> {
+    ) -> MemoryRangeTable {
         let mut table = MemoryRangeTable::default();
 
         for memory_zone in memory_zones.values() {
@@ -3589,7 +3599,7 @@ impl MemoryManager {
 
         // Memory zones iterate in hash order.
         table.sort();
-        Ok(table)
+        table
     }
 
     /// Return the populated extents of a memory range, or `None` if the
@@ -3640,7 +3650,7 @@ impl MemoryManager {
     }
 
     /// Restore the final ACPI state after migration has populated guest memory.
-    pub(crate) fn restore_state(&mut self, snapshot: &Snapshot) -> Result<(), MigratableError> {
+    pub(crate) fn restore_state(&mut self, snapshot: &Snapshot) -> Result<(), ComponentError> {
         let state: MemoryManagerSnapshotData = snapshot.to_state()?;
         self.hotplug_slots = state.hotplug_slots;
         self.selected_slot = state.selected_slot;
@@ -3701,9 +3711,7 @@ impl MemoryManager {
         &mut self,
         dump_state: &DumpState,
     ) -> result::Result<(), GuestDebuggableError> {
-        let snapshot_memory_ranges = self
-            .memory_range_table(MemoryRangePolicy::Full)
-            .map_err(GuestDebuggableError::GetMemoryRanges)?;
+        let snapshot_memory_ranges = self.memory_range_table(MemoryRangePolicy::Full);
 
         if snapshot_memory_ranges.is_empty() {
             return Ok(());
@@ -4155,25 +4163,25 @@ impl MemoryManager {
     pub fn snapshot_with_mode(
         &mut self,
         mode: SnapshotMode,
-    ) -> result::Result<Snapshot, MigratableError> {
-        let memory_ranges = self.memory_range_table(MemoryRangePolicy::SkipPersisted)?;
+    ) -> result::Result<Snapshot, ComponentError> {
+        let memory_ranges = self.memory_range_table(MemoryRangePolicy::SkipPersisted);
 
         // A delta needs the copy-on-write restore source and its memory layout
         if mode == SnapshotMode::Delta {
             let Some(source) = &self.cow_source else {
-                return Err(MigratableError::Snapshot(
+                return Err(ComponentError::Snapshot(
                     Error::SnapshotDeltaWithoutCowRestore.into(),
                 ));
             };
             if memory_ranges != source.ranges {
-                return Err(MigratableError::Snapshot(
+                return Err(ComponentError::Snapshot(
                     Error::SnapshotDeltaLayoutChanged.into(),
                 ));
             }
         }
 
         // Store locally this list of ranges as it will be used through the
-        // Transportable::send() implementation. The point is to avoid the
+        // send() method. The point is to avoid the
         // duplication of code regarding the creation of the path for each
         // region. The 'snapshot' step creates the list of memory regions,
         // including information about the need to copy a memory region or
@@ -4196,38 +4204,35 @@ impl Snapshottable for MemoryManager {
         MEMORY_MANAGER_SNAPSHOT_ID.to_string()
     }
 
-    fn snapshot(&mut self) -> result::Result<Snapshot, MigratableError> {
+    fn snapshot(&mut self) -> result::Result<Snapshot, ComponentError> {
         self.snapshot_with_mode(SnapshotMode::Full)
     }
 }
 
-impl Transportable for MemoryManager {
-    fn send(
-        &self,
-        snapshot: &Snapshot,
-        destination_url: &str,
-    ) -> result::Result<(), MigratableError> {
+impl MemoryManager {
+    /// Writes the guest memory of the snapshot into the directory `dir`.
+    pub(crate) fn send(&self, snapshot: &Snapshot, dir: &Path) -> result::Result<(), Error> {
         if self.snapshot_memory_ranges.is_empty() {
             return Ok(());
         }
 
-        let state: MemoryManagerSnapshotData = snapshot.to_state()?;
+        let state: MemoryManagerSnapshotData = snapshot.to_state().map_err(Error::SnapshotData)?;
         if state.snapshot_mode == SnapshotMode::Delta {
-            let source = self.cow_source.as_ref().ok_or_else(|| {
-                MigratableError::MigrateSend(Error::SnapshotDeltaWithoutCowSource.into())
-            })?;
+            let source = self
+                .cow_source
+                .as_ref()
+                .ok_or(Error::SnapshotDeltaWithoutCowSource)?;
             let guest_memory = self.guest_memory.memory();
             // No merge gap, so a restore keeps the unchanged pages shared
             let entries = private_guest_ranges(&*guest_memory, source, 0)?
                 .into_iter()
                 .map(|(_, range)| range)
                 .collect();
-            let path = url_to_path(destination_url)?.join(SNAPSHOT_DELTA_FILENAME);
+            let path = dir.join(SNAPSHOT_DELTA_FILENAME);
             return write_memory_delta(&*guest_memory, entries, &path);
         }
 
-        let mut memory_file_path = url_to_path(destination_url)?;
-        memory_file_path.push(String::from(SNAPSHOT_FILENAME));
+        let memory_file_path = dir.join(SNAPSHOT_FILENAME);
 
         let mut memory_file = OpenOptions::new()
             .read(true)
@@ -4237,8 +4242,7 @@ impl Transportable for MemoryManager {
             .map_err(|source| Error::SnapshotCreate {
                 path: memory_file_path.clone(),
                 source,
-            })
-            .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+            })?;
 
         let total_len: u64 = self
             .snapshot_memory_ranges
@@ -4291,8 +4295,7 @@ impl Transportable for MemoryManager {
                     file_cursor,
                     range.length,
                 )
-                .map_err(Error::SnapshotWriteSparse)
-                .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+                .map_err(Error::SnapshotWriteSparse)?;
             }
 
             if !wrote_sparse {
@@ -4317,7 +4320,7 @@ impl Transportable for MemoryManager {
 
 impl Migratable for MemoryManager {
     // Track writes made while the bulk copy is in progress.
-    fn start_dirty_log(&mut self) -> result::Result<(), MigratableError> {
+    fn start_dirty_log(&mut self) -> result::Result<(), ComponentError> {
         for guest_ram_region in &self.guest_ram_regions {
             let region = &guest_ram_region.region;
             region
@@ -4326,13 +4329,13 @@ impl Migratable for MemoryManager {
                     address: region.start_addr().raw_value(),
                     source,
                 })
-                .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+                .map_err(|e| ComponentError::StartDirtyLog(e.into()))?;
         }
 
         Ok(())
     }
 
-    fn stop_dirty_log(&mut self) -> result::Result<(), MigratableError> {
+    fn stop_dirty_log(&mut self) -> result::Result<(), ComponentError> {
         for guest_ram_region in &self.guest_ram_regions {
             let region = &guest_ram_region.region;
             region
@@ -4341,7 +4344,7 @@ impl Migratable for MemoryManager {
                     address: region.start_addr().raw_value(),
                     source,
                 })
-                .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+                .map_err(|e| ComponentError::StopDirtyLog(e.into()))?;
         }
 
         Ok(())
@@ -4349,7 +4352,7 @@ impl Migratable for MemoryManager {
 
     // Generate a table for the pages that are dirty. The dirty pages are collapsed
     // together in the table if they are contiguous.
-    fn dirty_log(&mut self) -> result::Result<MemoryRangeTable, MigratableError> {
+    fn dirty_log(&mut self) -> result::Result<MemoryRangeTable, ComponentError> {
         let page_size = get_page_size();
         let mut table = MemoryRangeTable::default();
         for guest_ram_region in &self.guest_ram_regions {
@@ -4360,7 +4363,7 @@ impl Migratable for MemoryManager {
                 .vm
                 .get_dirty_log(slot, gpa, region.len())
                 .map_err(Error::GetDirtyLog)
-                .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+                .map_err(|e| ComponentError::DirtyLog(e.into()))?;
             let vmm_dirty_bitmap = region.deref().bitmap().get_and_reset();
 
             let dirty_bitmap = vm_dirty_bitmap
@@ -4390,18 +4393,16 @@ pub(crate) fn write_guest_range<M: GuestMemoryBackend>(
     file_offset: u64,
     gpa: u64,
     length: u64,
-) -> result::Result<(), MigratableError> {
+) -> result::Result<(), Error> {
     file.seek(SeekFrom::Start(file_offset))
-        .map_err(Error::SnapshotSeek)
-        .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+        .map_err(Error::SnapshotSeek)?;
     let mut offset: u64 = 0;
     // Manual partial-write loop preserves the workaround for
     // https://github.com/rust-vmm/vm-memory/issues/174
     while offset < length {
         let bytes_written = guest_memory
             .write_volatile_to(GuestAddress(gpa + offset), file, (length - offset) as usize)
-            .map_err(Error::SnapshotWrite)
-            .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+            .map_err(Error::SnapshotWrite)?;
         offset += bytes_written as u64;
     }
     Ok(())
@@ -4414,19 +4415,17 @@ fn private_guest_ranges<M: GuestMemoryBackend>(
     guest_memory: &M,
     source: &CowSource,
     merge_gap: u64,
-) -> result::Result<Vec<(u64, MemoryRange)>, MigratableError> {
+) -> result::Result<Vec<(u64, MemoryRange)>, Error> {
     let mut ranges = Vec::new();
     let mut file_offset: u64 = 0;
     for range in source.ranges.ranges() {
         let host_addr = guest_memory
             .get_host_address(GuestAddress(range.gpa))
-            .map_err(Error::LocateGuestRange)
-            .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+            .map_err(Error::LocateGuestRange)?;
         let private_ranges = source
             .pagemap
             .private_ranges(host_addr as u64, range.length, merge_gap)
-            .map_err(Error::ReadPagemap)
-            .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+            .map_err(Error::ReadPagemap)?;
         for private in private_ranges {
             ranges.push((
                 file_offset + private.start,
@@ -4447,7 +4446,7 @@ fn write_private_pages<M: GuestMemoryBackend>(
     guest_memory: &M,
     source: &CowSource,
     file: &mut File,
-) -> result::Result<(), MigratableError> {
+) -> result::Result<(), Error> {
     for (file_offset, range) in private_guest_ranges(guest_memory, source, PRIVATE_PAGES_MERGE_GAP)?
     {
         write_guest_range(guest_memory, file, file_offset, range.gpa, range.length)?;
@@ -5002,8 +5001,7 @@ mod tests {
 
         // Snapshots (SkipPersisted) omit zones with MemoryZoneSnapshotPolicy::Skip
         let snapshot_table =
-            MemoryManager::memory_range_table_from_zones(&zones, MemoryRangePolicy::SkipPersisted)
-                .unwrap();
+            MemoryManager::memory_range_table_from_zones(&zones, MemoryRangePolicy::SkipPersisted);
         assert_eq!(
             snapshot_table.ranges(),
             &[MemoryRange {
@@ -5014,7 +5012,7 @@ mod tests {
 
         // Full (coredump, postcopy) and Sparse (precopy) include all zones
         for mode in [MemoryRangePolicy::Full, MemoryRangePolicy::Sparse] {
-            let table = MemoryManager::memory_range_table_from_zones(&zones, mode).unwrap();
+            let table = MemoryManager::memory_range_table_from_zones(&zones, mode);
             assert_eq!(
                 table.ranges(),
                 &[

@@ -20,7 +20,7 @@ use tpm::TPM_CRB_BUFFER_MAX;
 use tpm::emulator::{self, Emulator, StateBlobs};
 use util::flatten_error_chain_to_string;
 use vm_device::BusDevice;
-use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
+use vm_migration::{ComponentError, Migratable, Pausable, Snapshot, Snapshottable};
 
 #[derive(Error, Debug)]
 pub enum Error {
@@ -670,7 +670,7 @@ impl BusDevice for Tpm {
 }
 
 impl Pausable for Tpm {
-    fn pause(&mut self) -> result::Result<(), MigratableError> {
+    fn pause(&mut self) -> result::Result<(), ComponentError> {
         let deadline = Instant::now() + TPM_PAUSE_TIMEOUT;
         self.poll_response();
         while self.response_len.is_some() {
@@ -684,11 +684,11 @@ impl Pausable for Tpm {
         Ok(())
     }
 
-    fn resume(&mut self) -> result::Result<(), MigratableError> {
+    fn resume(&mut self) -> result::Result<(), ComponentError> {
         if self.relock_storage {
             self.emulator
                 .lock_storage()
-                .map_err(|e| MigratableError::Resume(e.into()))?;
+                .map_err(|e| ComponentError::Resume(e.into()))?;
             self.relock_storage = false;
         }
         Ok(())
@@ -700,16 +700,16 @@ impl Snapshottable for Tpm {
         self.id.clone()
     }
 
-    fn snapshot(&mut self) -> result::Result<Snapshot, MigratableError> {
+    fn snapshot(&mut self) -> result::Result<Snapshot, ComponentError> {
         if self.response_len.is_some() {
-            return Err(MigratableError::Snapshot(Error::CommandRunning.into()));
+            return Err(ComponentError::Snapshot(Error::CommandRunning.into()));
         }
         let mut state = self.state();
         self.relock_storage = true;
         state.backend = self
             .emulator
             .get_state_blobs()
-            .map_err(|e| MigratableError::Snapshot(e.into()))?;
+            .map_err(|e| ComponentError::Snapshot(e.into()))?;
         if state.backend.is_none() {
             warn!("TPM backend cannot hand out its state, it is not part of the snapshot");
         }
@@ -717,7 +717,6 @@ impl Snapshottable for Tpm {
     }
 }
 
-impl Transportable for Tpm {}
 impl Migratable for Tpm {}
 
 #[cfg(test)]

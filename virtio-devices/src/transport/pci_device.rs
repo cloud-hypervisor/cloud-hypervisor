@@ -30,7 +30,7 @@ use vm_device::interrupt::{
 };
 use vm_device::{PciBarType, Resource};
 use vm_memory::{GuestAddress, GuestAddressSpace};
-use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
+use vm_migration::{ComponentError, Migratable, Pausable, Snapshot, Snapshottable};
 use vm_virtio::AccessPlatform;
 use vmm_sys_util::eventfd::EventFd;
 use zerocopy::little_endian::U32 as Le32;
@@ -363,13 +363,13 @@ pub enum VirtioPciDeviceError {
     #[error("Failed creating MSI interrupt group")]
     CreateMsiInterruptGroup(#[source] io::Error),
     #[error("Failed to get MsixConfigState from Snapshot")]
-    RetrieveMsixConfigState(#[source] MigratableError),
+    RetrieveMsixConfigState(#[source] ComponentError),
     #[error("Failed to get PciConfigurationState from Snapshot")]
-    RetrievePciConfigurationState(#[source] MigratableError),
+    RetrievePciConfigurationState(#[source] ComponentError),
     #[error("Failed to get VirtioPciCommonConfigState from Snapshot")]
-    RetrieveCommonConfigState(#[source] MigratableError),
+    RetrieveCommonConfigState(#[source] ComponentError),
     #[error("Failed to get VirtioPciDeviceState from Snapshot")]
-    RetrieveDeviceState(#[source] MigratableError),
+    RetrieveDeviceState(#[source] ComponentError),
     #[error("Failed activating the device")]
     ActivateDevice(#[source] ActivateError),
 }
@@ -1319,11 +1319,11 @@ impl PciDevice for VirtioPciDevice {
 }
 
 impl Pausable for VirtioPciDevice {
-    fn pause(&mut self) -> result::Result<(), MigratableError> {
+    fn pause(&mut self) -> result::Result<(), ComponentError> {
         Ok(())
     }
 
-    fn resume(&mut self) -> result::Result<(), MigratableError> {
+    fn resume(&mut self) -> result::Result<(), ComponentError> {
         Ok(())
     }
 }
@@ -1333,7 +1333,7 @@ impl Snapshottable for VirtioPciDevice {
         self.id.clone()
     }
 
-    fn snapshot(&mut self) -> result::Result<Snapshot, MigratableError> {
+    fn snapshot(&mut self) -> result::Result<Snapshot, ComponentError> {
         let mut virtio_pci_dev_snapshot = Snapshot::new_from_state(&self.state())?;
 
         // Snapshot PciConfiguration
@@ -1353,7 +1353,6 @@ impl Snapshottable for VirtioPciDevice {
         Ok(virtio_pci_dev_snapshot)
     }
 }
-impl Transportable for VirtioPciDevice {}
 impl Migratable for VirtioPciDevice {}
 
 #[cfg(test)]

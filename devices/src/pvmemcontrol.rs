@@ -24,7 +24,7 @@ use vm_memory::{
     Bytes, GuestAddress, GuestAddressSpace, GuestMemoryBackend, GuestMemoryError,
     GuestMemoryRegion, VolatileMemory,
 };
-use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
+use vm_migration::{ComponentError, Migratable, Pausable, Snapshot, Snapshottable};
 use zerocopy::little_endian::{U32 as Le32, U64 as Le64};
 use zerocopy::{FromBytes, FromZeros, Immutable, IntoBytes};
 
@@ -852,11 +852,11 @@ impl PciDevice for PvmemcontrolDevice {
 }
 
 impl Pausable for PvmemcontrolDevice {
-    fn pause(&mut self) -> result::Result<(), MigratableError> {
+    fn pause(&mut self) -> result::Result<(), ComponentError> {
         Ok(())
     }
 
-    fn resume(&mut self) -> result::Result<(), MigratableError> {
+    fn resume(&mut self) -> result::Result<(), ComponentError> {
         Ok(())
     }
 }
@@ -866,7 +866,7 @@ impl Snapshottable for PvmemcontrolDevice {
         self.id.clone()
     }
 
-    fn snapshot(&mut self) -> result::Result<Snapshot, MigratableError> {
+    fn snapshot(&mut self) -> result::Result<Snapshot, ComponentError> {
         let mut snapshot = Snapshot::new_from_state(&())?;
 
         // Snapshot PciConfiguration
@@ -876,7 +876,6 @@ impl Snapshottable for PvmemcontrolDevice {
     }
 }
 
-impl Transportable for PvmemcontrolDevice {}
 impl Migratable for PvmemcontrolDevice {}
 
 #[cfg(test)]

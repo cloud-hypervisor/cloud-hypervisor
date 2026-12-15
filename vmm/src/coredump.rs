@@ -64,8 +64,6 @@ pub enum GuestDebuggableError {
         #[source]
         source: HypervisorCpuError,
     },
-    #[error("Error getting the guest memory ranges")]
-    GetMemoryRanges(#[source] vm_migration::MigratableError),
     #[error("Error writing guest memory at {address:#x}")]
     WriteGuestMemory {
         address: u64,
@@ -81,9 +79,9 @@ pub enum GuestDebuggableError {
         source: io::Error,
     },
     #[error("Failed to pause")]
-    Pause(#[source] vm_migration::MigratableError),
+    Pause(#[source] vm_migration::ComponentError),
     #[error("Failed to resume")]
-    Resume(#[source] vm_migration::MigratableError),
+    Resume(#[source] vm_migration::ComponentError),
 }
 
 pub(crate) trait GuestDebuggable: vm_migration::Pausable {

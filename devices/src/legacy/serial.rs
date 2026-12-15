@@ -13,7 +13,7 @@ use log::error;
 use serde::{Deserialize, Serialize};
 use vm_device::BusDevice;
 use vm_device::interrupt::InterruptSourceGroup;
-use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
+use vm_migration::{ComponentError, Migratable, Pausable, Snapshot, Snapshottable};
 use vmm_sys_util::errno::Result;
 use vmm_sys_util::eventfd::EventFd;
 
@@ -374,13 +374,12 @@ impl Snapshottable for Serial {
         self.id.clone()
     }
 
-    fn snapshot(&mut self) -> result::Result<Snapshot, MigratableError> {
+    fn snapshot(&mut self) -> result::Result<Snapshot, ComponentError> {
         Snapshot::new_from_state(&self.state())
     }
 }
 
 impl Pausable for Serial {}
-impl Transportable for Serial {}
 impl Migratable for Serial {}
 
 #[cfg(test)]
