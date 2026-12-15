@@ -27,30 +27,9 @@ pub enum Error {
     /// The MP table has too little address space to be stored.
     #[error("The MP table has too little address space to be stored")]
     AddressOverflow,
-    /// Failure while zeroing out the memory for the MP table.
-    #[error("Failure while zeroing out the memory for the MP table")]
-    Clear(#[source] GuestMemoryError),
-    /// Failure to write the MP floating pointer.
-    #[error("Failure to write the MP floating pointer")]
-    WriteMpfIntel(#[source] GuestMemoryError),
-    /// Failure to write MP CPU entry.
-    #[error("Failure to write MP CPU entry")]
-    WriteMpcCpu(#[source] GuestMemoryError),
-    /// Failure to write MP ioapic entry.
-    #[error("Failure to write MP ioapic entry")]
-    WriteMpcIoapic(#[source] GuestMemoryError),
-    /// Failure to write MP bus entry.
-    #[error("Failure to write MP bus entry")]
-    WriteMpcBus(#[source] GuestMemoryError),
-    /// Failure to write MP interrupt source entry.
-    #[error("Failure to write MP interrupt source entry")]
-    WriteMpcIntsrc(#[source] GuestMemoryError),
-    /// Failure to write MP local interrupt source entry.
-    #[error("Failure to write MP local interrupt source entry")]
-    WriteMpcLintsrc(#[source] GuestMemoryError),
-    /// Failure to write MP table header.
-    #[error("Failure to write MP table header")]
-    WriteMpcTable(#[source] GuestMemoryError),
+    /// Failure to access guest memory.
+    #[error("Failure to access guest memory")]
+    GuestMemory(#[source] GuestMemoryError),
 }
 
 pub(super) type Result<T> = result::Result<T, Error>;
@@ -130,7 +109,7 @@ pub(super) fn setup_mptable<M: GuestMemoryBackend>(
     }
 
     mem.read_exact_volatile_from(base_mp, &mut vec![0; mp_size].as_slice(), mp_size)
-        .map_err(Error::Clear)?;
+        .map_err(Error::GuestMemory)?;
 
     {
         let mut mpf_intel = mpspec::mpf_intel::default();
@@ -141,7 +120,7 @@ pub(super) fn setup_mptable<M: GuestMemoryBackend>(
         mpf_intel.physptr = (base_mp.raw_value() + size) as u32;
         mpf_intel.checksum = mpf_intel_compute_checksum(&mpf_intel);
         mem.write_slice(mpf_intel.as_bytes(), base_mp)
-            .map_err(Error::WriteMpfIntel)?;
+            .map_err(Error::GuestMemory)?;
         base_mp = base_mp.unchecked_add(size);
     }
 
@@ -168,7 +147,7 @@ pub(super) fn setup_mptable<M: GuestMemoryBackend>(
                 ..Default::default()
             };
             mem.write_slice(mpc_cpu.as_bytes(), base_mp)
-                .map_err(Error::WriteMpcCpu)?;
+                .map_err(Error::GuestMemory)?;
             base_mp = base_mp.unchecked_add(size as u64);
             checksum = checksum.wrapping_add(compute_checksum(&mpc_cpu));
         }
@@ -181,7 +160,7 @@ pub(super) fn setup_mptable<M: GuestMemoryBackend>(
             bustype: *BUS_TYPE_ISA,
         };
         mem.write_slice(mpc_bus.as_bytes(), base_mp)
-            .map_err(Error::WriteMpcBus)?;
+            .map_err(Error::GuestMemory)?;
         base_mp = base_mp.unchecked_add(size as u64);
         checksum = checksum.wrapping_add(compute_checksum(&mpc_bus));
     }
@@ -195,7 +174,7 @@ pub(super) fn setup_mptable<M: GuestMemoryBackend>(
             apicaddr: IOAPIC_START.0 as u32,
         };
         mem.write_slice(mpc_ioapic.as_bytes(), base_mp)
-            .map_err(Error::WriteMpcIoapic)?;
+            .map_err(Error::GuestMemory)?;
         base_mp = base_mp.unchecked_add(size as u64);
         checksum = checksum.wrapping_add(compute_checksum(&mpc_ioapic));
     }
@@ -212,7 +191,7 @@ pub(super) fn setup_mptable<M: GuestMemoryBackend>(
             dstirq: i,
         };
         mem.write_slice(mpc_intsrc.as_bytes(), base_mp)
-            .map_err(Error::WriteMpcIntsrc)?;
+            .map_err(Error::GuestMemory)?;
         base_mp = base_mp.unchecked_add(size as u64);
         checksum = checksum.wrapping_add(compute_checksum(&mpc_intsrc));
     }
@@ -228,7 +207,7 @@ pub(super) fn setup_mptable<M: GuestMemoryBackend>(
             destapiclint: 0,
         };
         mem.write_slice(mpc_lintsrc.as_bytes(), base_mp)
-            .map_err(Error::WriteMpcLintsrc)?;
+            .map_err(Error::GuestMemory)?;
         base_mp = base_mp.unchecked_add(size as u64);
         checksum = checksum.wrapping_add(compute_checksum(&mpc_lintsrc));
     }
@@ -244,7 +223,7 @@ pub(super) fn setup_mptable<M: GuestMemoryBackend>(
             destapiclint: 1,
         };
         mem.write_slice(mpc_lintsrc.as_bytes(), base_mp)
-            .map_err(Error::WriteMpcLintsrc)?;
+            .map_err(Error::GuestMemory)?;
         base_mp = base_mp.unchecked_add(size as u64);
         checksum = checksum.wrapping_add(compute_checksum(&mpc_lintsrc));
     }
@@ -265,7 +244,7 @@ pub(super) fn setup_mptable<M: GuestMemoryBackend>(
         checksum = checksum.wrapping_add(compute_checksum(&mpc_table));
         mpc_table.checksum = (!checksum).wrapping_add(1);
         mem.write_slice(mpc_table.as_bytes(), table_base)
-            .map_err(Error::WriteMpcTable)?;
+            .map_err(Error::GuestMemory)?;
     }
 
     Ok(())
