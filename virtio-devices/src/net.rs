@@ -620,6 +620,12 @@ impl Net {
                         avail_features |=
                             (1 << VIRTIO_NET_F_HOST_UFO) | (1 << VIRTIO_NET_F_GUEST_UFO);
                     }
+
+                    // Without mergeable RX buffers, guest segmentation
+                    // offloads need a chain that holds 64 KiB per frame.
+                    if offload_tso || offload_ufo {
+                        avail_features |= 1 << VIRTIO_NET_F_MRG_RXBUF;
+                    }
                 }
 
                 avail_features |= 1 << VIRTIO_NET_F_CTRL_VQ;
@@ -972,7 +978,7 @@ impl VirtioDevice for Net {
 
         let mut taps = self.taps.clone();
         for i in 0..queues.len() / 2 {
-            let rx = RxVirtio::new();
+            let rx = RxVirtio::new(self.common.acked_features);
             let tx = TxVirtio::new(self.common.acked_features);
             let rx_tap_listening = false;
 
