@@ -23,7 +23,7 @@ pub const SNAPSHOT_STATE_FILE: &str = "state.json";
 pub const SNAPSHOT_CONFIG_FILE: &str = "config.json";
 
 #[derive(Debug, Error)]
-pub(crate) enum SnapshotError {
+pub enum SnapshotError {
     #[error("Snapshot URL {0:?} does not start with file://")]
     SnapshotUrlScheme(String),
 
@@ -160,17 +160,14 @@ fn version_compat(source_major: Option<u32>, vmm_major: u32) -> VersionCompat {
 pub(crate) fn check_vm_state_origin(
     source_metadata: Option<&SnapshotMetadata>,
     target_metadata: &SnapshotMetadata,
-) -> result::Result<(), MigratableError> {
+) -> result::Result<(), SnapshotError> {
     let major_version = |version: &str| -> Option<u32> { version.split('.').next()?.parse().ok() };
     let target_major = major_version(&target_metadata.compat.version)
         .expect("should be a valid Cargo package version");
     let source_major = source_metadata
         .map(|source| {
-            major_version(&source.compat.version).ok_or_else(|| {
-                MigratableError::Restore(
-                    SnapshotError::InvalidStateVersion(source.compat.version.clone()).into(),
-                )
-            })
+            major_version(&source.compat.version)
+                .ok_or_else(|| SnapshotError::InvalidStateVersion(source.compat.version.clone()))
         })
         .transpose()?;
 
@@ -215,38 +212,28 @@ pub(crate) fn check_vm_state_origin(
     };
     let target = &target_metadata.compat;
     if source.compat.arch != target.arch {
-        return Err(MigratableError::Restore(
-            SnapshotError::StateArchitectureMismatch {
-                state: source.compat.arch.clone(),
-                host: target.arch.clone(),
-            }
-            .into(),
-        ));
+        return Err(SnapshotError::StateArchitectureMismatch {
+            state: source.compat.arch.clone(),
+            host: target.arch.clone(),
+        });
     }
     if source.compat.hypervisor != target.hypervisor {
-        return Err(MigratableError::Restore(
-            SnapshotError::StateHypervisorMismatch {
-                state: source.compat.hypervisor.clone(),
-                host: target.hypervisor.clone(),
-            }
-            .into(),
-        ));
+        return Err(SnapshotError::StateHypervisorMismatch {
+            state: source.compat.hypervisor.clone(),
+            host: target.hypervisor.clone(),
+        });
     }
     Ok(())
 }
 
-pub fn url_to_path(url: &str) -> result::Result<PathBuf, MigratableError> {
+pub fn url_to_path(url: &str) -> result::Result<PathBuf, SnapshotError> {
     let path: PathBuf = url
         .strip_prefix("file://")
-        .ok_or_else(|| {
-            MigratableError::MigrateSend(SnapshotError::SnapshotUrlScheme(url.to_owned()).into())
-        })
+        .ok_or_else(|| SnapshotError::SnapshotUrlScheme(url.to_owned()))
         .map(|s| s.into())?;
 
     if !path.is_dir() {
-        return Err(MigratableError::MigrateSend(
-            SnapshotError::SnapshotPathNotDirectory(path).into(),
-        ));
+        return Err(SnapshotError::SnapshotPathNotDirectory(path));
     }
 
     Ok(path)
@@ -262,33 +249,30 @@ pub fn url_to_file(url: &str) -> result::Result<PathBuf, GuestDebuggableError> {
     Ok(file)
 }
 
-pub fn recv_vm_config(source_url: &str) -> result::Result<VmConfig, MigratableError> {
+pub fn recv_vm_config(source_url: &str) -> result::Result<VmConfig, SnapshotError> {
     let mut vm_config_path = url_to_path(source_url)?;
 
     vm_config_path.push(SNAPSHOT_CONFIG_FILE);
 
     // Try opening the snapshot file
-    let mut vm_config_file = File::open(&vm_config_path)
-        .map_err(|source| SnapshotError::OpenConfig {
+    let mut vm_config_file =
+        File::open(&vm_config_path).map_err(|source| SnapshotError::OpenConfig {
             path: vm_config_path.clone(),
             source,
-        })
-        .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
+        })?;
     let mut bytes = Vec::new();
     vm_config_file
         .read_to_end(&mut bytes)
         .map_err(|source| SnapshotError::ReadConfig {
             path: vm_config_path.clone(),
             source,
-        })
-        .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
+        })?;
 
-    let mut config: VmConfig = serde_json::from_slice(&bytes)
-        .map_err(|source| SnapshotError::DeserializeConfig {
+    let mut config: VmConfig =
+        serde_json::from_slice(&bytes).map_err(|source| SnapshotError::DeserializeConfig {
             path: vm_config_path.clone(),
             source,
-        })
-        .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
+        })?;
     // Device paths are invalid on the target host.
     config
         .devices
@@ -297,33 +281,29 @@ pub fn recv_vm_config(source_url: &str) -> result::Result<VmConfig, MigratableEr
     Ok(config)
 }
 
-pub fn recv_vm_state(source_url: &str) -> result::Result<Snapshot, MigratableError> {
+pub fn recv_vm_state(source_url: &str) -> result::Result<Snapshot, SnapshotError> {
     let mut vm_state_path = url_to_path(source_url)?;
 
     vm_state_path.push(SNAPSHOT_STATE_FILE);
 
     // Try opening the snapshot file
-    let mut vm_state_file = File::open(&vm_state_path)
-        .map_err(|source| SnapshotError::OpenState {
+    let mut vm_state_file =
+        File::open(&vm_state_path).map_err(|source| SnapshotError::OpenState {
             path: vm_state_path.clone(),
             source,
-        })
-        .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
+        })?;
     let mut bytes = Vec::new();
     vm_state_file
         .read_to_end(&mut bytes)
         .map_err(|source| SnapshotError::ReadState {
             path: vm_state_path.clone(),
             source,
-        })
-        .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
+        })?;
 
-    serde_json::from_slice(&bytes)
-        .map_err(|source| SnapshotError::DeserializeState {
-            path: vm_state_path,
-            source,
-        })
-        .map_err(|e| MigratableError::MigrateReceive(e.into()))
+    serde_json::from_slice(&bytes).map_err(|source| SnapshotError::DeserializeState {
+        path: vm_state_path,
+        source,
+    })
 }
 
 pub fn get_vm_snapshot(snapshot: &Snapshot) -> result::Result<VmSnapshot, MigratableError> {

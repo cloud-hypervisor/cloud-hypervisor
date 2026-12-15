@@ -56,7 +56,7 @@ use crate::coredump::{
 };
 use crate::guest_memory_delta::{DeltaError, apply_memory_delta, write_memory_delta};
 use crate::migration::transport::SocketStream;
-use crate::migration::url_to_path;
+use crate::migration::{SnapshotError, url_to_path};
 use crate::pagemap::PageMap;
 use crate::sparse::{clone_file_range, next_data_extent, write_region_sparse};
 use crate::uffd::{
@@ -806,6 +806,15 @@ pub enum Error {
 
     #[error("Error reading the pagemap")]
     ReadPagemap(#[source] io::Error),
+
+    #[error("Error writing memory delta file")]
+    SnapshotWriteDelta(#[source] DeltaError),
+
+    #[error("Error reading the memory manager snapshot data")]
+    SnapshotData(#[source] MigratableError),
+
+    #[error("Invalid restore source")]
+    RestoreSource(#[source] SnapshotError),
 
     #[error("Error starting dirty log at {address:#x}")]
     StartDirtyLog {
@@ -2852,7 +2861,7 @@ impl MemoryManager {
         #[cfg(feature = "sev_snp")] sev_snp_enabled: bool,
     ) -> Result<Arc<Mutex<MemoryManager>>, Error> {
         if let Some(source_url) = source_url {
-            let dir = url_to_path(source_url).map_err(Error::Restore)?;
+            let dir = url_to_path(source_url).map_err(Error::RestoreSource)?;
             let memory_file_path = dir.join(SNAPSHOT_FILENAME);
 
             let mem_snapshot: MemoryManagerSnapshotData =
@@ -4202,34 +4211,29 @@ impl Snapshottable for MemoryManager {
 }
 
 impl MemoryManager {
-    /// Writes the guest memory of the snapshot into the directory of the
-    /// `file://` URL.
-    pub(crate) fn send(
-        &self,
-        snapshot: &Snapshot,
-        destination_url: &str,
-    ) -> result::Result<(), MigratableError> {
+    /// Writes the guest memory of the snapshot into the directory `dir`.
+    pub(crate) fn send(&self, snapshot: &Snapshot, dir: &Path) -> result::Result<(), Error> {
         if self.snapshot_memory_ranges.is_empty() {
             return Ok(());
         }
 
-        let state: MemoryManagerSnapshotData = snapshot.to_state()?;
+        let state: MemoryManagerSnapshotData = snapshot.to_state().map_err(Error::SnapshotData)?;
         if state.snapshot_mode == SnapshotMode::Delta {
-            let source = self.cow_source.as_ref().ok_or_else(|| {
-                MigratableError::MigrateSend(Error::SnapshotDeltaWithoutCowSource.into())
-            })?;
+            let source = self
+                .cow_source
+                .as_ref()
+                .ok_or(Error::SnapshotDeltaWithoutCowSource)?;
             let guest_memory = self.guest_memory.memory();
             // No merge gap, so a restore keeps the unchanged pages shared
             let entries = private_guest_ranges(&*guest_memory, source, 0)?
                 .into_iter()
                 .map(|(_, range)| range)
                 .collect();
-            let path = url_to_path(destination_url)?.join(SNAPSHOT_DELTA_FILENAME);
+            let path = dir.join(SNAPSHOT_DELTA_FILENAME);
             return write_memory_delta(&*guest_memory, entries, &path);
         }
 
-        let mut memory_file_path = url_to_path(destination_url)?;
-        memory_file_path.push(String::from(SNAPSHOT_FILENAME));
+        let memory_file_path = dir.join(SNAPSHOT_FILENAME);
 
         let mut memory_file = OpenOptions::new()
             .read(true)
@@ -4239,8 +4243,7 @@ impl MemoryManager {
             .map_err(|source| Error::SnapshotCreate {
                 path: memory_file_path.clone(),
                 source,
-            })
-            .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+            })?;
 
         let total_len: u64 = self
             .snapshot_memory_ranges
@@ -4293,8 +4296,7 @@ impl MemoryManager {
                     file_cursor,
                     range.length,
                 )
-                .map_err(Error::SnapshotWriteSparse)
-                .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+                .map_err(Error::SnapshotWriteSparse)?;
             }
 
             if !wrote_sparse {
@@ -4392,18 +4394,16 @@ pub(crate) fn write_guest_range<M: GuestMemoryBackend>(
     file_offset: u64,
     gpa: u64,
     length: u64,
-) -> result::Result<(), MigratableError> {
+) -> result::Result<(), Error> {
     file.seek(SeekFrom::Start(file_offset))
-        .map_err(Error::SnapshotSeek)
-        .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+        .map_err(Error::SnapshotSeek)?;
     let mut offset: u64 = 0;
     // Manual partial-write loop preserves the workaround for
     // https://github.com/rust-vmm/vm-memory/issues/174
     while offset < length {
         let bytes_written = guest_memory
             .write_volatile_to(GuestAddress(gpa + offset), file, (length - offset) as usize)
-            .map_err(Error::SnapshotWrite)
-            .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+            .map_err(Error::SnapshotWrite)?;
         offset += bytes_written as u64;
     }
     Ok(())
@@ -4416,19 +4416,17 @@ fn private_guest_ranges<M: GuestMemoryBackend>(
     guest_memory: &M,
     source: &CowSource,
     merge_gap: u64,
-) -> result::Result<Vec<(u64, MemoryRange)>, MigratableError> {
+) -> result::Result<Vec<(u64, MemoryRange)>, Error> {
     let mut ranges = Vec::new();
     let mut file_offset: u64 = 0;
     for range in source.ranges.ranges() {
         let host_addr = guest_memory
             .get_host_address(GuestAddress(range.gpa))
-            .map_err(Error::LocateGuestRange)
-            .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+            .map_err(Error::LocateGuestRange)?;
         let private_ranges = source
             .pagemap
             .private_ranges(host_addr as u64, range.length, merge_gap)
-            .map_err(Error::ReadPagemap)
-            .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+            .map_err(Error::ReadPagemap)?;
         for private in private_ranges {
             ranges.push((
                 file_offset + private.start,
@@ -4449,7 +4447,7 @@ fn write_private_pages<M: GuestMemoryBackend>(
     guest_memory: &M,
     source: &CowSource,
     file: &mut File,
-) -> result::Result<(), MigratableError> {
+) -> result::Result<(), Error> {
     for (file_offset, range) in private_guest_ranges(guest_memory, source, PRIVATE_PAGES_MERGE_GAP)?
     {
         write_guest_range(guest_memory, file, file_offset, range.gpa, range.length)?;
