@@ -310,6 +310,8 @@ pub enum Error {
     DomainCountExceeded(usize),
     #[error("Guest sent us invalid PROBE request")]
     InvalidProbeRequest,
+    #[error("No such endpoint: {0}")]
+    MissingEndpoint(EndpointId),
     #[error("Failed to perform external mapping")]
     ExternalMapping(#[source] ExternalDmaMappingError),
     #[error("DMA backend already registered for IOMMU endpoint {0}")]
@@ -338,9 +340,9 @@ impl Error {
             Self::InvalidMapRequestRange
             | Self::InvalidUnmapRequestRange
             | Self::InvalidUnmapRequestPartialOverlap => Some(VIRTIO_IOMMU_S_RANGE),
-            Self::InvalidMapRequestMissingDomain | Self::InvalidUnmapRequestMissingDomain => {
-                Some(VIRTIO_IOMMU_S_NOENT)
-            }
+            Self::InvalidMapRequestMissingDomain
+            | Self::InvalidUnmapRequestMissingDomain
+            | Self::MissingEndpoint(_) => Some(VIRTIO_IOMMU_S_NOENT),
             Self::MappingCountExceeded | Self::DomainCountExceeded(_) => Some(VIRTIO_IOMMU_S_NOMEM),
             Self::ExternalMapping(_) => Some(VIRTIO_IOMMU_S_DEVERR),
             // Some errors do not produce a virtio-iommu error status
@@ -880,6 +882,8 @@ pub struct IommuMapping {
     endpoints: Arc<RwLock<BTreeMap<EndpointId, DomainId>>>,
     // Information related to each domain.
     domains: Arc<RwLock<BTreeMap<DomainId, Domain>>>,
+    // List of PCI devices currently attached to the virtio-iommu device.
+    valid_endpoints: RwLock<BTreeSet<EndpointId>>,
     // Global flag indicating if endpoints that are not attached to any domain
     // are in bypass mode.
     bypass: AtomicBool,
@@ -889,6 +893,19 @@ pub struct IommuMapping {
 impl IommuMapping {
     fn endpoint_domain_id(&self, endpoint_id: EndpointId) -> Option<DomainId> {
         self.endpoints.read().unwrap().get(&endpoint_id).copied()
+    }
+
+    pub fn register_valid_endpoint(&self, endpoint: EndpointId) {
+        self.valid_endpoints.write().unwrap().insert(endpoint);
+    }
+
+    pub fn check_valid_endpoint(&self, endpoint: EndpointId) -> Result<(), Error> {
+        self.valid_endpoints
+            .read()
+            .unwrap()
+            .contains(&endpoint)
+            .then_some(())
+            .ok_or(Error::MissingEndpoint(endpoint))
     }
 
     fn attach_endpoint(
@@ -1406,6 +1423,7 @@ impl Iommu {
         let mapping = Arc::new(IommuMapping {
             endpoints: Arc::new(RwLock::new(endpoints)),
             domains: Arc::new(RwLock::new(domains)),
+            valid_endpoints: RwLock::new(BTreeSet::new()),
             bypass: AtomicBool::new(true),
             msi_iova_space,
         });
@@ -1505,6 +1523,11 @@ impl Iommu {
                 .detach_endpoint(endpoint_id, domain_id, &mappings);
         }
         mappings.remove(&endpoint_id);
+        self.mapping
+            .valid_endpoints
+            .write()
+            .unwrap()
+            .remove(&endpoint_id);
     }
 
     #[cfg(fuzzing)]
@@ -1632,7 +1655,7 @@ impl Migratable for Iommu {}
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::process::Command;
     use std::sync::atomic::AtomicBool;
     use std::sync::{Arc, Mutex, RwLock, Weak};
@@ -1737,6 +1760,7 @@ mod tests {
         IommuMapping {
             endpoints: Arc::new(RwLock::new(endpoints)),
             domains: Arc::new(RwLock::new(domains)),
+            valid_endpoints: RwLock::new(BTreeSet::from([0])),
             bypass: AtomicBool::new(false),
             msi_iova_space: (0, 0),
         }
