@@ -141,13 +141,8 @@ static ALLOC: dhat::Alloc = dhat::Alloc;
 
 #[derive(Error, Debug)]
 enum Error {
-    #[error("Failed to create API EventFd")]
-    CreateApiEventFd(#[source] io::Error),
-    #[cfg(feature = "guest_debug")]
-    #[error("Failed to create Debug EventFd")]
-    CreateDebugEventFd(#[source] io::Error),
-    #[error("Failed to create exit EventFd")]
-    CreateExitEventFd(#[source] io::Error),
+    #[error("Failed to create EventFd")]
+    CreateEventFd(#[source] io::Error),
     #[error("Failed to open hypervisor interface (is hypervisor interface available?)")]
     CreateHypervisor(#[source] hypervisor::HypervisorError),
     #[error("Failed to create main thread seccomp filter")]
@@ -803,7 +798,7 @@ fn start_vmm(
     let seccomp_action = SeccompAction::from(cmd_arguments.seccomp);
 
     let (api_request_sender, api_request_receiver) = channel();
-    let api_evt = EventFd::new(EFD_NONBLOCK).map_err(Error::CreateApiEventFd)?;
+    let api_evt = EventFd::new(EFD_NONBLOCK).map_err(Error::CreateEventFd)?;
 
     let api_request_sender_clone = api_request_sender.clone();
 
@@ -855,11 +850,11 @@ fn start_vmm(
         None
     };
     #[cfg(feature = "guest_debug")]
-    let debug_evt = EventFd::new(EFD_NONBLOCK).map_err(Error::CreateDebugEventFd)?;
+    let debug_evt = EventFd::new(EFD_NONBLOCK).map_err(Error::CreateEventFd)?;
     #[cfg(feature = "guest_debug")]
-    let vm_debug_evt = EventFd::new(EFD_NONBLOCK).map_err(Error::CreateDebugEventFd)?;
+    let vm_debug_evt = EventFd::new(EFD_NONBLOCK).map_err(Error::CreateEventFd)?;
 
-    let exit_evt = EventFd::new(EFD_NONBLOCK).map_err(Error::CreateExitEventFd)?;
+    let exit_evt = EventFd::new(EFD_NONBLOCK).map_err(Error::CreateEventFd)?;
     let landlock_enable = cmd_arguments.landlock;
 
     #[allow(unused_mut)]
