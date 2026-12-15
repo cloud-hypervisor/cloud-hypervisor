@@ -297,6 +297,24 @@ fuzz_target!(|bytes: &[u8]| -> Corpus {
     let _ = mapping.translate_gpa(u32::MAX, 0x1000, 0x100);
     let _ = mapping.translate_gva(u32::MAX, 0x1000, 0, AccessType::Read);
 
+    // Baseline endpoints are below 64. Random requests also use 64..128
+    // to exercise unknown endpoints.
+    for endpoint in (0..64).chain([
+        fuzz_plan.trans_ep_a,
+        fuzz_plan.trans_ep_b,
+        fuzz_plan.gap_ep,
+        fuzz_plan.bypass_ep,
+        fuzz_plan.move_ep,
+        fuzz_plan.mismatch_ep,
+        fuzz_plan.ext_success_ep_a,
+        fuzz_plan.ext_success_ep_b,
+        fuzz_plan.rollback_success_ep,
+        fuzz_plan.ext_fail_map_ep,
+        fuzz_plan.ext_fail_unmap_ep,
+        fuzz_plan.detach_ext_ep,
+    ]) {
+        mapping.register_valid_endpoint(endpoint);
+    }
     install_external_mappings(&mut iommu, &fuzz_plan);
 
     let request_queue = setup_virt_queue();

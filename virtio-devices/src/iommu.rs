@@ -501,6 +501,8 @@ impl Request {
                     let bypass =
                         (req.flags & VIRTIO_IOMMU_ATTACH_F_BYPASS) == VIRTIO_IOMMU_ATTACH_F_BYPASS;
 
+                    mapping.check_valid_endpoint(endpoint_id)?;
+
                     mapping.attach_endpoint(
                         endpoint_id,
                         domain_id,
@@ -524,6 +526,8 @@ impl Request {
                     // Copy the value to use it as a proper reference.
                     let domain_id = req.domain;
                     let endpoint_id = req.endpoint;
+
+                    mapping.check_valid_endpoint(endpoint_id)?;
 
                     // The endpoint must be attached to this very domain.
                     if mapping.endpoint_domain_id(endpoint_id) != Some(domain_id) {
@@ -590,6 +594,8 @@ impl Request {
                         .read_slice(req.as_mut_bytes(), req_addr as GuestAddress)
                         .map_err(Error::GuestMemory)?;
                     debug!("Probe request 0x{req:x?}");
+
+                    mapping.check_valid_endpoint(req.endpoint)?;
 
                     let probe_prop = VirtioIommuProbeProperty {
                         type_: VIRTIO_IOMMU_PROBE_T_RESV_MEM,
@@ -899,7 +905,7 @@ impl IommuMapping {
         self.valid_endpoints.write().unwrap().insert(endpoint);
     }
 
-    pub fn check_valid_endpoint(&self, endpoint: EndpointId) -> Result<(), Error> {
+    fn check_valid_endpoint(&self, endpoint: EndpointId) -> Result<(), Error> {
         self.valid_endpoints
             .read()
             .unwrap()
@@ -2071,6 +2077,7 @@ mod tests {
     fn external_attach_failure_reports_device_error() {
         let ext_mapping = BTreeMap::from([(7, ExternalMapping::new(Arc::new(FailingMapping)))]);
         let mapping = Arc::new(iommu_mapping(&[(0x1000, 0x4000, 0x1000)]));
+        mapping.register_valid_endpoint(7);
         let request = VirtioIommuReqAttach {
             endpoint: 7,
             ..Default::default()
@@ -2380,6 +2387,7 @@ mod tests {
     }
 
     fn bypass_attach(iommu: &Iommu, memory: &GuestMemory) -> u8 {
+        iommu.mapping.register_valid_endpoint(0);
         let (len, status) = process_request_with_memory(
             VIRTIO_IOMMU_T_ATTACH,
             VirtioIommuReqAttach {
@@ -2485,6 +2493,7 @@ mod tests {
         iommu
             .add_external_mapping(7, Arc::<DmaRecorder>::clone(&second))
             .unwrap();
+        iommu.mapping.register_valid_endpoint(7);
         let (len, status) = process_request_with_memory(
             VIRTIO_IOMMU_T_ATTACH,
             VirtioIommuReqAttach {
