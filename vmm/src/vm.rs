@@ -2670,10 +2670,10 @@ impl Vm {
             .virtio_mem_plugged_size()
     }
 
-    pub fn send_memory_fds(
+    pub(crate) fn send_memory_fds(
         &mut self,
         socket: &mut UnixStream,
-    ) -> result::Result<(), MigratableError> {
+    ) -> result::Result<(), MigrationSendError> {
         for (slot, fd) in self
             .memory_manager
             .lock()
@@ -2683,17 +2683,14 @@ impl Vm {
         {
             Request::memory_fd(size_of_val(&slot) as u64)
                 .write_to(socket)
-                .map_err(|source| MigrationSendError::SendMemoryFdRequest { slot, source })
-                .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+                .map_err(|source| MigrationSendError::SendMemoryFdRequest { slot, source })?;
             socket
                 .send_with_fd(&slot.to_le_bytes()[..], fd)
-                .map_err(|source| MigrationSendError::SendMemoryFd { slot, source })
-                .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+                .map_err(|source| MigrationSendError::SendMemoryFd { slot, source })?;
 
             Response::read_from(socket)
                 .and_then(|response| response.ok_or_fatal_error(Command::MemoryFd))
-                .map_err(|source| MigrationSendError::MemoryFdResponse { slot, source })
-                .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+                .map_err(|source| MigrationSendError::MemoryFdResponse { slot, source })?;
         }
 
         Ok(())

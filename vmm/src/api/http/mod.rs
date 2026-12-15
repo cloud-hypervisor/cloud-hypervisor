@@ -21,7 +21,6 @@ use seccompiler::{SeccompAction, apply_filter};
 use serde_json::Error as SerdeError;
 use thiserror::Error;
 use util::{error_chain_messages, flatten_error_chain_to_string};
-use vm_migration::MigratableError;
 use vmm_sys_util::eventfd::EventFd;
 
 use self::http_endpoint::{
@@ -42,6 +41,7 @@ use crate::external_fds::{ScmRightsError, UpdateFdsError};
 use crate::landlock::Landlock;
 use crate::locked_unix_listener::{LockedUnixListener, LockedUnixListenerError};
 use crate::memory_manager::Error as MemoryManagerError;
+use crate::migration::MigrationError;
 use crate::seccomp_filters::{Thread, get_seccomp_filter};
 use crate::vm::Error as VmError;
 use crate::{Error as VmmError, Result};
@@ -116,17 +116,15 @@ impl HttpError {
 
 /// Maps an [`ApiError`] to an HTTP [`StatusCode`].
 fn api_error_status_code(error: &ApiError) -> StatusCode {
-    let source = error.source();
-
-    // The migration endpoints report state conflicts with a `MigratableError`,
-    // which the `VmError` downcast below cannot see.
-    if let Some(MigratableError::Conflict(_)) =
-        source.and_then(|e| e.downcast_ref::<MigratableError>())
+    if let ApiError::VmReceiveMigration(e)
+    | ApiError::VmSendMigration(e)
+    | ApiError::VmCancelMigration(e) = error
+        && matches!(**e, MigrationError::Conflict(_))
     {
         return StatusCode::Conflict;
     }
 
-    match source.and_then(|e| e.downcast_ref::<VmError>()) {
+    match error.source().and_then(|e| e.downcast_ref::<VmError>()) {
         Some(
             VmError::VmNotCreated
             | VmError::VmMissingConfig
@@ -648,14 +646,14 @@ mod tests {
             StatusCode::Conflict
         );
         assert_eq!(
-            api_error_status_code(&ApiError::VmSendMigration(MigratableError::Conflict(
-                MigrationConflictError::MigrationInProgress.into()
+            api_error_status_code(&ApiError::VmSendMigration(Box::new(
+                MigrationError::Conflict(MigrationConflictError::MigrationInProgress)
             ))),
             StatusCode::Conflict
         );
         assert_eq!(
-            api_error_status_code(&ApiError::VmReceiveMigration(MigratableError::Conflict(
-                MigrationConflictError::VmAlreadyExists.into()
+            api_error_status_code(&ApiError::VmReceiveMigration(Box::new(
+                MigrationError::Conflict(MigrationConflictError::VmAlreadyExists)
             ))),
             StatusCode::Conflict
         );
