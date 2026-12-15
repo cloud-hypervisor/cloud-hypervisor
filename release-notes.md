@@ -1,3 +1,4 @@
+- [v54.2](#v542)
 - [v54.1](#v541)
 - [v54.0](#v540)
     - [Live Migration Version Compatibility](#live-migration-version-compatibility)
@@ -465,6 +466,12 @@
     - [Console over virtio](#console-over-virtio)
     - [Unit testing](#unit-testing)
     - [Integration tests parallelization](#integration-tests-parallelization)
+
+# v54.2
+
+This is a point release containing a security fix for a host file exfiltration
+vulnerability through guest-triggered QCOW2 metadata corruption. Details can be
+found in GHSA-v7p5-939x-236r (CVE-2026-149223).
 
 # v54.1
 
