@@ -83,10 +83,6 @@ enum Error {
     InvalidRequest,
     #[error("Failed adding used index")]
     QueueAddUsed(#[source] virtio_queue::Error),
-    #[error("Failed to get queue event")]
-    ReadQueueEvent(#[source] io::Error),
-    #[error("Failed to signal used queue")]
-    SignalUsedQueue(#[source] DeviceError),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -242,10 +238,7 @@ impl EpollHelperHandler for PmemEpollHandler {
         let ev_type = event.data as u16;
         match ev_type {
             QUEUE_AVAIL_EVENT => {
-                self.queue_evt
-                    .read()
-                    .map_err(Error::ReadQueueEvent)
-                    .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
+                self.queue_evt.read().map_err(EpollHelperError::ReadEvent)?;
 
                 let needs_notification = self
                     .process_queue()
@@ -253,8 +246,7 @@ impl EpollHelperHandler for PmemEpollHandler {
 
                 if needs_notification {
                     self.signal_used_queue()
-                        .map_err(Error::SignalUsedQueue)
-                        .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
+                        .map_err(EpollHelperError::SignalUsedQueue)?;
                 }
             }
             _ => {

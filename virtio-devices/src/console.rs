@@ -64,16 +64,8 @@ enum Error {
     InputQueueAddUsed(#[source] virtio_queue::Error),
     #[error("Failed to add used index to output queue")]
     OutputQueueAddUsed(#[source] virtio_queue::Error),
-    #[error("Failed to get queue event")]
-    ReadQueueEvent(#[source] io::Error),
-    #[error("Failed to signal used queue")]
-    SignalUsedQueue(#[source] DeviceError),
-    #[error("Failed to get config event")]
-    ReadConfigEvent(#[source] io::Error),
     #[error("Failed to signal console driver")]
     SignalConsoleDriver(#[source] io::Error),
-    #[error("Failed to get resize event")]
-    ReadResizeEvent(#[source] io::Error),
     #[error("Failed to flush PTY")]
     FlushPty(#[source] io::Error),
 }
@@ -453,15 +445,13 @@ impl EpollHelperHandler for ConsoleEpollHandler {
             INPUT_QUEUE_EVENT => {
                 self.input_queue_evt
                     .read()
-                    .map_err(Error::ReadQueueEvent)
-                    .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
+                    .map_err(EpollHelperError::ReadEvent)?;
                 let needs_notification = self
                     .process_input_queue()
                     .map_err(|e| EpollHelperError::ProcessQueue(e.into()))?;
                 if needs_notification {
                     self.signal_used_queue(0)
-                        .map_err(Error::SignalUsedQueue)
-                        .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
+                        .map_err(EpollHelperError::SignalUsedQueue)?;
                 }
                 if self.input_paused && self.can_take_input() {
                     self.input_paused = false;
@@ -476,22 +466,19 @@ impl EpollHelperHandler for ConsoleEpollHandler {
             OUTPUT_QUEUE_EVENT => {
                 self.output_queue_evt
                     .read()
-                    .map_err(Error::ReadQueueEvent)
-                    .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
+                    .map_err(EpollHelperError::ReadEvent)?;
                 let needs_notification = self
                     .process_output_queue()
                     .map_err(|e| EpollHelperError::ProcessQueue(e.into()))?;
                 if needs_notification {
                     self.signal_used_queue(1)
-                        .map_err(Error::SignalUsedQueue)
-                        .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
+                        .map_err(EpollHelperError::SignalUsedQueue)?;
                 }
             }
             CONFIG_EVENT => {
                 self.config_evt
                     .read()
-                    .map_err(Error::ReadConfigEvent)
-                    .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
+                    .map_err(EpollHelperError::ReadEvent)?;
                 self.interrupt_cb
                     .trigger(VirtioInterruptType::Config)
                     .map_err(Error::SignalConsoleDriver)
@@ -502,8 +489,7 @@ impl EpollHelperHandler for ConsoleEpollHandler {
                     .as_ref()
                     .unwrap()
                     .read_exact(&mut [0])
-                    .map_err(Error::ReadResizeEvent)
-                    .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
+                    .map_err(EpollHelperError::ReadEvent)?;
                 self.resizer.update_console_size();
             }
             SOCKET_EVENT => {
@@ -600,8 +586,7 @@ impl EpollHelperHandler for ConsoleEpollHandler {
                         .map_err(|e| EpollHelperError::ProcessQueue(e.into()))?;
                     if needs_notification {
                         self.signal_used_queue(0)
-                            .map_err(Error::SignalUsedQueue)
-                            .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
+                            .map_err(EpollHelperError::SignalUsedQueue)?;
                     }
                 }
                 // Leave the input with the sender until the guest posts receive buffers.

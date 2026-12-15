@@ -63,10 +63,6 @@ enum Error {
     InvalidDescriptor,
     #[error("Failed to write to guest memory")]
     GuestMemoryWrite(#[source] guest_memory::Error),
-    #[error("Failed to get queue event")]
-    ReadQueueEvent(#[source] io::Error),
-    #[error("Failed to signal used queue")]
-    SignalUsedQueue(#[source] DeviceError),
     #[error("Error reading from timer fd")]
     ReadTimer(#[source] io::Error),
     #[error("Error clearing timer")]
@@ -158,18 +154,14 @@ impl EpollHelperHandler for WatchdogEpollHandler {
         let ev_type = event.data as u16;
         match ev_type {
             QUEUE_AVAIL_EVENT => {
-                self.queue_evt
-                    .read()
-                    .map_err(Error::ReadQueueEvent)
-                    .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
+                self.queue_evt.read().map_err(EpollHelperError::ReadEvent)?;
 
                 let needs_notification = self
                     .process_queue()
                     .map_err(|e| EpollHelperError::ProcessQueue(e.into()))?;
                 if needs_notification {
                     self.signal_used_queue()
-                        .map_err(Error::SignalUsedQueue)
-                        .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
+                        .map_err(EpollHelperError::SignalUsedQueue)?;
                 }
             }
             TIMER_EXPIRED_EVENT => {

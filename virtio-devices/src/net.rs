@@ -128,10 +128,7 @@ impl EpollHelperHandler for NetCtrlEpollHandler {
         match ev_type {
             CTRL_QUEUE_EVENT => {
                 let mem = self.mem.memory();
-                self.queue_evt
-                    .read()
-                    .map_err(Error::ReadCtrlQueueEvent)
-                    .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
+                self.queue_evt.read().map_err(EpollHelperError::ReadEvent)?;
                 self.ctrl_q
                     .process(
                         mem.deref(),
@@ -157,8 +154,7 @@ impl EpollHelperHandler for NetCtrlEpollHandler {
             START_ANNOUNCEMENTS_EVENT => {
                 self.announce_evt
                     .read()
-                    .map_err(Error::ReadStartAnnouncementsEvent)
-                    .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
+                    .map_err(EpollHelperError::ReadEvent)?;
 
                 self.announcer.initialize();
                 match self.announcer.send_announce() {
@@ -226,16 +222,12 @@ pub enum Error {
     ArmAnnounceRetryTimer(#[source] errno::Error),
     #[error("Failed to disarm announcement retry timer")]
     DisarmAnnounceRetryTimer(#[source] errno::Error),
-    #[error("Failed to get control queue event")]
-    ReadCtrlQueueEvent(#[source] io::Error),
     #[error("Failed to process control queue")]
     ProcessCtrlQueue(#[source] CtrlQueueError),
     #[error("Error signalling that control queue was used")]
     SignalCtrlQueue(#[source] DeviceError),
     #[error("Error getting notification state of control queue")]
     CtrlQueueNeedsNotification(#[source] virtio_queue::Error),
-    #[error("Failed to get start announcements event")]
-    ReadStartAnnouncementsEvent(#[source] io::Error),
     #[error("Failed to get retry announcements event")]
     ReadRetryAnnouncementsEvent(#[source] errno::Error),
     #[error("Error processing RX queue")]

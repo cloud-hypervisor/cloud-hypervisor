@@ -75,12 +75,6 @@ enum Error {
     RxQueueAddUsed(#[source] virtio_queue::Error),
     #[error("Failed adding used index to TX queue")]
     TxQueueAddUsed(#[source] virtio_queue::Error),
-    #[error("Failed to get RX queue event")]
-    ReadRxQueueEvent(#[source] io::Error),
-    #[error("Failed to get TX queue event")]
-    ReadTxQueueEvent(#[source] io::Error),
-    #[error("Failed to get EVT queue event")]
-    ReadEvtQueueEvent(#[source] io::Error),
     #[error("Failed to signal used RX queue")]
     SignalUsedRxQueue(#[source] DeviceError),
     #[error("Failed to signal used TX queue")]
@@ -312,8 +306,7 @@ where
                 debug!("vsock: RX queue event");
                 self.queue_evts[0]
                     .read()
-                    .map_err(Error::ReadRxQueueEvent)
-                    .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
+                    .map_err(EpollHelperError::ReadEvent)?;
                 if self.backend_parked {
                     self.backend.write().unwrap().notify(epoll::Events::EPOLLIN);
                 }
@@ -323,8 +316,7 @@ where
                 debug!("vsock: TX queue event");
                 self.queue_evts[1]
                     .read()
-                    .map_err(Error::ReadTxQueueEvent)
-                    .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
+                    .map_err(EpollHelperError::ReadEvent)?;
                 if self.backend_parked {
                     self.backend.write().unwrap().notify(epoll::Events::EPOLLIN);
                 }
@@ -347,8 +339,7 @@ where
                 debug!("vsock: EVT queue event");
                 self.queue_evts[2]
                     .read()
-                    .map_err(Error::ReadEvtQueueEvent)
-                    .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
+                    .map_err(EpollHelperError::ReadEvent)?;
             }
             BACKEND_EVENT => {
                 debug!("vsock: backend event");

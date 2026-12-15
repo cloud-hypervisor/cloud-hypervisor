@@ -216,16 +216,6 @@ pub enum Error {
     StatsWorkerUnavailable,
     #[error("Failed to signal balloon statistics request")]
     StatsRequestSignal(#[source] io::Error),
-    #[error("Failed to get inflate queue event")]
-    ReadInflateQueueEvent(#[source] io::Error),
-    #[error("Failed to get deflate queue event")]
-    ReadDeflateQueueEvent(#[source] io::Error),
-    #[error("Failed to get stats queue event")]
-    ReadStatsQueueEvent(#[source] io::Error),
-    #[error("Failed to get stats request event")]
-    ReadStatsRequestEvent(#[source] io::Error),
-    #[error("Failed to get reporting queue event")]
-    ReadReportingQueueEvent(#[source] io::Error),
     #[error("Invalid stats queue event as no eventfd registered")]
     UnregisteredStatsQueueEvent,
     #[error("Invalid stats request event as no eventfd registered")]
@@ -703,16 +693,14 @@ impl EpollHelperHandler for BalloonEpollHandler {
             INFLATE_QUEUE_EVENT => {
                 self.inflate_queue_evt
                     .read()
-                    .map_err(Error::ReadInflateQueueEvent)
-                    .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
+                    .map_err(EpollHelperError::ReadEvent)?;
                 self.process_queue(INFLATE_QUEUE)
                     .map_err(|e| EpollHelperError::ProcessQueue(e.into()))?;
             }
             DEFLATE_QUEUE_EVENT => {
                 self.deflate_queue_evt
                     .read()
-                    .map_err(Error::ReadDeflateQueueEvent)
-                    .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
+                    .map_err(EpollHelperError::ReadEvent)?;
                 self.process_queue(DEFLATE_QUEUE)
                     .map_err(|e| EpollHelperError::ProcessQueue(e.into()))?;
             }
@@ -723,8 +711,7 @@ impl EpollHelperHandler for BalloonEpollHandler {
                 stats_handler
                     .queue_evt
                     .read()
-                    .map_err(Error::ReadStatsQueueEvent)
-                    .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
+                    .map_err(EpollHelperError::ReadEvent)?;
                 self.process_stats_queue()
                     .map_err(|e| EpollHelperError::ProcessQueue(e.into()))?;
             }
@@ -735,8 +722,7 @@ impl EpollHelperHandler for BalloonEpollHandler {
                 stats_handler
                     .request_evt
                     .read()
-                    .map_err(Error::ReadStatsRequestEvent)
-                    .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
+                    .map_err(EpollHelperError::ReadEvent)?;
 
                 while self
                     .stats_handler
@@ -753,8 +739,7 @@ impl EpollHelperHandler for BalloonEpollHandler {
                 if let Some(reporting_queue_evt) = self.reporting_queue_evt.as_ref() {
                     reporting_queue_evt
                         .read()
-                        .map_err(Error::ReadReportingQueueEvent)
-                        .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
+                        .map_err(EpollHelperError::ReadEvent)?;
                     let (qi, interrupt_index) = self.reporting_queue_index.unwrap();
                     self.process_reporting_queue(qi, interrupt_index)
                         .map_err(|e| EpollHelperError::ProcessQueue(e.into()))?;

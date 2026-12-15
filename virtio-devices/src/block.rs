@@ -122,12 +122,8 @@ pub enum Error {
     ConfigChange(#[source] io::Error),
     #[error("Disk resize failed")]
     DiskResize(#[source] BlockError),
-    #[error("Failed to get queue event")]
-    ReadQueueEvent(#[source] io::Error),
     #[error("Failed to check needs_notification")]
     QueueNeedsNotification(#[source] virtio_queue::Error),
-    #[error("Failed to signal used queue")]
-    SignalUsedQueue(#[source] DeviceError),
     #[error("Failed to process rate limiter event")]
     HandleRateLimiterEvent(#[source] RateLimiterGroupError),
     #[error("Unexpected rate limiter event when the rate limiter is not enabled")]
@@ -490,8 +486,7 @@ impl BlockEpollHandler {
             .map_err(|e| EpollHelperError::HandleEvent(e.into()))?
         {
             self.signal_used_queue()
-                .map_err(Error::SignalUsedQueue)
-                .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
+                .map_err(EpollHelperError::SignalUsedQueue)?;
         }
 
         Ok(())
@@ -769,10 +764,7 @@ impl EpollHelperHandler for BlockEpollHandler {
         let ev_type = event.data as u16;
         match ev_type {
             QUEUE_AVAIL_EVENT => {
-                self.queue_evt
-                    .read()
-                    .map_err(Error::ReadQueueEvent)
-                    .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
+                self.queue_evt.read().map_err(EpollHelperError::ReadEvent)?;
 
                 let rate_limit_reached = self.rate_limiter.as_ref().is_some_and(|r| r.is_blocked());
 
@@ -785,8 +777,7 @@ impl EpollHelperHandler for BlockEpollHandler {
                 self.disk_image
                     .notifier()
                     .read()
-                    .map_err(Error::ReadQueueEvent)
-                    .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
+                    .map_err(EpollHelperError::ReadEvent)?;
 
                 if let Err(e) = self.process_queue_complete() {
                     warn!(

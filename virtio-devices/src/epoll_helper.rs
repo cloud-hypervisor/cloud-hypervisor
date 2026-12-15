@@ -17,6 +17,7 @@ use log::debug;
 use thiserror::Error;
 use vmm_sys_util::eventfd::EventFd;
 
+use crate::Error as DeviceError;
 use crate::thread_helper::PauseCommon;
 
 pub struct EpollHelper {
@@ -35,6 +36,10 @@ pub enum EpollHelperError {
     Wait(#[source] io::Error),
     #[error("Failed to get virtio-queue index")]
     QueueRingIndex(#[source] virtio_queue::Error),
+    #[error("Failed to read event")]
+    ReadEvent(#[source] io::Error),
+    #[error("Failed to signal used queue")]
+    SignalUsedQueue(#[source] DeviceError),
     #[error("Failed to handle virtio device events")]
     HandleEvent(#[source] Box<dyn StdError + Send + Sync>),
     #[error("Failed to process queue")]
