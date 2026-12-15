@@ -11,7 +11,7 @@ use log::{debug, info, warn};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use vm_device::PciBarType;
-use vm_migration::{MigratableError, Pausable, Snapshot, Snapshottable};
+use vm_migration::{ComponentError, Pausable, Snapshot, Snapshottable};
 
 use crate::MsixConfig;
 use crate::device::{BarReprogrammingParams, UNASSIGNED_BAR_ADDRESS};
@@ -1475,7 +1475,7 @@ impl Snapshottable for PciConfiguration {
         String::from(PCI_CONFIGURATION_ID)
     }
 
-    fn snapshot(&mut self) -> result::Result<Snapshot, MigratableError> {
+    fn snapshot(&mut self) -> result::Result<Snapshot, ComponentError> {
         Snapshot::new_from_state(&self.state())
     }
 }

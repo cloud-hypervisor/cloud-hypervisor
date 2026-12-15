@@ -9,7 +9,7 @@ use std::result;
 
 use log::{info, warn};
 use thiserror::Error;
-use vm_migration::{MigratableError, Snapshot};
+use vm_migration::{ComponentError, Snapshot};
 
 #[cfg(all(target_arch = "x86_64", feature = "guest_debug"))]
 use crate::coredump::GuestDebuggableError;
@@ -160,14 +160,14 @@ fn version_compat(source_major: Option<u32>, vmm_major: u32) -> VersionCompat {
 pub(crate) fn check_vm_state_origin(
     source_metadata: Option<&SnapshotMetadata>,
     target_metadata: &SnapshotMetadata,
-) -> result::Result<(), MigratableError> {
+) -> result::Result<(), ComponentError> {
     let major_version = |version: &str| -> Option<u32> { version.split('.').next()?.parse().ok() };
     let target_major = major_version(&target_metadata.compat.version)
         .expect("should be a valid Cargo package version");
     let source_major = source_metadata
         .map(|source| {
             major_version(&source.compat.version).ok_or_else(|| {
-                MigratableError::Restore(
+                ComponentError::Restore(
                     Error::InvalidStateVersion(source.compat.version.clone()).into(),
                 )
             })
@@ -215,7 +215,7 @@ pub(crate) fn check_vm_state_origin(
     };
     let target = &target_metadata.compat;
     if source.compat.arch != target.arch {
-        return Err(MigratableError::Restore(
+        return Err(ComponentError::Restore(
             Error::StateArchitectureMismatch {
                 state: source.compat.arch.clone(),
                 host: target.arch.clone(),
@@ -224,7 +224,7 @@ pub(crate) fn check_vm_state_origin(
         ));
     }
     if source.compat.hypervisor != target.hypervisor {
-        return Err(MigratableError::Restore(
+        return Err(ComponentError::Restore(
             Error::StateHypervisorMismatch {
                 state: source.compat.hypervisor.clone(),
                 host: target.hypervisor.clone(),
@@ -235,16 +235,14 @@ pub(crate) fn check_vm_state_origin(
     Ok(())
 }
 
-pub fn url_to_path(url: &str) -> result::Result<PathBuf, MigratableError> {
+pub fn url_to_path(url: &str) -> result::Result<PathBuf, ComponentError> {
     let path: PathBuf = url
         .strip_prefix("file://")
-        .ok_or_else(|| {
-            MigratableError::MigrateSend(Error::SnapshotUrlScheme(url.to_owned()).into())
-        })
+        .ok_or_else(|| ComponentError::MigrateSend(Error::SnapshotUrlScheme(url.to_owned()).into()))
         .map(|s| s.into())?;
 
     if !path.is_dir() {
-        return Err(MigratableError::MigrateSend(
+        return Err(ComponentError::MigrateSend(
             Error::SnapshotPathNotDirectory(path).into(),
         ));
     }
@@ -262,7 +260,7 @@ pub fn url_to_file(url: &str) -> result::Result<PathBuf, GuestDebuggableError> {
     Ok(file)
 }
 
-pub fn recv_vm_config(source_url: &str) -> result::Result<VmConfig, MigratableError> {
+pub fn recv_vm_config(source_url: &str) -> result::Result<VmConfig, ComponentError> {
     let mut vm_config_path = url_to_path(source_url)?;
 
     vm_config_path.push(SNAPSHOT_CONFIG_FILE);
@@ -273,7 +271,7 @@ pub fn recv_vm_config(source_url: &str) -> result::Result<VmConfig, MigratableEr
             path: vm_config_path.clone(),
             source,
         })
-        .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
+        .map_err(|e| ComponentError::MigrateReceive(e.into()))?;
     let mut bytes = Vec::new();
     vm_config_file
         .read_to_end(&mut bytes)
@@ -281,14 +279,14 @@ pub fn recv_vm_config(source_url: &str) -> result::Result<VmConfig, MigratableEr
             path: vm_config_path.clone(),
             source,
         })
-        .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
+        .map_err(|e| ComponentError::MigrateReceive(e.into()))?;
 
     let mut config: VmConfig = serde_json::from_slice(&bytes)
         .map_err(|source| Error::DeserializeConfig {
             path: vm_config_path.clone(),
             source,
         })
-        .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
+        .map_err(|e| ComponentError::MigrateReceive(e.into()))?;
     // Device paths are invalid on the target host.
     config
         .devices
@@ -297,7 +295,7 @@ pub fn recv_vm_config(source_url: &str) -> result::Result<VmConfig, MigratableEr
     Ok(config)
 }
 
-pub fn recv_vm_state(source_url: &str) -> result::Result<Snapshot, MigratableError> {
+pub fn recv_vm_state(source_url: &str) -> result::Result<Snapshot, ComponentError> {
     let mut vm_state_path = url_to_path(source_url)?;
 
     vm_state_path.push(SNAPSHOT_STATE_FILE);
@@ -308,7 +306,7 @@ pub fn recv_vm_state(source_url: &str) -> result::Result<Snapshot, MigratableErr
             path: vm_state_path.clone(),
             source,
         })
-        .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
+        .map_err(|e| ComponentError::MigrateReceive(e.into()))?;
     let mut bytes = Vec::new();
     vm_state_file
         .read_to_end(&mut bytes)
@@ -316,22 +314,22 @@ pub fn recv_vm_state(source_url: &str) -> result::Result<Snapshot, MigratableErr
             path: vm_state_path.clone(),
             source,
         })
-        .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
+        .map_err(|e| ComponentError::MigrateReceive(e.into()))?;
 
     serde_json::from_slice(&bytes)
         .map_err(|source| Error::DeserializeState {
             path: vm_state_path,
             source,
         })
-        .map_err(|e| MigratableError::MigrateReceive(e.into()))
+        .map_err(|e| ComponentError::MigrateReceive(e.into()))
 }
 
-pub fn get_vm_snapshot(snapshot: &Snapshot) -> result::Result<VmSnapshot, MigratableError> {
+pub fn get_vm_snapshot(snapshot: &Snapshot) -> result::Result<VmSnapshot, ComponentError> {
     if let Some(snapshot_data) = snapshot.snapshot_data.as_ref() {
         return snapshot_data.to_state();
     }
 
-    Err(MigratableError::Restore(Error::MissingVmSnapshot.into()))
+    Err(ComponentError::Restore(Error::MissingVmSnapshot.into()))
 }
 
 #[cfg(test)]

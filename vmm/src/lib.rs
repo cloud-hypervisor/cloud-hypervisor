@@ -45,7 +45,7 @@ use vm_memory::{Bytes, GuestAddress, GuestAddressSpace, GuestMemoryError};
 use vm_migration::protocol::*;
 use vm_migration::tls::TlsError;
 use vm_migration::{
-    MemoryMigrationContext, Migratable, MigratableError, OngoingMigrationContext, Pausable,
+    ComponentError, MemoryMigrationContext, Migratable, OngoingMigrationContext, Pausable,
     Snapshot, Snapshottable, Transportable,
 };
 use vmm_sys_util::errno;
@@ -284,7 +284,7 @@ pub enum MigrationError {
     Socket(#[source] io::Error),
 
     #[error("Error in a VM component")]
-    Component(#[source] MigratableError),
+    Component(#[source] ComponentError),
 }
 
 #[derive(Debug, Error)]
@@ -2466,7 +2466,7 @@ impl Vmm {
 
                 #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
                 self.vm_check_cpuid_compatibility(&vm_config, &vm_snapshot.common_cpuid)
-                    .map_err(|e| MigratableError::Restore(e.into()))
+                    .map_err(|e| ComponentError::Restore(e.into()))
                     .map_err(VmError::Restore)?;
 
                 self.vm_config = Some(Arc::clone(&vm_config));

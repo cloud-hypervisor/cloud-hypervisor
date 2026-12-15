@@ -32,7 +32,7 @@ use virtio_bindings::virtio_net::*;
 use virtio_bindings::virtio_ring::VIRTIO_RING_F_EVENT_IDX;
 use virtio_queue::{Queue, QueueT};
 use vm_memory::GuestAddressSpace;
-use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
+use vm_migration::{ComponentError, Migratable, Pausable, Snapshot, Snapshottable, Transportable};
 use vm_virtio::AccessPlatform;
 use vmm_sys_util::errno;
 use vmm_sys_util::eventfd::EventFd;
@@ -1085,12 +1085,12 @@ impl VirtioDevice for Net {
 }
 
 impl Pausable for Net {
-    fn pause(&mut self) -> result::Result<(), MigratableError> {
+    fn pause(&mut self) -> result::Result<(), ComponentError> {
         self.announce.invalidate();
         self.common.pause()
     }
 
-    fn resume(&mut self) -> result::Result<(), MigratableError> {
+    fn resume(&mut self) -> result::Result<(), ComponentError> {
         self.common.resume()?;
         self.announce.notify(true);
         Ok(())
@@ -1102,13 +1102,13 @@ impl Snapshottable for Net {
         self.id.clone()
     }
 
-    fn snapshot(&mut self) -> result::Result<Snapshot, MigratableError> {
+    fn snapshot(&mut self) -> result::Result<Snapshot, ComponentError> {
         Snapshot::new_from_state(&self.state())
     }
 }
 impl Transportable for Net {}
 impl Migratable for Net {
-    fn notify_started_migration(&mut self) -> result::Result<(), MigratableError> {
+    fn notify_started_migration(&mut self) -> result::Result<(), ComponentError> {
         self.announce.invalidate();
         Ok(())
     }

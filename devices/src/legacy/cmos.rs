@@ -15,7 +15,7 @@ use jiff::tz::Offset;
 use log::{debug, info};
 use serde::{Deserialize, Serialize};
 use vm_device::BusDevice;
-use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
+use vm_migration::{ComponentError, Migratable, Pausable, Snapshot, Snapshottable, Transportable};
 use vmm_sys_util::eventfd::EventFd;
 
 const INDEX_MASK: u8 = 0x7f;
@@ -86,7 +86,7 @@ impl Snapshottable for Cmos {
         CMOS_SNAPSHOT_ID.to_string()
     }
 
-    fn snapshot(&mut self) -> Result<Snapshot, MigratableError> {
+    fn snapshot(&mut self) -> Result<Snapshot, ComponentError> {
         Snapshot::new_from_state(&CmosState {
             index: self.index,
             data: self.data.to_vec(),

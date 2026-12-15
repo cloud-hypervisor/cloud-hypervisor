@@ -12,7 +12,7 @@ use log::debug;
 use serde::{Deserialize, Serialize};
 use vm_device::BusDevice;
 use vm_memory::GuestAddress;
-use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
+use vm_migration::{ComponentError, Migratable, Pausable, Snapshot, Snapshottable, Transportable};
 use zerocopy::{FromBytes, Immutable, IntoBytes};
 
 pub const ACPI_TAD_MMIO_SIZE: u64 = 20;
@@ -205,7 +205,7 @@ impl Snapshottable for AcpiTadDevice {
         ACPI_TAD_SNAPSHOT_ID.to_string()
     }
 
-    fn snapshot(&mut self) -> Result<Snapshot, MigratableError> {
+    fn snapshot(&mut self) -> Result<Snapshot, ComponentError> {
         Snapshot::new_from_state(&self.state)
     }
 }

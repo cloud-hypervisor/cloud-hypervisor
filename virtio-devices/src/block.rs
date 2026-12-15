@@ -46,7 +46,7 @@ use virtio_bindings::virtio_config::*;
 use virtio_bindings::virtio_ring::{VIRTIO_RING_F_EVENT_IDX, VIRTIO_RING_F_INDIRECT_DESC};
 use virtio_queue::{Queue, QueueOwnedT, QueueT};
 use vm_memory::{Bytes, GuestAddress, GuestAddressSpace, GuestMemoryError};
-use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
+use vm_migration::{ComponentError, Migratable, Pausable, Snapshot, Snapshottable, Transportable};
 use vm_virtio::AccessPlatform;
 use vmm_sys_util::eventfd::EventFd;
 use zerocopy::IntoBytes;
@@ -115,9 +115,9 @@ pub enum Error {
     #[error("Requested disk size {size:#x} is not a multiple of {SECTOR_SIZE}")]
     InvalidSize { size: u64 },
     #[error("Failed to pause worker thread")]
-    Pause(#[source] MigratableError),
+    Pause(#[source] ComponentError),
     #[error("Failed to resume worker thread")]
-    Resume(#[source] MigratableError),
+    Resume(#[source] ComponentError),
     #[error("Failed signal config interrupt")]
     ConfigChange(#[source] io::Error),
     #[error("Disk resize failed")]
@@ -1396,7 +1396,7 @@ impl VirtioDevice for Block {
 }
 
 impl Pausable for Block {
-    fn pause(&mut self) -> result::Result<(), MigratableError> {
+    fn pause(&mut self) -> result::Result<(), ComponentError> {
         self.draining_active_requests.store(true, Ordering::SeqCst);
 
         // Drain before parking the worker threads: the workers are what
@@ -1404,7 +1404,7 @@ impl Pausable for Block {
         // reaches zero. Roll back the drain flag if any step fails.
         let result = self
             .wait_for_active_requests()
-            .map_err(|e| MigratableError::Pause(e.into()))
+            .map_err(|e| ComponentError::Pause(e.into()))
             .and_then(|()| {
                 // Flush cached format metadata (e.g. qcow2 L2/refcount tables) so
                 // the on-disk image is self-consistent while paused: snapshot
@@ -1415,7 +1415,7 @@ impl Pausable for Block {
                         path: self.disk_path.clone(),
                         source: Box::new(source),
                     })
-                    .map_err(|e| MigratableError::Pause(e.into()))
+                    .map_err(|e| ComponentError::Pause(e.into()))
             })
             .and_then(|()| self.common.pause());
 
@@ -1423,7 +1423,7 @@ impl Pausable for Block {
         result
     }
 
-    fn resume(&mut self) -> result::Result<(), MigratableError> {
+    fn resume(&mut self) -> result::Result<(), ComponentError> {
         self.draining_active_requests.store(false, Ordering::SeqCst);
         self.common.resume()
     }
@@ -1434,13 +1434,13 @@ impl Snapshottable for Block {
         self.id.clone()
     }
 
-    fn snapshot(&mut self) -> result::Result<Snapshot, MigratableError> {
+    fn snapshot(&mut self) -> result::Result<Snapshot, ComponentError> {
         Snapshot::new_from_state(&self.state())
     }
 }
 impl Transportable for Block {}
 impl Migratable for Block {
-    fn notify_started_migration(&mut self) -> result::Result<(), MigratableError> {
+    fn notify_started_migration(&mut self) -> result::Result<(), ComponentError> {
         if let Err(e) = self.disk_image.sync_metadata() {
             warn!(
                 "Failed to flush disk {} before migration: {}",

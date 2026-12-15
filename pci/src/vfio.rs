@@ -47,7 +47,7 @@ use vm_memory::{
     Address, GuestAddress, GuestAddressSpace, GuestMemoryBackend, GuestMemoryRegion, GuestUsize,
 };
 use vm_migration::protocol::MemoryRangeTable;
-use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
+use vm_migration::{ComponentError, Migratable, Pausable, Snapshot, Snapshottable, Transportable};
 use vmm_sys_util::eventfd::EventFd;
 
 use crate::configuration::{
@@ -154,7 +154,7 @@ pub enum VfioPciError {
     #[error("Region size {0:#x} is not a multiple of 4 KiB")]
     RegionSize(u64),
     #[error("Failed to retrieve state from snapshot")]
-    RetrieveState(#[source] MigratableError),
+    RetrieveState(#[source] ComponentError),
     #[error("No space left for the extended capability {0:#x}")]
     ExtendedCapNoSpace(u16),
     #[error("Mismatched dwords and write masks for the extended capability {0:#x}")]
@@ -164,7 +164,7 @@ pub enum VfioPciError {
     #[error("Failed to base64-decode the VFIO migration blob: {0}")]
     DecodeMigrationBlob(base64::DecodeError),
     #[error("Failed to load migration data for restoring VFIO device")]
-    LoadMigrationData(#[source] MigratableError),
+    LoadMigrationData(#[source] ComponentError),
 }
 
 #[derive(Debug, Error)]
@@ -2519,12 +2519,12 @@ impl VfioCommon {
         Err(err)
     }
 
-    pub(crate) fn save_migration_data(&self) -> Result<Vec<u8>, MigratableError> {
+    pub(crate) fn save_migration_data(&self) -> Result<Vec<u8>, ComponentError> {
         self.transition_migration_state_with_recovery(
             VfioMigrationState::StopCopy,
             Some(VfioMigrationState::Stop),
         )
-        .map_err(|e| MigratableError::Snapshot(e.into()))?;
+        .map_err(|e| ComponentError::Snapshot(e.into()))?;
 
         let data = self.vfio_wrapper.read_migration_data();
 
@@ -2533,28 +2533,28 @@ impl VfioCommon {
         // either way and reset it if even that fails.
         let stop = self
             .transition_migration_state_with_recovery(VfioMigrationState::Stop, None)
-            .map_err(|e| MigratableError::Snapshot(e.into()));
+            .map_err(|e| ComponentError::Snapshot(e.into()));
 
         let data = data
             .map_err(VfioMigrationError::ReadMigrationData)
-            .map_err(|e| MigratableError::Snapshot(e.into()))?;
+            .map_err(|e| ComponentError::Snapshot(e.into()))?;
         stop?;
         Ok(data)
     }
 
-    pub(crate) fn load_migration_data(&self, data: &[u8]) -> Result<(), MigratableError> {
+    pub(crate) fn load_migration_data(&self, data: &[u8]) -> Result<(), ComponentError> {
         // Leave the device in RESUMING and resume() drives it back to RUNNING.
         self.transition_migration_state_with_recovery(
             VfioMigrationState::Resuming,
             Some(VfioMigrationState::Stop),
         )
-        .map_err(|e| MigratableError::Restore(e.into()))?;
+        .map_err(|e| ComponentError::Restore(e.into()))?;
 
         // A failed write leaves an incomplete RESUMING session, which the uAPI
         // only allows aborting with a reset, so reset directly.
         if let Err(e) = self.vfio_wrapper.write_migration_data(data) {
             self.reset_and_rearm();
-            return Err(MigratableError::Restore(
+            return Err(ComponentError::Restore(
                 VfioMigrationError::WriteMigrationData(e).into(),
             ));
         }
@@ -2567,7 +2567,7 @@ impl VfioCommon {
         &mut self,
         ranges: &[DmaLoggingRange],
         page_size: u64,
-    ) -> Result<(), MigratableError> {
+    ) -> Result<(), ComponentError> {
         if ranges.is_empty() {
             return Ok(());
         }
@@ -2575,7 +2575,7 @@ impl VfioCommon {
             .vfio_wrapper
             .start_dma_logging(page_size, ranges)
             .map_err(VfioMigrationError::StartDmaLogging)
-            .map_err(|e| MigratableError::StartDirtyLog(e.into()))?;
+            .map_err(|e| ComponentError::StartDirtyLog(e.into()))?;
         debug!(
             "VFIO DMA logging started over {} range(s), requested page size {page_size:#x}, device granularity {negotiated:#x}",
             ranges.len()
@@ -2584,14 +2584,14 @@ impl VfioCommon {
         Ok(())
     }
 
-    pub(crate) fn stop_dirty_log(&mut self) -> Result<(), MigratableError> {
+    pub(crate) fn stop_dirty_log(&mut self) -> Result<(), ComponentError> {
         if self.dma_logging_page_size.take().is_none() {
             return Ok(());
         }
         self.vfio_wrapper
             .stop_dma_logging()
             .map_err(VfioMigrationError::StopDmaLogging)
-            .map_err(|e| MigratableError::StopDirtyLog(e.into()))
+            .map_err(|e| ComponentError::StopDirtyLog(e.into()))
     }
 
     // Reports per range dirty bitmaps from the kernel, merged into a single
@@ -2600,7 +2600,7 @@ impl VfioCommon {
     pub(crate) fn dirty_log(
         &self,
         ranges: &[DmaLoggingRange],
-    ) -> Result<MemoryRangeTable, MigratableError> {
+    ) -> Result<MemoryRangeTable, ComponentError> {
         let Some(page_size) = self.dma_logging_page_size else {
             return Ok(MemoryRangeTable::default());
         };
@@ -2610,7 +2610,7 @@ impl VfioCommon {
                 .vfio_wrapper
                 .report_dma_logging(*range, page_size)
                 .map_err(VfioMigrationError::ReportDmaLogging)
-                .map_err(|e| MigratableError::DirtyLog(e.into()))?;
+                .map_err(|e| ComponentError::DirtyLog(e.into()))?;
             table.extend(range_table);
         }
         Ok(table)
@@ -2624,7 +2624,7 @@ impl Snapshottable for VfioCommon {
         String::from(VFIO_COMMON_ID)
     }
 
-    fn snapshot(&mut self) -> result::Result<Snapshot, MigratableError> {
+    fn snapshot(&mut self) -> result::Result<Snapshot, ComponentError> {
         let mut vfio_common_snapshot = Snapshot::new_from_state(&self.state())?;
 
         // Snapshot PciConfiguration
@@ -3191,20 +3191,20 @@ impl PciDevice for VfioPciDevice {
 }
 
 impl Pausable for VfioPciDevice {
-    fn pause(&mut self) -> result::Result<(), MigratableError> {
+    fn pause(&mut self) -> result::Result<(), ComponentError> {
         if self.common.migration_flags.is_some() {
             self.common
                 .transition_migration_state_with_recovery(VfioMigrationState::Stop, None)
-                .map_err(|e| MigratableError::Pause(e.into()))?;
+                .map_err(|e| ComponentError::Pause(e.into()))?;
         }
         Ok(())
     }
 
-    fn resume(&mut self) -> result::Result<(), MigratableError> {
+    fn resume(&mut self) -> result::Result<(), ComponentError> {
         if self.common.migration_flags.is_some() {
             self.common
                 .transition_migration_state_with_recovery(VfioMigrationState::Running, None)
-                .map_err(|e| MigratableError::Resume(e.into()))?;
+                .map_err(|e| ComponentError::Resume(e.into()))?;
         }
         Ok(())
     }
@@ -3215,7 +3215,7 @@ impl Snapshottable for VfioPciDevice {
         self.id.clone()
     }
 
-    fn snapshot(&mut self) -> result::Result<Snapshot, MigratableError> {
+    fn snapshot(&mut self) -> result::Result<Snapshot, ComponentError> {
         let mut vfio_pci_dev_snapshot = Snapshot::default();
 
         // Snapshot VfioCommon
@@ -3228,11 +3228,11 @@ impl Snapshottable for VfioPciDevice {
 impl Transportable for VfioPciDevice {}
 
 impl Migratable for VfioPciDevice {
-    fn notify_started_migration(&mut self) -> result::Result<(), MigratableError> {
+    fn notify_started_migration(&mut self) -> result::Result<(), ComponentError> {
         // Reject a device that does not implement migration v2 up front,
         // rather than silently skipping its state and dirty tracking.
         if self.common.migration_flags.is_none() {
-            return Err(MigratableError::StartMigration(
+            return Err(ComponentError::StartMigration(
                 VfioError::NoMigrationSupport.into(),
             ));
         }
@@ -3240,23 +3240,23 @@ impl Migratable for VfioPciDevice {
         // and would have to follow mappings the guest changes mid migration,
         // neither of which is implemented, see issue #8567.
         if self.iommu_attached {
-            return Err(MigratableError::StartMigration(
+            return Err(ComponentError::StartMigration(
                 VfioMigrationError::BehindVirtualIommu.into(),
             ));
         }
         Ok(())
     }
 
-    fn start_dirty_log(&mut self) -> result::Result<(), MigratableError> {
+    fn start_dirty_log(&mut self) -> result::Result<(), ComponentError> {
         let ranges = self.dirty_log_iova_ranges();
         self.common.start_dirty_log(&ranges, get_page_size())
     }
 
-    fn stop_dirty_log(&mut self) -> result::Result<(), MigratableError> {
+    fn stop_dirty_log(&mut self) -> result::Result<(), ComponentError> {
         self.common.stop_dirty_log()
     }
 
-    fn dirty_log(&mut self) -> result::Result<MemoryRangeTable, MigratableError> {
+    fn dirty_log(&mut self) -> result::Result<MemoryRangeTable, ComponentError> {
         let ranges = self.dirty_log_iova_ranges();
         self.common.dirty_log(&ranges)
     }
@@ -4201,7 +4201,7 @@ mod tests {
         let mock = MockVfio::failing_at(&[VfioMigrationState::StopCopy]);
         let common = test_vfio_common(Arc::clone(&mock), Some(1));
         let err = common.save_migration_data().unwrap_err();
-        assert_matches!(err, MigratableError::Snapshot(_));
+        assert_matches!(err, ComponentError::Snapshot(_));
         // Entering STOP_COPY failed, so STOP is attempted as recovery.
         assert_eq!(
             mock.transitions(),
@@ -4215,7 +4215,7 @@ mod tests {
         let mock = MockVfio::failing_at(&[VfioMigrationState::StopCopy, VfioMigrationState::Stop]);
         let common = test_vfio_common(Arc::clone(&mock), Some(1));
         let err = common.save_migration_data().unwrap_err();
-        assert_matches!(err, MigratableError::Snapshot(_));
+        assert_matches!(err, ComponentError::Snapshot(_));
         // The recovery STOP failed too, so the device is reset.
         assert_eq!(
             mock.transitions(),
@@ -4229,7 +4229,7 @@ mod tests {
         let mock = MockVfio::failing_read();
         let common = test_vfio_common(Arc::clone(&mock), Some(1));
         let err = common.save_migration_data().unwrap_err();
-        assert_matches!(err, MigratableError::Snapshot(_));
+        assert_matches!(err, ComponentError::Snapshot(_));
         // STOP_COPY was entered, so the device is returned to STOP.
         assert_eq!(
             mock.transitions(),
@@ -4247,7 +4247,7 @@ mod tests {
         });
         let common = test_vfio_common(Arc::clone(&mock), Some(1));
         let err = common.save_migration_data().unwrap_err();
-        assert_matches!(err, MigratableError::Snapshot(_));
+        assert_matches!(err, ComponentError::Snapshot(_));
         // The return to STOP after the failed read has no recovery state,
         // so its failure resets the device directly.
         assert_eq!(
@@ -4273,7 +4273,7 @@ mod tests {
         let mock = MockVfio::failing_at(&[VfioMigrationState::Resuming]);
         let common = test_vfio_common(Arc::clone(&mock), Some(1));
         let err = common.load_migration_data(b"ignored").unwrap_err();
-        assert_matches!(err, MigratableError::Restore(_));
+        assert_matches!(err, ComponentError::Restore(_));
         assert_eq!(
             mock.transitions(),
             vec![VfioMigrationState::Resuming, VfioMigrationState::Stop]
@@ -4286,7 +4286,7 @@ mod tests {
         let mock = MockVfio::failing_at(&[VfioMigrationState::Resuming, VfioMigrationState::Stop]);
         let common = test_vfio_common(Arc::clone(&mock), Some(1));
         let err = common.load_migration_data(b"ignored").unwrap_err();
-        assert_matches!(err, MigratableError::Restore(_));
+        assert_matches!(err, ComponentError::Restore(_));
         assert_eq!(
             mock.transitions(),
             vec![VfioMigrationState::Resuming, VfioMigrationState::Stop]
@@ -4302,7 +4302,7 @@ mod tests {
         });
         let common = test_vfio_common(Arc::clone(&mock), Some(1));
         let err = common.load_migration_data(b"ignored").unwrap_err();
-        assert_matches!(err, MigratableError::Restore(_));
+        assert_matches!(err, ComponentError::Restore(_));
         // A RESUMING session can only be aborted by a reset, so a failed write
         // resets directly rather than attempting STOP.
         assert_eq!(mock.transitions(), vec![VfioMigrationState::Resuming]);

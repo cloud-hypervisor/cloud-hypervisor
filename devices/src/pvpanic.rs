@@ -17,7 +17,7 @@ use pci::{
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use vm_device::Resource;
-use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
+use vm_migration::{ComponentError, Migratable, Pausable, Snapshot, Snapshottable, Transportable};
 
 const PVPANIC_VENDOR_ID: u16 = 0x1b36;
 const PVPANIC_DEVICE_ID: u16 = 0x0011;
@@ -33,9 +33,9 @@ const PVPANIC_CRASH_LOADED: u8 = 1 << 1;
 #[derive(Debug, Error)]
 pub enum PvPanicError {
     #[error("Failed creating PvPanicDevice")]
-    CreatePvPanicDevice(#[source] MigratableError),
+    CreatePvPanicDevice(#[source] ComponentError),
     #[error("Failed to retrieve state from snapshot")]
-    RetrieveState(#[source] MigratableError),
+    RetrieveState(#[source] ComponentError),
 }
 
 #[derive(Copy, Clone)]
@@ -230,7 +230,7 @@ impl Snapshottable for PvPanicDevice {
         self.id.clone()
     }
 
-    fn snapshot(&mut self) -> result::Result<Snapshot, MigratableError> {
+    fn snapshot(&mut self) -> result::Result<Snapshot, ComponentError> {
         let mut snapshot = Snapshot::new_from_state(&self.state())?;
 
         // Snapshot PciConfiguration

@@ -24,7 +24,7 @@ use vm_allocator::GuestMemoryNotification;
 use vm_memory::mmap::MmapRegionError;
 use vm_memory::{Address, GuestAddressSpace, GuestMemoryBackend};
 use vm_migration::protocol::MemoryRangeTable;
-use vm_migration::{MigratableError, Pausable, Snapshot};
+use vm_migration::{ComponentError, Pausable, Snapshot};
 use vmm_sys_util::eventfd::EventFd;
 use vu_common_ctrl::VhostUserHandle;
 
@@ -762,16 +762,14 @@ impl VhostUserCommon {
         self.vu = None;
     }
 
-    pub fn pause(&mut self) -> result::Result<(), MigratableError> {
+    pub fn pause(&mut self) -> result::Result<(), ComponentError> {
         // Park the client worker first so a reconnect cannot enable queues
         // after we disable them.
         if !self.server {
             self.virtio_common.pause()?;
         }
         if self.disconnected.load(Ordering::Relaxed) {
-            return Err(MigratableError::DeviceDisconnected(
-                self.socket_path.clone(),
-            ));
+            return Err(ComponentError::DeviceDisconnected(self.socket_path.clone()));
         }
 
         if let Some(vu) = &self.vu
@@ -779,12 +777,10 @@ impl VhostUserCommon {
         {
             if e.is_transport_lost() {
                 self.disconnected.store(true, Ordering::Relaxed);
-                return Err(MigratableError::DeviceDisconnected(
-                    self.socket_path.clone(),
-                ));
+                return Err(ComponentError::DeviceDisconnected(self.socket_path.clone()));
             }
 
-            return Err(MigratableError::Pause(
+            return Err(ComponentError::Pause(
                 Error::PauseBackend {
                     path: self.socket_path.clone(),
                     source: Box::new(e),
@@ -798,11 +794,9 @@ impl VhostUserCommon {
         Ok(())
     }
 
-    fn resume_internal(&mut self) -> result::Result<(), MigratableError> {
+    fn resume_internal(&mut self) -> result::Result<(), ComponentError> {
         if self.disconnected.load(Ordering::Relaxed) {
-            return Err(MigratableError::DeviceDisconnected(
-                self.socket_path.clone(),
-            ));
+            return Err(ComponentError::DeviceDisconnected(self.socket_path.clone()));
         }
 
         let Some(evt) = &self.resume_evt else {
@@ -814,10 +808,10 @@ impl VhostUserCommon {
                 path: self.socket_path.clone(),
                 source,
             })
-            .map_err(|e| MigratableError::Resume(e.into()))
+            .map_err(|e| ComponentError::Resume(e.into()))
     }
 
-    pub fn resume(&mut self) -> result::Result<(), MigratableError> {
+    pub fn resume(&mut self) -> result::Result<(), ComponentError> {
         let ret = self.resume_internal();
 
         // Always run the interrupt loop so workers don't get stuck.
@@ -833,7 +827,7 @@ impl VhostUserCommon {
     pub fn state<C: Default>(
         &self,
         config: C,
-    ) -> result::Result<VhostUserState<C>, MigratableError> {
+    ) -> result::Result<VhostUserState<C>, ComponentError> {
         let mut state = VhostUserState {
             avail_features: self.virtio_common.avail_features,
             acked_features: self.virtio_common.acked_features,
@@ -848,20 +842,20 @@ impl VhostUserCommon {
             if vu_locked.supports_device_state() {
                 let (backend_state, vring_bases) = vu_locked
                     .save_backend_state()
-                    .map_err(|e| MigratableError::Snapshot(e.into()))?;
+                    .map_err(|e| ComponentError::Snapshot(e.into()))?;
                 state.backend_state = Some(backend_state);
                 state.vring_bases = Some(vring_bases);
             } else if self.migration_started && self.virtio_common.workers.is_some() {
                 vu_locked
                     .stop_vrings()
-                    .map_err(|e| MigratableError::Snapshot(e.into()))?;
+                    .map_err(|e| ComponentError::Snapshot(e.into()))?;
             }
         }
 
         Ok(state)
     }
 
-    pub fn snapshot<T>(&mut self, state: &T) -> result::Result<Snapshot, MigratableError>
+    pub fn snapshot<T>(&mut self, state: &T) -> result::Result<Snapshot, ComponentError>
     where
         T: Serialize,
     {
@@ -880,13 +874,13 @@ impl VhostUserCommon {
                 // failure it resumes and reconnects as it would after a backend restart.
                 // SAFETY: vu owns the socket throughout shutdown.
                 if unsafe { libc::shutdown(vu.socket_handle().as_raw_fd(), libc::SHUT_RDWR) } < 0 {
-                    return Err(MigratableError::Snapshot(io::Error::last_os_error().into()));
+                    return Err(ComponentError::Snapshot(io::Error::last_os_error().into()));
                 }
                 vu.reconnect = false;
                 self.disconnected.store(true, Ordering::Relaxed);
                 if vu.unlink_socket {
                     remove_file(&self.socket_path)
-                        .map_err(|e| MigratableError::Snapshot(e.into()))?;
+                        .map_err(|e| ComponentError::Snapshot(e.into()))?;
                     vu.unlink_socket = false;
                 }
             } else {
@@ -898,18 +892,18 @@ impl VhostUserCommon {
         Ok(snapshot)
     }
 
-    pub fn start_dirty_log(&mut self) -> result::Result<(), MigratableError> {
+    pub fn start_dirty_log(&mut self) -> result::Result<(), ComponentError> {
         if let Some(vu) = &self.vu {
             if let Some(guest_memory) = &self.guest_memory {
                 let last_ram_addr = guest_memory.memory().last_addr().raw_value();
                 vu.lock()
                     .unwrap()
                     .start_dirty_log(last_ram_addr)
-                    .map_err(|e| MigratableError::StartDirtyLog(e.into()))?;
+                    .map_err(|e| ComponentError::StartDirtyLog(e.into()))?;
                 self.dirty_logging = true;
                 Ok(())
             } else {
-                Err(MigratableError::StartDirtyLog(
+                Err(ComponentError::StartDirtyLog(
                     Error::MissingGuestMemory.into(),
                 ))
             }
@@ -918,21 +912,21 @@ impl VhostUserCommon {
         }
     }
 
-    pub fn stop_dirty_log(&mut self) -> result::Result<(), MigratableError> {
+    pub fn stop_dirty_log(&mut self) -> result::Result<(), ComponentError> {
         if self.dirty_logging
             && let Some(vu) = &self.vu
         {
             vu.lock()
                 .unwrap()
                 .stop_dirty_log()
-                .map_err(|e| MigratableError::StopDirtyLog(e.into()))?;
+                .map_err(|e| ComponentError::StopDirtyLog(e.into()))?;
         }
 
         self.dirty_logging = false;
         Ok(())
     }
 
-    pub fn dirty_log(&mut self) -> result::Result<MemoryRangeTable, MigratableError> {
+    pub fn dirty_log(&mut self) -> result::Result<MemoryRangeTable, ComponentError> {
         if let Some(log) = self.saved_dirty_log.take() {
             return Ok(log);
         }
@@ -942,21 +936,21 @@ impl VhostUserCommon {
                 vu.lock()
                     .unwrap()
                     .dirty_log(last_ram_addr)
-                    .map_err(|e| MigratableError::DirtyLog(e.into()))
+                    .map_err(|e| ComponentError::DirtyLog(e.into()))
             } else {
-                Err(MigratableError::DirtyLog(Error::MissingGuestMemory.into()))
+                Err(ComponentError::DirtyLog(Error::MissingGuestMemory.into()))
             }
         } else {
             Ok(MemoryRangeTable::default())
         }
     }
 
-    pub fn notify_started_migration(&mut self) -> result::Result<(), MigratableError> {
+    pub fn notify_started_migration(&mut self) -> result::Result<(), ComponentError> {
         self.migration_started = true;
         Ok(())
     }
 
-    pub fn notify_failed_migration(&mut self) -> result::Result<(), MigratableError> {
+    pub fn notify_failed_migration(&mut self) -> result::Result<(), ComponentError> {
         self.migration_started = false;
         self.saved_dirty_log = None;
         if let Some(vu) = &self.vu {
@@ -965,7 +959,7 @@ impl VhostUserCommon {
         Ok(())
     }
 
-    pub fn notify_completed_migration(&mut self) -> result::Result<(), MigratableError> {
+    pub fn notify_completed_migration(&mut self) -> result::Result<(), ComponentError> {
         self.migration_started = false;
         self.dirty_logging = false;
 
@@ -975,7 +969,7 @@ impl VhostUserCommon {
             workers
                 .signal_exit()
                 .map_err(Error::KillThread)
-                .map_err(|e| MigratableError::CompleteMigration(e.into()))?;
+                .map_err(|e| ComponentError::CompleteMigration(e.into()))?;
         }
 
         // Drop the vhost-user handler to avoid further calls to fail because

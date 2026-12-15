@@ -18,7 +18,7 @@ use log::{debug, warn};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use vm_device::BusDevice;
-use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
+use vm_migration::{ComponentError, Migratable, Pausable, Snapshot, Snapshottable, Transportable};
 
 use crate::{read_le_u32, write_le_u32};
 
@@ -144,7 +144,7 @@ impl Snapshottable for Rtc {
         RTC_SNAPSHOT_ID.to_string()
     }
 
-    fn snapshot(&mut self) -> result::Result<Snapshot, MigratableError> {
+    fn snapshot(&mut self) -> result::Result<Snapshot, ComponentError> {
         // Keep the guest's offset from wall time so the RTC advances during downtime.
         let guest_time =
             i128::from(self.tick_offset) + self.previous_now.elapsed().as_nanos() as i128;

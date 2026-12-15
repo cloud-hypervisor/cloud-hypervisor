@@ -87,7 +87,7 @@ enum SnapshotDataError {
 /// Errors of the live-migration protocol itself are
 /// [`protocol::ProtocolError`] and [`tls::TlsError`].
 #[derive(Error, Debug)]
-pub enum MigratableError {
+pub enum ComponentError {
     #[error("Failed to pause migratable component")]
     Pause(#[source] Box<dyn StdError + Send + Sync>),
 
@@ -194,12 +194,12 @@ pub enum MigratableError {
 /// A Pausable component can be paused and resumed.
 pub trait Pausable {
     /// Pause the component.
-    fn pause(&mut self) -> result::Result<(), MigratableError> {
+    fn pause(&mut self) -> result::Result<(), ComponentError> {
         Ok(())
     }
 
     /// Resume the component.
-    fn resume(&mut self) -> result::Result<(), MigratableError> {
+    fn resume(&mut self) -> result::Result<(), ComponentError> {
         Ok(())
     }
 }
@@ -217,7 +217,7 @@ pub struct SnapshotData {
 
 impl SnapshotData {
     /// Generate the state data from the snapshot data
-    pub fn to_state<'a, T>(&'a self) -> Result<T, MigratableError>
+    pub fn to_state<'a, T>(&'a self) -> Result<T, ComponentError>
     where
         T: Deserialize<'a>,
     {
@@ -226,17 +226,17 @@ impl SnapshotData {
                 type_name: type_name::<T>(),
                 source,
             })
-            .map_err(|e| MigratableError::Restore(e.into()))
+            .map_err(|e| ComponentError::Restore(e.into()))
     }
 
     /// Create from state that can be serialized
-    pub fn new_from_state<T>(state: &T) -> Result<Self, MigratableError>
+    pub fn new_from_state<T>(state: &T) -> Result<Self, ComponentError>
     where
         T: Serialize,
     {
         let state = serde_json::to_string(state)
             .map_err(SnapshotDataError::Serialize)
-            .map_err(|e| MigratableError::Snapshot(e.into()))?;
+            .map_err(|e| ComponentError::Snapshot(e.into()))?;
 
         Ok(SnapshotData { state })
     }
@@ -274,7 +274,7 @@ impl Snapshot {
     }
 
     /// Create from state that can be serialized
-    pub fn new_from_state<T>(state: &T) -> Result<Self, MigratableError>
+    pub fn new_from_state<T>(state: &T) -> Result<Self, ComponentError>
     where
         T: Serialize,
     {
@@ -287,7 +287,7 @@ impl Snapshot {
     }
 
     /// Generate the state data from the snapshot
-    pub fn to_state<'a, T>(&'a self) -> Result<T, MigratableError>
+    pub fn to_state<'a, T>(&'a self) -> Result<T, ComponentError>
     where
         T: Deserialize<'a>,
     {
@@ -296,7 +296,7 @@ impl Snapshot {
             .ok_or_else(|| SnapshotDataError::Missing {
                 type_name: type_name::<T>(),
             })
-            .map_err(|e| MigratableError::Restore(e.into()))?
+            .map_err(|e| ComponentError::Restore(e.into()))?
             .to_state()
     }
 }
@@ -305,7 +305,7 @@ pub fn snapshot_from_id<'a>(snapshot: Option<&'a Snapshot>, id: &str) -> Option<
     snapshot.and_then(|s| s.snapshots.get(id))
 }
 
-pub fn state_from_id<'a, T>(s: Option<&'a Snapshot>, id: &str) -> Result<Option<T>, MigratableError>
+pub fn state_from_id<'a, T>(s: Option<&'a Snapshot>, id: &str) -> Result<Option<T>, ComponentError>
 where
     T: Deserialize<'a>,
 {
@@ -324,7 +324,7 @@ pub trait Snapshottable: Pausable {
     }
 
     /// Take a component snapshot.
-    fn snapshot(&mut self) -> result::Result<Snapshot, MigratableError> {
+    fn snapshot(&mut self) -> result::Result<Snapshot, ComponentError> {
         Ok(Snapshot::default())
     }
 }
@@ -345,7 +345,7 @@ pub trait Transportable: Pausable + Snapshottable {
         &self,
         _snapshot: &Snapshot,
         _destination_url: &str,
-    ) -> result::Result<(), MigratableError> {
+    ) -> result::Result<(), ComponentError> {
         Ok(())
     }
 
@@ -355,7 +355,7 @@ pub trait Transportable: Pausable + Snapshottable {
     ///
     /// * `source_url` - The source URL to fetch the snapshot from. This could be an HTTP
     ///   endpoint, a TCP address or a local file.
-    fn recv(&self, _source_url: &str) -> result::Result<Snapshot, MigratableError> {
+    fn recv(&self, _source_url: &str) -> result::Result<Snapshot, ComponentError> {
         Ok(Snapshot::default())
     }
 }
@@ -369,27 +369,27 @@ pub trait Transportable: Pausable + Snapshottable {
 /// Moreover a migratable component can be transported to a remote or local
 /// destination and thus must be Transportable.
 pub trait Migratable: Send + Pausable + Snapshottable + Transportable {
-    fn start_dirty_log(&mut self) -> result::Result<(), MigratableError> {
+    fn start_dirty_log(&mut self) -> result::Result<(), ComponentError> {
         Ok(())
     }
 
-    fn stop_dirty_log(&mut self) -> result::Result<(), MigratableError> {
+    fn stop_dirty_log(&mut self) -> result::Result<(), ComponentError> {
         Ok(())
     }
 
-    fn dirty_log(&mut self) -> result::Result<MemoryRangeTable, MigratableError> {
+    fn dirty_log(&mut self) -> result::Result<MemoryRangeTable, ComponentError> {
         Ok(MemoryRangeTable::default())
     }
 
-    fn notify_started_migration(&mut self) -> result::Result<(), MigratableError> {
+    fn notify_started_migration(&mut self) -> result::Result<(), ComponentError> {
         Ok(())
     }
 
-    fn notify_failed_migration(&mut self) -> result::Result<(), MigratableError> {
+    fn notify_failed_migration(&mut self) -> result::Result<(), ComponentError> {
         Ok(())
     }
 
-    fn notify_completed_migration(&mut self) -> result::Result<(), MigratableError> {
+    fn notify_completed_migration(&mut self) -> result::Result<(), ComponentError> {
         Ok(())
     }
 }

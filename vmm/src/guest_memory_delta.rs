@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 use vm_memory::{Bytes, GuestAddress, GuestMemoryBackend};
-use vm_migration::MigratableError;
+use vm_migration::ComponentError;
 use vm_migration::protocol::{MemoryRange, MemoryRangeTable};
 
 use crate::memory_manager::{Error as MemoryManagerError, write_guest_range};
@@ -144,7 +144,7 @@ pub(crate) fn write_memory_delta<M: GuestMemoryBackend>(
     guest_memory: &M,
     entries: Vec<MemoryRange>,
     path: &Path,
-) -> Result<(), MigratableError> {
+) -> Result<(), ComponentError> {
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -153,12 +153,12 @@ pub(crate) fn write_memory_delta<M: GuestMemoryBackend>(
             path: path.to_path_buf(),
             source,
         })
-        .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+        .map_err(|e| ComponentError::MigrateSend(e.into()))?;
     let header = GuestMemoryDeltaHeader::from_memory_ranges(entries);
     let header_bytes = header.to_bytes();
     file.write_all(&header_bytes)
         .map_err(DeltaError::WriteHeader)
-        .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+        .map_err(|e| ComponentError::MigrateSend(e.into()))?;
     let mut file_offset = header_bytes.len() as u64;
     for entry in header.entries() {
         write_guest_range(
@@ -172,7 +172,7 @@ pub(crate) fn write_memory_delta<M: GuestMemoryBackend>(
     }
     file.sync_all()
         .map_err(DeltaError::Sync)
-        .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+        .map_err(|e| ComponentError::MigrateSend(e.into()))?;
     Ok(())
 }
 
