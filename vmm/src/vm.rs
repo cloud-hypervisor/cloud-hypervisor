@@ -2696,10 +2696,7 @@ impl Vm {
         Ok(())
     }
 
-    pub fn memory_range_table(
-        &self,
-        mode: MemoryRangePolicy,
-    ) -> result::Result<MemoryRangeTable, MigratableError> {
+    pub fn memory_range_table(&self, mode: MemoryRangePolicy) -> MemoryRangeTable {
         self.memory_manager.lock().unwrap().memory_range_table(mode)
     }
 

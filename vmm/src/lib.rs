@@ -1338,9 +1338,7 @@ impl Vmm {
                 fault_streams.push(fault_stream);
             }
             let mut mm = config_data.memory_manager.lock().unwrap();
-            let saved_regions = mm
-                .memory_range_table(MemoryRangePolicy::Full)
-                .map_err(MigrationError::Component)?;
+            let saved_regions = mm.memory_range_table(MemoryRangePolicy::Full);
             mm.start_postcopy_serving(
                 &saved_regions,
                 shared_backing,
@@ -1637,7 +1635,6 @@ impl Vmm {
 
             let iteration_table = if ctx.iteration == 0 {
                 vm.memory_range_table(MemoryRangePolicy::Sparse)
-                    .map_err(MigrationError::Component)?
             } else {
                 // TODO do this in a thread #7816
                 vm.dirty_log().map_err(MigrationError::Component)?

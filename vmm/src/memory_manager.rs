@@ -3541,17 +3541,14 @@ impl MemoryManager {
         &mut self.memory_zones
     }
 
-    pub fn memory_range_table(
-        &self,
-        mode: MemoryRangePolicy,
-    ) -> result::Result<MemoryRangeTable, MigratableError> {
+    pub fn memory_range_table(&self, mode: MemoryRangePolicy) -> MemoryRangeTable {
         Self::memory_range_table_from_zones(&self.memory_zones, mode)
     }
 
     fn memory_range_table_from_zones(
         memory_zones: &MemoryZones,
         mode: MemoryRangePolicy,
-    ) -> result::Result<MemoryRangeTable, MigratableError> {
+    ) -> MemoryRangeTable {
         let mut table = MemoryRangeTable::default();
 
         for memory_zone in memory_zones.values() {
@@ -3602,7 +3599,7 @@ impl MemoryManager {
 
         // Memory zones iterate in hash order.
         table.sort();
-        Ok(table)
+        table
     }
 
     /// Return the populated extents of a memory range, or `None` if the
@@ -3714,9 +3711,7 @@ impl MemoryManager {
         &mut self,
         dump_state: &DumpState,
     ) -> result::Result<(), GuestDebuggableError> {
-        let snapshot_memory_ranges = self
-            .memory_range_table(MemoryRangePolicy::Full)
-            .map_err(GuestDebuggableError::GetMemoryRanges)?;
+        let snapshot_memory_ranges = self.memory_range_table(MemoryRangePolicy::Full);
 
         if snapshot_memory_ranges.is_empty() {
             return Ok(());
@@ -4169,7 +4164,7 @@ impl MemoryManager {
         &mut self,
         mode: SnapshotMode,
     ) -> result::Result<Snapshot, MigratableError> {
-        let memory_ranges = self.memory_range_table(MemoryRangePolicy::SkipPersisted)?;
+        let memory_ranges = self.memory_range_table(MemoryRangePolicy::SkipPersisted);
 
         // A delta needs the copy-on-write restore source and its memory layout
         if mode == SnapshotMode::Delta {
@@ -5006,8 +5001,7 @@ mod tests {
 
         // Snapshots (SkipPersisted) omit zones with MemoryZoneSnapshotPolicy::Skip
         let snapshot_table =
-            MemoryManager::memory_range_table_from_zones(&zones, MemoryRangePolicy::SkipPersisted)
-                .unwrap();
+            MemoryManager::memory_range_table_from_zones(&zones, MemoryRangePolicy::SkipPersisted);
         assert_eq!(
             snapshot_table.ranges(),
             &[MemoryRange {
@@ -5018,7 +5012,7 @@ mod tests {
 
         // Full (coredump, postcopy) and Sparse (precopy) include all zones
         for mode in [MemoryRangePolicy::Full, MemoryRangePolicy::Sparse] {
-            let table = MemoryManager::memory_range_table_from_zones(&zones, mode).unwrap();
+            let table = MemoryManager::memory_range_table_from_zones(&zones, mode);
             assert_eq!(
                 table.ranges(),
                 &[

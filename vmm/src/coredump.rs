@@ -64,8 +64,6 @@ pub enum GuestDebuggableError {
         #[source]
         source: HypervisorCpuError,
     },
-    #[error("Error getting the guest memory ranges")]
-    GetMemoryRanges(#[source] vm_migration::MigratableError),
     #[error("Error writing guest memory at {address:#x}")]
     WriteGuestMemory {
         address: u64,
