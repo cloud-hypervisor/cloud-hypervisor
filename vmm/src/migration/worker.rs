@@ -25,9 +25,10 @@ use seccompiler::{BpfProgram, apply_filter};
 use vm_migration::MigratableError;
 use vmm_sys_util::eventfd::EventFd;
 
+use crate::Vmm;
 use crate::api::VmSendMigrationData;
+use crate::migration::error::MigrationSendError;
 use crate::vm::{Vm, VmState};
-use crate::{MigrationSendError, Vmm};
 
 #[derive(thiserror::Error)]
 #[error("Migration worker could not be spawned: {spawn_error}")]

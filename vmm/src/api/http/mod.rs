@@ -554,7 +554,7 @@ mod tests {
     use std::io;
 
     use super::*;
-    use crate::MigrationConflictError;
+    use crate::migration::error::MigrationConflictError;
 
     #[test]
     fn test_missing_target_maps_to_not_found() {
