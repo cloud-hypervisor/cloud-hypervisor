@@ -100,7 +100,7 @@ use crate::external_fds::UpdateFdsError;
 #[cfg(feature = "guest_debug")]
 use crate::gdb::{Debuggable, DebuggableError, GdbRequestPayload, GdbResponsePayload};
 #[cfg(feature = "igvm")]
-use crate::igvm::{igvm_loader, parse_igvm};
+use crate::igvm::{igvm_loader, isolation_type, parse_igvm};
 use crate::landlock::LandlockError;
 use crate::memory_manager::{
     Error as MemoryManagerError, MemoryManager, MemoryManagerSnapshotData, MemoryRangePolicy,
@@ -1333,7 +1333,7 @@ impl Vm {
                 .payload
                 .as_ref()
                 .and_then(|p| p.igvm.as_ref())
-                .map(|igvm_path| parse_igvm(igvm_path))
+                .map(|igvm_path| parse_igvm(igvm_path, isolation_type(config.vm_type())))
                 .transpose()
                 .map_err(Error::IgvmLoad)?
         };
