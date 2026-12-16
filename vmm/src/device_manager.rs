@@ -5540,6 +5540,13 @@ impl DeviceManager {
             }
         }
 
+        if matches!(&pci_device_handle, PciDeviceHandle::Vfio { .. })
+            && !self.vfio_bars.lock().unwrap().remove(pci_device_bdf)
+        {
+            error!("Cannot eject VFIO device {pci_device_bdf} with live peer BAR DMA mappings");
+            process::exit(1);
+        }
+
         if let Some(iommu) = &self.iommu_device {
             iommu.lock().unwrap().eject_endpoint(pci_device_bdf.into());
         }
@@ -5558,15 +5565,11 @@ impl DeviceManager {
                 PciDeviceHandle::Vfio {
                     device: vfio_pci_device,
                     ..
-                } => {
-                    self.vfio_bars.lock().unwrap().remove(pci_device_bdf);
-
-                    (
-                        Arc::clone(&vfio_pci_device) as Arc<Mutex<dyn PciDevice>>,
-                        None as Option<Arc<Mutex<dyn virtio_devices::VirtioDevice>>>,
-                        false,
-                    )
-                }
+                } => (
+                    Arc::clone(&vfio_pci_device) as Arc<Mutex<dyn PciDevice>>,
+                    None as Option<Arc<Mutex<dyn virtio_devices::VirtioDevice>>>,
+                    false,
+                ),
                 PciDeviceHandle::Virtio(virtio_pci_device) => {
                     let dev = virtio_pci_device.lock().unwrap();
                     if let Some(dma_handler) = dev.dma_handler()
