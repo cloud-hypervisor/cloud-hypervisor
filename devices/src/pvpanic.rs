@@ -11,8 +11,7 @@ use event_monitor::event;
 use log::{debug, info};
 use pci::{
     PCI_CONFIGURATION_ID, PciBarConfiguration, PciBarPrefetchable, PciBarRegionType, PciBdf,
-    PciClassCode, PciConfiguration, PciDevice, PciDeviceError, PciHeaderType, PciSubclass,
-    UNASSIGNED_BAR_ADDRESS,
+    PciClassCode, PciConfiguration, PciDevice, PciDeviceError, PciSubclass, UNASSIGNED_BAR_ADDRESS,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -76,7 +75,6 @@ impl PvPanicDevice {
             PciClassCode::BaseSystemPeripheral,
             &PvPanicSubclass::Other,
             None,
-            PciHeaderType::Device,
             PVPANIC_SUBSYSTEM_VENDOR_ID,
             PVPANIC_SUBSYSTEM_ID,
             None,

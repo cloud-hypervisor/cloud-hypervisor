@@ -19,7 +19,6 @@ use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottabl
 use crate::PciBdf;
 use crate::configuration::{
     PciBarConfiguration, PciBarRegionType, PciBridgeSubclass, PciClassCode, PciConfiguration,
-    PciHeaderType,
 };
 use crate::device::{DeviceRelocation, PciDevice, UNASSIGNED_BAR_ADDRESS};
 
@@ -80,7 +79,6 @@ impl PciRoot {
                     PciClassCode::BridgeDevice,
                     &PciBridgeSubclass::HostBridge,
                     None,
-                    PciHeaderType::Device,
                     0,
                     0,
                     None,
@@ -1021,7 +1019,6 @@ mod tests {
                 PciClassCode::BridgeDevice,
                 &PciBridgeSubclass::HostBridge,
                 None,
-                PciHeaderType::Device,
                 0,
                 0,
                 None,

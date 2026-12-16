@@ -61,8 +61,8 @@ use crate::{
     MSIX_CONFIG_ID, MSIX_TABLE_ENTRY_SIZE, MsiCap, MsiConfig, MsixCap, MsixConfig,
     PCI_CONFIGURATION_ID, PciBarConfiguration, PciBarPrefetchable, PciBarRegion, PciBarRegionType,
     PciBdf, PciCapabilityId, PciClassCode, PciConfiguration, PciDevice, PciDeviceError,
-    PciExpressCapability, PciExpressCapabilityId, PciHeaderType, PciSubclass,
-    UNASSIGNED_BAR_ADDRESS, msi_num_capable_vectors,
+    PciExpressCapability, PciExpressCapabilityId, PciSubclass, UNASSIGNED_BAR_ADDRESS,
+    msi_num_capable_vectors,
 };
 
 pub(crate) const VFIO_COMMON_ID: &str = "vfio_common";
@@ -1115,7 +1115,6 @@ impl VfioCommon {
             PciClassCode::Other,
             subclass,
             None,
-            PciHeaderType::Device,
             0,
             0,
             None,
@@ -3959,7 +3958,6 @@ mod tests {
             PciClassCode::Other,
             &PciVfioSubclass::VfioSubclass,
             None,
-            PciHeaderType::Device,
             0,
             0,
             None,

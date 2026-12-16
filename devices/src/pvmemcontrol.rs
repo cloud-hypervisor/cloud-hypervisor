@@ -13,8 +13,7 @@ use std::{fmt, io, mem, ptr, result};
 use log::{debug, warn};
 use pci::{
     PCI_CONFIGURATION_ID, PciBarConfiguration, PciBarPrefetchable, PciBarRegionType, PciBdf,
-    PciClassCode, PciConfiguration, PciDevice, PciDeviceError, PciHeaderType, PciSubclass,
-    UNASSIGNED_BAR_ADDRESS,
+    PciClassCode, PciConfiguration, PciDevice, PciDeviceError, PciSubclass, UNASSIGNED_BAR_ADDRESS,
 };
 use thiserror::Error;
 use vm_allocator::GuestMemory;
@@ -335,7 +334,6 @@ impl PvmemcontrolDevice {
             PciClassCode::BaseSystemPeripheral,
             &PvmemcontrolSubclass::Other,
             None,
-            PciHeaderType::Device,
             PVMEMCONTROL_SUBSYSTEM_VENDOR_ID,
             PVMEMCONTROL_SUBSYSTEM_ID,
             None,
