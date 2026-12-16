@@ -768,8 +768,8 @@ pub fn rate_limited_copy<P: AsRef<Path>, Q: AsRef<Path>>(from: P, to: Q) -> io::
                 if let Some(errno) = e.raw_os_error()
                     && errno == libc::ENOSPC
                 {
-                    eprintln!("Copy returned ENOSPC. Attempt {i} of 10. Sleeping.");
-                    thread::sleep(Duration::new(60, 0));
+                    eprintln!("Copy returned ENOSPC. Attempt {i} of 12. Sleeping.");
+                    thread::sleep(Duration::new(10, 0));
                     continue;
                 }
 
