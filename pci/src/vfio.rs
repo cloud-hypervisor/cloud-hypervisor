@@ -3302,6 +3302,29 @@ mod tests {
     use crate::configuration::COMMAND_REG_MEMORY_SPACE_MASK;
 
     #[test]
+    fn vfio_bars_remove_waits_for_all_peer_mappings() {
+        let owner = PciBdf::new(0, 0, 1, 0);
+        let first_peer = PciBdf::new(0, 0, 2, 0);
+        let second_peer = PciBdf::new(0, 0, 3, 0);
+        let iova = 0x1000;
+        let mut bars = VfioBars::default();
+        bars.insert(owner, Vec::new());
+        bars.add_peer_mapping(first_peer, iova, owner);
+        bars.add_peer_mapping(second_peer, iova, owner);
+
+        assert!(!bars.remove(owner));
+        assert!(bars.bars.contains_key(&owner));
+
+        bars.remove_peer_mapping(first_peer, iova);
+        assert!(!bars.remove(owner));
+        assert!(bars.bars.contains_key(&owner));
+
+        bars.remove_peer_mapping(second_peer, iova);
+        assert!(bars.remove(owner));
+        assert!(!bars.bars.contains_key(&owner));
+    }
+
+    #[test]
     fn find_alignment_scales_with_length() {
         let page_size = get_page_size() as usize;
 
