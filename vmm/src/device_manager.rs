@@ -4114,7 +4114,7 @@ impl DeviceManager {
         self.add_vfio_device(device_cfg, snapshot)
     }
 
-    fn create_vfio_context(&self) -> DeviceManagerResult<Arc<VfioContext>> {
+    fn create_vfio_context(&self, pci_bdf: PciBdf) -> DeviceManagerResult<Arc<VfioContext>> {
         let passthrough_device = self
             .passthrough_device
             .as_ref()
@@ -4182,6 +4182,7 @@ impl DeviceManager {
             Arc::new(self.memory_manager.lock().unwrap().guest_memory()),
             Arc::clone(&self.vfio_bars),
             p2p_dma,
+            pci_bdf,
         ));
         Ok(Arc::new(VfioContext { ops, dma_mapping }))
     }
@@ -4505,7 +4506,7 @@ impl DeviceManager {
         // single VfioOps, whichever instance they are attached to, since
         // their translation is programmed through iommufd.
         let vfio_context = if device_cfg.pci_common.iommu == IommuType::Virtio {
-            let vfio_context = self.create_vfio_context()?;
+            let vfio_context = self.create_vfio_context(pci_device_bdf)?;
 
             if let Some(iommu) = &self.iommu_device {
                 iommu
@@ -4534,7 +4535,7 @@ impl DeviceManager {
         } else if let Some(vfio_context) = self.vfio_context.upgrade() {
             vfio_context
         } else {
-            let vfio_context = self.create_vfio_context()?;
+            let vfio_context = self.create_vfio_context(pci_device_bdf)?;
             needs_dma_mapping = true;
             self.vfio_context = Arc::downgrade(&vfio_context);
 

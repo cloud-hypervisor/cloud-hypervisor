@@ -560,6 +560,7 @@ pub struct VfioBar {
 #[derive(Default)]
 pub struct VfioBars {
     bars: BTreeMap<PciBdf, Vec<VfioBar>>,
+    peer_mappings: BTreeMap<(PciBdf, u64), PciBdf>,
 }
 
 impl VfioBars {
@@ -573,12 +574,24 @@ impl VfioBars {
 
     pub fn clear(&mut self) {
         self.bars.clear();
+        self.peer_mappings.clear();
     }
 
-    fn find_user_address(&self, gpa: u64, size: u64) -> Option<*mut u8> {
-        self.bars
-            .values()
-            .find_map(|bars| bars.find_user_address(gpa, size))
+    fn find_user_address(&self, gpa: u64, size: u64) -> Option<(PciBdf, *mut u8)> {
+        self.bars.iter().find_map(|(&owner, bars)| {
+            bars.find_user_address(gpa, size)
+                .map(|address| (owner, address))
+        })
+    }
+
+    fn add_peer_mapping(&mut self, device: PciBdf, iova: u64, owner: PciBdf) {
+        if device != owner {
+            self.peer_mappings.insert((device, iova), owner);
+        }
+    }
+
+    fn remove_peer_mapping(&mut self, device: PciBdf, iova: u64) {
+        self.peer_mappings.remove(&(device, iova));
     }
 }
 
@@ -3173,6 +3186,7 @@ pub struct VfioDmaMapping<M: GuestAddressSpace> {
     memory: Arc<M>,
     vfio_bars: Arc<Mutex<VfioBars>>,
     p2p_dma: bool,
+    pci_bdf: PciBdf,
 }
 
 impl<M: GuestAddressSpace> VfioDmaMapping<M> {
@@ -3186,12 +3200,14 @@ impl<M: GuestAddressSpace> VfioDmaMapping<M> {
         memory: Arc<M>,
         vfio_bars: Arc<Mutex<VfioBars>>,
         p2p_dma: bool,
+        pci_bdf: PciBdf,
     ) -> Self {
         VfioDmaMapping {
             vfio_ops,
             memory,
             vfio_bars,
             p2p_dma,
+            pci_bdf,
         }
     }
 }
@@ -3203,6 +3219,8 @@ where
     fn map(&self, iova: u64, gpa: u64, size: u64) -> result::Result<(), ExternalDmaMappingError> {
         let mem = self.memory.memory();
         let guest_addr = GuestAddress(gpa);
+        let mut vfio_bars = self.vfio_bars.lock().unwrap();
+        let mut peer_bar_owner = None;
         let user_addr = if mem.check_range(guest_addr, size as usize) {
             let slice = mem.get_slice(guest_addr, size as usize).map_err(|e| {
                 ExternalDmaMappingError::Map {
@@ -3218,10 +3236,10 @@ where
             if !self.p2p_dma {
                 return Err(ExternalDmaMappingError::InvalidGuestRange { gpa, size });
             }
-            let vfio_bars = self.vfio_bars.lock().unwrap();
-            let Some(user_address) = vfio_bars.find_user_address(gpa, size) else {
+            let Some((owner, user_address)) = vfio_bars.find_user_address(gpa, size) else {
                 return Err(ExternalDmaMappingError::InvalidGuestRange { gpa, size });
             };
+            peer_bar_owner = Some(owner);
             Err(user_address)
         };
         let user_addr = match user_addr {
@@ -3239,17 +3257,26 @@ where
                 size,
                 source: e.into(),
             }
-        })
+        })?;
+        if let Some(owner) = peer_bar_owner {
+            vfio_bars.add_peer_mapping(self.pci_bdf, iova, owner);
+        }
+        Ok(())
     }
 
     fn unmap(&self, iova: u64, size: u64) -> result::Result<(), ExternalDmaMappingError> {
+        let mut vfio_bars = self.vfio_bars.lock().unwrap();
         self.vfio_ops
             .vfio_dma_unmap(iova, size as usize)
             .map_err(|e| ExternalDmaMappingError::Unmap {
                 iova,
                 size,
                 source: e.into(),
-            })
+            })?;
+        if self.p2p_dma {
+            vfio_bars.remove_peer_mapping(self.pci_bdf, iova);
+        }
+        Ok(())
     }
 }
 
