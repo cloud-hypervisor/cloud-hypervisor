@@ -568,8 +568,12 @@ impl VfioBars {
         self.bars.insert(device, bars);
     }
 
-    pub fn remove(&mut self, device: PciBdf) {
+    pub fn remove(&mut self, device: PciBdf) -> bool {
+        if self.peer_mappings.values().any(|&owner| owner == device) {
+            return false;
+        }
         self.bars.remove(&device);
+        true
     }
 
     pub fn clear(&mut self) {
