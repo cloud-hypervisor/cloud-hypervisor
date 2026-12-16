@@ -97,8 +97,10 @@ pub enum Error {
     },
     #[error("Invalid IGVM file")]
     InvalidIgvmFile(#[source] igvm::Error),
-    #[error("Unsupported IGVM isolation type {0:?}")]
+    #[error("Unsupported IGVM isolation type {0:?}: IGVM requires --platform vm_type=sev_snp")]
     UnsupportedIgvmIsolationType(IsolationType),
+    #[error("Missing IGVM platform header for {0:?}")]
+    MissingIgvmPlatformHeader(IgvmPlatformType),
     #[error("Multiple SNP ID blocks in IGVM file")]
     DuplicateSnpIdBlock,
     #[error("Invalid guest memory map")]
