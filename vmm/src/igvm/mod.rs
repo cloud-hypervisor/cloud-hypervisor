@@ -35,12 +35,28 @@ use igvm::{IgvmFile, IsolationType};
 use igvm_defs::IGVM_VHS_SNP_ID_BLOCK;
 use zerocopy::FromZeros;
 
-pub(crate) fn parse_igvm(igvm_path: &Path) -> Result<IgvmFile, igvm_loader::Error> {
+use crate::vm_config::VmType;
+
+pub(crate) fn isolation_type(vm_type: Option<VmType>) -> IsolationType {
+    match vm_type {
+        #[cfg(feature = "sev_snp")]
+        Some(VmType::SevSnp) => IsolationType::Snp,
+        _ => IsolationType::NotIsolated,
+    }
+}
+
+pub(crate) fn parse_igvm(
+    igvm_path: &Path,
+    isolation: IsolationType,
+) -> Result<IgvmFile, igvm_loader::Error> {
+    if isolation != IsolationType::Snp {
+        return Err(igvm_loader::Error::UnsupportedIgvmIsolationType(isolation));
+    }
     let file_contents = fs::read(igvm_path).map_err(|e| igvm_loader::Error::Igvm {
         path: igvm_path.to_path_buf(),
         source: e,
     })?;
-    IgvmFile::new_from_binary(&file_contents, Some(IsolationType::Snp))
+    IgvmFile::new_from_binary(&file_contents, Some(isolation))
         .map_err(igvm_loader::Error::InvalidIgvmFile)
 }
 

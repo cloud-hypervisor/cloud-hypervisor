@@ -21,7 +21,7 @@ use hypervisor::kvm::kvm_bindings::{
 #[cfg(feature = "sev_snp")]
 use igvm::IgvmInitializationHeader;
 use igvm::snp_defs::SevVmsa;
-use igvm::{IgvmDirectiveHeader, IgvmFile, IgvmPlatformHeader};
+use igvm::{IgvmDirectiveHeader, IgvmFile, IgvmPlatformHeader, IsolationType};
 #[cfg(feature = "sev_snp")]
 use igvm_defs::{IGVM_VHS_MEMORY_MAP_ENTRY, MemoryMapEntryType};
 use igvm_defs::{
@@ -97,6 +97,8 @@ pub enum Error {
     },
     #[error("Invalid IGVM file")]
     InvalidIgvmFile(#[source] igvm::Error),
+    #[error("Unsupported IGVM isolation type {0:?}")]
+    UnsupportedIgvmIsolationType(IsolationType),
     #[error("Multiple SNP ID blocks in IGVM file")]
     DuplicateSnpIdBlock,
     #[error("Invalid guest memory map")]
