@@ -31,8 +31,8 @@ use std::fs;
 use std::path::Path;
 
 use igvm::snp_defs::SevVmsa;
-use igvm::{IgvmFile, IsolationType};
-use igvm_defs::IGVM_VHS_SNP_ID_BLOCK;
+use igvm::{IgvmFile, IgvmPlatformHeader, IsolationType};
+use igvm_defs::{IGVM_VHS_SNP_ID_BLOCK, IgvmPlatformType};
 use zerocopy::FromZeros;
 
 use crate::vm_config::VmType;
@@ -49,15 +49,28 @@ pub(crate) fn parse_igvm(
     igvm_path: &Path,
     isolation: IsolationType,
 ) -> Result<IgvmFile, igvm_loader::Error> {
-    if isolation != IsolationType::Snp {
-        return Err(igvm_loader::Error::UnsupportedIgvmIsolationType(isolation));
-    }
+    let platform_type = match isolation {
+        IsolationType::Snp => IgvmPlatformType::SEV_SNP,
+        _ => return Err(igvm_loader::Error::UnsupportedIgvmIsolationType(isolation)),
+    };
     let file_contents = fs::read(igvm_path).map_err(|e| igvm_loader::Error::Igvm {
         path: igvm_path.to_path_buf(),
         source: e,
     })?;
-    IgvmFile::new_from_binary(&file_contents, Some(isolation))
-        .map_err(igvm_loader::Error::InvalidIgvmFile)
+    let igvm_file = IgvmFile::new_from_binary(&file_contents, Some(isolation))
+        .map_err(igvm_loader::Error::InvalidIgvmFile)?;
+
+    let supported = igvm_file.platforms().iter().any(|header| {
+        matches!(
+            header,
+            IgvmPlatformHeader::SupportedPlatform(info) if info.platform_type == platform_type
+        )
+    });
+    if !supported {
+        return Err(igvm_loader::Error::MissingIgvmPlatformHeader(platform_type));
+    }
+
+    Ok(igvm_file)
 }
 
 #[derive(Debug, Clone)]
