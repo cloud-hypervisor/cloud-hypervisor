@@ -11,7 +11,7 @@ use std::{io, result};
 use log::{debug, error};
 use pci::{
     PCI_CONFIGURATION_ID, PciBarConfiguration, PciBarPrefetchable, PciBarRegion, PciBarRegionType,
-    PciBdf, PciClassCode, PciConfiguration, PciDevice, PciDeviceError, PciHeaderType, PciSubclass,
+    PciBdf, PciClassCode, PciConfiguration, PciDevice, PciDeviceError, PciSubclass,
     UNASSIGNED_BAR_ADDRESS,
 };
 use serde::{Deserialize, Serialize};
@@ -105,7 +105,6 @@ impl IvshmemDevice {
             PciClassCode::MemoryController,
             &IvshmemSubclass::Other,
             None,
-            PciHeaderType::Device,
             IVSHMEM_SUBSYSTEM_VENDOR_ID,
             IVSHMEM_SUBSYSTEM_ID,
             None,

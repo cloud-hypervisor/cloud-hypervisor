@@ -17,7 +17,7 @@ use libc::EFD_NONBLOCK;
 use log::{debug, error, info, warn};
 use pci::{
     MsixCap, MsixConfig, PciBarConfiguration, PciBarRegionType, PciBdf, PciCapability,
-    PciCapabilityId, PciClassCode, PciConfiguration, PciDevice, PciDeviceError, PciHeaderType,
+    PciCapabilityId, PciClassCode, PciConfiguration, PciDevice, PciDeviceError,
     PciMassStorageSubclass, PciNetworkControllerSubclass, PciSubclass, UNASSIGNED_BAR_ADDRESS,
 };
 use serde::{Deserialize, Serialize};
@@ -513,7 +513,6 @@ impl VirtioPciDevice {
             class,
             subclass,
             None,
-            PciHeaderType::Device,
             VIRTIO_PCI_VENDOR_ID,
             pci_device_id,
             Some(msix_config_clone),

@@ -70,13 +70,6 @@ const PASID_CAP_MAX_WIDTH: u8 = 20;
 
 pub const PCI_CONFIGURATION_ID: &str = "pci_configuration";
 
-/// Represents the types of PCI headers allowed in the configuration registers.
-#[derive(Copy, Clone)]
-pub enum PciHeaderType {
-    Device,
-    Bridge,
-}
-
 /// Classes of PCI nodes.
 #[derive(Copy, Clone)]
 pub enum PciClassCode {
@@ -641,7 +634,6 @@ impl PciConfiguration {
         class_code: PciClassCode,
         subclass: &dyn PciSubclass,
         programming_interface: Option<&dyn PciProgrammingInterface>,
-        header_type: PciHeaderType,
         subsystem_vendor_id: u16,
         subsystem_id: u16,
         msix_config: Option<Arc<Mutex<MsixConfig>>>,
@@ -694,17 +686,8 @@ impl PciConfiguration {
                 | (u32::from(pi) << 8)
                 | u32::from(revision_id);
             writable_bits[3] = 0x0000_00ff; // Cacheline size (r/w)
-            match header_type {
-                PciHeaderType::Device => {
-                    registers[3] = 0x0000_0000; // Header type 0 (device)
-                    writable_bits[15] = 0x0000_00ff; // Interrupt line (r/w)
-                }
-                PciHeaderType::Bridge => {
-                    registers[3] = 0x0001_0000; // Header type 1 (bridge)
-                    writable_bits[9] = 0xfff0_fff0; // Memory base and limit
-                    writable_bits[15] = 0xffff_00ff; // Bridge control (r/w), interrupt line (r/w)
-                }
-            }
+            writable_bits[15] = 0x0000_00ff; // Interrupt line (r/w)
+            registers[3] = 0x0000_0000; // Header type 0 (device)
             registers[11] = (u32::from(subsystem_id) << 16) | u32::from(subsystem_vendor_id);
 
             (
@@ -1232,7 +1215,6 @@ mod tests {
             PciClassCode::MultimediaController,
             &PciMultimediaSubclass::AudioController,
             None,
-            PciHeaderType::Device,
             0xABCD,
             0x2468,
             None,
@@ -1289,7 +1271,6 @@ mod tests {
             PciClassCode::MultimediaController,
             &PciMultimediaSubclass::AudioController,
             Some(&TestPi::Test),
-            PciHeaderType::Device,
             0xABCD,
             0x2468,
             None,
@@ -1433,7 +1414,6 @@ mod tests {
             PciClassCode::MultimediaController,
             &PciMultimediaSubclass::AudioController,
             None,
-            PciHeaderType::Device,
             0xABCD,
             0x2468,
             None,
