@@ -35,7 +35,7 @@ pub use self::device::{
 };
 pub use self::msi::{MsiCap, MsiConfig, msi_num_capable_vectors, msi_num_enabled_vectors};
 pub use self::msix::{MSIX_CONFIG_ID, MSIX_TABLE_ENTRY_SIZE, MsixCap, MsixConfig, MsixTableEntry};
-pub use self::vfio::{VfioBar, VfioDmaMapping, VfioPciDevice, VfioPciError};
+pub use self::vfio::{VfioBar, VfioBars, VfioDmaMapping, VfioPciDevice, VfioPciError};
 pub use self::vfio_user::{VfioUserDmaMapping, VfioUserPciDevice, VfioUserPciDeviceError};
 
 #[cfg(target_arch = "x86_64")]
@@ -43,7 +43,7 @@ pub const PCI_CONFIG_IO_PORT: u64 = 0xcf8;
 #[cfg(target_arch = "x86_64")]
 pub const PCI_CONFIG_IO_PORT_SIZE: u64 = 0x8;
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct PciBdf(u32);
 
 struct PciBdfVisitor;

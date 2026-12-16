@@ -557,14 +557,28 @@ pub struct VfioBar {
     regions: Vec<Arc<Mutex<PciBarRegion>>>,
 }
 
-impl VfioBar {
-    /// Whether both BAR descriptions refer to the same backing regions.
-    pub fn has_matching_mappings(&self, other: &VfioBar) -> bool {
-        self.regions.len() == other.regions.len()
-            && self
-                .regions
-                .iter()
-                .all(|u| other.regions.iter().any(|o| Arc::ptr_eq(o, u)))
+#[derive(Default)]
+pub struct VfioBars {
+    bars: BTreeMap<PciBdf, Vec<VfioBar>>,
+}
+
+impl VfioBars {
+    pub fn insert(&mut self, device: PciBdf, bars: Vec<VfioBar>) {
+        self.bars.insert(device, bars);
+    }
+
+    pub fn remove(&mut self, device: PciBdf) {
+        self.bars.remove(&device);
+    }
+
+    pub fn clear(&mut self) {
+        self.bars.clear();
+    }
+
+    fn find_user_address(&self, gpa: u64, size: u64) -> Option<*mut u8> {
+        self.bars
+            .values()
+            .find_map(|bars| bars.find_user_address(gpa, size))
     }
 }
 
@@ -3157,7 +3171,7 @@ impl Migratable for VfioPciDevice {
 pub struct VfioDmaMapping<M: GuestAddressSpace> {
     vfio_ops: Arc<dyn VfioOps>,
     memory: Arc<M>,
-    mmio_regions: Arc<Mutex<Vec<VfioBar>>>,
+    vfio_bars: Arc<Mutex<VfioBars>>,
     p2p_dma: bool,
 }
 
@@ -3166,17 +3180,17 @@ impl<M: GuestAddressSpace> VfioDmaMapping<M> {
     /// # Parameters
     /// * `vfio_ops`: VfioOps instance.
     /// * `memory`: guest memory to mmap.
-    /// * `mmio_regions`: mmio_regions to mmap.
+    /// * `vfio_bars`: VFIO BARs available for peer DMA.
     pub fn new(
         vfio_ops: Arc<dyn VfioOps>,
         memory: Arc<M>,
-        mmio_regions: Arc<Mutex<Vec<VfioBar>>>,
+        vfio_bars: Arc<Mutex<VfioBars>>,
         p2p_dma: bool,
     ) -> Self {
         VfioDmaMapping {
             vfio_ops,
             memory,
-            mmio_regions,
+            vfio_bars,
             p2p_dma,
         }
     }
@@ -3204,8 +3218,8 @@ where
             if !self.p2p_dma {
                 return Err(ExternalDmaMappingError::InvalidGuestRange { gpa, size });
             }
-            let mmio_regions = self.mmio_regions.lock().unwrap();
-            let Some(user_address) = mmio_regions.find_user_address(gpa, size) else {
+            let vfio_bars = self.vfio_bars.lock().unwrap();
+            let Some(user_address) = vfio_bars.find_user_address(gpa, size) else {
                 return Err(ExternalDmaMappingError::InvalidGuestRange { gpa, size });
             };
             Err(user_address)

@@ -101,7 +101,7 @@ use log::{debug, error, info, warn};
 use net_util::MacAddr;
 use pci::{
     DeviceRelocation, PasidCap, PciBarConfiguration, PciBarRegion, PciBdf, PciDevice,
-    PciExpressCapability, UNASSIGNED_BAR_ADDRESS, VfioBar, VfioDmaMapping, VfioPciDevice,
+    PciExpressCapability, UNASSIGNED_BAR_ADDRESS, VfioBars, VfioDmaMapping, VfioPciDevice,
     VfioUserDmaMapping, VfioUserPciDevice, VfioUserPciDeviceError,
 };
 use rate_limiter::group;
@@ -1063,7 +1063,7 @@ pub struct DeviceManager {
 
     rate_limit_groups: HashMap<String, Arc<RateLimiterGroup>>,
 
-    mmio_regions: Arc<Mutex<Vec<VfioBar>>>,
+    vfio_bars: Arc<Mutex<VfioBars>>,
 
     // Track shared pages for SEV-SNP VFIO
     #[cfg(all(feature = "kvm", feature = "sev_snp", feature = "fw_cfg"))]
@@ -1387,7 +1387,7 @@ impl DeviceManager {
             pending_activations: Arc::new(Mutex::new(Vec::default())),
             acpi_platform_addresses: AcpiPlatformAddresses::default(),
             rate_limit_groups,
-            mmio_regions: Arc::new(Mutex::new(Vec::new())),
+            vfio_bars: Arc::new(Mutex::new(VfioBars::default())),
             #[cfg(all(feature = "kvm", feature = "sev_snp", feature = "fw_cfg"))]
             sev_snp_shared_page_tracker,
             #[cfg(feature = "fw_cfg")]
@@ -4180,7 +4180,7 @@ impl DeviceManager {
         let dma_mapping = Arc::new(VfioDmaMapping::new(
             Arc::clone(&ops),
             Arc::new(self.memory_manager.lock().unwrap().guest_memory()),
-            Arc::clone(&self.mmio_regions),
+            Arc::clone(&self.vfio_bars),
             p2p_dma,
         ));
         Ok(Arc::new(VfioContext { ops, dma_mapping }))
@@ -4723,9 +4723,10 @@ impl DeviceManager {
                 .map_mmio_regions()
                 .map_err(DeviceManagerError::VfioMapRegion)?;
 
-            for mmio_region in vfio_pci_device.mmio_regions() {
-                self.mmio_regions.lock().unwrap().push(mmio_region);
-            }
+            self.vfio_bars
+                .lock()
+                .unwrap()
+                .insert(pci_device_bdf, vfio_pci_device.mmio_regions());
         }
 
         let mut node = device_node!(vfio_name, vfio_pci_device);
@@ -5557,14 +5558,7 @@ impl DeviceManager {
                     device: vfio_pci_device,
                     ..
                 } => {
-                    // Remove this device's MMIO regions from the DeviceManager's
-                    // mmio_regions list. The shared backing identifies each BAR
-                    // even when its guest address changes.
-                    let device_regions = vfio_pci_device.lock().unwrap().mmio_regions();
-                    let mut mmio_regions = self.mmio_regions.lock().unwrap();
-                    for device_region in &device_regions {
-                        mmio_regions.retain(|x| !x.has_matching_mappings(device_region));
-                    }
+                    self.vfio_bars.lock().unwrap().remove(pci_device_bdf);
 
                     (
                         Arc::clone(&vfio_pci_device) as Arc<Mutex<dyn PciDevice>>,
@@ -6631,7 +6625,7 @@ impl Drop for DeviceManager {
         // Explicitly clear the regions owned by this device to ensure
         // that they are dropped and unmapped before the container is cleared.
         // See eject_device() for the device hot-unplug equivalent.
-        self.mmio_regions.lock().unwrap().clear();
+        self.vfio_bars.lock().unwrap().clear();
 
         for handle in self.virtio_devices.drain(..) {
             handle.virtio_device.lock().unwrap().shutdown();
