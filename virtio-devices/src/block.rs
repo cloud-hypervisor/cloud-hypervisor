@@ -856,6 +856,8 @@ pub struct BlockState {
     pub avail_features: u64,
     pub acked_features: u64,
     pub config: VirtioBlockConfig,
+    #[serde(default)]
+    pub serial: Option<Vec<u8>>,
 }
 
 impl Block {
@@ -869,7 +871,7 @@ impl Block {
         access_platform_enabled: bool,
         num_queues: u16,
         queue_size: u16,
-        serial: Option<&str>,
+        user_serial: Option<&str>,
         seccomp_action: SeccompAction,
         rate_limiter: Option<Arc<RateLimiterGroup>>,
         exit_evt: EventFd,
@@ -879,7 +881,7 @@ impl Block {
         lock_granularity: LockGranularityChoice,
         guest_block_size: Option<u32>,
     ) -> io::Result<Self> {
-        let (disk_nsectors, avail_features, acked_features, config, paused) =
+        let (disk_nsectors, avail_features, acked_features, config, paused, serial) =
             if let Some(state) = state {
                 info!("Restoring virtio-block {id}");
                 (
@@ -888,6 +890,7 @@ impl Block {
                     state.acked_features,
                     state.config,
                     true,
+                    state.serial,
                 )
             } else {
                 let disk_size = disk_image
@@ -982,11 +985,12 @@ impl Block {
                     config.num_queues = num_queues;
                 }
 
-                (disk_nsectors, avail_features, 0, config, false)
+                (disk_nsectors, avail_features, 0, config, false, None)
             };
 
-        let serial = build_serial(serial, &disk_path).into_boxed_slice();
-
+        let serial = serial
+            .unwrap_or_else(|| build_serial(user_serial, &disk_path))
+            .into_boxed_slice();
         Ok(Block {
             common: VirtioCommon {
                 device_type: VirtioDeviceType::Block as u32,
@@ -1143,6 +1147,7 @@ impl Block {
             avail_features: self.common.avail_features,
             acked_features: self.common.acked_features,
             config: self.config,
+            serial: Some(self.serial.to_vec()),
         }
     }
 
