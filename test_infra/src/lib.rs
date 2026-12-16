@@ -11,12 +11,11 @@ pub mod test_utils;
 
 use std::any::Any;
 use std::collections::HashMap;
-use std::ffi::{CString, OsStr};
+use std::ffi::OsStr;
 use std::fmt::{Display, Formatter};
 use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::io::{AsRawFd, FromRawFd};
 use std::os::unix::process::CommandExt;
@@ -25,7 +24,7 @@ use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::str::FromStr;
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
-use std::{env, fmt, fs, io, mem, num, panic, thread};
+use std::{env, fmt, fs, io, num, panic, thread};
 
 use rand::Rng;
 use serde_json::Value;
@@ -735,34 +734,7 @@ impl DiskConfig for WindowsDiskConfig {
 }
 
 pub fn rate_limited_copy<P: AsRef<Path>, Q: AsRef<Path>>(from: P, to: Q) -> io::Result<u64> {
-    let dest_dir = to
-        .as_ref()
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
-    let dest_dir_c = CString::new(dest_dir.as_os_str().as_bytes())?;
-
     for i in 0..10 {
-        let free_bytes = unsafe {
-            let mut stats = mem::MaybeUninit::zeroed();
-            if libc::statvfs(dest_dir_c.as_ptr(), stats.as_mut_ptr()) != 0 {
-                return Err(io::Error::last_os_error());
-            }
-
-            let stats = stats.assume_init();
-            stats.f_bfree * stats.f_bsize
-        };
-
-        // Make sure there is at least 6 GiB of space
-        if free_bytes < 6 << 30 {
-            eprintln!(
-                "Not enough space on disk ({free_bytes}) at {}. Attempt {i} of 10. Sleeping.",
-                dest_dir.display()
-            );
-            thread::sleep(Duration::new(60, 0));
-            continue;
-        }
-
         match fs::copy(&from, &to) {
             Err(e) => {
                 if let Some(errno) = e.raw_os_error()
