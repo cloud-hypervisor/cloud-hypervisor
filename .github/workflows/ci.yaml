@@ -1042,10 +1042,12 @@ jobs:
         run: |
           set -eufo pipefail
           mkdir -p villain-logs
+          # Reenable N0130 once the pinned Virt Villain release drops its XFAIL marker.
           sudo ./run virtio \
             --vmm "${GITHUB_WORKSPACE}/target/release/cloud-hypervisor" \
             --kernel "${RUNNER_TEMP}/vmlinux-x86_64" \
             --blk-queues 2 --net-queues 2 --cpus 2 --memory 256M \
+            --exclude N0130 \
             --order=fast \
             --jobs 4 --batch 10 --timeout 45 --retries 2 --log-dir villain-logs \
             --format junit --output villain-logs/results.xml \
