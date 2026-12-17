@@ -701,6 +701,7 @@ cmd_tests() {
         --env CH_CUSTOM_BZIMAGE="$CH_CUSTOM_BZIMAGE"
         --env CH_CUSTOM_FIRMWARE="$CH_CUSTOM_FIRMWARE"
         --env CH_CUSTOM_OVMF="$CH_CUSTOM_OVMF"
+        --env CH_NVIDIA_VFIO_DEVICE_PATH="${CH_NVIDIA_VFIO_DEVICE_PATH:-}"
         --env VM_TYPE="$vm_type"
     )
 

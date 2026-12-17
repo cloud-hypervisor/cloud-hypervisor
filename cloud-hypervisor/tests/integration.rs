@@ -15896,39 +15896,45 @@ mod windows {
 
 #[cfg(target_arch = "x86_64")]
 mod vfio {
-    use std::io;
+    use std::{env, io};
 
     use crate::*;
 
-    const NVIDIA_VFIO_DEVICE: &str = "/sys/bus/pci/devices/0002:00:01.0";
     const IORESOURCE_MEM: u64 = 0x0000_0200;
     const IORESOURCE_PREFETCH: u64 = 0x0000_2000;
 
-    fn nvidia_vfio_device_ready() -> bool {
-        if !Path::new(NVIDIA_VFIO_DEVICE).exists() {
-            println!("SKIPPED: VFIO device {NVIDIA_VFIO_DEVICE} not found");
+    fn nvidia_vfio_device() -> String {
+        env::var("CH_NVIDIA_VFIO_DEVICE_PATH")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .expect(
+                "CH_NVIDIA_VFIO_DEVICE_PATH must be set (e.g. /sys/bus/pci/devices/0000:18:00.0)",
+            )
+    }
+
+    fn nvidia_vfio_device_ready(device_path: &str) -> bool {
+        if !Path::new(device_path).exists() {
+            println!("SKIPPED: VFIO device {device_path} not found");
             return false;
         }
 
-        let driver_path = format!("{NVIDIA_VFIO_DEVICE}/driver");
+        let driver_path = format!("{device_path}/driver");
         if let Ok(driver) = fs::read_link(&driver_path) {
             let driver_name = driver.file_name().unwrap_or_default().to_string_lossy();
             if driver_name != "vfio-pci" {
-                println!(
-                    "SKIPPED: VFIO device {NVIDIA_VFIO_DEVICE} bound to {driver_name}, not vfio-pci"
-                );
+                println!("SKIPPED: VFIO device {device_path} bound to {driver_name}, not vfio-pci");
                 return false;
             }
         } else {
-            println!("SKIPPED: VFIO device {NVIDIA_VFIO_DEVICE} not bound to any driver");
+            println!("SKIPPED: VFIO device {device_path} not bound to any driver");
             return false;
         }
 
         true
     }
 
-    fn largest_nvidia_prefetchable_memory_bar() -> Option<u8> {
-        let resource_path = format!("{NVIDIA_VFIO_DEVICE}/resource");
+    fn largest_nvidia_prefetchable_memory_bar(device_path: &str) -> Option<u8> {
+        let resource_path = format!("{device_path}/resource");
         let resource = match fs::read_to_string(&resource_path) {
             Ok(resource) => resource,
             Err(e) => {
@@ -15977,9 +15983,7 @@ mod vfio {
         }
 
         if selected_bar.is_none() {
-            println!(
-                "SKIPPED: no non-empty prefetchable memory BAR found for {NVIDIA_VFIO_DEVICE}"
-            );
+            println!("SKIPPED: no non-empty prefetchable memory BAR found for {device_path}");
         }
         selected_bar
     }
@@ -15993,6 +15997,7 @@ mod vfio {
     }
 
     fn test_nvidia_card_memory_hotplug(hotplug_method: &str, iommufd: bool) {
+        let device_path = nvidia_vfio_device();
         let disk_config = UbuntuDiskConfig::new(JAMMY_VFIO_IMAGE_NAME.to_string());
         let guest = Guest::new(Box::new(disk_config));
         let api_socket = temp_api_path(&guest.tmp_dir);
@@ -16005,7 +16010,7 @@ mod vfio {
             ])
             .args(["--firmware", edk2_path().to_str().unwrap()])
             .args(["--platform", &platform_cfg(iommufd)])
-            .args(["--device", format!("path={NVIDIA_VFIO_DEVICE}").as_str()])
+            .args(["--device", format!("path={device_path}").as_str()])
             .args(["--api-socket", &api_socket])
             .default_disks()
             .default_net()
@@ -16063,6 +16068,7 @@ mod vfio {
     }
 
     fn test_nvidia_card_pci_hotplug_common(iommufd: bool) {
+        let device_path = nvidia_vfio_device();
         let disk_config = UbuntuDiskConfig::new(JAMMY_VFIO_IMAGE_NAME.to_string());
         let guest = Guest::new(Box::new(disk_config));
         let api_socket = temp_api_path(&guest.tmp_dir);
@@ -16086,7 +16092,7 @@ mod vfio {
             let (cmd_success, cmd_output, _) = remote_command_w_output(
                 &api_socket,
                 "add-device",
-                Some(format!("id=vfio0,path={NVIDIA_VFIO_DEVICE}").as_str()),
+                Some(format!("id=vfio0,path={device_path}").as_str()),
             );
             assert!(cmd_success);
             assert!(
@@ -16116,6 +16122,7 @@ mod vfio {
     }
 
     fn test_nvidia_card_reboot_common(iommufd: bool) {
+        let device_path = nvidia_vfio_device();
         let disk_config = UbuntuDiskConfig::new(JAMMY_VFIO_IMAGE_NAME.to_string());
         let guest = Guest::new(Box::new(disk_config));
         let api_socket = temp_api_path(&guest.tmp_dir);
@@ -16125,10 +16132,7 @@ mod vfio {
             .args(["--memory", "size=1G"])
             .args(["--platform", &platform_cfg(iommufd)])
             .args(["--firmware", edk2_path().to_str().unwrap()])
-            .args([
-                "--device",
-                format!("path={NVIDIA_VFIO_DEVICE},iommu=on").as_str(),
-            ])
+            .args(["--device", format!("path={device_path},iommu=on").as_str()])
             .args(["--api-socket", &api_socket])
             .default_disks()
             .default_net()
@@ -16169,6 +16173,7 @@ mod vfio {
     // survives a guest reboot. Mirrors `_test_tap_from_fd` for VFIO.
     #[test]
     fn test_iommufd_nvidia_card_reboot_from_fd() {
+        let device_path = nvidia_vfio_device();
         let disk_config = UbuntuDiskConfig::new(JAMMY_VFIO_IMAGE_NAME.to_string());
         let guest = Guest::new(Box::new(disk_config));
         let api_socket = temp_api_path(&guest.tmp_dir);
@@ -16176,7 +16181,7 @@ mod vfio {
         // Discover the cdev for the NVIDIA card. The directory has a
         // single entry whose name (e.g. "vfio0") is also the basename
         // of the corresponding /dev/vfio/devices/<n> node.
-        let vfio_dev_dir = format!("{NVIDIA_VFIO_DEVICE}/vfio-dev");
+        let vfio_dev_dir = format!("{device_path}/vfio-dev");
         let cdev_name = fs::read_dir(&vfio_dev_dir)
             .unwrap_or_else(|e| panic!("read_dir({vfio_dev_dir}) failed: {e}"))
             .next()
@@ -16251,6 +16256,7 @@ mod vfio {
     }
 
     fn test_nvidia_card_iommu_address_width_common(iommufd: bool) {
+        let device_path = nvidia_vfio_device();
         let disk_config = UbuntuDiskConfig::new(JAMMY_VFIO_IMAGE_NAME.to_string());
         let guest = Guest::new(Box::new(disk_config));
         let api_socket = temp_api_path(&guest.tmp_dir);
@@ -16264,7 +16270,7 @@ mod vfio {
             .args(["--cpus", "boot=4"])
             .args(["--memory", "size=1G"])
             .args(["--firmware", edk2_path().to_str().unwrap()])
-            .args(["--device", format!("path={NVIDIA_VFIO_DEVICE}").as_str()])
+            .args(["--device", format!("path={device_path}").as_str()])
             .args(["--platform", &platform])
             .args(["--api-socket", &api_socket])
             .default_disks()
@@ -16304,11 +16310,12 @@ mod vfio {
     }
 
     fn test_nvidia_card_x_exclude_mmap_bars_common(iommufd: bool) {
-        if !nvidia_vfio_device_ready() {
+        let device_path = nvidia_vfio_device();
+        if !nvidia_vfio_device_ready(&device_path) {
             return;
         }
 
-        let Some(bar) = largest_nvidia_prefetchable_memory_bar() else {
+        let Some(bar) = largest_nvidia_prefetchable_memory_bar(&device_path) else {
             return;
         };
 
@@ -16322,7 +16329,7 @@ mod vfio {
             .args(["--platform", &platform_cfg(iommufd)])
             .args([
                 "--device",
-                format!("path={NVIDIA_VFIO_DEVICE},x_exclude_mmap_bars=[{bar}]").as_str(),
+                format!("path={device_path},x_exclude_mmap_bars=[{bar}]").as_str(),
             ])
             .default_disks()
             .default_net()
@@ -16363,7 +16370,8 @@ mod vfio {
     }
 
     fn test_nvidia_guest_numa_generic_initiator_common(iommufd: bool) {
-        if !nvidia_vfio_device_ready() {
+        let device_path = nvidia_vfio_device();
+        if !nvidia_vfio_device_ready(&device_path) {
             return;
         }
 
@@ -16383,10 +16391,7 @@ mod vfio {
                 "guest_numa_id=2,device_id=vfio0,distances=[0@25,1@30]",
             ])
             .args(["--platform", &platform_cfg(iommufd)])
-            .args([
-                "--device",
-                &format!("id=vfio0,path={NVIDIA_VFIO_DEVICE},iommu=on"),
-            ])
+            .args(["--device", &format!("id=vfio0,path={device_path},iommu=on")])
             .args(["--firmware", edk2_path().to_str().unwrap()])
             .args(["--api-socket", &api_socket])
             .capture_output()
