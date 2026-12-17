@@ -28,8 +28,8 @@
 use std::collections::{HashMap, VecDeque};
 use std::time::Instant;
 
-use super::muxer::ConnMapKey;
-use super::{MuxerConnection, defs};
+use super::defs;
+use super::muxer::{ConnEntry, ConnMapKey};
 
 /// A kill queue item, holding the connection key and the scheduled time for termination.
 #[derive(Clone, Copy)]
@@ -66,10 +66,13 @@ impl MuxerKillQ {
     /// set to expire at some point in the future.
     /// Note: if more than `Self::SIZE` connections are found, the queue will be created in an
     ///       out-of-sync state, and will be discarded after it is emptied.
-    pub(super) fn from_conn_map(conn_map: &HashMap<ConnMapKey, MuxerConnection>) -> Self {
+    pub(super) fn from_conn_map(conn_map: &HashMap<ConnMapKey, ConnEntry>) -> Self {
         let mut q_buf: Vec<MuxerKillQItem> = Vec::with_capacity(Self::SIZE);
         let mut synced = true;
         for (key, conn) in conn_map.iter() {
+            let ConnEntry::Live(conn) = conn else {
+                continue;
+            };
             if !conn.will_expire() {
                 continue;
             }
