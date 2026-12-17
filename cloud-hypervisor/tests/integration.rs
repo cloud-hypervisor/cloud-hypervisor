@@ -4447,9 +4447,15 @@ mod common_parallel {
 
         // Create a 16MB QCOW2 disk image
         QemuImgCommand::new()
-            .create("qcow2", "")
+            .create("qcow2", "compat=1.1")
             .args(&[test_disk_path.to_str().unwrap(), "16M"])
             .run("Failed to create QCOW2 resize test image");
+
+        assert_eq!(
+            check_dirty_flag(&test_disk_path).expect("Failed to check dirty flag"),
+            Some(false),
+            "Image should start with dirty bit cleared"
+        );
 
         let mut cmd = GuestCommand::new(&guest);
 
@@ -4479,6 +4485,12 @@ mod common_parallel {
 
             assert!(cmd_success);
             assert!(String::from_utf8_lossy(&cmd_output).contains("\"id\":\"test0\""));
+
+            assert_eq!(
+                check_dirty_flag(&test_disk_path).expect("Failed to check dirty flag"),
+                Some(true),
+                "Dirty bit should be set while the disk is attached"
+            );
 
             // Check that /dev/vdc exists and the block size is 16M
             assert_eq!(
