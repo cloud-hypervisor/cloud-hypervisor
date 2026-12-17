@@ -1287,6 +1287,18 @@ mod tests {
     }
 
     #[test]
+    fn socket_hangup_checks_current_connection() {
+        let (stream, peer) = UnixStream::pair().unwrap();
+        let mut handle = test_handle(Frontend::from_stream(stream, 1));
+        drop(peer);
+        assert!(!handle.is_socket_alive().unwrap());
+
+        let (stream, _peer) = UnixStream::pair().unwrap();
+        handle.vu = Frontend::from_stream(stream, 1);
+        assert!(handle.is_socket_alive().unwrap());
+    }
+
+    #[test]
     fn reinitialize_restores_saved_backend_state() {
         struct BackendReqHandler;
         impl VhostUserFrontendReqHandler for BackendReqHandler {}
