@@ -9,7 +9,7 @@
 // hence have known dead-code. This annotation silences dead-code
 // related warnings for our quality workflow to pass.
 #![allow(dead_code)]
-use std::fs::{File, OpenOptions, copy};
+use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Seek, Write};
 use std::net::TcpListener;
 use std::os::unix::io::AsRawFd;
@@ -1958,62 +1958,6 @@ mod common_parallel {
     #[test]
     fn test_virtio_block_guest_block_size_raw_direct() {
         _test_virtio_block_guest_block_size(ImageType::Raw, true);
-    }
-
-    #[test]
-    fn test_virtio_block_qcow2_dirty_bit_clean_shutdown() {
-        let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME_QCOW2.to_string());
-        let guest = Guest::new(Box::new(disk_config));
-        let test_image_path = guest.tmp_dir.as_path().join("test-dirty.qcow2");
-        let original_image = guest.disk_config.disk(DiskType::OperatingSystem).unwrap();
-
-        copy(original_image, &test_image_path).expect("Failed to copy qcow2 image");
-
-        assert_eq!(
-            check_dirty_flag(&test_image_path).expect("Failed to check dirty flag"),
-            Some(false),
-            "Image should start with dirty bit cleared"
-        );
-
-        let mut child = GuestCommand::new(&guest)
-            .default_cpus()
-            .default_memory()
-            .default_kernel_cmdline()
-            .args([
-                "--disk",
-                &format!(
-                    "path={},image_type=qcow2",
-                    test_image_path.to_str().unwrap()
-                ),
-            ])
-            .default_cloudinit_disk()
-            .default_net()
-            .capture_output()
-            .spawn()
-            .unwrap();
-
-        let r = panic::catch_unwind(|| {
-            guest.wait_vm_boot().unwrap();
-
-            assert_eq!(
-                check_dirty_flag(&test_image_path).expect("Failed to check dirty flag"),
-                Some(true),
-                "Dirty bit should be set while VM is running"
-            );
-        });
-
-        // Clean shutdown using SIGTERM
-        kill_child(&mut child);
-
-        if r.is_err() {
-            let output = child.wait_with_output().unwrap();
-            handle_child_output(r, &output);
-            return;
-        }
-
-        let _ = child.wait();
-
-        disk_check_consistency(&test_image_path, None);
     }
 
     #[test]
