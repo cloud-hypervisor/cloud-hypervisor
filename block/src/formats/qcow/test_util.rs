@@ -14,14 +14,28 @@ use flate2::Compression;
 use flate2::write::DeflateEncoder;
 use vmm_sys_util::tempfile::TempFile;
 
+use super::header::V2_BARE_HEADER_SIZE;
 use super::qcow_raw_file::QcowRawFile;
 use super::util::{
     CLUSTER_USED_FLAG, COMPRESSED_FLAG, COMPRESSED_SECTOR_SIZE, L1_TABLE_OFFSET_MASK,
 };
 use super::vec_cache::{CacheMap, VecCache};
-use super::{QcowDisk, QcowHeader, QcowTempDisk};
+use super::{IncompatFeatures, QcowDisk, QcowHeader, QcowTempDisk};
 use crate::aligned_file::AlignedFile;
 use crate::error::BlockResult;
+
+pub(super) fn check_corrupt_flag(file: &File) -> bool {
+    let features = read_u64_at(file, V2_BARE_HEADER_SIZE as u64);
+    features & IncompatFeatures::CORRUPT.bits() != 0
+}
+
+pub(super) fn set_corrupt_flag(file: &File, corrupt: bool) {
+    let offset = V2_BARE_HEADER_SIZE as u64;
+    let mut features = IncompatFeatures::from_bits_retain(read_u64_at(file, offset));
+    features.set(IncompatFeatures::CORRUPT, corrupt);
+    write_u64_at(file, offset, features.bits());
+    file.sync_all().unwrap();
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct DiskOptions {
