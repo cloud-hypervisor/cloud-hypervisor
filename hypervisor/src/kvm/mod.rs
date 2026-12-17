@@ -472,6 +472,9 @@ fn device_type_name(device_type: u32) -> &'static str {
     }
 }
 
+#[cfg(all(target_arch = "aarch64", feature = "pkvm"))]
+type RetainedMappings = Arc<Mutex<Vec<Box<dyn Any + Send + Sync>>>>;
+
 /// Wrapper over KVM VM ioctls.
 pub struct KvmVm {
     fd: Arc<VmFd>,
@@ -484,6 +487,9 @@ pub struct KvmVm {
     memory_slots: Option<Arc<RwLock<HashMap<u32, KvmMemorySlot>>>>,
     #[cfg(feature = "sev_snp")]
     memory_conversion_handler: Arc<OnceLock<Arc<dyn vm::MemoryConversionHandler>>>,
+    // Follows `fd` so the VM fd closes before retained mappings unmap.
+    #[cfg(all(target_arch = "aarch64", feature = "pkvm"))]
+    retained_mappings: Option<RetainedMappings>,
 }
 
 impl KvmVm {
@@ -814,6 +820,8 @@ impl vm::Vm for KvmVm {
             memory_slots: self.memory_slots.clone(),
             #[cfg(feature = "sev_snp")]
             memory_conversion_handler: Arc::clone(&self.memory_conversion_handler),
+            #[cfg(all(target_arch = "aarch64", feature = "pkvm"))]
+            _retained_mappings: self.retained_mappings.clone(),
         };
         Ok(Box::new(vcpu))
     }
@@ -1079,6 +1087,19 @@ impl vm::Vm for KvmVm {
         }
 
         Ok(())
+    }
+
+    #[cfg(all(target_arch = "aarch64", feature = "pkvm"))]
+    fn can_remove_user_memory_region(&self) -> bool {
+        // pKVM forbids deleting memslots after launch.
+        self.retained_mappings.is_none()
+    }
+
+    #[cfg(all(target_arch = "aarch64", feature = "pkvm"))]
+    fn retain_memory_mapping(&self, mapping: Box<dyn Any + Send + Sync>) {
+        if let Some(retained) = &self.retained_mappings {
+            retained.lock().unwrap().push(mapping);
+        }
     }
 
     /// Removes a guest physical memory region.
@@ -1687,6 +1708,9 @@ impl hypervisor::Hypervisor for KvmHypervisor {
                 fd: Arc::new(fd),
 
                 memory_slots: None,
+                #[cfg(all(target_arch = "aarch64", feature = "pkvm"))]
+                retained_mappings: matches!(_config.cvm, Some(crate::CvmConfig::Pkvm))
+                    .then(|| Arc::new(Mutex::new(Vec::new()))),
             }))
         }
     }
@@ -1820,6 +1844,9 @@ pub struct KvmVcpu {
     memory_slots: Option<Arc<RwLock<HashMap<u32, KvmMemorySlot>>>>,
     #[cfg(feature = "sev_snp")]
     memory_conversion_handler: Arc<OnceLock<Arc<dyn vm::MemoryConversionHandler>>>,
+    // Follows `fd` so the vCPU fd closes before retained mappings unmap.
+    #[cfg(all(target_arch = "aarch64", feature = "pkvm"))]
+    _retained_mappings: Option<RetainedMappings>,
 }
 
 #[cfg(feature = "sev_snp")]

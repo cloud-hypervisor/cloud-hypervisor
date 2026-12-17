@@ -330,8 +330,9 @@ pub trait Vm: Send + Sync + Any {
     ///
     /// # Safety
     ///
-    /// `[userspace_addr, userspace_addr + memory_size)` must be valid memory,
-    /// and that address range must remain valid until [`Vm::remove_user_memory_region`] is called.
+    /// `[userspace_addr, userspace_addr + memory_size)` must stay mapped until
+    /// [`Vm::remove_user_memory_region`] is called, or until the VM and its
+    /// vCPUs are closed when [`Vm::can_remove_user_memory_region`] is `false`.
     #[expect(clippy::too_many_arguments)]
     unsafe fn create_user_memory_region(
         &self,
@@ -356,6 +357,13 @@ pub trait Vm: Send + Sync + Any {
         userspace_addr: *mut u8,
         readonly: bool,
     ) -> Result<()>;
+    /// Returns whether user memory regions can be removed before VM teardown.
+    fn can_remove_user_memory_region(&self) -> bool {
+        true
+    }
+
+    /// Keeps a backing mapping alive until the VM and its vCPUs are closed.
+    fn retain_memory_mapping(&self, _mapping: Box<dyn Any + Send + Sync>) {}
     /// Returns the preferred CPU target type which can be emulated by KVM on underlying host.
     #[cfg(target_arch = "aarch64")]
     fn get_preferred_target(&self, kvi: &mut crate::VcpuInit) -> Result<()>;

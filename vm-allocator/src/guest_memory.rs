@@ -171,7 +171,7 @@ impl GuestRegion {
             if *registered {
                 return Err(Error::AlreadyRegistered);
             }
-            // SAFETY: the region keeps its mapping alive until after slot removal.
+            // SAFETY: mapping stays alive until slot removal or VM teardown.
             unsafe {
                 vm.create_user_memory_region(
                     self.slot.unwrap(),
@@ -401,14 +401,22 @@ impl Drop for GuestRegion {
     fn drop(&mut self) {
         let memory_size = self.region.size();
         let userspace_addr = self.region.as_ptr();
-        if *self.registered.get_mut().unwrap()
-            && let Err(e) = self.unregister()
-        {
-            error!(
-                "FATAL: Error releasing memory region: {}",
-                flatten_error_chain_to_string(&e)
-            );
-            process::exit(1);
+        if *self.registered.get_mut().unwrap() {
+            let vm = self.vm.as_ref().unwrap();
+            if !vm.can_remove_user_memory_region() {
+                // Drop MmapRegion before any raw AlignedMapping backing.
+                let mmap = self.region.get_mmap();
+                let aligned = self.aligned_mapping.take();
+                vm.retain_memory_mapping(Box::new((mmap, aligned)));
+                return;
+            }
+            if let Err(e) = self.unregister() {
+                error!(
+                    "FATAL: Error releasing memory region: {}",
+                    flatten_error_chain_to_string(&e)
+                );
+                process::exit(1);
+            }
         }
         if self.mergeable {
             // SAFETY: the address and size are valid as the region was
