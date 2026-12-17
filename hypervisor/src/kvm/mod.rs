@@ -170,6 +170,10 @@ const KVM_REG_ARM_TIMER_CNT: u64 = KVM_REG_ARM64
     | ((3_u64 << KVM_REG_ARM64_SYSREG_CRM_SHIFT) & KVM_REG_ARM64_SYSREG_CRM_MASK as u64)
     | (2_u64 & KVM_REG_ARM64_SYSREG_OP2_MASK as u64);
 
+// KVM_VM_TYPE_ARM_PROTECTED (Linux >= 7.1), not yet in kvm-bindings.
+#[cfg(all(target_arch = "aarch64", feature = "pkvm"))]
+const KVM_VM_TYPE_ARM_PROTECTED: u64 = 1 << 31;
+
 #[cfg(target_arch = "aarch64")]
 const NANOS_PER_SECOND: u128 = 1_000_000_000;
 
@@ -1544,8 +1548,14 @@ impl hypervisor::Hypervisor for KvmHypervisor {
         // size from the host and use that when creating the VM, which may
         // avoid unnecessary VM creation failures.
         #[cfg(target_arch = "aarch64")]
-        if self.kvm.check_extension(Cap::ArmVmIPASize) {
-            vm_type = self.kvm.get_host_ipa_limit().try_into().unwrap();
+        {
+            if self.kvm.check_extension(Cap::ArmVmIPASize) {
+                vm_type = self.kvm.get_host_ipa_limit().try_into().unwrap();
+            }
+            #[cfg(feature = "pkvm")]
+            if matches!(_config.cvm, Some(crate::CvmConfig::Pkvm)) {
+                vm_type |= KVM_VM_TYPE_ARM_PROTECTED;
+            }
         }
 
         #[cfg(target_arch = "x86_64")]
@@ -1554,7 +1564,19 @@ impl hypervisor::Hypervisor for KvmHypervisor {
                 None => KVM_X86_DEFAULT_VM.into(),
                 #[cfg(feature = "sev_snp")]
                 Some(CvmConfig::SevSnp { .. }) => KVM_X86_SNP_VM.into(),
+                #[cfg(feature = "pkvm")]
+                Some(crate::CvmConfig::Pkvm) => {
+                    return Err(hypervisor::HypervisorError::PkvmNotSupported);
+                }
             };
+        }
+
+        #[cfg(all(
+            not(any(target_arch = "aarch64", target_arch = "x86_64")),
+            feature = "pkvm"
+        ))]
+        if matches!(_config.cvm, Some(crate::CvmConfig::Pkvm)) {
+            return Err(hypervisor::HypervisorError::PkvmNotSupported);
         }
 
         loop {
@@ -1663,6 +1685,7 @@ impl hypervisor::Hypervisor for KvmHypervisor {
         {
             Ok(Arc::new(KvmVm {
                 fd: Arc::new(fd),
+
                 memory_slots: None,
             }))
         }
