@@ -332,6 +332,16 @@ pub enum VmType {
     SevSnp,
 }
 
+impl VmType {
+    pub fn display_name(self) -> &'static str {
+        match self {
+            VmType::Default => "default",
+            #[cfg(feature = "sev_snp")]
+            VmType::SevSnp => "SEV-SNP",
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 #[error("VmType {0} is not supported")]
 pub struct ParseVmTypeError(String);
@@ -357,13 +367,21 @@ pub enum CvmConfig {
 }
 
 impl CvmConfig {
+    pub fn from_vm_type(vm_type: VmType) -> Option<Self> {
+        match vm_type {
+            VmType::Default => None,
+            #[cfg(feature = "sev_snp")]
+            VmType::SevSnp => Some(CvmConfig::SevSnp { vmsa_features: 0 }),
+        }
+    }
+
     #[cfg(feature = "sev_snp")]
     pub fn new(vm_type: VmType, igvm: Option<&igvm::IgvmFile>) -> Option<Self> {
         match vm_type {
-            VmType::Default => None,
             VmType::SevSnp => Some(CvmConfig::SevSnp {
                 vmsa_features: igvm.map_or(0, sev_features),
             }),
+            other => Self::from_vm_type(other),
         }
     }
 }

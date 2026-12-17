@@ -726,16 +726,16 @@ impl Vm {
 
     /// Determine if VIRTIO_F_ACCESS_PLATFORM should be forced based on
     /// confidential computing features.
-    fn should_force_access_platform(_config: &Arc<Mutex<VmConfig>>) -> bool {
+    fn should_force_access_platform(config: &Arc<Mutex<VmConfig>>) -> bool {
         #[cfg(feature = "sev_snp")]
         {
-            let config = _config.lock().unwrap();
-            #[cfg(feature = "sev_snp")]
-            if config.is_sev_snp_enabled() {
-                return true;
-            }
+            config.lock().unwrap().confidential_vm_type().is_some()
         }
-        false
+        #[cfg(not(feature = "sev_snp"))]
+        {
+            let _ = config;
+            false
+        }
     }
 
     /// Determine if VM should stop on boot (for debugging).
@@ -1344,10 +1344,11 @@ impl Vm {
                 vm_config.lock().unwrap().deref().into();
             #[cfg(feature = "sev_snp")]
             {
-                hv_config.cvm =
-                    vm_config.lock().unwrap().vm_type().and_then(|vm_type| {
-                        hypervisor::CvmConfig::new(vm_type, igvm_file.as_ref())
-                    });
+                hv_config.cvm = vm_config
+                    .lock()
+                    .unwrap()
+                    .supported_vm_type()
+                    .and_then(|vm_type| hypervisor::CvmConfig::new(vm_type, igvm_file.as_ref()));
             }
             Self::create_hypervisor_vm(hypervisor.as_ref(), hv_config)?
         };
@@ -2386,10 +2387,12 @@ impl Vm {
     }
 
     pub fn add_vdpa(&mut self, mut vdpa_cfg: VdpaConfig) -> Result<PciDeviceInfo> {
-        // vDPA devices aren't supported with SEV-SNP
+        // vDPA devices aren't supported with confidential VMs
         #[cfg(feature = "sev_snp")]
-        if self.config.lock().unwrap().is_sev_snp_enabled() {
-            return Err(Error::ConfigValidation(ValidationError::SevSnpNoVdpa));
+        if let Some(vm_type) = self.config.lock().unwrap().confidential_vm_type() {
+            return Err(Error::ConfigValidation(
+                ValidationError::ConfidentialVmNoVdpa(vm_type),
+            ));
         }
 
         let pci_device_info = self

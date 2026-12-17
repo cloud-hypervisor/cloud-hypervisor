@@ -480,12 +480,9 @@ enum PostcopyError {
 impl From<&VmConfig> for hypervisor::HypervisorVmConfig {
     fn from(_value: &VmConfig) -> Self {
         hypervisor::HypervisorVmConfig {
-            #[cfg(feature = "sev_snp")]
             cvm: _value
-                .vm_type()
-                .and_then(|vm_type| hypervisor::CvmConfig::new(vm_type, None)),
-            #[cfg(not(feature = "sev_snp"))]
-            cvm: None,
+                .supported_vm_type()
+                .and_then(hypervisor::CvmConfig::from_vm_type),
             #[cfg(feature = "sev_snp")]
             mem_size: _value.memory.total_size(),
             nested: _value.cpus.nested,
@@ -1608,6 +1605,13 @@ impl Vmm {
 
         let vm_migration_config: VmMigrationConfig = serde_json::from_slice(&data)
             .map_err(MigrationReceiveError::DeserializeConfig)
+            .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
+
+        vm_migration_config
+            .vm_config
+            .lock()
+            .unwrap()
+            .validate_vm_type()
             .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
 
         {
@@ -2949,6 +2953,11 @@ impl RequestHandler for Vmm {
                 let vm_config = Arc::new(Mutex::new(
                     recv_vm_config(source_url).map_err(VmError::Restore)?,
                 ));
+                vm_config
+                    .lock()
+                    .unwrap()
+                    .validate_vm_type()
+                    .map_err(VmError::ConfigValidation)?;
                 restore_cfg
                     .validate(&vm_config.lock().unwrap().clone())
                     .map_err(VmError::ConfigValidation)?;
