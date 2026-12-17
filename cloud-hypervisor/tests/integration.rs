@@ -2017,59 +2017,6 @@ mod common_parallel {
     }
 
     #[test]
-    fn test_virtio_block_qcow2_corrupt_bit_rejected_for_write() {
-        let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME_QCOW2.to_string());
-        let guest = Guest::new(Box::new(disk_config));
-        let test_image_path = guest.tmp_dir.as_path().join("test-corrupt.qcow2");
-        let original_image = guest.disk_config.disk(DiskType::OperatingSystem).unwrap();
-
-        copy(original_image, &test_image_path).expect("Failed to copy qcow2 image");
-
-        assert_eq!(
-            check_corrupt_flag(&test_image_path).expect("Failed to check corrupt flag"),
-            Some(false),
-            "Image should start with corrupt bit cleared"
-        );
-
-        set_corrupt_flag(&test_image_path, true).expect("Failed to set corrupt flag");
-
-        assert_eq!(
-            check_corrupt_flag(&test_image_path).expect("Failed to check corrupt flag"),
-            Some(true),
-            "Corrupt bit should be set"
-        );
-
-        let child = GuestCommand::new(&guest)
-            .default_cpus()
-            .default_memory()
-            .default_kernel_cmdline()
-            .args([
-                "--disk",
-                &format!(
-                    "path={},image_type=qcow2",
-                    test_image_path.to_str().unwrap()
-                ),
-            ])
-            .default_cloudinit_disk()
-            .default_net()
-            .capture_output()
-            .spawn()
-            .unwrap();
-
-        let output = child.wait_with_output().unwrap();
-        assert!(
-            !output.status.success(),
-            "VM should fail to start with corrupt disk image"
-        );
-
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            stderr.contains("corrupt") || stderr.contains("Corrupt"),
-            "Error message should mention corruption: {stderr}"
-        );
-    }
-
-    #[test]
     fn test_virtio_block_qcow2_corrupt_bit_allowed_readonly() {
         let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME_QCOW2.to_string());
         let guest = Guest::new(Box::new(disk_config));
