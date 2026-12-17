@@ -330,6 +330,8 @@ pub enum VmType {
     Default,
     #[cfg(feature = "sev_snp")]
     SevSnp,
+    #[cfg(all(target_arch = "aarch64", feature = "pkvm"))]
+    Pkvm,
 }
 
 impl fmt::Display for VmType {
@@ -338,6 +340,8 @@ impl fmt::Display for VmType {
             VmType::Default => "default",
             #[cfg(feature = "sev_snp")]
             VmType::SevSnp => "SEV-SNP",
+            #[cfg(all(target_arch = "aarch64", feature = "pkvm"))]
+            VmType::Pkvm => "pKVM",
         };
         f.write_str(name)
     }
@@ -355,6 +359,8 @@ impl FromStr for VmType {
             "default" => Ok(VmType::Default),
             #[cfg(feature = "sev_snp")]
             "sev_snp" => Ok(VmType::SevSnp),
+            #[cfg(all(target_arch = "aarch64", feature = "pkvm"))]
+            "pkvm" => Ok(VmType::Pkvm),
             _ => Err(ParseVmTypeError(s.to_owned())),
         }
     }
@@ -365,6 +371,8 @@ impl FromStr for VmType {
 pub enum CvmConfig {
     #[cfg(feature = "sev_snp")]
     SevSnp { vmsa_features: u64 },
+    #[cfg(all(target_arch = "aarch64", feature = "pkvm"))]
+    Pkvm,
 }
 
 impl CvmConfig {
@@ -373,6 +381,8 @@ impl CvmConfig {
             VmType::Default => None,
             #[cfg(feature = "sev_snp")]
             VmType::SevSnp => Some(CvmConfig::SevSnp { vmsa_features: 0 }),
+            #[cfg(all(target_arch = "aarch64", feature = "pkvm"))]
+            VmType::Pkvm => Some(CvmConfig::Pkvm),
         }
     }
 

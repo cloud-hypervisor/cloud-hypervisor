@@ -372,6 +372,10 @@ impl hypervisor::Hypervisor for MshvHypervisor {
             None => VmType::Normal,
             #[cfg(feature = "sev_snp")]
             Some(CvmConfig::SevSnp { .. }) => VmType::Snp,
+            #[cfg(all(target_arch = "aarch64", feature = "pkvm"))]
+            Some(crate::CvmConfig::Pkvm) => {
+                return Err(hypervisor::HypervisorError::PkvmNotSupported);
+            }
         };
 
         let mut create_args = self.mshv.make_default_partition_create_arg(mshv_vm_type);
