@@ -2,8 +2,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 use std::collections::HashMap;
-use std::fs::{File, OpenOptions};
-use std::io::{BufRead, Read, Seek, SeekFrom, Write};
+use std::fs::File;
+use std::io::{BufRead, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::string::String;
@@ -20,7 +20,6 @@ use wait_timeout::ChildExt;
 
 use crate::common::QemuImgCommand;
 
-const QCOW2_INCOMPATIBLE_FEATURES_OFFSET: u64 = 72;
 // 10MB is our maximum accepted overhead.
 pub(crate) const MAXIMUM_VMM_OVERHEAD_KB: u32 = 10 * 1024;
 // The KVM SEV-SNP build (igvm+sev_snp+fw_cfg) has a larger size, which the
@@ -1091,31 +1090,6 @@ fn get_qcow2_v3_info(path: &Path) -> Result<Option<serde_json::Value>, String> {
 
 pub(crate) fn check_dirty_flag(path: &Path) -> Result<Option<bool>, String> {
     Ok(get_qcow2_v3_info(path)?.and_then(|info| info["dirty-flag"].as_bool()))
-}
-
-pub(crate) fn check_corrupt_flag(path: &Path) -> Result<Option<bool>, String> {
-    Ok(get_qcow2_v3_info(path)?
-        .and_then(|info| info["format-specific"]["data"]["corrupt"].as_bool()))
-}
-
-pub(crate) fn set_corrupt_flag(path: &Path, corrupt: bool) -> io::Result<()> {
-    let mut file = OpenOptions::new().read(true).write(true).open(path)?;
-
-    file.seek(SeekFrom::Start(QCOW2_INCOMPATIBLE_FEATURES_OFFSET))?;
-    let mut buf = [0u8; 8];
-    file.read_exact(&mut buf)?;
-    let mut features = u64::from_be_bytes(buf);
-
-    if corrupt {
-        features |= 0x02;
-    } else {
-        features &= !0x02;
-    }
-
-    file.seek(SeekFrom::Start(QCOW2_INCOMPATIBLE_FEATURES_OFFSET))?;
-    file.write_all(&features.to_be_bytes())?;
-    file.sync_all()?;
-    Ok(())
 }
 
 fn resolve_disk_path(path_or_image_name: impl AsRef<Path>) -> PathBuf {
