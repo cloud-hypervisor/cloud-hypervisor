@@ -11711,7 +11711,9 @@ mod common_parallel {
         let output = child.wait_with_output().unwrap();
         handle_child_output(r, &output);
 
+        let event_path_restored = temp_event_monitor_path(&guest.tmp_dir);
         let mut child = GuestCommand::new(&guest)
+            .args(["--event-monitor", &format!("path={event_path_restored}")])
             .args([
                 "--restore",
                 &format!("source_url=file://{snapshot_dir},resume=on"),
@@ -11720,6 +11722,11 @@ mod common_parallel {
             .spawn()
             .unwrap();
         let r = panic::catch_unwind(|| {
+            assert!(wait_for_latest_events_exact_str(
+                Duration::from_secs(30),
+                &["resumed"],
+                &event_path_restored,
+            ));
             guest.wait_for_ssh(Duration::from_secs(30)).unwrap();
             assert_eq!(
                 guest.ssh_command(read_item).unwrap(),
@@ -12583,7 +12590,9 @@ mod common_parallel {
 
         // Exceed the clock tolerance so a frozen RTC fails after restore.
         thread::sleep(Duration::from_secs(5));
+        let event_path_restored = temp_event_monitor_path(&guest.tmp_dir);
         let mut child = GuestCommand::new(&guest)
+            .args(["--event-monitor", &format!("path={event_path_restored}")])
             .args([
                 "--restore",
                 &format!("source_url=file://{snapshot_dir},resume=on"),
@@ -12593,6 +12602,11 @@ mod common_parallel {
             .unwrap();
 
         let r = panic::catch_unwind(|| {
+            assert!(wait_for_latest_events_exact_str(
+                Duration::from_secs(30),
+                &["resumed"],
+                &event_path_restored,
+            ));
             guest.wait_for_ssh(Duration::from_secs(30)).unwrap();
             let before = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
