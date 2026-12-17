@@ -784,6 +784,25 @@ impl VhostUserHandle {
         &mut self.vu
     }
 
+    pub(super) fn is_socket_alive(&self) -> Result<bool> {
+        let epoll = Epoll::new().map_err(Error::EpollCreate)?;
+        epoll
+            .ctl(
+                ControlOperation::Add,
+                self.vu.as_raw_fd(),
+                EpollEvent::new(EventSet::HANG_UP | EventSet::ERROR, 0),
+            )
+            .map_err(Error::EpollCtl)?;
+        let mut events = [EpollEvent::default(); 1];
+        loop {
+            match epoll.wait(0, &mut events) {
+                Ok(count) => return Ok(count == 0),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(Error::EpollWait(e)),
+            }
+        }
+    }
+
     pub fn pause(&mut self) -> Result<()> {
         if self.ready {
             self.enable_vrings(self.queue_indexes.clone(), false)?;

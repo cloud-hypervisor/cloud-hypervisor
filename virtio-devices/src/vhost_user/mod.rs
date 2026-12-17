@@ -383,6 +383,19 @@ impl<S: VhostUserFrontendReqHandler> VhostUserEpollHandler<S> {
         Ok(())
     }
 
+    fn is_disconnected(&self) -> result::Result<bool, EpollHelperError> {
+        if self.disconnected.load(Ordering::Relaxed) {
+            return Ok(true);
+        }
+
+        self.vu
+            .lock()
+            .unwrap()
+            .is_socket_alive()
+            .map(|alive| !alive)
+            .map_err(|e| EpollHelperError::HandleEvent(e.into()))
+    }
+
     fn reconnect(&mut self, helper: &mut EpollHelper) -> result::Result<(), EpollHelperError> {
         info!(
             "vhost-user backend for socket {} disconnected, attempting reconnection",
@@ -481,7 +494,12 @@ impl<S: VhostUserFrontendReqHandler> EpollHelperHandler for VhostUserEpollHandle
     ) -> result::Result<(), EpollHelperError> {
         let ev_type = event.data as u16;
         let result = match ev_type {
-            HUP_CONNECTION_EVENT => self.reconnect(helper),
+            HUP_CONNECTION_EVENT => {
+                if self.is_disconnected()? {
+                    self.reconnect(helper)?;
+                }
+                Ok(())
+            }
             BACKEND_REQ_EVENT => {
                 if let Some(backend_req_handler) = self.backend_req_handler.as_mut() {
                     match backend_req_handler.handle_request() {
