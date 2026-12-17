@@ -1458,6 +1458,14 @@ impl VmConfig {
             zone.apply_landlock(&mut landlock)?;
         }
 
+        // Allow read-only access to the VMM's own pagemap so MemoryManager can
+        // detect populated pages in MAP_PRIVATE regions for sparse migration
+        // and snapshots.
+        let pagemap_path = Path::new("/proc/self/pagemap");
+        if pagemap_path.exists() {
+            landlock.add_rule_with_access(pagemap_path, "r")?;
+        }
+
         for disk in &self.disks {
             disk.apply_landlock(&mut landlock)?;
         }

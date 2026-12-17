@@ -39,7 +39,35 @@ impl PageMap {
         len: u64,
         merge_gap: u64,
     ) -> io::Result<Vec<Range<u64>>> {
+        self.ranges_matching(addr, len, merge_gap, is_private)
+    }
+
+    /// Returns the populated (present or swapped) pages in `[addr, addr + len)`
+    /// as byte ranges relative to `addr`. Populated pages spaced by `merge_gap`
+    /// pages or less come back as one range.
+    pub(crate) fn populated_ranges(
+        &self,
+        addr: u64,
+        len: u64,
+        merge_gap: u64,
+    ) -> io::Result<Vec<Range<u64>>> {
+        self.ranges_matching(addr, len, merge_gap, is_populated)
+    }
+
+    fn ranges_matching(
+        &self,
+        addr: u64,
+        len: u64,
+        merge_gap: u64,
+        predicate: impl Fn(u64) -> bool,
+    ) -> io::Result<Vec<Range<u64>>> {
         let page_size = get_page_size();
+        if !addr.is_multiple_of(page_size) || !len.is_multiple_of(page_size) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "pagemap range must be page-aligned",
+            ));
+        }
         let first_page = addr / page_size;
         let pages = len / page_size;
         let mut ranges: Vec<Range<u64>> = Vec::new();
@@ -51,7 +79,7 @@ impl PageMap {
             self.file
                 .read_exact_at(entries, (first_page + page) * ENTRY_SIZE)?;
             for (i, entry) in entries.as_chunks::<8>().0.iter().enumerate() {
-                if !is_private(u64::from_ne_bytes(*entry)) {
+                if !predicate(u64::from_ne_bytes(*entry)) {
                     continue;
                 }
                 let index = page + i as u64;
@@ -73,6 +101,11 @@ impl PageMap {
 // A present or swapped page without the file bit no longer reads from the file.
 fn is_private(entry: u64) -> bool {
     entry & (PRESENT | SWAPPED) != 0 && entry & FILE_PAGE == 0
+}
+
+// Any page backed by RAM or swap is populated and may hold non-zero data.
+fn is_populated(entry: u64) -> bool {
+    entry & (PRESENT | SWAPPED) != 0
 }
 
 #[cfg(test)]
@@ -125,6 +158,36 @@ mod tests {
                 .private_ranges(region.as_ptr() as u64, 32 * page, 0)
                 .unwrap(),
             vec![page..3 * page, 6 * page..7 * page, 20 * page..21 * page]
+        );
+    }
+
+    #[test]
+    fn populated_ranges_reports_touched_anonymous_pages_only() {
+        let page = get_page_size() as usize;
+        let region = MmapRegion::<()>::build(
+            None,
+            64 * page,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+        )
+        .unwrap();
+        let memory = region.as_volatile_slice();
+        for index in [2, 3, 7, 40] {
+            memory.write_obj(0xab_u8, index * page).unwrap();
+        }
+        let page = page as u64;
+        let pagemap = PageMap::open().unwrap();
+        assert_eq!(
+            pagemap
+                .populated_ranges(region.as_ptr() as u64, 64 * page, 8)
+                .unwrap(),
+            vec![2 * page..8 * page, 40 * page..41 * page]
+        );
+        assert_eq!(
+            pagemap
+                .populated_ranges(region.as_ptr() as u64, 64 * page, 0)
+                .unwrap(),
+            vec![2 * page..4 * page, 7 * page..8 * page, 40 * page..41 * page,]
         );
     }
 }

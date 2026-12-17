@@ -519,6 +519,7 @@ pub struct MemoryManager {
     user_provided_zones: bool,
     snapshot_memory_ranges: MemoryRangeTable,
     cow_source: Option<CowSource>,
+    pagemap: Option<PageMap>,
     memory_zones: MemoryZones,
     log_dirty: bool, // Enable dirty logging for created RAM regions
     arch_mem_regions: Vec<ArchMemRegion>,
@@ -2821,6 +2822,7 @@ impl MemoryManager {
             user_provided_zones,
             snapshot_memory_ranges: MemoryRangeTable::default(),
             cow_source: None,
+            pagemap: PageMap::open().ok(),
             memory_zones,
             guest_ram_regions: Vec::new(),
             uffd_handler: None,
@@ -3532,12 +3534,19 @@ impl MemoryManager {
         &self,
         mode: MemoryRangePolicy,
     ) -> result::Result<MemoryRangeTable, MigratableError> {
-        Self::memory_range_table_from_zones(&self.memory_zones, mode)
+        Self::memory_range_table_from_zones(
+            &self.memory_zones,
+            mode,
+            self.pagemap.as_ref(),
+            self.cow_source.as_ref(),
+        )
     }
 
     fn memory_range_table_from_zones(
         memory_zones: &MemoryZones,
         mode: MemoryRangePolicy,
+        pagemap: Option<&PageMap>,
+        cow_source: Option<&CowSource>,
     ) -> result::Result<MemoryRangeTable, MigratableError> {
         let mut table = MemoryRangeTable::default();
 
@@ -3572,9 +3581,12 @@ impl MemoryManager {
                         }
                     }
                     MemoryRangePolicy::Sparse => {
-                        if let Some(file_offset) = shared_file_offset
-                            && let Some(ranges) = Self::sparse_extents(file_offset, gpa, len)
-                        {
+                        let ranges = if let Some(file_offset) = shared_file_offset {
+                            Self::sparse_extents(file_offset, gpa, len)
+                        } else {
+                            Self::sparse_private_ranges(region, gpa, len, pagemap, cow_source)
+                        };
+                        if let Some(ranges) = ranges {
                             for range in ranges {
                                 table.push(range);
                             }
@@ -3590,6 +3602,67 @@ impl MemoryManager {
         // Memory zones iterate in hash order.
         table.sort();
         Ok(table)
+    }
+
+    /// Return the populated ranges of a `MAP_PRIVATE` region (anonymous,
+    /// file-backed, or CoW-restored), or `None` to fall back to the full
+    /// region.
+    fn sparse_private_ranges(
+        region: &GuestRegion,
+        gpa: u64,
+        len: u64,
+        pagemap: Option<&PageMap>,
+        cow_source: Option<&CowSource>,
+    ) -> Option<Vec<MemoryRange>> {
+        let pagemap = cow_source.map(|c| &c.pagemap).or(pagemap)?;
+        let populated = pagemap
+            .populated_ranges(region.as_ptr() as u64, len, PRIVATE_PAGES_MERGE_GAP)
+            .ok()?;
+        let mut ranges: Vec<MemoryRange> = populated
+            .into_iter()
+            .map(|r| MemoryRange {
+                gpa: gpa + r.start,
+                length: r.end - r.start,
+            })
+            .collect();
+
+        // Include non-hole backing-file extents so unfaulted file-backed or
+        // CoW-restored pages are never skipped.
+        if let Some(file_offset) = region.file_offset() {
+            ranges.extend(Self::sparse_extents(file_offset, gpa, len)?);
+            return Some(merge_ranges(ranges));
+        }
+        if let Some(cow) = cow_source {
+            let region_end = gpa.checked_add(len)?;
+            let mut file_cursor: u64 = 0;
+            for saved in cow.ranges.ranges() {
+                let saved_end = saved.gpa.checked_add(saved.length)?;
+                let ov_start = gpa.max(saved.gpa);
+                let ov_end = region_end.min(saved_end);
+                if ov_start < ov_end {
+                    let file_off = file_cursor + (ov_start - saved.gpa);
+                    let file_end = file_off + (ov_end - ov_start);
+                    let mut cursor = file_off;
+                    loop {
+                        match next_data_extent(cow.file.as_fd(), cursor, file_end) {
+                            Ok(Some((data_off, ext_len))) => {
+                                ranges.push(MemoryRange {
+                                    gpa: ov_start + (data_off - file_off),
+                                    length: ext_len,
+                                });
+                                cursor = data_off + ext_len;
+                            }
+                            Ok(None) => break,
+                            Err(_) => return None,
+                        }
+                    }
+                }
+                file_cursor += saved.length;
+            }
+            return Some(merge_ranges(ranges));
+        }
+
+        Some(ranges)
     }
 
     /// Return the populated extents of a memory range, or `None` if the
@@ -4273,26 +4346,47 @@ impl Transportable for MemoryManager {
 
         for range in self.snapshot_memory_ranges.ranges() {
             let mut wrote_sparse = false;
-            if sparse_layout
-                && let Some(region) = guest_memory.find_region(GuestAddress(range.gpa))
-                && (region.flags() & libc::MAP_SHARED) == libc::MAP_SHARED
-                && let Some(file_offset) = region.file_offset()
+            if sparse_layout && let Some(region) = guest_memory.find_region(GuestAddress(range.gpa))
             {
-                let region_base = region.start_addr().raw_value();
-                let in_fd_off = file_offset.start()
-                    + range
-                        .gpa
-                        .checked_sub(region_base)
-                        .expect("range outside its region");
-                wrote_sparse = write_region_sparse(
-                    file_offset.file(),
-                    in_fd_off,
-                    &memory_file,
-                    file_cursor,
-                    range.length,
-                )
-                .map_err(Error::SnapshotWriteSparse)
-                .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+                if (region.flags() & libc::MAP_SHARED) == libc::MAP_SHARED
+                    && let Some(file_offset) = region.file_offset()
+                {
+                    let region_base = region.start_addr().raw_value();
+                    let in_fd_off = file_offset.start()
+                        + range
+                            .gpa
+                            .checked_sub(region_base)
+                            .expect("range outside its region");
+                    wrote_sparse = write_region_sparse(
+                        file_offset.file(),
+                        in_fd_off,
+                        &memory_file,
+                        file_cursor,
+                        range.length,
+                    )
+                    .map_err(Error::SnapshotWriteSparse)
+                    .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+                } else if region.file_offset().is_none()
+                    && self.cow_source.is_none()
+                    && let Some(pagemap) = &self.pagemap
+                    && let Ok(host_addr) = guest_memory.get_host_address(GuestAddress(range.gpa))
+                    && let Ok(populated) = pagemap.populated_ranges(
+                        host_addr as u64,
+                        range.length,
+                        PRIVATE_PAGES_MERGE_GAP,
+                    )
+                {
+                    for sub in populated {
+                        write_guest_range(
+                            &*guest_memory,
+                            &mut memory_file,
+                            file_cursor + sub.start,
+                            range.gpa + sub.start,
+                            sub.end - sub.start,
+                        )?;
+                    }
+                    wrote_sparse = true;
+                }
             }
 
             if !wrote_sparse {
@@ -4381,6 +4475,27 @@ impl Migratable for MemoryManager {
         }
         Ok(table)
     }
+}
+
+// Sorts and coalesces overlapping or adjacent GPA ranges.
+fn merge_ranges(mut ranges: Vec<MemoryRange>) -> Vec<MemoryRange> {
+    ranges.sort_by_key(|r| r.gpa);
+    let mut merged: Vec<MemoryRange> = Vec::with_capacity(ranges.len());
+    for range in ranges {
+        if range.length == 0 {
+            continue;
+        }
+        if let Some(last) = merged.last_mut() {
+            let last_end = last.gpa + last.length;
+            if range.gpa <= last_end {
+                let new_end = last_end.max(range.gpa + range.length);
+                last.length = new_end - last.gpa;
+                continue;
+            }
+        }
+        merged.push(range);
+    }
+    merged
 }
 
 // Streams guest memory `[gpa, gpa + length)` into `file` at `file_offset`.
@@ -5001,9 +5116,13 @@ mod tests {
         zones.insert("skip".to_string(), skip_zone);
 
         // Snapshots (SkipPersisted) omit zones with MemoryZoneSnapshotPolicy::Skip
-        let snapshot_table =
-            MemoryManager::memory_range_table_from_zones(&zones, MemoryRangePolicy::SkipPersisted)
-                .unwrap();
+        let snapshot_table = MemoryManager::memory_range_table_from_zones(
+            &zones,
+            MemoryRangePolicy::SkipPersisted,
+            None,
+            None,
+        )
+        .unwrap();
         assert_eq!(
             snapshot_table.ranges(),
             &[MemoryRange {
@@ -5014,7 +5133,8 @@ mod tests {
 
         // Full (coredump, postcopy) and Sparse (precopy) include all zones
         for mode in [MemoryRangePolicy::Full, MemoryRangePolicy::Sparse] {
-            let table = MemoryManager::memory_range_table_from_zones(&zones, mode).unwrap();
+            let table =
+                MemoryManager::memory_range_table_from_zones(&zones, mode, None, None).unwrap();
             assert_eq!(
                 table.ranges(),
                 &[
@@ -5029,5 +5149,87 @@ mod tests {
                 ]
             );
         }
+    }
+
+    #[test]
+    fn sparse_memory_range_table_skips_untouched_private_pages() {
+        use vm_memory::VolatileMemory;
+
+        let page = get_page_size();
+        let region = MmapRegion::build(
+            None,
+            (32 * page) as usize,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+        )
+        .unwrap();
+        region
+            .as_volatile_slice()
+            .write_obj(0x42_u8, (3 * page) as usize)
+            .unwrap();
+        let guest_region: Arc<GuestRegion> = Arc::new(
+            vm_memory::GuestRegionMmap::new(region, GuestAddress(0))
+                .unwrap()
+                .into(),
+        );
+        let mut zone = MemoryZone::new(false, false, page, false, MemoryZoneSnapshotPolicy::Auto);
+        zone.regions.push(guest_region);
+        let mut zones = MemoryZones::new();
+        zones.insert("mem0".to_string(), zone);
+
+        let pagemap = PageMap::open().unwrap();
+        let table = MemoryManager::memory_range_table_from_zones(
+            &zones,
+            MemoryRangePolicy::Sparse,
+            Some(&pagemap),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            table.ranges(),
+            &[MemoryRange {
+                gpa: 3 * page,
+                length: page,
+            }]
+        );
+    }
+
+    #[test]
+    fn merge_ranges_coalesces_unsorted_overlapping_and_adjacent() {
+        let merged = merge_ranges(vec![
+            MemoryRange {
+                gpa: 0x5000,
+                length: 0x2000,
+            },
+            MemoryRange {
+                gpa: 0x1000,
+                length: 0x2000,
+            },
+            MemoryRange {
+                gpa: 0x2000,
+                length: 0x3000,
+            },
+            MemoryRange {
+                gpa: 0x9000,
+                length: 0,
+            },
+            MemoryRange {
+                gpa: 0xa000,
+                length: 0x1000,
+            },
+        ]);
+        assert_eq!(
+            merged,
+            vec![
+                MemoryRange {
+                    gpa: 0x1000,
+                    length: 0x6000,
+                },
+                MemoryRange {
+                    gpa: 0xa000,
+                    length: 0x1000,
+                },
+            ]
+        );
     }
 }
