@@ -441,12 +441,12 @@ impl VsockMuxer {
             host_sock_path,
             epoll_file,
             rxq: MuxerRxQ::new(),
-            conn_map: HashMap::with_capacity(defs::MAX_CONNECTIONS),
-            listener_map: HashMap::with_capacity(defs::MAX_CONNECTIONS + 1),
+            conn_map: HashMap::new(),
+            listener_map: HashMap::new(),
             partial_command_map: Default::default(),
             killq: MuxerKillQ::new(),
             local_port_last: (1u32 << 30) - 1,
-            local_port_map: HashMap::with_capacity(defs::MAX_CONNECTIONS),
+            local_port_map: HashMap::new(),
         };
 
         muxer.add_listener(muxer.host_sock.as_raw_fd(), EpollListener::HostSock)?;
