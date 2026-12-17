@@ -384,12 +384,16 @@ impl<S: VhostUserFrontendReqHandler> VhostUserEpollHandler<S> {
     }
 
     fn reconnect(&mut self, helper: &mut EpollHelper) -> result::Result<(), EpollHelperError> {
-        let result = self.reconnect_inner(helper);
-        if result.is_err() {
-            // If reconnect fails, mark disconnected to avoid repeated failed socket calls.
-            self.disconnected.store(true, Ordering::Relaxed);
-        }
-        result
+        info!(
+            "vhost-user backend for socket {} disconnected, attempting reconnection",
+            self.socket_path
+        );
+        self.reconnect_inner(helper)
+            .map_err(|source| Error::Reconnect {
+                path: self.socket_path.clone(),
+                source,
+            })
+            .map_err(|e| EpollHelperError::HandleEvent(e.into()))
     }
 
     fn reconnect_inner(
@@ -477,18 +481,7 @@ impl<S: VhostUserFrontendReqHandler> EpollHelperHandler for VhostUserEpollHandle
     ) -> result::Result<(), EpollHelperError> {
         let ev_type = event.data as u16;
         let result = match ev_type {
-            HUP_CONNECTION_EVENT => {
-                info!(
-                    "vhost-user backend for socket {} disconnected, attempting reconnection",
-                    self.socket_path
-                );
-                self.reconnect(helper)
-                    .map_err(|source| Error::Reconnect {
-                        path: self.socket_path.clone(),
-                        source,
-                    })
-                    .map_err(|e| EpollHelperError::HandleEvent(e.into()))
-            }
+            HUP_CONNECTION_EVENT => self.reconnect(helper),
             BACKEND_REQ_EVENT => {
                 if let Some(backend_req_handler) = self.backend_req_handler.as_mut() {
                     match backend_req_handler.handle_request() {
