@@ -1719,7 +1719,7 @@ impl Guest {
             .ssh_command("nvidia-smi 2>&1; echo CH_NVIDIA_SMI_STATUS:$?")
             .unwrap_or_else(|e| format!("failed to run nvidia-smi: {e}"));
 
-        if output.contains("NVIDIA L40S") {
+        if output.contains("CH_NVIDIA_SMI_STATUS:0") {
             return true;
         }
 
