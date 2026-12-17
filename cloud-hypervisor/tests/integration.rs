@@ -14498,7 +14498,6 @@ mod windows {
     }
 
     #[test]
-    #[cfg(not(feature = "mshv"))]
     #[cfg(not(target_arch = "aarch64"))]
     fn test_windows_guest_cpu_hotplug() {
         let windows_guest = WindowsGuest::new();
@@ -14510,9 +14509,14 @@ mod windows {
         let tmp_dir = TempDir::new_with_prefix("/tmp/ch").unwrap();
         let api_socket = temp_api_path(&tmp_dir);
 
+        #[cfg(feature = "mshv")]
+        let cpus = "boot=2,max=8";
+        #[cfg(not(feature = "mshv"))]
+        let cpus = "boot=2,max=8,kvm_hyperv=on";
+
         let mut child = GuestCommand::new(windows_guest.guest())
             .args(["--api-socket", &api_socket])
-            .args(["--cpus", "boot=2,max=8,kvm_hyperv=on"])
+            .args(["--cpus", cpus])
             .args(["--memory", "size=4G"])
             .args(["--firmware", ovmf_path.to_str().unwrap()])
             .args(["--serial", "tty"])
