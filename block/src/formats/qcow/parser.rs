@@ -926,8 +926,8 @@ mod tests {
         MAX_CLUSTER_BITS, MIN_CLUSTER_BITS, V2_BARE_HEADER_SIZE, V3_BARE_HEADER_SIZE,
     };
     use super::super::test_util::{
-        DiskOptions, TestImage, compressed_l2_entry, header_field, patch_u32, patch_u64,
-        read_u64_at, write_u64_at,
+        DiskOptions, TestImage, check_corrupt_flag, compressed_l2_entry, header_field, patch_u32,
+        patch_u64, read_u64_at, set_corrupt_flag, write_u64_at,
     };
     use super::super::util::{self, ZERO_FLAG};
     use super::*;
@@ -2367,9 +2367,12 @@ mod tests {
 
     #[test]
     fn corrupt_image_rejected_for_write() {
-        // Test that a corrupt image cannot be opened for writing
-        let header = header_v3_with_incompat_features(IncompatFeatures::CORRUPT.bits());
-        let err = try_open_header(&header).unwrap_err();
+        let image = image_with_header(&valid_header_v3());
+        assert!(!check_corrupt_flag(image.as_file()));
+        set_corrupt_flag(image.as_file(), true);
+        assert!(check_corrupt_flag(image.as_file()));
+
+        let err = image.open().unwrap_err();
         assert_matches!(
             err.kind(),
             BlockErrorKind::CorruptImage,
@@ -2379,11 +2382,11 @@ mod tests {
 
     #[test]
     fn corrupt_image_allowed_readonly() {
-        // Test that a corrupt image can be opened read-only
-        let header = header_v3_with_incompat_features(IncompatFeatures::CORRUPT.bits());
-        let temp = image_with_header(&header);
+        let image = image_with_header(&valid_header_v3());
+        set_corrupt_flag(image.as_file(), true);
+        assert!(check_corrupt_flag(image.as_file()));
 
-        let disk = temp
+        let disk = image
             .open_with(DiskOptions {
                 read_only: true,
                 ..Default::default()
@@ -2394,6 +2397,8 @@ mod tests {
             disk.metadata().header().is_corrupt(),
             "Corrupt bit should be set"
         );
+        drop(disk);
+        assert!(check_corrupt_flag(image.as_file()));
     }
 
     #[test]
