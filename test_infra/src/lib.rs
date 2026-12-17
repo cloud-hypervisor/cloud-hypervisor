@@ -2795,7 +2795,7 @@ pub const MAX_NUM_PCI_SEGMENTS: u16 = 96;
 #[cfg(target_arch = "x86_64")]
 pub mod x86_64 {
     pub const JAMMY_VFIO_IMAGE_NAME: &str =
-        "jammy-server-cloudimg-amd64-custom-vfio-20241012-0.raw";
+        "jammy-server-cloudimg-amd64-custom-vfio-20261216-0.raw";
     pub const JAMMY_IMAGE_NAME: &str = "jammy-server-cloudimg-amd64-custom-20241017-0.raw";
     pub const JAMMY_IMAGE_NAME_VHD: &str = "jammy-server-cloudimg-amd64-custom-20241017-0.vhd";
     pub const JAMMY_IMAGE_NAME_VHDX: &str = "jammy-server-cloudimg-amd64-custom-20241017-0.vhdx";
