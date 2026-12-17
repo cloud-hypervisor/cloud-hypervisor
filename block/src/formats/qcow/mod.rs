@@ -387,6 +387,7 @@ impl disk_file::AsyncDiskFile for QcowDisk {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::mem::forget;
     use std::os::unix::fs::FileExt;
 
     use virtio_bindings::virtio_blk::{VIRTIO_BLK_T_FLUSH, VIRTIO_BLK_T_OUT};
@@ -401,7 +402,9 @@ mod tests {
     use crate::disk_file::{AsyncDiskFile, DiskSize, PhysicalSize};
     use crate::factory::{DiskOpenOptions, open_disk};
     use crate::test_util::shared::QemuImgCommand;
-    use crate::test_util::{execute_virtio_blk_request, read_disk_data};
+    use crate::test_util::{
+        execute_virtio_blk_request, read_disk_data, run_test_subprocess, test_subprocess_arg,
+    };
 
     const TEST_SIZE: u64 = 0x5566_7788;
     const CLUSTER_SIZE: usize = 1 << DEFAULT_CLUSTER_BITS;
@@ -593,6 +596,26 @@ mod tests {
         file.read_exact_at(&mut buf, header::V2_BARE_HEADER_SIZE as u64)
             .unwrap();
         u64::from_be_bytes(buf) & IncompatFeatures::DIRTY.bits() != 0
+    }
+
+    #[test]
+    fn dirty_bit_survives_abrupt_exit() {
+        if let Some(path) = test_subprocess_arg() {
+            let file = File::options().read(true).write(true).open(path).unwrap();
+            let disk = QcowDisk::new(file, false, false, true, false).unwrap();
+            forget(disk);
+            return;
+        }
+
+        let image = QcowTempDisk::new(TEST_SIZE, None, false, true, false)
+            .unwrap()
+            .into_tempfile();
+        assert!(!dirty_bit_is_set(image.as_file()));
+        run_test_subprocess(
+            concat!(module_path!(), "::dirty_bit_survives_abrupt_exit"),
+            image.as_path(),
+        );
+        assert!(dirty_bit_is_set(image.as_file()));
     }
 
     #[test]
