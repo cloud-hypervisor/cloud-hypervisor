@@ -1147,7 +1147,9 @@ macro_rules! platform_syntax {
 impl PlatformConfig {
     #[cfg(feature = "sev_snp")]
     pub const SYNTAX: &'static str = platform_syntax!(",vm_type=default|sev_snp");
-    #[cfg(not(feature = "sev_snp"))]
+    #[cfg(all(feature = "pkvm", not(feature = "sev_snp")))]
+    pub const SYNTAX: &'static str = platform_syntax!(",vm_type=default|pkvm");
+    #[cfg(not(any(feature = "sev_snp", feature = "pkvm")))]
     pub const SYNTAX: &'static str = platform_syntax!();
 
     /// # Safety
@@ -1209,7 +1211,7 @@ impl PlatformConfig {
         }
         #[cfg(feature = "sev_snp")]
         parser.add("sev_snp");
-        #[cfg(feature = "sev_snp")]
+        #[cfg(any(feature = "sev_snp", feature = "pkvm"))]
         parser.add("vm_type");
         parser.parse(platform).map_err(Error::ParsePlatform)?;
 
@@ -1259,12 +1261,12 @@ impl PlatformConfig {
             warn!("Warning: --platform sev_snp is deprecated. Use vm_type=sev_snp.");
         }
 
-        #[cfg(feature = "sev_snp")]
+        #[cfg(any(feature = "sev_snp", feature = "pkvm"))]
         let vm_type = parser
             .convert::<VmType>("vm_type")
             .map_err(Error::ParsePlatform)?
             .unwrap_or_default();
-        #[cfg(not(feature = "sev_snp"))]
+        #[cfg(not(any(feature = "sev_snp", feature = "pkvm")))]
         let vm_type = VmType::default();
 
         let mut platform_config = PlatformConfig {
@@ -6094,6 +6096,25 @@ pub(crate) mod tests {
             image_type: ImageType::Raw,
             ..disk_fixture()
         }
+    }
+
+    #[test]
+    #[cfg(all(target_arch = "aarch64", feature = "pkvm"))]
+    fn test_platform_pkvm_parsing() -> Result<()> {
+        // SAFETY: This test input contains no inherited descriptors.
+        let config = unsafe { PlatformConfig::parse("vm_type=pkvm") }?;
+        assert_eq!(config.vm_type, VmType::Pkvm);
+
+        let json = serde_json::to_value(&config).unwrap();
+        assert_eq!(json["vm_type"], "Pkvm");
+        assert_eq!(
+            serde_json::from_value::<PlatformConfig>(json).unwrap(),
+            config
+        );
+
+        let legacy: PlatformConfig = serde_json::from_str(r#"{"vm_type":"Pkvm"}"#).unwrap();
+        assert_eq!(legacy.vm_type, VmType::Pkvm);
+        Ok(())
     }
 
     #[test]

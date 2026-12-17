@@ -1118,7 +1118,13 @@ components:
           default: true
         vm_type:
           type: string
-          enum: ["Default", "SevSnp"]
+          description: >-
+            Confidential VM type. Pkvm requires an aarch64 KVM build with
+            the pkvm feature enabled.
+          enum:
+            - Default
+            - SevSnp
+            - Pkvm
 
     MemoryZoneConfig:
       required:
