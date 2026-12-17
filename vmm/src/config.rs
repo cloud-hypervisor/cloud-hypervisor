@@ -526,30 +526,33 @@ pub enum ValidationError {
     #[cfg(all(feature = "kvm", feature = "sev_snp"))]
     #[error("SEV-SNP on KVM requires ACPI tables from --fw-cfg-config acpi_table=on")]
     SevSnpRequiresFwCfgAcpi,
-    /// Memory hotplug is not supported with SEV-SNP
+    /// Memory hotplug is not supported with confidential VMs
     #[cfg(feature = "sev_snp")]
-    #[error("Memory hotplug is not supported with SEV-SNP")]
-    SevSnpNoMemoryHotplug,
+    #[error("Memory hotplug is not supported with {0}")]
+    ConfidentialVmNoMemoryHotplug(VmType),
     /// CPU hotplug is not supported with SEV-SNP on MSHV
     #[cfg(feature = "sev_snp")]
     #[error("CPU hotplug is not supported with SEV-SNP on MSHV")]
     SevSnpNoCpuHotplug,
-    /// Huge pages are not supported with SEV-SNP
+    /// Huge pages are not supported with confidential VMs
     #[cfg(feature = "sev_snp")]
-    #[error("Huge pages are not supported with SEV-SNP")]
-    SevSnpNoHugePages,
-    /// A virtual IOMMU is not supported with SEV-SNP
+    #[error("Huge pages are not supported with {0}")]
+    ConfidentialVmNoHugePages(VmType),
+    /// A virtual IOMMU is not supported with confidential VMs
     #[cfg(feature = "sev_snp")]
-    #[error("Virtual IOMMU is not supported with SEV-SNP")]
-    SevSnpNoViommu,
-    /// vDPA devices are not supported with SEV-SNP
+    #[error("Virtual IOMMU is not supported with {0}")]
+    ConfidentialVmNoViommu(VmType),
+    /// vDPA devices are not supported with confidential VMs
     #[cfg(feature = "sev_snp")]
-    #[error("vDPA devices are not supported with SEV-SNP")]
-    SevSnpNoVdpa,
-    /// virtio-pmem devices are not supported with SEV-SNP
+    #[error("vDPA devices are not supported with {0}")]
+    ConfidentialVmNoVdpa(VmType),
+    /// virtio-pmem devices are not supported with confidential VMs
     #[cfg(feature = "sev_snp")]
-    #[error("Persistent memory devices are not supported with SEV-SNP")]
-    SevSnpNoPmem,
+    #[error("Persistent memory devices are not supported with {0}")]
+    ConfidentialVmNoPmem(VmType),
+    /// Requested VM type is not enabled in this VMM build
+    #[error("VM type {0} is not supported in this build")]
+    UnsupportedVmType(VmType),
     /// Passthrough devices require iommufd with SEV-SNP
     #[cfg(feature = "sev_snp")]
     #[error("Passthrough devices require --platform iommufd=on with SEV-SNP")]
@@ -3935,30 +3938,32 @@ impl VmConfig {
                     }
                 }
 
-                if self.memory.hotplug_size() > 0 || self.memory.hotplugged_size() > 0 {
-                    return Err(ValidationError::SevSnpNoMemoryHotplug);
-                }
-
                 #[cfg(not(feature = "kvm"))]
                 if self.cpus.max_vcpus != self.cpus.boot_vcpus {
                     return Err(ValidationError::SevSnpNoCpuHotplug);
                 }
 
-                if self.memory.hugepages_enabled() {
-                    return Err(ValidationError::SevSnpNoHugePages);
-                }
-
-                if !self.vdpa.is_empty() {
-                    return Err(ValidationError::SevSnpNoVdpa);
-                }
-
-                if !self.pmem.is_empty() {
-                    return Err(ValidationError::SevSnpNoPmem);
-                }
-
                 if !self.devices.is_empty() && !self.platform.as_ref().is_none_or(|p| p.iommufd) {
                     return Err(ValidationError::SevSnpRequiresIommufd);
                 }
+            }
+        }
+
+        self.validate_vm_type()?;
+
+        #[cfg(feature = "sev_snp")]
+        if let Some(vm_type) = self.confidential_vm_type() {
+            if self.memory.hotplug_size() > 0 || self.memory.hotplugged_size() > 0 {
+                return Err(ValidationError::ConfidentialVmNoMemoryHotplug(vm_type));
+            }
+            if self.memory.hugepages_enabled() {
+                return Err(ValidationError::ConfidentialVmNoHugePages(vm_type));
+            }
+            if !self.vdpa.is_empty() {
+                return Err(ValidationError::ConfidentialVmNoVdpa(vm_type));
+            }
+            if !self.pmem.is_empty() {
+                return Err(ValidationError::ConfidentialVmNoPmem(vm_type));
             }
         }
         // The 'conflict' check is introduced in commit 24438e0390d3
@@ -4320,8 +4325,10 @@ impl VmConfig {
         self.iommu = self.virtio_iommu_attached();
 
         #[cfg(feature = "sev_snp")]
-        if self.virtio_iommu_attached() && self.is_sev_snp_enabled() {
-            return Err(ValidationError::SevSnpNoViommu);
+        if self.virtio_iommu_attached()
+            && let Some(vm_type) = self.confidential_vm_type()
+        {
+            return Err(ValidationError::ConfidentialVmNoViommu(vm_type));
         }
 
         for landlock_rule in &self.landlock_rules {
@@ -4609,6 +4616,32 @@ impl VmConfig {
 
     pub fn vm_type(&self) -> Option<VmType> {
         self.platform.as_ref().map(|platform| platform.vm_type)
+    }
+
+    /// Returns the configured VM type if supported by this VMM build.
+    pub fn supported_vm_type(&self) -> Option<VmType> {
+        let vm_type = self.vm_type()?;
+        #[allow(unreachable_patterns)]
+        match vm_type {
+            VmType::Default => Some(vm_type),
+            #[cfg(feature = "sev_snp")]
+            VmType::SevSnp => Some(vm_type),
+            _ => None,
+        }
+    }
+
+    pub fn validate_vm_type(&self) -> ValidationResult<()> {
+        if let Some(vm_type) = self.vm_type()
+            && self.supported_vm_type().is_none()
+        {
+            return Err(ValidationError::UnsupportedVmType(vm_type));
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "sev_snp")]
+    pub fn confidential_vm_type(&self) -> Option<VmType> {
+        self.supported_vm_type().filter(|t| *t != VmType::Default)
     }
 
     #[cfg(feature = "sev_snp")]
@@ -9720,14 +9753,18 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             invalid_config.memory.hotplug_size = Some(1);
             assert_eq!(
                 invalid_config.validate(),
-                Err(ValidationError::SevSnpNoMemoryHotplug)
+                Err(ValidationError::ConfidentialVmNoMemoryHotplug(
+                    VmType::SevSnp
+                ))
             );
 
             let mut invalid_config = sev_snp_config.clone();
             invalid_config.memory.hotplugged_size = Some(1);
             assert_eq!(
                 invalid_config.validate(),
-                Err(ValidationError::SevSnpNoMemoryHotplug)
+                Err(ValidationError::ConfidentialVmNoMemoryHotplug(
+                    VmType::SevSnp
+                ))
             );
 
             let mut cpu_config = sev_snp_config.clone();
@@ -9744,7 +9781,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             invalid_config.memory.hugepages = true;
             assert_eq!(
                 invalid_config.validate(),
-                Err(ValidationError::SevSnpNoHugePages)
+                Err(ValidationError::ConfidentialVmNoHugePages(VmType::SevSnp))
             );
 
             let iommu_pci_common = PciDeviceCommonConfig {
@@ -9759,7 +9796,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             }];
             assert_eq!(
                 invalid_config.validate(),
-                Err(ValidationError::SevSnpNoViommu)
+                Err(ValidationError::ConfidentialVmNoViommu(VmType::SevSnp))
             );
 
             let mut invalid_config = sev_snp_config.clone();
@@ -9774,7 +9811,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             });
             assert_eq!(
                 invalid_config.validate(),
-                Err(ValidationError::SevSnpNoViommu)
+                Err(ValidationError::ConfidentialVmNoViommu(VmType::SevSnp))
             );
 
             let mut invalid_config = sev_snp_config.clone();
@@ -9785,7 +9822,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             });
             assert_eq!(
                 invalid_config.validate(),
-                Err(ValidationError::SevSnpNoViommu)
+                Err(ValidationError::ConfidentialVmNoViommu(VmType::SevSnp))
             );
 
             let mut invalid_config = sev_snp_config.clone();
@@ -9795,14 +9832,14 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             }];
             assert_eq!(
                 invalid_config.validate(),
-                Err(ValidationError::SevSnpNoVdpa)
+                Err(ValidationError::ConfidentialVmNoVdpa(VmType::SevSnp))
             );
 
             let mut invalid_config = sev_snp_config.clone();
             invalid_config.pmem = vec![pmem_fixture()];
             assert_eq!(
                 invalid_config.validate(),
-                Err(ValidationError::SevSnpNoPmem)
+                Err(ValidationError::ConfidentialVmNoPmem(VmType::SevSnp))
             );
 
             let mut invalid_config = sev_snp_config.clone();
