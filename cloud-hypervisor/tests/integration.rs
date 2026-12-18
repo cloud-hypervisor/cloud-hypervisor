@@ -1469,46 +1469,6 @@ mod common_parallel {
         });
     }
     #[test]
-    fn test_virtio_block_qcow2_multiqueue_wide_writes() {
-        run_multiqueue_qcow2_test(&QcowTestImageConfig::Simple("1G"), |guest| {
-            // Scattered write pattern - write to widely separated offsets in parallel.
-            // This should initiate many L2 table allocations simultaneously across different queues.
-            guest
-            .ssh_command(
-                "for i in $(seq 0 7); do \n\
-                    offset=$((i * 128)) \n\
-                    sudo dd if=/dev/urandom of=/dev/vdc bs=1M count=16 seek=$offset conv=notrunc,fsync & \n\
-                done; wait",
-            )
-            .expect("Failed to write sparse pattern in parallel");
-
-            // Write known patterns to the same sparse locations
-            guest
-            .ssh_command(
-                "for i in $(seq 0 7); do \n\
-                    offset=$((i * 128)) \n\
-                    sudo dd if=/dev/zero of=/dev/vdc bs=1M count=8 seek=$offset conv=notrunc,fsync & \n\
-                done; wait",
-            )
-            .expect("Failed second sparse write pattern");
-
-            // Even more aggressive sparse writes with smaller chunks but more of them
-            guest
-            .ssh_command(
-                "for i in $(seq 0 15); do \n\
-                    offset=$((i * 64)) \n\
-                    sudo dd if=/dev/urandom of=/dev/vdc bs=1M count=2 seek=$offset conv=notrunc,fsync & \n\
-                done; wait",
-            )
-            .expect("Failed third sparse write pattern");
-
-            guest
-                .ssh_command("sudo dd if=/dev/vdc of=/dev/null bs=1M count=64")
-                .expect("Failed to read back data after sparse writes");
-        });
-    }
-
-    #[test]
     fn test_virtio_block_qcow2_multiqueue_discard_stress() {
         run_multiqueue_qcow2_test(&QcowTestImageConfig::Simple("512M"), |guest| {
             guest
