@@ -18,9 +18,8 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use super::super::VsockChannel;
-use super::muxer::{ConnMapKey, MuxerRx};
-use super::{MuxerConnection, defs};
+use super::defs;
+use super::muxer::{ConnMapKey, ConnectionEntry, MuxerRx};
 
 /// The muxer RX queue.
 pub(super) struct MuxerRxQ {
@@ -49,7 +48,7 @@ impl MuxerRxQ {
     ///       that have pending RX data. In that case, the muxer will first drain this queue, and
     ///       then try again to build a synchronized one.
     pub(super) fn from_conn_map(
-        conn_map: &HashMap<ConnMapKey, MuxerConnection>,
+        conn_map: &HashMap<ConnMapKey, ConnectionEntry>,
         start: usize,
     ) -> Self {
         let mut q = VecDeque::new();

@@ -73,6 +73,24 @@ pub(super) struct ConnMapKey {
     peer_port: u32,
 }
 
+/// State of a tracked connection slot in `VsockMuxer::conn_map`.
+pub(super) enum ConnectionEntry {
+    /// Active connection owning its host-side socket.
+    Live(MuxerConnection),
+}
+
+impl ConnectionEntry {
+    pub(super) fn has_pending_rx(&self) -> bool {
+        let Self::Live(conn) = self;
+        conn.has_pending_rx()
+    }
+
+    fn expiry(&self) -> Option<Instant> {
+        let Self::Live(conn) = self;
+        conn.expiry()
+    }
+}
+
 /// A muxer RX queue item.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum MuxerRx {
@@ -161,7 +179,7 @@ pub struct VsockMuxer {
     /// Guest CID.
     cid: u64,
     /// A hash map used to store the active connections.
-    conn_map: HashMap<ConnMapKey, MuxerConnection>,
+    conn_map: HashMap<ConnMapKey, ConnectionEntry>,
     /// A hash map used to store epoll event listeners / handlers.
     listener_map: HashMap<RawFd, EpollListener>,
     /// A hash map used to store partially read "connect" commands.
@@ -676,16 +694,17 @@ impl VsockMuxer {
             if let Some(deadline) = conn.expiry() {
                 self.expiries.insert((deadline, key));
             }
-            self.conn_map.insert(key, conn);
+            self.conn_map.insert(key, ConnectionEntry::Live(conn));
         })
     }
 
     /// Remove a connection from the active connection poll.
     fn remove_connection(&mut self, key: ConnMapKey) {
-        if let Some(conn) = self.conn_map.remove(&key) {
-            if let Some(deadline) = conn.expiry() {
+        if let Some(entry) = self.conn_map.remove(&key) {
+            if let Some(deadline) = entry.expiry() {
                 self.expiries.remove(&(deadline, key));
             }
+            let ConnectionEntry::Live(conn) = entry;
             self.remove_listener(conn.get_polled_fd());
         }
         self.free_local_port(key);
@@ -695,7 +714,7 @@ impl VsockMuxer {
     /// I.e. as soon as we can also let our peer know we're dropping the connection, by sending
     /// it an RST packet.
     fn kill_connection(&mut self, key: ConnMapKey) {
-        let Some(conn) = self.conn_map.get_mut(&key) else {
+        let Some(ConnectionEntry::Live(conn)) = self.conn_map.get_mut(&key) else {
             return;
         };
         if let Some(deadline) = conn.expiry() {
@@ -841,92 +860,76 @@ impl VsockMuxer {
     where
         F: FnOnce(&mut MuxerConnection),
     {
-        if let Some(conn) = self.conn_map.get_mut(&key) {
-            let had_rx = conn.has_pending_rx();
-            let prev_expiry = conn.expiry();
-            let prev_state = conn.state();
+        let Some(ConnectionEntry::Live(conn)) = self.conn_map.get_mut(&key) else {
+            return;
+        };
+        let had_rx = conn.has_pending_rx();
+        let prev_expiry = conn.expiry();
+        let prev_state = conn.state();
 
-            mut_fn(conn);
+        mut_fn(conn);
 
-            // If this is a host-initiated connection that has just become established, we'll have
-            // to send an ack message to the host end.
-            if prev_state == ConnState::LocalInit && conn.state() == ConnState::Established {
-                let msg = format!("OK {}\n", key.local_port);
-                match conn.send_bytes_raw(msg.as_bytes()) {
-                    Ok(written) if written == msg.len() => (),
-                    Ok(_) => {
-                        // If we can't write a dozen bytes to a pristine connection something
-                        // must be really wrong. Killing it.
-                        conn.kill();
-                        warn!("vsock: unable to fully write connection ack msg.");
-                    }
-                    Err(err) => {
-                        conn.kill();
-                        warn!("vsock: unable to ack host connection: {err}");
-                    }
+        // If this is a host-initiated connection that has just become established, we'll have
+        // to send an ack message to the host end.
+        if prev_state == ConnState::LocalInit && conn.state() == ConnState::Established {
+            let msg = format!("OK {}\n", key.local_port);
+            match conn.send_bytes_raw(msg.as_bytes()) {
+                Ok(written) if written == msg.len() => (),
+                Ok(_) => {
+                    // If we can't write a dozen bytes to a pristine connection something
+                    // must be really wrong. Killing it.
+                    conn.kill();
+                    warn!("vsock: unable to fully write connection ack msg.");
+                }
+                Err(err) => {
+                    conn.kill();
+                    warn!("vsock: unable to ack host connection: {err}");
                 }
             }
+        }
 
-            // If the connection wasn't previously scheduled for RX, add it to our RX queue.
-            if !had_rx && conn.has_pending_rx() {
-                self.rxq.push(MuxerRx::ConnRx(key));
+        // If the connection wasn't previously scheduled for RX, add it to our RX queue.
+        if !had_rx && conn.has_pending_rx() {
+            self.rxq.push(MuxerRx::ConnRx(key));
+        }
+
+        let new_expiry = conn.expiry();
+        if prev_expiry != new_expiry {
+            if let Some(deadline) = prev_expiry {
+                self.expiries.remove(&(deadline, key));
             }
-
-            let new_expiry = conn.expiry();
-            if prev_expiry != new_expiry {
-                if let Some(deadline) = prev_expiry {
-                    self.expiries.remove(&(deadline, key));
-                }
-                if let Some(deadline) = new_expiry {
-                    self.expiries.insert((deadline, key));
-                }
+            if let Some(deadline) = new_expiry {
+                self.expiries.insert((deadline, key));
             }
+        }
 
-            let fd = conn.get_polled_fd();
-            let new_evset = conn.get_polled_evset();
-            if new_evset.is_empty() {
-                // If the connection no longer needs epoll notifications, remove its listener
-                // from our list.
-                self.remove_listener(fd);
-                return;
-            }
-            if let Some(EpollListener::Connection { evset, .. }) = self.listener_map.get_mut(&fd) {
-                if *evset != new_evset {
-                    // If the set of events that the connection is interested in has changed,
-                    // we need to update its epoll listener.
-                    debug!(
-                        "vsock: updating listener for (lp={}, pp={}): old={:?}, new={:?}",
-                        key.local_port, key.peer_port, *evset, new_evset
-                    );
+        let fd = conn.get_polled_fd();
+        let new_evset = conn.get_polled_evset();
+        if new_evset.is_empty() {
+            // If the connection no longer needs epoll notifications, remove its listener
+            // from our list.
+            self.remove_listener(fd);
+            return;
+        }
+        if let Some(EpollListener::Connection { evset, .. }) = self.listener_map.get_mut(&fd) {
+            if *evset != new_evset {
+                // If the set of events that the connection is interested in has changed,
+                // we need to update its epoll listener.
+                debug!(
+                    "vsock: updating listener for (lp={}, pp={}): old={:?}, new={:?}",
+                    key.local_port, key.peer_port, *evset, new_evset
+                );
 
-                    *evset = new_evset;
-                    epoll::ctl(
-                        self.epoll_file.as_raw_fd(),
-                        epoll::ControlOptions::EPOLL_CTL_MOD,
-                        fd,
-                        epoll::Event::new(new_evset, fd as u64),
-                    )
-                    .unwrap_or_else(|err| {
-                        // This really shouldn't happen, like, ever. However, "famous last
-                        // words" and all that, so let's just kill it with fire, and walk away.
-                        self.kill_connection(key);
-                        error!(
-                            "vsock: error updating epoll listener for (lp={}, pp={}): {err}",
-                            key.local_port, key.peer_port
-                        );
-                    });
-                }
-            } else {
-                // The connection had previously asked to be removed from the listener map (by
-                // returning an empty event set via `get_polled_fd()`), but now wants back in.
-                self.add_listener(
+                *evset = new_evset;
+                epoll::ctl(
+                    self.epoll_file.as_raw_fd(),
+                    epoll::ControlOptions::EPOLL_CTL_MOD,
                     fd,
-                    EpollListener::Connection {
-                        key,
-                        evset: new_evset,
-                    },
+                    epoll::Event::new(new_evset, fd as u64),
                 )
                 .unwrap_or_else(|err| {
+                    // This really shouldn't happen, like, ever. However, "famous last
+                    // words" and all that, so let's just kill it with fire, and walk away.
                     self.kill_connection(key);
                     error!(
                         "vsock: error updating epoll listener for (lp={}, pp={}): {err}",
@@ -934,6 +937,23 @@ impl VsockMuxer {
                     );
                 });
             }
+        } else {
+            // The connection had previously asked to be removed from the listener map (by
+            // returning an empty event set via `get_polled_fd()`), but now wants back in.
+            self.add_listener(
+                fd,
+                EpollListener::Connection {
+                    key,
+                    evset: new_evset,
+                },
+            )
+            .unwrap_or_else(|err| {
+                self.kill_connection(key);
+                error!(
+                    "vsock: error updating epoll listener for (lp={}, pp={}): {err}",
+                    key.local_port, key.peer_port
+                );
+            });
         }
     }
 
@@ -1458,7 +1478,7 @@ mod tests {
                 local_port: port,
                 peer_port: port,
             };
-            conn_map.insert(key, conn);
+            conn_map.insert(key, ConnectionEntry::Live(conn));
         }
 
         let keys = |mut rxq: MuxerRxQ| {
@@ -1832,7 +1852,9 @@ mod tests {
             local_port,
             peer_port,
         };
-        let conn = ctx.muxer.conn_map.get_mut(&key).unwrap();
+        let Some(ConnectionEntry::Live(conn)) = ctx.muxer.conn_map.get_mut(&key) else {
+            panic!("expected a live connection");
+        };
 
         // Check that fwd_cnt is 0 - "OK ..." was not accounted for.
         assert_eq!(conn.fwd_cnt().0, 0);
@@ -1859,7 +1881,9 @@ mod tests {
             local_port,
             peer_port,
         };
-        let conn = ctx.muxer.conn_map.get_mut(&key).unwrap();
+        let Some(ConnectionEntry::Live(conn)) = ctx.muxer.conn_map.get_mut(&key) else {
+            panic!("expected a live connection");
+        };
 
         // Forcefully insert another flag.
         conn.insert_credit_update();
