@@ -174,7 +174,7 @@ mod common_cvm {
         _test_multi_cpu(&guest);
     }
 
-    #[cfg(all(feature = "kvm", feature = "fw_cfg"))]
+    #[cfg(all(feature = "sev_snp", feature = "kvm", feature = "fw_cfg"))]
     fn test_cpu_resize(boot_vcpus: u8, max_vcpus: u8) {
         use std::panic;
         use std::time::Duration;
@@ -262,7 +262,7 @@ mod common_cvm {
     }
 
     #[test]
-    #[cfg(all(feature = "kvm", feature = "fw_cfg"))]
+    #[cfg(all(feature = "sev_snp", feature = "kvm", feature = "fw_cfg"))]
     fn test_cpu_hotplug() {
         test_cpu_resize(2, 4);
     }
@@ -401,6 +401,7 @@ mod common_cvm {
     }
 
     #[test]
+    #[cfg(feature = "sev_snp")]
     fn test_split_irqchip() {
         let guest = basic_cvm_guest!(JAMMY_IMAGE_NAME);
         _test_split_irqchip(&guest);
@@ -458,6 +459,7 @@ mod common_cvm {
     }
 
     #[test]
+    #[cfg(feature = "sev_snp")]
     fn test_pci_bar_reprogramming() {
         let guest = basic_cvm_guest!(JAMMY_IMAGE_NAME);
         _test_pci_bar_reprogramming(&guest);
@@ -484,6 +486,7 @@ mod common_cvm {
     }
 
     #[test]
+    #[cfg(feature = "sev_snp")]
     fn test_net_hotplug() {
         let guest = basic_cvm_guest!(JAMMY_IMAGE_NAME);
         _test_net_hotplug(&guest, NUM_PCI_SEGMENTS, None);
