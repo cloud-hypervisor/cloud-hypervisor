@@ -1471,17 +1471,31 @@ impl Guest {
             }
             return body.to_string();
         }
-        #[cfg(not(target_arch = "x86_64"))]
+        #[cfg(target_arch = "aarch64")]
+        if self.vm_type == GuestVmType::Confidential {
+            body["platform"] = serde_json::json!({"vm_type": "Pkvm"});
+        }
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
         assert!(
             self.vm_type != GuestVmType::Confidential,
-            "Confidential VMs are only supported on x86_64"
+            "Confidential VMs are not supported on this architecture"
         );
 
         body["payload"] = serde_json::json!({
             "kernel": self.kernel_path.as_deref().unwrap(),
-            "cmdline": self.kernel_cmdline.as_deref().unwrap(),
+            "cmdline": self.effective_kernel_cmdline().unwrap(),
         });
         body.to_string()
+    }
+
+    fn effective_kernel_cmdline(&self) -> Option<String> {
+        #[cfg(target_arch = "aarch64")]
+        if self.vm_type == GuestVmType::Confidential {
+            return Some(pkvm_kernel_cmdline(
+                self.kernel_cmdline.as_deref().unwrap_or_default(),
+            ));
+        }
+        self.kernel_cmdline.clone()
     }
 
     pub fn get_cpu_count(&self) -> Result<u32, Error> {
@@ -1913,7 +1927,12 @@ impl Guest {
         let memory = match self.mem_size_str.as_str() {
             "512M" => {
                 if self.vm_type == GuestVmType::Confidential {
-                    407_000
+                    if cfg!(target_arch = "aarch64") {
+                        // Account for the 64 MiB swiotlb=32768 bounce buffer.
+                        340_000
+                    } else {
+                        407_000
+                    }
                 } else {
                     400_000
                 }
@@ -2216,18 +2235,25 @@ impl<'a> GuestCommand<'a> {
                 .args(["--platform", &platform_with_vm_type(platform, "sev_snp")]);
             return self;
         }
-        #[cfg(not(target_arch = "x86_64"))]
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
         assert!(
             self.guest.vm_type != GuestVmType::Confidential,
-            "Confidential VMs are only supported on x86_64"
+            "Confidential VMs are not supported on this architecture"
         );
+
+        let platform_owned =
+            if cfg!(target_arch = "aarch64") && self.guest.vm_type == GuestVmType::Confidential {
+                Some(platform_with_vm_type(platform, "pkvm"))
+            } else {
+                platform.map(str::to_string)
+            };
 
         if let Some(kernel) = &self.guest.kernel_path {
             self.command.args(["--kernel", kernel.as_str()]);
-            if let Some(cmdline) = &self.guest.kernel_cmdline {
-                self.command.args(["--cmdline", cmdline]);
+            if let Some(cmdline) = self.guest.effective_kernel_cmdline() {
+                self.command.args(["--cmdline", &cmdline]);
             }
-            if let Some(platform_arg) = platform {
+            if let Some(platform_arg) = platform_owned.as_deref() {
                 self.command.args(["--platform", platform_arg]);
             }
         }
@@ -2727,7 +2753,6 @@ pub fn on_kvm_sev_snp() -> bool {
     sev_snp_direct_kernel().is_some()
 }
 
-#[cfg(target_arch = "x86_64")]
 fn platform_with_vm_type(platform: Option<&str>, vm_type: &str) -> String {
     match platform {
         Some(p) => format!("{p},vm_type={vm_type}"),
@@ -2763,6 +2788,12 @@ fn generate_host_data() -> String {
     let mut bytes = [0u8; 32];
     rand::rng().fill_bytes(&mut bytes);
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+// Size SWIOTLB explicitly for small pKVM guests without CONFIG_SWIOTLB_DYNAMIC.
+#[cfg(target_arch = "aarch64")]
+fn pkvm_kernel_cmdline(cmdline: &str) -> String {
+    format!("{cmdline} swiotlb=32768")
 }
 
 // Creates the path for direct kernel boot and return the path.

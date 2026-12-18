@@ -331,6 +331,16 @@ scripts/dev_cli.sh tests --integration-cvm --hypervisor kvm \
     -- --test-filter test_jammy_simple_launch
 ```
 
+#### Arm pKVM
+
+```shell
+CH_CUSTOM_KERNEL=/path/to/Image scripts/dev_cli.sh tests --integration-cvm
+```
+
+On `aarch64`, the script builds with `--features kvm,pkvm` and checks
+`/dev/kvm` and `/proc/cmdline` for `kvm-arm.mode=protected`. See
+[`docs/arm_pkvm.md`](arm_pkvm.md) for host and guest kernel requirements.
+
 ## Performance metrics
 
 ```shell
