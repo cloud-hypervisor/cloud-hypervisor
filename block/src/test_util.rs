@@ -4,11 +4,13 @@
 
 //! Shared helpers for block unit tests.
 
+use std::ffi::{OsStr, OsString};
 use std::fs::OpenOptions;
 use std::os::unix::fs::OpenOptionsExt;
+use std::process::Command;
 use std::sync::Arc;
-use std::thread;
 use std::time::{Duration, Instant};
+use std::{env, thread};
 
 use virtio_bindings::virtio_blk::{VIRTIO_BLK_T_FLUSH, VIRTIO_BLK_T_IN};
 use virtio_bindings::virtio_ring::{VRING_DESC_F_NEXT, VRING_DESC_F_WRITE};
@@ -23,6 +25,22 @@ use crate::{Request, SECTOR_SIZE};
 
 #[path = "../../cloud-hypervisor/tests/common/mod.rs"]
 pub mod shared;
+
+const TEST_SUBPROCESS_ARG: &str = "CH_BLOCK_TEST_SUBPROCESS_ARG";
+
+pub(crate) fn test_subprocess_arg() -> Option<OsString> {
+    env::var_os(TEST_SUBPROCESS_ARG)
+}
+
+pub(crate) fn run_test_subprocess(test_path: &str, arg: impl AsRef<OsStr>) {
+    let (_, test_name) = test_path.split_once("::").unwrap();
+    let output = Command::new(env::current_exe().unwrap())
+        .args(["--exact", test_name])
+        .env(TEST_SUBPROCESS_ARG, arg)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+}
 
 fn wait_for_completion(io: &mut dyn AsyncIo) -> AsyncIoCompletion {
     let deadline = Instant::now() + Duration::from_secs(5);
