@@ -499,7 +499,7 @@ where
     /// - data can be written to the host stream, and the TX buffer needs to be flushed.
     fn get_polled_evset(&self) -> epoll::Events {
         let mut evset = epoll::Events::empty();
-        if self.stream.tx_state() == TxState::Pending {
+        if self.state != ConnState::Killed && self.stream.tx_state() == TxState::Pending {
             // There's data waiting in the TX buffer, so we are interested in being notified
             // when writing to the host stream wouldn't block.
             evset.insert(epoll::Events::EPOLLOUT);
@@ -1650,6 +1650,7 @@ mod tests {
             );
             ctx.notify_epollout();
             assert_eq!(ctx.conn.state, ConnState::Killed);
+            assert!(ctx.conn.get_polled_evset().is_empty());
         }
     }
 
