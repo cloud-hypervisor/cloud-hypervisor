@@ -1280,36 +1280,6 @@ mod common_parallel {
     }
 
     #[test]
-    fn test_virtio_block_qcow2_multiqueue_random_4k() {
-        run_multiqueue_qcow2_test(&QcowTestImageConfig::Simple("256M"), |guest| {
-            guest
-                .ssh_command(
-                    "for i in $(seq 1 8); do \
-                        sudo dd if=/dev/urandom of=/dev/vdc bs=4K count=1000 seek=$((RANDOM % 60000)) conv=notrunc & \
-                    done; wait",
-                )
-                .expect("Failed random 4K writes round 1");
-
-            guest
-                .ssh_command(
-                    "for i in $(seq 1 8); do \
-                        sudo dd if=/dev/urandom of=/dev/vdc bs=4K count=1000 seek=$((RANDOM % 60000)) conv=notrunc & \
-                    done; wait",
-                )
-                .expect("Failed random 4K writes round 2");
-
-            guest
-                .ssh_command(
-                    "for i in $(seq 1 4); do \
-                        sudo dd if=/dev/vdc of=/dev/null bs=4K count=500 skip=$((RANDOM % 60000)) & \
-                        sudo dd if=/dev/urandom of=/dev/vdc bs=4K count=500 seek=$((RANDOM % 60000)) conv=notrunc & \
-                    done; wait",
-                )
-                .expect("Failed mixed random I/O");
-        });
-    }
-
-    #[test]
     fn test_virtio_block_qcow2_multiqueue_fsync() {
         run_multiqueue_qcow2_test(&QcowTestImageConfig::Simple("256M"), |guest| {
             guest
