@@ -526,7 +526,7 @@ pub enum ValidationError {
     #[error("SEV-SNP on KVM requires ACPI tables from --fw-cfg-config acpi_table=on")]
     SevSnpRequiresFwCfgAcpi,
     /// Memory hotplug is not supported with confidential VMs
-    #[cfg(feature = "sev_snp")]
+    #[cfg(any(feature = "sev_snp", feature = "pkvm"))]
     #[error("Memory hotplug is not supported with {}", .0.display_name())]
     ConfidentialVmNoMemoryHotplug(VmType),
     /// CPU hotplug is not supported with SEV-SNP on MSHV
@@ -534,19 +534,19 @@ pub enum ValidationError {
     #[error("CPU hotplug is not supported with SEV-SNP on MSHV")]
     SevSnpNoCpuHotplug,
     /// Huge pages are not supported with confidential VMs
-    #[cfg(feature = "sev_snp")]
+    #[cfg(any(feature = "sev_snp", feature = "pkvm"))]
     #[error("Huge pages are not supported with {}", .0.display_name())]
     ConfidentialVmNoHugePages(VmType),
     /// A virtual IOMMU is not supported with confidential VMs
-    #[cfg(feature = "sev_snp")]
+    #[cfg(any(feature = "sev_snp", feature = "pkvm"))]
     #[error("Virtual IOMMU is not supported with {}", .0.display_name())]
     ConfidentialVmNoViommu(VmType),
     /// vDPA devices are not supported with confidential VMs
-    #[cfg(feature = "sev_snp")]
+    #[cfg(any(feature = "sev_snp", feature = "pkvm"))]
     #[error("vDPA devices are not supported with {}", .0.display_name())]
     ConfidentialVmNoVdpa(VmType),
     /// virtio-pmem devices are not supported with confidential VMs
-    #[cfg(feature = "sev_snp")]
+    #[cfg(any(feature = "sev_snp", feature = "pkvm"))]
     #[error("Persistent memory devices are not supported with {}", .0.display_name())]
     ConfidentialVmNoPmem(VmType),
     /// Requested VM type is not enabled in this VMM build
@@ -556,6 +556,46 @@ pub enum ValidationError {
     #[cfg(feature = "sev_snp")]
     #[error("Passthrough devices require --platform iommufd=on with SEV-SNP")]
     SevSnpRequiresIommufd,
+    /// CPU hotplug is not supported with pKVM
+    #[cfg(feature = "pkvm")]
+    #[error("CPU hotplug is not supported with pKVM")]
+    PkvmNoCpuHotplug,
+    /// Balloon devices are not supported with pKVM
+    #[cfg(feature = "pkvm")]
+    #[error("Balloon devices are not supported with pKVM")]
+    PkvmNoBalloon,
+    /// Firmware boot is not supported with pKVM
+    #[cfg(feature = "pkvm")]
+    #[error("Firmware boot is not supported with pKVM")]
+    PkvmNoFirmware,
+    /// Passthrough devices are not supported with pKVM
+    #[cfg(feature = "pkvm")]
+    #[error("Passthrough devices are not supported with pKVM")]
+    PkvmNoDevicePassthrough,
+    /// vfio-user devices are not supported with pKVM
+    #[cfg(feature = "pkvm")]
+    #[error("vfio-user devices are not supported with pKVM")]
+    PkvmNoUserDevices,
+    /// ivshmem devices are not supported with pKVM
+    #[cfg(all(feature = "pkvm", feature = "ivshmem"))]
+    #[error("ivshmem devices are not supported with pKVM")]
+    PkvmNoIvshmem,
+    /// pvmemcontrol is not supported with pKVM
+    #[cfg(all(feature = "pkvm", feature = "pvmemcontrol"))]
+    #[error("pvmemcontrol is not supported with pKVM")]
+    PkvmNoPvmemcontrol,
+    /// Mergeable memory (KSM) is not supported with pKVM
+    #[cfg(feature = "pkvm")]
+    #[error("Mergeable memory is not supported with pKVM")]
+    PkvmNoMergeableMemory,
+    /// Shared file-backed memory zones are not supported with pKVM
+    #[cfg(feature = "pkvm")]
+    #[error("Shared file-backed memory zones are not supported with pKVM")]
+    PkvmNoSharedFileMemory,
+    /// Guest debugging is not supported with pKVM
+    #[cfg(all(feature = "pkvm", feature = "guest_debug"))]
+    #[error("Guest debugging is not supported with pKVM")]
+    PkvmNoGdb,
     /// Prefault requires the eager-copy restore mode
     #[error("'prefault' requires 'memory_restore_mode=copy'")]
     InvalidRestorePrefaultWithOnDemand,
@@ -2444,6 +2484,23 @@ impl GenericVhostUserConfig {
     }
 
     pub fn validate(&self, vm_config: &VmConfig) -> ValidationResult<()> {
+        #[cfg(any(feature = "sev_snp", feature = "pkvm"))]
+        if let Some(vm_type) = vm_config.confidential_vm_type() {
+            match self.device_type {
+                VIRTIO_ID_MEM => {
+                    return Err(ValidationError::ConfidentialVmNoMemoryHotplug(vm_type));
+                }
+                VIRTIO_ID_PMEM => {
+                    return Err(ValidationError::ConfidentialVmNoPmem(vm_type));
+                }
+                #[cfg(feature = "pkvm")]
+                VIRTIO_ID_BALLOON | VIRTIO_ID_MEMORY_BALLOON if vm_config.is_pkvm_enabled() => {
+                    return Err(ValidationError::PkvmNoBalloon);
+                }
+                _ => {}
+            }
+        }
+
         if self.pci_common.iommu.attached() {
             return Err(ValidationError::IommuNotSupported("generic vhost-user"));
         }
@@ -3938,7 +3995,7 @@ impl VmConfig {
 
         self.validate_vm_type()?;
 
-        #[cfg(feature = "sev_snp")]
+        #[cfg(any(feature = "sev_snp", feature = "pkvm"))]
         if let Some(vm_type) = self.confidential_vm_type() {
             if self.memory.hotplug_size() > 0 || self.memory.hotplugged_size() > 0 {
                 return Err(ValidationError::ConfidentialVmNoMemoryHotplug(vm_type));
@@ -3951,6 +4008,48 @@ impl VmConfig {
             }
             if !self.pmem.is_empty() {
                 return Err(ValidationError::ConfidentialVmNoPmem(vm_type));
+            }
+        }
+
+        #[cfg(feature = "pkvm")]
+        if self.is_pkvm_enabled() {
+            if self.cpus.max_vcpus != self.cpus.boot_vcpus {
+                return Err(ValidationError::PkvmNoCpuHotplug);
+            }
+            if self.balloon.is_some() {
+                return Err(ValidationError::PkvmNoBalloon);
+            }
+            if self.payload.as_ref().unwrap().firmware.is_some() {
+                return Err(ValidationError::PkvmNoFirmware);
+            }
+            if !self.devices.is_empty() {
+                return Err(ValidationError::PkvmNoDevicePassthrough);
+            }
+            if !self.user_devices.is_empty() {
+                return Err(ValidationError::PkvmNoUserDevices);
+            }
+            #[cfg(feature = "ivshmem")]
+            if self.ivshmem.is_some() {
+                return Err(ValidationError::PkvmNoIvshmem);
+            }
+            #[cfg(feature = "pvmemcontrol")]
+            if self.pvmemcontrol.is_some() {
+                return Err(ValidationError::PkvmNoPvmemcontrol);
+            }
+            if self.memory.mergeable || self.memory.zones.iter().any(|zone| zone.mergeable) {
+                return Err(ValidationError::PkvmNoMergeableMemory);
+            }
+            if self
+                .memory
+                .zones
+                .iter()
+                .any(|zone| zone.shared && zone.file.is_some())
+            {
+                return Err(ValidationError::PkvmNoSharedFileMemory);
+            }
+            #[cfg(feature = "guest_debug")]
+            if self.gdb {
+                return Err(ValidationError::PkvmNoGdb);
             }
         }
         // The 'conflict' check is introduced in commit 24438e0390d3
@@ -4313,7 +4412,7 @@ impl VmConfig {
 
         self.iommu = self.virtio_iommu_attached();
 
-        #[cfg(feature = "sev_snp")]
+        #[cfg(any(feature = "sev_snp", feature = "pkvm"))]
         if self.virtio_iommu_attached()
             && let Some(vm_type) = self.confidential_vm_type()
         {
@@ -4615,6 +4714,8 @@ impl VmConfig {
             VmType::Default => Some(vm_type),
             #[cfg(feature = "sev_snp")]
             VmType::SevSnp => Some(vm_type),
+            #[cfg(feature = "pkvm")]
+            VmType::Pkvm => Some(vm_type),
             _ => None,
         }
     }
@@ -4628,7 +4729,7 @@ impl VmConfig {
         Ok(())
     }
 
-    #[cfg(feature = "sev_snp")]
+    #[cfg(any(feature = "sev_snp", feature = "pkvm"))]
     pub fn confidential_vm_type(&self) -> Option<VmType> {
         self.supported_vm_type().filter(|t| *t != VmType::Default)
     }
@@ -4636,6 +4737,11 @@ impl VmConfig {
     #[cfg(feature = "sev_snp")]
     pub fn is_sev_snp_enabled(&self) -> bool {
         self.vm_type() == Some(VmType::SevSnp)
+    }
+
+    #[cfg(feature = "pkvm")]
+    pub fn is_pkvm_enabled(&self) -> bool {
+        self.vm_type() == Some(VmType::Pkvm)
     }
 }
 
@@ -9877,6 +9983,234 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             invalid_config.validate(),
             Err(ValidationError::MixedIommuTypes)
         );
+
+        #[cfg(feature = "pkvm")]
+        {
+            let mut pkvm_config = valid_config.clone();
+            pkvm_config.platform = Some(PlatformConfig {
+                vm_type: VmType::Pkvm,
+                ..platform_fixture()
+            });
+            pkvm_config.validate().unwrap();
+
+            let mut invalid_config = pkvm_config.clone();
+            invalid_config.memory.hotplug_size = Some(1);
+            assert_eq!(
+                invalid_config.validate(),
+                Err(ValidationError::ConfidentialVmNoMemoryHotplug(VmType::Pkvm))
+            );
+
+            let mut invalid_config = pkvm_config.clone();
+            invalid_config.memory.hotplugged_size = Some(1);
+            assert_eq!(
+                invalid_config.validate(),
+                Err(ValidationError::ConfidentialVmNoMemoryHotplug(VmType::Pkvm))
+            );
+
+            let mut invalid_config = pkvm_config.clone();
+            invalid_config.memory.zones = Box::new([MemoryZoneConfig {
+                id: "mem0".to_string(),
+                size: 1 << 30,
+                hotplug_size: Some(1 << 30),
+                ..Default::default()
+            }]);
+            assert_eq!(
+                invalid_config.validate(),
+                Err(ValidationError::ConfidentialVmNoMemoryHotplug(VmType::Pkvm))
+            );
+
+            let mut invalid_config = pkvm_config.clone();
+            invalid_config.cpus.max_vcpus = 2;
+            assert_eq!(
+                invalid_config.validate(),
+                Err(ValidationError::PkvmNoCpuHotplug)
+            );
+
+            let mut invalid_config = pkvm_config.clone();
+            invalid_config.memory.hugepages = true;
+            assert_eq!(
+                invalid_config.validate(),
+                Err(ValidationError::ConfidentialVmNoHugePages(VmType::Pkvm))
+            );
+
+            let mut invalid_config = pkvm_config.clone();
+            invalid_config.memory.zones = Box::new([MemoryZoneConfig {
+                id: "mem0".to_string(),
+                size: 1 << 30,
+                hugepages: true,
+                ..Default::default()
+            }]);
+            assert_eq!(
+                invalid_config.validate(),
+                Err(ValidationError::ConfidentialVmNoHugePages(VmType::Pkvm))
+            );
+
+            let mut invalid_config = pkvm_config.clone();
+            invalid_config.vdpa = vec![VdpaConfig {
+                path: PathBuf::from("/path/to/vdpa"),
+                ..vdpa_fixture()
+            }];
+            assert_eq!(
+                invalid_config.validate(),
+                Err(ValidationError::ConfidentialVmNoVdpa(VmType::Pkvm))
+            );
+
+            let mut invalid_config = pkvm_config.clone();
+            invalid_config.pmem = vec![pmem_fixture()];
+            assert_eq!(
+                invalid_config.validate(),
+                Err(ValidationError::ConfidentialVmNoPmem(VmType::Pkvm))
+            );
+
+            let mut invalid_config = pkvm_config.clone();
+            invalid_config.disks = vec![DiskConfig {
+                pci_common: PciDeviceCommonConfig {
+                    iommu: IommuType::Virtio,
+                    ..Default::default()
+                },
+                ..raw_disk_fixture()
+            }];
+            assert_eq!(
+                invalid_config.validate(),
+                Err(ValidationError::ConfidentialVmNoViommu(VmType::Pkvm))
+            );
+
+            let mut invalid_config = pkvm_config.clone();
+            invalid_config.devices = vec![device_fixture()];
+            assert_eq!(
+                invalid_config.validate(),
+                Err(ValidationError::PkvmNoDevicePassthrough)
+            );
+
+            let mut invalid_config = pkvm_config.clone();
+            invalid_config.memory.shared = true;
+            invalid_config.user_devices = vec![UserDeviceConfig {
+                socket: PathBuf::from("/path/to/vfio-user.sock"),
+                pci_common: PciDeviceCommonConfig::default(),
+            }];
+            assert_eq!(
+                invalid_config.validate(),
+                Err(ValidationError::PkvmNoUserDevices)
+            );
+
+            #[cfg(feature = "ivshmem")]
+            {
+                let mut invalid_config = pkvm_config.clone();
+                invalid_config.ivshmem = Some(IvshmemConfig {
+                    path: PathBuf::from("/path/to/ivshmem"),
+                    size: 2 << 20,
+                    pci_common: PciDeviceCommonConfig::default(),
+                });
+                assert_eq!(
+                    invalid_config.validate(),
+                    Err(ValidationError::PkvmNoIvshmem)
+                );
+            }
+
+            #[cfg(feature = "pvmemcontrol")]
+            {
+                let mut invalid_config = pkvm_config.clone();
+                invalid_config.pvmemcontrol = Some(PvmemcontrolConfig::default());
+                assert_eq!(
+                    invalid_config.validate(),
+                    Err(ValidationError::PkvmNoPvmemcontrol)
+                );
+            }
+
+            let mut invalid_config = pkvm_config.clone();
+            invalid_config.memory.mergeable = true;
+            assert_eq!(
+                invalid_config.validate(),
+                Err(ValidationError::PkvmNoMergeableMemory)
+            );
+
+            let mut invalid_config = pkvm_config.clone();
+            invalid_config.memory.size = 0;
+            invalid_config.memory.zones = Box::new([MemoryZoneConfig {
+                id: "mem0".to_string(),
+                size: 1 << 30,
+                shared: true,
+                file: Some(PathBuf::from("/path/to/backing")),
+                ..Default::default()
+            }]);
+            assert_eq!(
+                invalid_config.validate(),
+                Err(ValidationError::PkvmNoSharedFileMemory)
+            );
+
+            // Anonymous shared memory remains valid.
+            let mut shmem_config = pkvm_config.clone();
+            shmem_config.memory.shared = true;
+            shmem_config.validate().unwrap();
+
+            let mut invalid_config = pkvm_config.clone();
+            invalid_config.balloon = Some(BalloonConfig {
+                pci_common: PciDeviceCommonConfig::default(),
+                size: 0,
+                deflate_on_oom: false,
+                free_page_reporting: false,
+            });
+            assert_eq!(
+                invalid_config.validate(),
+                Err(ValidationError::PkvmNoBalloon)
+            );
+
+            let mut invalid_config = pkvm_config.clone();
+            let payload = invalid_config.payload.as_mut().unwrap();
+            payload.kernel = None;
+            payload.firmware = Some(PathBuf::from("/path/to/firmware"));
+            assert_eq!(
+                invalid_config.validate(),
+                Err(ValidationError::PkvmNoFirmware)
+            );
+
+            #[cfg(feature = "guest_debug")]
+            {
+                let mut invalid_config = pkvm_config.clone();
+                invalid_config.gdb = true;
+                assert_eq!(invalid_config.validate(), Err(ValidationError::PkvmNoGdb));
+            }
+
+            // Generic vhost-user must respect confidential VM device restrictions.
+            for (device_type, expected) in [
+                (VIRTIO_ID_BALLOON, ValidationError::PkvmNoBalloon),
+                (VIRTIO_ID_MEMORY_BALLOON, ValidationError::PkvmNoBalloon),
+                (
+                    VIRTIO_ID_MEM,
+                    ValidationError::ConfidentialVmNoMemoryHotplug(VmType::Pkvm),
+                ),
+                (
+                    VIRTIO_ID_PMEM,
+                    ValidationError::ConfidentialVmNoPmem(VmType::Pkvm),
+                ),
+            ] {
+                let mut invalid_config = pkvm_config.clone();
+                invalid_config.memory.shared = true;
+                invalid_config.generic_vhost_user = vec![GenericVhostUserConfig {
+                    pci_common: PciDeviceCommonConfig::default(),
+                    socket: PathBuf::from("/path/to/vhost-user.sock"),
+                    device_type,
+                    queue_sizes: Box::new([128]),
+                }];
+                assert_eq!(invalid_config.validate(), Err(expected));
+            }
+        }
+
+        // Reject VmType::Pkvm when hypervisor/pkvm is unified without vmm/pkvm.
+        #[cfg(not(feature = "pkvm"))]
+        {
+            if let Ok(vm_type) = serde_json::from_str::<VmType>(r#""Pkvm""#) {
+                let mut invalid_config = valid_config.clone();
+                invalid_config.platform = Some(PlatformConfig {
+                    vm_type,
+                    ..platform_fixture()
+                });
+                assert_eq!(
+                    invalid_config.validate(),
+                    Err(ValidationError::UnsupportedVmType(vm_type))
+                );
+            }
+        }
 
         // x_nv_gpudirect_clique with vfio_p2p_dma=off should fail
         let mut invalid_config = valid_config.clone();
