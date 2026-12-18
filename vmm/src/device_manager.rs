@@ -792,6 +792,8 @@ struct DeviceManagerState {
     pci_segments: Vec<PciSegmentState>,
     #[serde(default)]
     selected_segment: usize,
+    #[serde(default)]
+    limiter_states: BTreeMap<String, rate_limiter::RateLimiterState>,
 }
 
 #[derive(Debug)]
@@ -1317,6 +1319,10 @@ impl DeviceManager {
             )
             .map_err(DeviceManagerError::RateLimiterGroupCreate)?;
 
+            let id = &rate_limit_group_cfg.id;
+            if let Some(state) = state.as_ref().and_then(|s| s.limiter_states.get(id)) {
+                rate_limit_group.restore_state(state);
+            }
             let exit_evt = exit_evt.try_clone().map_err(DeviceManagerError::EventFd)?;
 
             rate_limit_group.start_thread(exit_evt).unwrap();
@@ -1622,6 +1628,11 @@ impl DeviceManager {
             device_id_cnt: self.device_id_cnt,
             pci_segments: self.pci_segments.iter().map(PciSegment::state).collect(),
             selected_segment: self.selected_segment,
+            limiter_states: self
+                .rate_limit_groups
+                .iter()
+                .map(|(id, group)| (id.clone(), group.save_state()))
+                .collect(),
         }
     }
 
@@ -3046,6 +3057,7 @@ impl DeviceManager {
                 disk_cfg.serial.as_deref(),
                 self.seccomp_action.clone(),
                 rate_limit_group,
+                disk_cfg.rate_limiter_config.is_some(),
                 self.exit_evt
                     .try_clone()
                     .map_err(DeviceManagerError::EventFd)?,
@@ -6647,25 +6659,26 @@ mod tests {
     use std::assert_matches;
 
     #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
-    fn check_pci_slot_aml(mut config: serde_json::Value, fixed_slots: &[&[u8]]) {
-        use vmm_sys_util::eventfd::EFD_NONBLOCK;
+    use crate::vm::{SnapshotMetadata, Vm};
 
-        use crate::pci_segment::PciDevSlot;
-        use crate::vm::{SnapshotMetadata, Vm};
+    #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
+    fn vm_with_config(mut config: serde_json::Value, snapshot: Option<&Snapshot>) -> Vm {
+        use vmm_sys_util::eventfd::EFD_NONBLOCK;
 
         let firmware = tempfile::NamedTempFile::new().unwrap();
         firmware.as_file().set_len(0x200000).unwrap();
         config["payload"] = serde_json::json!({"firmware": firmware.path()});
-        let vm = Vm::new(
+        let evt = || EventFd::new(EFD_NONBLOCK).unwrap();
+        Vm::new(
             Arc::new(Mutex::new(serde_json::from_value(config).unwrap())),
-            EventFd::new(EFD_NONBLOCK).unwrap(),
-            EventFd::new(EFD_NONBLOCK).unwrap(),
-            EventFd::new(EFD_NONBLOCK).unwrap(),
+            evt(),
+            evt(),
+            evt(),
             #[cfg(feature = "guest_debug")]
-            EventFd::new(EFD_NONBLOCK).unwrap(),
+            evt(),
             &SeccompAction::Allow,
             hypervisor::new().unwrap(),
-            EventFd::new(EFD_NONBLOCK).unwrap(),
+            evt(),
             Some(ConsoleInfo {
                 console: ConsoleTransport::Null,
                 console_tee: None,
@@ -6677,13 +6690,20 @@ mod tests {
             None,
             Arc::new(Mutex::new(None)),
             Arc::new(SnapshotMetadata::default()),
-            None,
+            snapshot,
             None,
             None,
             None,
             None,
         )
-        .unwrap();
+        .unwrap()
+    }
+
+    #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
+    fn check_pci_slot_aml(config: serde_json::Value, fixed_slots: &[&[u8]]) {
+        use crate::pci_segment::PciDevSlot;
+
+        let vm = vm_with_config(config, None);
         let manager = vm.device_manager().lock().unwrap();
         assert_eq!(manager.pci_segments.len(), fixed_slots.len());
         for (segment, fixed_slots) in manager.pci_segments.iter().zip(fixed_slots) {
@@ -6898,5 +6918,42 @@ mod tests {
             create_mmio_ranges(0x100000, 0x3fffff, 1024, &[1; 1024], 4 << 10),
             Err(DeviceManagerError::PciSegmentMmioAperture(0))
         );
+    }
+    #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
+    #[test]
+    fn restore_preserves_rate_limiter_state() {
+        use rate_limiter::TokenType;
+
+        let disk = tempfile::NamedTempFile::new().unwrap();
+        disk.as_file().set_len(0x100000).unwrap();
+        let config = serde_json::json!({
+            "memory": {"size": 0x8000000}, "console": {"mode": "Null"},
+            "rate_limit_groups": [{"id": "group0", "rate_limiter_config": {"bandwidth": {"size": 8192, "one_time_burst": 4096, "refill_time": 600000000}}}],
+            "disks": [{"id": "disk1", "path": disk.path(), "image_type": "Raw", "rate_limiter_config": {"bandwidth": {"size": 8192, "one_time_burst": 4096, "refill_time": 600000000}}}],
+        });
+        let vm = vm_with_config(config.clone(), None);
+        let group = Arc::clone(&vm.device_manager().lock().unwrap().rate_limit_groups["group0"]);
+        assert!(group.new_handle().unwrap().consume(4096, TokenType::Bytes));
+        let mut snapshot = Snapshot::default();
+        snapshot.add_snapshot(
+            DEVICE_MANAGER_SNAPSHOT_ID.to_string(),
+            vm.device_manager().lock().unwrap().snapshot().unwrap(),
+        );
+        let snapshots = &mut snapshot.snapshots;
+        let dm = snapshots.get_mut(DEVICE_MANAGER_SNAPSHOT_ID).unwrap();
+        let mut state: virtio_devices::BlockState = dm.snapshots["disk1"].to_state().unwrap();
+        let mut limiter = serde_json::to_value(state.rate_limiter.take().unwrap()).unwrap();
+        limiter["bandwidth"]["budget"] = 1234.into();
+        state.rate_limiter = serde_json::from_value(limiter).unwrap();
+        dm.add_snapshot("disk1".into(), Snapshot::new_from_state(&state).unwrap());
+        let restored = vm_with_config(config, Some(&snapshot));
+        let manager = restored.device_manager();
+        let group = Arc::clone(&manager.lock().unwrap().rate_limit_groups["group0"]);
+        assert!(group.new_handle().unwrap().consume(8192, TokenType::Bytes));
+        assert!(!group.new_handle().unwrap().consume(1, TokenType::Bytes));
+        let dm = manager.lock().unwrap().snapshot().unwrap();
+        let state: virtio_devices::BlockState = dm.snapshots["disk1"].to_state().unwrap();
+        let limiter = serde_json::to_value(state.rate_limiter.unwrap()).unwrap();
+        assert_eq!(limiter["bandwidth"]["budget"], 1234);
     }
 }

@@ -840,6 +840,7 @@ pub struct Block {
     counters: BlockCounters,
     seccomp_action: SeccompAction,
     rate_limiter: Option<Arc<RateLimiterGroup>>,
+    owns_rate_limiter: bool,
     exit_evt: EventFd,
     serial: Box<[u8]>,
     queue_affinity: BTreeMap<u16, Box<[usize]>>,
@@ -858,6 +859,8 @@ pub struct BlockState {
     pub config: VirtioBlockConfig,
     #[serde(default)]
     pub serial: Option<Vec<u8>>,
+    #[serde(default)]
+    pub rate_limiter: Option<rate_limiter::RateLimiterState>,
 }
 
 impl Block {
@@ -874,6 +877,7 @@ impl Block {
         user_serial: Option<&str>,
         seccomp_action: SeccompAction,
         rate_limiter: Option<Arc<RateLimiterGroup>>,
+        owns_rate_limiter: bool,
         exit_evt: EventFd,
         state: Option<BlockState>,
         queue_affinity: BTreeMap<u16, Box<[usize]>>,
@@ -881,6 +885,11 @@ impl Block {
         lock_granularity: LockGranularityChoice,
         guest_block_size: Option<u32>,
     ) -> io::Result<Self> {
+        if let Some(state) = state.as_ref()
+            && let (Some(group), Some(saved)) = (rate_limiter.as_ref(), state.rate_limiter.as_ref())
+        {
+            group.restore_state(saved);
+        }
         let (disk_nsectors, avail_features, acked_features, config, paused, serial) =
             if let Some(state) = state {
                 info!("Restoring virtio-block {id}");
@@ -1009,6 +1018,7 @@ impl Block {
             counters: BlockCounters::default(),
             seccomp_action,
             rate_limiter,
+            owns_rate_limiter,
             exit_evt,
             serial,
             queue_affinity,
@@ -1148,6 +1158,11 @@ impl Block {
             acked_features: self.common.acked_features,
             config: self.config,
             serial: Some(self.serial.to_vec()),
+            rate_limiter: self
+                .rate_limiter
+                .as_ref()
+                .filter(|_| self.owns_rate_limiter)
+                .map(|r| r.save_state()),
         }
     }
 
@@ -1536,6 +1551,7 @@ mod tests {
             serial,
             SeccompAction::Allow,
             None,
+            false,
             EventFd::new(0).unwrap(),
             None,
             BTreeMap::new(),

@@ -209,6 +209,7 @@ fuzz_target!(|bytes: &[u8]| -> Corpus {
         None,
         SeccompAction::Allow,
         None,
+        false,
         EventFd::new(EFD_NONBLOCK).unwrap(),
         None,
         queue_affinity,
