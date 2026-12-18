@@ -72,3 +72,15 @@ inspected or reclaimed by the host. The following are rejected when
   virtual IOMMU (`iommu=virtio`)
 - GDB guest debugging (`--gdb`), pause, snapshot, restore, and live
   migration
+
+## Running integration tests
+
+On a host and guest kernel meeting the requirements above:
+
+```bash
+CH_CUSTOM_KERNEL=/path/to/Image ./scripts/dev_cli.sh tests --integration-cvm
+```
+
+`scripts/run_integration_tests_cvm.sh` checks `/dev/kvm` and
+`/proc/cmdline` for `kvm-arm.mode=protected` before launching the
+`common_cvm` suite.
