@@ -1115,73 +1115,80 @@ mod common_parallel {
     }
 
     #[test]
-    fn test_virtio_block_qcow2_multiqueue_writes() {
+    fn test_virtio_block_qcow2_multiqueue_filesystem() {
         run_multiqueue_qcow2_test(&QcowTestImageConfig::Simple("256M"), |guest| {
-            assert_eq!(
-                guest
-                    .ssh_command("ls -ll /sys/block/vdc/mq | grep ^d | wc -l")
-                    .unwrap()
-                    .trim()
-                    .parse::<u32>()
-                    .unwrap_or_default(),
-                8,
-                "Expected 8 queues on vdc"
-            );
+            qcow2_multiqueue_writes(guest);
+            qcow2_multiqueue_fsync(guest);
+            qcow2_multiqueue_metadata(guest);
+            qcow2_multiqueue_discard_mount(guest);
+        });
+    }
 
+    fn qcow2_multiqueue_writes(guest: &Guest) {
+        assert_eq!(
             guest
-                .ssh_command("sudo mkfs.ext4 -F /dev/vdc")
-                .expect("Failed to format disk");
-            guest
-                .ssh_command("sudo mkdir -p /mnt/test && sudo mount /dev/vdc /mnt/test")
-                .expect("Failed to mount disk");
+                .ssh_command("ls -ll /sys/block/vdc/mq | grep ^d | wc -l")
+                .unwrap()
+                .trim()
+                .parse::<u32>()
+                .unwrap_or_default(),
+            8,
+            "Expected 8 queues on vdc"
+        );
 
-            guest
-                .ssh_command(
-                    "for i in $(seq 1 8); do \
+        guest
+            .ssh_command("sudo mkfs.ext4 -F /dev/vdc")
+            .expect("Failed to format disk");
+        guest
+            .ssh_command("sudo mkdir -p /mnt/test && sudo mount /dev/vdc /mnt/test")
+            .expect("Failed to mount disk");
+
+        guest
+            .ssh_command(
+                "for i in $(seq 1 8); do \
                         sudo dd if=/dev/urandom of=/mnt/test/file$i bs=1M count=32 conv=fsync & \
                     done; wait",
-                )
-                .expect("Failed to write files in parallel");
+            )
+            .expect("Failed to write files in parallel");
 
-            assert_eq!(
-                guest
-                    .ssh_command("ls /mnt/test/file* | wc -l")
-                    .unwrap()
-                    .trim()
-                    .parse::<u32>()
-                    .unwrap_or_default(),
-                8,
-                "Expected 8 files to be created"
-            );
-
+        assert_eq!(
             guest
-                .ssh_command("sudo rm -f /mnt/test/file*")
-                .expect("Failed to remove files");
+                .ssh_command("ls /mnt/test/file* | wc -l")
+                .unwrap()
+                .trim()
+                .parse::<u32>()
+                .unwrap_or_default(),
+            8,
+            "Expected 8 files to be created"
+        );
 
-            // Do another round of heavy parallel I/O
-            guest
-                .ssh_command(
-                    "for i in $(seq 1 16); do \
+        guest
+            .ssh_command("sudo rm -f /mnt/test/file*")
+            .expect("Failed to remove files");
+
+        // Do another round of heavy parallel I/O
+        guest
+            .ssh_command(
+                "for i in $(seq 1 16); do \
                         sudo dd if=/dev/urandom of=/mnt/test/file$i bs=1M count=16 conv=fsync & \
                     done; wait",
-                )
-                .expect("Failed to write files in second round");
+            )
+            .expect("Failed to write files in second round");
 
-            assert_eq!(
-                guest
-                    .ssh_command("ls /mnt/test/file* | wc -l")
-                    .unwrap()
-                    .trim()
-                    .parse::<u32>()
-                    .unwrap_or_default(),
-                16,
-                "Expected 16 files after second round"
-            );
-
+        assert_eq!(
             guest
-                .ssh_command("sudo umount /mnt/test")
-                .expect("Failed to unmount");
-        });
+                .ssh_command("ls /mnt/test/file* | wc -l")
+                .unwrap()
+                .trim()
+                .parse::<u32>()
+                .unwrap_or_default(),
+            16,
+            "Expected 16 files after second round"
+        );
+
+        guest
+            .ssh_command("sudo umount /mnt/test")
+            .expect("Failed to unmount");
     }
 
     #[test]
@@ -1279,17 +1286,15 @@ mod common_parallel {
         });
     }
 
-    #[test]
-    fn test_virtio_block_qcow2_multiqueue_fsync() {
-        run_multiqueue_qcow2_test(&QcowTestImageConfig::Simple("256M"), |guest| {
-            guest
-                .ssh_command("sudo mkfs.ext4 -F /dev/vdc")
-                .expect("Failed to format disk");
-            guest
-                .ssh_command("sudo mkdir -p /mnt/test && sudo mount /dev/vdc /mnt/test")
-                .expect("Failed to mount disk");
+    fn qcow2_multiqueue_fsync(guest: &Guest) {
+        guest
+            .ssh_command("sudo mkfs.ext4 -F /dev/vdc")
+            .expect("Failed to format disk");
+        guest
+            .ssh_command("sudo mkdir -p /mnt/test && sudo mount /dev/vdc /mnt/test")
+            .expect("Failed to mount disk");
 
-            guest
+        guest
                 .ssh_command(
                     "for i in $(seq 1 8); do \
                         (for j in $(seq 1 100); do \
@@ -1299,18 +1304,18 @@ mod common_parallel {
                 )
                 .expect("Failed fsync storm round 1");
 
-            assert_eq!(
-                guest
-                    .ssh_command("ls /mnt/test/file* | wc -l")
-                    .unwrap()
-                    .trim()
-                    .parse::<u32>()
-                    .unwrap_or_default(),
-                800,
-                "Expected 800 files (8 processes x 100 files)"
-            );
-
+        assert_eq!(
             guest
+                .ssh_command("ls /mnt/test/file* | wc -l")
+                .unwrap()
+                .trim()
+                .parse::<u32>()
+                .unwrap_or_default(),
+            800,
+            "Expected 800 files (8 processes x 100 files)"
+        );
+
+        guest
                 .ssh_command(
                     "for i in $(seq 1 8); do \
                         (for j in $(seq 1 50); do \
@@ -1320,76 +1325,73 @@ mod common_parallel {
                 )
                 .expect("Failed fsync storm round 2");
 
-            guest
-                .ssh_command("sudo umount /mnt/test")
-                .expect("Failed to unmount");
-        });
+        guest
+            .ssh_command("sudo umount /mnt/test")
+            .expect("Failed to unmount");
     }
 
-    #[test]
-    fn test_virtio_block_qcow2_multiqueue_metadata() {
-        run_multiqueue_qcow2_test(&QcowTestImageConfig::Simple("256M"), |guest| {
-            guest
-                .ssh_command("sudo mkfs.ext4 -F /dev/vdc")
-                .expect("Failed to format disk");
-            guest
-                .ssh_command("sudo mkdir -p /mnt/test && sudo mount /dev/vdc /mnt/test")
-                .expect("Failed to mount disk");
+    fn qcow2_multiqueue_metadata(guest: &Guest) {
+        guest
+            .ssh_command("sudo mkfs.ext4 -F /dev/vdc")
+            .expect("Failed to format disk");
+        guest
+            .ssh_command("sudo mkdir -p /mnt/test && sudo mount /dev/vdc /mnt/test")
+            .expect("Failed to mount disk");
 
-            guest
-                .ssh_command(
-                    "for i in $(seq 1 8); do \
+        guest
+            .ssh_command(
+                "for i in $(seq 1 8); do \
                         (for j in $(seq 1 50); do \
                             sudo mkdir -p /mnt/test/dir$i/subdir$j; \
                         done) & \
                     done; wait",
-                )
-                .expect("Failed parallel mkdir");
+            )
+            .expect("Failed parallel mkdir");
 
-            let dir_count: u32 = guest
-                .ssh_command("find /mnt/test -type d | wc -l")
-                .expect("Failed to count directories")
-                .trim()
-                .parse()
-                .unwrap_or(0);
-            assert!(
-                dir_count >= 400,
-                "Expected at least 400 directories, got {dir_count}"
-            );
+        let dir_count: u32 = guest
+            .ssh_command("find /mnt/test -type d | wc -l")
+            .expect("Failed to count directories")
+            .trim()
+            .parse()
+            .unwrap_or(0);
+        assert!(
+            dir_count >= 400,
+            "Expected at least 400 directories, got {dir_count}"
+        );
 
-            guest
-                .ssh_command(
-                    "for i in $(seq 1 8); do \
+        guest
+            .ssh_command(
+                "for i in $(seq 1 8); do \
                         (for j in $(seq 1 100); do \
                             sudo touch /mnt/test/dir$i/file$j; \
                         done) & \
                     done; wait",
-                )
-                .expect("Failed parallel touch");
+            )
+            .expect("Failed parallel touch");
 
-            let file_count: u32 = guest
-                .ssh_command("find /mnt/test -type f | wc -l")
-                .expect("Failed to count files")
-                .trim()
-                .parse()
-                .unwrap_or(0);
-            assert!(
-                file_count >= 400,
-                "Expected at least 400 files, got {file_count}"
-            );
+        let file_count: u32 = guest
+            .ssh_command("find /mnt/test -type f | wc -l")
+            .expect("Failed to count files")
+            .trim()
+            .parse()
+            .unwrap_or(0);
+        assert!(
+            file_count >= 400,
+            "Expected at least 400 files, got {file_count}"
+        );
 
-            guest
-                .ssh_command(
-                    "for i in $(seq 1 4); do \
+        guest
+            .ssh_command(
+                "for i in $(seq 1 4); do \
                         sudo rm -rf /mnt/test/dir$i & \
                         (for j in $(seq 1 50); do \
                             sudo touch /mnt/test/newfile${i}_$j; \
                         done) & \
                     done; wait",
-                )
-                .expect("Failed parallel rm + touch");
+            )
+            .expect("Failed parallel rm + touch");
 
-            guest
+        guest
                 .ssh_command(
                     "for i in $(seq 5 8); do \
                         (for j in $(seq 1 25); do \
@@ -1399,75 +1401,72 @@ mod common_parallel {
                 )
                 .expect("Failed parallel rename");
 
-            guest
-                .ssh_command("sync && sudo umount /mnt/test")
-                .expect("Failed to unmount");
-        });
+        guest
+            .ssh_command("sync && sudo umount /mnt/test")
+            .expect("Failed to unmount");
     }
 
-    #[test]
-    fn test_virtio_block_qcow2_multiqueue_discard_mount() {
-        run_multiqueue_qcow2_test(&QcowTestImageConfig::Simple("256M"), |guest| {
-            guest
-                .ssh_command("sudo mkfs.ext4 -F /dev/vdc")
-                .expect("Failed to format disk");
+    fn qcow2_multiqueue_discard_mount(guest: &Guest) {
+        guest
+            .ssh_command("sudo mkfs.ext4 -F /dev/vdc")
+            .expect("Failed to format disk");
 
-            // Mount with discard option to enable automatic TRIM/DISCARD
-            guest
-                .ssh_command("sudo mkdir -p /mnt/test && sudo mount -o discard /dev/vdc /mnt/test")
-                .expect("Failed to mount disk with discard option");
+        // Mount with discard option to enable automatic TRIM/DISCARD
+        guest
+            .ssh_command("sudo mkdir -p /mnt/test && sudo mount -o discard /dev/vdc /mnt/test")
+            .expect("Failed to mount disk with discard option");
 
-            guest
-                .ssh_command(
-                    "for i in $(seq 1 4); do \n\
+        guest
+            .ssh_command(
+                "for i in $(seq 1 4); do \n\
                         sudo dd if=/dev/urandom of=/mnt/test/file$i bs=1M count=32 conv=fsync & \n\
                     done; wait",
-                )
-                .expect("Failed to write files in parallel");
+            )
+            .expect("Failed to write files in parallel");
 
-            assert_eq!(
-                guest
-                    .ssh_command("ls /mnt/test/file* | wc -l")
-                    .unwrap()
-                    .trim()
-                    .parse::<u32>()
-                    .unwrap_or_default(),
-                4,
-                "Expected 4 files to be created"
-            );
-
+        assert_eq!(
             guest
-                .ssh_command("sudo rm -f /mnt/test/file*")
-                .expect("Failed to remove files");
+                .ssh_command("ls /mnt/test/file* | wc -l")
+                .unwrap()
+                .trim()
+                .parse::<u32>()
+                .unwrap_or_default(),
+            4,
+            "Expected 4 files to be created"
+        );
 
-            guest
-                .ssh_command("sudo fstrim -v /mnt/test")
-                .expect("fstrim failed - DISCARD not working");
+        guest
+            .ssh_command("sudo rm -f /mnt/test/file*")
+            .expect("Failed to remove files");
 
-            guest
-                .ssh_command(
-                    "for i in $(seq 1 8); do \n\
+        guest
+            .ssh_command("sudo fstrim -v /mnt/test")
+            .expect("fstrim failed - DISCARD not working");
+
+        guest
+            .ssh_command(
+                "for i in $(seq 1 8); do \n\
                         sudo dd if=/dev/urandom of=/mnt/test/file$i bs=1M count=16 conv=fsync & \n\
                     done; wait",
-                )
-                .expect("Failed to write files in second round");
+            )
+            .expect("Failed to write files in second round");
 
-            assert_eq!(
-                guest
-                    .ssh_command("ls /mnt/test/file* | wc -l")
-                    .unwrap()
-                    .trim()
-                    .parse::<u32>()
-                    .unwrap_or_default(),
-                8,
-                "Expected 8 files after second round"
-            );
-
+        assert_eq!(
             guest
-                .ssh_command("sudo umount /mnt/test")
-                .expect("Failed to unmount");
-        });
+                .ssh_command("ls /mnt/test/file* | wc -l")
+                .unwrap()
+                .trim()
+                .parse::<u32>()
+                .unwrap_or_default(),
+            8,
+            "Expected 8 files after second round"
+        );
+
+        guest
+            .ssh_command("sudo umount /mnt/test")
+            .expect("Failed to unmount");
     }
+
     #[test]
     fn test_virtio_block_qcow2_multiqueue_discard_stress() {
         run_multiqueue_qcow2_test(&QcowTestImageConfig::Simple("512M"), |guest| {
