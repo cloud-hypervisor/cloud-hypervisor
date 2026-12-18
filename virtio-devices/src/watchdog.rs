@@ -426,7 +426,17 @@ impl VirtioDevice for Watchdog {
     }
 
     fn reset(&mut self) {
+        // Join the worker before disarming the blocking timerfd and clearing
+        // ping state so it cannot race on read() or re-arm the timer.
         self.common.reset();
+        if let Err(e) = timerfd_setup(&self.timer, 0) {
+            error!("Failed to disarm watchdog timer for {}: {e}", self.id);
+        }
+        *self.last_ping_time.lock().unwrap() = None;
+        #[cfg(fuzzing)]
+        {
+            self.fuzz_one_shot = false;
+        }
         event!("virtio-device", "reset", "id", &self.id);
     }
 
@@ -481,3 +491,282 @@ impl Snapshottable for Watchdog {
 
 impl Transportable for Watchdog {}
 impl Migratable for Watchdog {}
+
+#[cfg(test)]
+mod tests {
+    use std::assert_matches;
+    use std::sync::atomic::AtomicU8;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use libc::EFD_NONBLOCK;
+    use virtio_bindings::virtio_ring::VRING_DESC_F_WRITE;
+    use vm_memory::GuestAddress;
+    use vm_virtio::queue::testing::VirtQueue;
+
+    use super::*;
+
+    struct QueueInterruptSender(Mutex<mpsc::Sender<u16>>);
+
+    impl VirtioInterrupt for QueueInterruptSender {
+        fn trigger(&self, int_type: VirtioInterruptType) -> io::Result<()> {
+            if let VirtioInterruptType::Queue(idx) = int_type {
+                let _ = self.0.lock().unwrap().send(idx);
+            }
+            Ok(())
+        }
+    }
+
+    fn timerfd_gettime(timer: &File) -> libc::itimerspec {
+        let mut spec = libc::itimerspec {
+            it_interval: libc::timespec {
+                tv_sec: 0,
+                tv_nsec: 0,
+            },
+            it_value: libc::timespec {
+                tv_sec: 0,
+                tv_nsec: 0,
+            },
+        };
+        // SAFETY: `timer` holds a valid timerfd descriptor and `spec` is a valid out-pointer.
+        let res = unsafe { libc::timerfd_gettime(timer.as_raw_fd(), &mut spec) };
+        assert_eq!(
+            res,
+            0,
+            "timerfd_gettime failed: {}",
+            io::Error::last_os_error()
+        );
+        spec
+    }
+
+    fn assert_timer_disarmed(timer: &File) {
+        let spec = timerfd_gettime(timer);
+        assert_eq!(spec.it_interval.tv_sec, 0);
+        assert_eq!(spec.it_interval.tv_nsec, 0);
+        assert_eq!(spec.it_value.tv_sec, 0);
+        assert_eq!(spec.it_value.tv_nsec, 0);
+    }
+
+    fn poll_readable(fd: RawFd, timeout_ms: i32) -> bool {
+        let mut pfd = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let res = loop {
+            // SAFETY: `pfd` points to a single valid `pollfd` struct for `poll`.
+            let res = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
+            if res < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            break res;
+        };
+        assert!(res >= 0, "poll failed: {}", io::Error::last_os_error());
+        assert_eq!(pfd.revents & (libc::POLLERR | libc::POLLNVAL), 0);
+        res > 0 && (pfd.revents & libc::POLLIN) != 0
+    }
+
+    fn activate_watchdog(
+        watchdog: &mut Watchdog,
+        guest_memory: &GuestMemory,
+        queue_addr: GuestAddress,
+        ping_buf_addr: GuestAddress,
+        send_ping: bool,
+    ) -> (EventFd, mpsc::Receiver<u16>) {
+        let mem_guard = guest_memory.memory();
+        let vq = VirtQueue::new(queue_addr, &*mem_guard, QUEUE_SIZE);
+        if send_ping {
+            mem_guard.write_obj(0u8, ping_buf_addr).unwrap();
+            vq.dtable[0].set(ping_buf_addr.0, 1, VRING_DESC_F_WRITE as u16, 0);
+            vq.avail.ring[0].set(0);
+            vq.avail.idx.set(1);
+        }
+        let queue_evt = EventFd::new(EFD_NONBLOCK).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let queue = vq.create_queue();
+        drop(mem_guard);
+
+        watchdog
+            .activate(ActivationContext {
+                mem: guest_memory.clone(),
+                interrupt_cb: Arc::new(QueueInterruptSender(Mutex::new(tx))),
+                queues: vec![(0, queue, queue_evt.try_clone().unwrap())],
+                device_status: Arc::new(AtomicU8::new(0)),
+                restoring: false,
+            })
+            .unwrap();
+
+        if send_ping {
+            queue_evt.write(1).unwrap();
+            let qidx = rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("watchdog did not process guest ping");
+            assert_eq!(qidx, 0);
+            let mem_guard = guest_memory.memory();
+            let resp: u8 = mem_guard.read_obj(ping_buf_addr).unwrap();
+            assert_eq!(resp, 1);
+        }
+
+        (queue_evt, rx)
+    }
+
+    #[test]
+    fn watchdog_reset_disarms_timer_and_clears_state() {
+        let reset_evt = EventFd::new(EFD_NONBLOCK).unwrap();
+        let exit_evt = EventFd::new(EFD_NONBLOCK).unwrap();
+        let mut watchdog = Watchdog::new(
+            "watchdog0".to_string(),
+            false,
+            reset_evt,
+            SeccompAction::Allow,
+            exit_evt,
+            None,
+        )
+        .unwrap();
+
+        let guest_memory = GuestMemory::from_ranges(&[(GuestAddress(0), 0x4_0000)]).unwrap();
+        let _hold = activate_watchdog(
+            &mut watchdog,
+            &guest_memory,
+            GuestAddress(0x1_0000),
+            GuestAddress(0x2_0000),
+            true,
+        );
+
+        // First ping enabled the watchdog and armed the periodic timer.
+        assert!(watchdog.state().enabled);
+        let armed = timerfd_gettime(&watchdog.timer);
+        assert_eq!(armed.it_interval.tv_sec, WATCHDOG_TIMER_INTERVAL);
+        assert!(armed.it_value.tv_sec > 0 || armed.it_value.tv_nsec > 0);
+
+        // Device reset must disarm the timer and clear enabled/last_ping_time state.
+        watchdog.reset();
+        assert!(!watchdog.state().enabled);
+        let snap_state: WatchdogState = watchdog.snapshot().unwrap().to_state().unwrap();
+        assert!(!snap_state.enabled);
+        assert_timer_disarmed(&watchdog.timer);
+
+        // A subsequent pause/resume cycle after reset must not re-arm the timer.
+        watchdog.pause().unwrap();
+        watchdog.resume().unwrap();
+        assert_timer_disarmed(&watchdog.timer);
+    }
+
+    #[test]
+    fn watchdog_reset_clears_expired_timer_and_prevents_spurious_reboot_on_reactivate() {
+        let reset_evt = EventFd::new(EFD_NONBLOCK).unwrap();
+        let exit_evt = EventFd::new(EFD_NONBLOCK).unwrap();
+        let avail_features = 1u64 << VIRTIO_F_VERSION_1;
+        let mut watchdog = Watchdog::new(
+            "watchdog0".to_string(),
+            false,
+            reset_evt.try_clone().unwrap(),
+            SeccompAction::Allow,
+            exit_evt,
+            Some(WatchdogState {
+                avail_features,
+                acked_features: avail_features,
+                enabled: true,
+            }),
+        )
+        .unwrap();
+
+        // Simulate an overdue ping and an already-expired timerfd before reset().
+        if let Some(overdue) = Instant::now().checked_sub(Duration::from_secs(WATCHDOG_TIMEOUT + 5))
+        {
+            *watchdog.last_ping_time.lock().unwrap() = Some(overdue);
+        }
+        timerfd_settime(&watchdog.timer, 0, 0, 0, 1_000_000).unwrap();
+        assert!(
+            poll_readable(watchdog.timer.as_raw_fd(), 1000),
+            "timerfd did not become readable before reset"
+        );
+
+        watchdog.reset();
+
+        // Disarming via timerfd_settime(0) must clear pending expiration readiness too.
+        assert!(!poll_readable(watchdog.timer.as_raw_fd(), 0));
+        assert_timer_disarmed(&watchdog.timer);
+        assert!(!watchdog.state().enabled);
+
+        // Re-activate with no post-reset ping, synchronize with the worker via
+        // pause() and join via reset(), then confirm reset_evt never fired.
+        let guest_memory = GuestMemory::from_ranges(&[(GuestAddress(0), 0x4_0000)]).unwrap();
+        let _second = activate_watchdog(
+            &mut watchdog,
+            &guest_memory,
+            GuestAddress(0x3_0000),
+            GuestAddress(0x2_0000),
+            false,
+        );
+        watchdog.pause().unwrap();
+        watchdog.reset();
+        assert_matches!(
+            reset_evt.read(),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock
+        );
+    }
+
+    #[test]
+    fn watchdog_rearms_on_first_ping_after_reset() {
+        let reset_evt = EventFd::new(EFD_NONBLOCK).unwrap();
+        let exit_evt = EventFd::new(EFD_NONBLOCK).unwrap();
+        let mut watchdog = Watchdog::new(
+            "watchdog0".to_string(),
+            false,
+            reset_evt,
+            SeccompAction::Allow,
+            exit_evt,
+            None,
+        )
+        .unwrap();
+
+        let guest_memory = GuestMemory::from_ranges(&[(GuestAddress(0), 0x4_0000)]).unwrap();
+        let _first = activate_watchdog(
+            &mut watchdog,
+            &guest_memory,
+            GuestAddress(0x1_0000),
+            GuestAddress(0x2_0000),
+            true,
+        );
+        watchdog.reset();
+        assert!(!watchdog.state().enabled);
+
+        // Re-activate without a ping: watchdog remains disarmed.
+        let (queue_evt, rx) = activate_watchdog(
+            &mut watchdog,
+            &guest_memory,
+            GuestAddress(0x3_0000),
+            GuestAddress(0x2_0000),
+            false,
+        );
+        assert!(!watchdog.state().enabled);
+        assert_timer_disarmed(&watchdog.timer);
+
+        // Sending a new guest ping after reset cleanly re-arms the timer.
+        {
+            let mem_guard = guest_memory.memory();
+            let vq = VirtQueue::new(GuestAddress(0x3_0000), &*mem_guard, QUEUE_SIZE);
+            mem_guard.write_obj(0u8, GuestAddress(0x2_0000)).unwrap();
+            vq.dtable[0].set(0x2_0000, 1, VRING_DESC_F_WRITE as u16, 0);
+            vq.avail.ring[0].set(0);
+            vq.avail.idx.set(1);
+        }
+        queue_evt.write(1).unwrap();
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), 0);
+        assert_eq!(
+            guest_memory
+                .memory()
+                .read_obj::<u8>(GuestAddress(0x2_0000))
+                .unwrap(),
+            1
+        );
+
+        assert!(watchdog.state().enabled);
+        let rearmed = timerfd_gettime(&watchdog.timer);
+        assert_eq!(rearmed.it_interval.tv_sec, WATCHDOG_TIMER_INTERVAL);
+        assert!(rearmed.it_value.tv_sec > 0 || rearmed.it_value.tv_nsec > 0);
+
+        watchdog.reset();
+    }
+}
