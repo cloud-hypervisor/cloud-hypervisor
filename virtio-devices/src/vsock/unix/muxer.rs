@@ -926,6 +926,7 @@ impl VsockMuxer {
         }
 
         let new_expiry = conn.expiry();
+        let is_abandoned = conn.is_abandoned_local_init();
         let is_reset_pending = conn.is_reset_pending();
         let is_host_closed = conn.state() == ConnState::LocalClosed(true, true);
         let has_rx = conn.has_pending_rx();
@@ -939,6 +940,11 @@ impl VsockMuxer {
             if let Some(deadline) = new_expiry {
                 self.expiries.insert((deadline, key));
             }
+        }
+
+        if is_abandoned {
+            self.remove_connection(key);
+            return;
         }
 
         if is_reset_pending {
@@ -2048,6 +2054,57 @@ mod tests {
     }
 
     #[test]
+    fn test_local_init_hangup_after_request_closes_socket_and_resets() {
+        let mut ctx = MuxerTestContext::new("local_init_hangup_after_req");
+        let mut stream = UnixStream::connect(&ctx.muxer.host_sock_path).unwrap();
+        stream.set_nonblocking(true).unwrap();
+        ctx.notify_muxer();
+        stream.write_all(b"CONNECT 8\n").unwrap();
+        ctx.notify_muxer();
+        ctx.recv();
+        assert_eq!(ctx.pkt.op(), uapi::VSOCK_OP_REQUEST);
+        let local_port = ctx.pkt.src_port();
+        assert_eq!(ctx.count_epoll_listeners(), (0, 1));
+        assert_eq!(ctx.muxer.expiries.len(), 1);
+
+        // Host closes while waiting for the guest's VSOCK_OP_RESPONSE.
+        close_stream(stream);
+        ctx.notify_muxer();
+        assert_eq!(ctx.count_epoll_listeners(), (0, 0));
+        assert!(ctx.muxer.expiries.is_empty());
+        assert_eq!(ctx.muxer.local_port_map.get(&local_port), Some(&8));
+
+        ctx.recv();
+        assert_eq!(ctx.pkt.op(), uapi::VSOCK_OP_RST);
+        assert_eq!(ctx.pkt.src_port(), local_port);
+        assert_eq!(ctx.pkt.dst_port(), 8);
+        assert!(ctx.muxer.conn_map.is_empty());
+        assert!(!ctx.muxer.local_port_map.contains_key(&local_port));
+    }
+
+    #[test]
+    fn test_local_init_hangup_before_request_removes_connection() {
+        let mut ctx = MuxerTestContext::new("local_init_hangup_before_req");
+        let mut stream = UnixStream::connect(&ctx.muxer.host_sock_path).unwrap();
+        stream.set_nonblocking(true).unwrap();
+        ctx.notify_muxer();
+        stream.write_all(b"CONNECT 8\n").unwrap();
+        ctx.notify_muxer();
+        assert_eq!(ctx.muxer.conn_map.len(), 1);
+        assert_eq!(ctx.muxer.expiries.len(), 1);
+
+        // Host closes before VSOCK_OP_REQUEST was delivered to the guest.
+        close_stream(stream);
+        ctx.notify_muxer();
+        assert!(ctx.muxer.conn_map.is_empty());
+        assert!(ctx.muxer.expiries.is_empty());
+        assert!(ctx.muxer.local_port_map.is_empty());
+        assert_eq!(ctx.count_epoll_listeners(), (0, 0));
+        assert!(!ctx.muxer.has_pending_rx());
+        assert_matches!(ctx.muxer.recv_pkt(&mut ctx.pkt), Err(VsockError::NoData));
+    }
+
+    #[test]
     fn test_local_init_expiry_before_and_after_request() {
         let mut ctx = MuxerTestContext::new("local_init_expiry");
 
@@ -2104,6 +2161,32 @@ mod tests {
         assert_eq!(ctx.pkt.dst_port(), 7);
         assert!(ctx.muxer.conn_map.is_empty());
         assert!(!ctx.muxer.has_pending_rx());
+    }
+
+    #[test]
+    fn test_local_init_write_half_close_still_completes() {
+        let mut ctx = MuxerTestContext::new("local_init_half_close");
+        let mut stream = UnixStream::connect(&ctx.muxer.host_sock_path).unwrap();
+        stream.set_nonblocking(true).unwrap();
+        ctx.notify_muxer();
+        stream.write_all(b"CONNECT 9\n").unwrap();
+        ctx.notify_muxer();
+        ctx.recv();
+        assert_eq!(ctx.pkt.op(), uapi::VSOCK_OP_REQUEST);
+        let local_port = ctx.pkt.src_port();
+
+        // Half-closing only the host write side must not trigger EPOLLHUP teardown.
+        stream.shutdown(Shutdown::Write).unwrap();
+        ctx.notify_muxer();
+        assert_eq!(ctx.muxer.conn_map.len(), 1);
+
+        ctx.init_pkt(local_port, 9, uapi::VSOCK_OP_RESPONSE);
+        ctx.send();
+        assert!(ctx.muxer.expiries.is_empty());
+        assert_eq!(ctx.muxer.next_expiry(), None);
+        let mut buf = [0u8; 32];
+        let len = stream.read(&mut buf).unwrap();
+        assert_eq!(&buf[..len], format!("OK {local_port}\n").as_bytes());
     }
 
     #[test]
