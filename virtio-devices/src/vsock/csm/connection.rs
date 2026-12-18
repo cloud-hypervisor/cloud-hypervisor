@@ -667,6 +667,7 @@ where
     /// connection is asked to yield a packet, via `recv_pkt()`).
     pub(crate) fn kill(&mut self) {
         self.state = ConnState::Killed;
+        self.expiry = None;
         self.pending_rx.insert(PendingRx::Rst);
     }
 
@@ -1219,6 +1220,11 @@ mod tests {
             ctx.conn.expiry().unwrap()
                 < Instant::now() + Duration::from_millis(defs::CONN_SHUTDOWN_TIMEOUT_MS)
         );
+
+        // Killing the connection disarms the timer.
+        ctx.conn.kill();
+        assert_eq!(ctx.conn.expiry(), None);
+        assert!(!ctx.conn.will_expire());
     }
 
     #[test]
