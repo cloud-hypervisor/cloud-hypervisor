@@ -640,24 +640,6 @@ where
         }
     }
 
-    /// Check if there is an expiry (kill) timer set for this connection, sometime in the
-    /// future.
-    pub(crate) fn will_expire(&self) -> bool {
-        match self.expiry {
-            None => false,
-            Some(t) => t > Instant::now(),
-        }
-    }
-
-    /// Check if this connection needs to be scheduled for forceful termination, due to its
-    /// kill timer having expired.
-    pub(crate) fn has_expired(&self) -> bool {
-        match self.expiry {
-            None => false,
-            Some(t) => t <= Instant::now(),
-        }
-    }
-
     /// Get the kill timer value, if one is set.
     pub(crate) fn expiry(&self) -> Option<Instant> {
         self.expiry
@@ -1064,18 +1046,17 @@ mod tests {
         assert!(ctx.conn.has_pending_rx());
         // Before yielding the connection request packet, the timeout kill timer shouldn't be
         // armed.
-        assert!(!ctx.conn.will_expire());
+        assert_eq!(ctx.conn.expiry(), None);
         ctx.recv();
         assert_eq!(ctx.pkt.op(), uapi::VSOCK_OP_REQUEST);
         // Since the request might time-out, the kill timer should now be armed.
-        assert!(ctx.conn.will_expire());
-        assert!(!ctx.conn.has_expired());
+        assert!(ctx.conn.expiry().is_some_and(|t| t > Instant::now()));
         ctx.init_pkt(uapi::VSOCK_OP_RESPONSE, 0);
         ctx.send();
         // Upon receiving a connection response, the connection should have transitioned to the
         // established state, and the kill timer should've been disarmed.
         assert_eq!(ctx.conn.state, ConnState::Established);
-        assert!(!ctx.conn.will_expire());
+        assert_eq!(ctx.conn.expiry(), None);
     }
 
     #[test]
@@ -1083,10 +1064,9 @@ mod tests {
         let mut ctx = CsmTestContext::new(ConnState::LocalInit);
         ctx.recv();
         assert_eq!(ctx.pkt.op(), uapi::VSOCK_OP_REQUEST);
-        assert!(ctx.conn.will_expire());
-        assert!(!ctx.conn.has_expired());
+        assert!(ctx.conn.expiry().is_some_and(|t| t > Instant::now()));
         thread::sleep(Duration::from_millis(defs::CONN_REQUEST_TIMEOUT_MS));
-        assert!(ctx.conn.has_expired());
+        assert!(ctx.conn.expiry().is_some_and(|t| t <= Instant::now()));
     }
 
     #[test]
@@ -1215,7 +1195,7 @@ mod tests {
         assert_ne!(ctx.pkt.flags() & uapi::VSOCK_FLAGS_SHUTDOWN_RCV, 0);
 
         // The kill timer should now be armed.
-        assert!(ctx.conn.will_expire());
+        assert!(ctx.conn.expiry().is_some_and(|t| t > Instant::now()));
         assert!(
             ctx.conn.expiry().unwrap()
                 < Instant::now() + Duration::from_millis(defs::CONN_SHUTDOWN_TIMEOUT_MS)
@@ -1224,7 +1204,6 @@ mod tests {
         // Killing the connection disarms the timer.
         ctx.conn.kill();
         assert_eq!(ctx.conn.expiry(), None);
-        assert!(!ctx.conn.will_expire());
     }
 
     #[test]
@@ -1301,7 +1280,7 @@ mod tests {
         assert_ne!(ctx.pkt.flags() & uapi::VSOCK_FLAGS_SHUTDOWN_SEND, 0);
         assert_ne!(ctx.pkt.flags() & uapi::VSOCK_FLAGS_SHUTDOWN_RCV, 0);
         assert_eq!(ctx.conn.state, ConnState::LocalClosed(true, true));
-        assert!(ctx.conn.will_expire());
+        assert!(ctx.conn.expiry().is_some_and(|t| t > Instant::now()));
     }
 
     #[test]
@@ -1325,7 +1304,7 @@ mod tests {
         assert_eq!(ctx.pkt.op(), uapi::VSOCK_OP_SHUTDOWN);
         assert_ne!(ctx.pkt.flags() & uapi::VSOCK_FLAGS_SHUTDOWN_SEND, 0);
         assert_ne!(ctx.pkt.flags() & uapi::VSOCK_FLAGS_SHUTDOWN_RCV, 0);
-        assert!(ctx.conn.will_expire());
+        assert!(ctx.conn.expiry().is_some_and(|t| t > Instant::now()));
     }
 
     #[test]

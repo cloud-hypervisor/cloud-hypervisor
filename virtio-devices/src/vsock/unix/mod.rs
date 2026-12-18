@@ -10,7 +10,6 @@
 //! Check out `muxer.rs` for a more detailed explanation of the inner workings of this backend.
 
 mod muxer;
-mod muxer_killq;
 mod muxer_rxq;
 
 use std::{io, result};
@@ -28,9 +27,6 @@ mod defs {
 
     /// Size of the muxer RX packet queue.
     pub(super) const MUXER_RXQ_SIZE: usize = 256;
-
-    /// Size of the muxer connection kill queue.
-    pub(super) const MUXER_KILLQ_SIZE: usize = 128;
 }
 
 #[derive(Error, Debug)]

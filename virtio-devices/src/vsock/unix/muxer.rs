@@ -39,14 +39,15 @@
 //! mapping `RawFd`s to `EpollListener`s.
 
 use std::cmp::max;
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{BTreeSet, HashMap};
 use std::fs::File;
 use std::io::{self, ErrorKind};
 use std::os::unix::io::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::str;
+use std::time::Instant;
 
 use log::{debug, error, info, warn};
 
@@ -60,13 +61,12 @@ use super::super::{
     ConnectionInfo, Result as VsockResult, SocketType, VsockBackend, VsockChannel,
     VsockEpollListener, VsockError,
 };
-use super::muxer_killq::MuxerKillQ;
 use super::muxer_rxq::MuxerRxQ;
 use super::{Error, MuxerConnection, Result, defs};
 
 /// A unique identifier of a `MuxerConnection` object. Connections are stored in a hash map,
 /// keyed by a `ConnMapKey` object.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(super) struct ConnMapKey {
     socket_type: u16,
     local_port: u32,
@@ -173,8 +173,8 @@ pub struct VsockMuxer {
     /// - in response to EPOLLIN events (e.g. data available to be read from an AF_UNIX
     ///   socket).
     rxq: MuxerRxQ,
-    /// A queue used for terminating connections that are taking too long to shut down.
-    killq: MuxerKillQ,
+    /// Connections with an armed expiry timer, ordered by deadline.
+    expiries: BTreeSet<(Instant, ConnMapKey)>,
     /// The Unix socket, through which host-initiated connections are accepted.
     host_sock: HostSocket,
     /// The file system path of the host-side Unix socket. This is used to figure out the path
@@ -444,7 +444,7 @@ impl VsockMuxer {
             conn_map: HashMap::new(),
             listener_map: HashMap::new(),
             partial_command_map: Default::default(),
-            killq: MuxerKillQ::new(),
+            expiries: BTreeSet::new(),
             local_port_last: (1u32 << 30) - 1,
             local_port_map: HashMap::new(),
         };
@@ -649,12 +649,7 @@ impl VsockMuxer {
 
     /// Add a new connection to the active connection pool.
     fn add_connection(&mut self, key: ConnMapKey, conn: MuxerConnection) -> Result<()> {
-        // We might need to make room for this new connection, so let's sweep the kill queue
-        // first.  It's fine to do this here because:
-        // - unless the kill queue is out of sync, this is a pretty inexpensive operation; and
-        // - we are under no pressure to respect any accurate timing for connection
-        //   termination.
-        self.sweep_killq();
+        self.expire_connections(Instant::now());
 
         if self.conn_map.len() >= defs::MAX_CONNECTIONS {
             info!(
@@ -678,6 +673,9 @@ impl VsockMuxer {
                 // the next time we need to yield an RX packet.
                 self.rxq.push(MuxerRx::ConnRx(key));
             }
+            if let Some(deadline) = conn.expiry() {
+                self.expiries.insert((deadline, key));
+            }
             self.conn_map.insert(key, conn);
         })
     }
@@ -685,6 +683,9 @@ impl VsockMuxer {
     /// Remove a connection from the active connection poll.
     fn remove_connection(&mut self, key: ConnMapKey) {
         if let Some(conn) = self.conn_map.remove(&key) {
+            if let Some(deadline) = conn.expiry() {
+                self.expiries.remove(&(deadline, key));
+            }
             self.remove_listener(conn.get_polled_fd());
         }
         self.free_local_port(key);
@@ -694,11 +695,14 @@ impl VsockMuxer {
     /// I.e. as soon as we can also let our peer know we're dropping the connection, by sending
     /// it an RST packet.
     fn kill_connection(&mut self, key: ConnMapKey) {
-        let mut had_rx = false;
-        self.conn_map.entry(key).and_modify(|conn| {
-            had_rx = conn.has_pending_rx();
-            conn.kill();
-        });
+        let Some(conn) = self.conn_map.get_mut(&key) else {
+            return;
+        };
+        if let Some(deadline) = conn.expiry() {
+            self.expiries.remove(&(deadline, key));
+        }
+        let had_rx = conn.has_pending_rx();
+        conn.kill();
         // This connection will now have an RST packet to yield, so we need to add it to the RX
         // queue.  However, there's no point in doing that if it was already in the queue.
         if !had_rx {
@@ -839,7 +843,7 @@ impl VsockMuxer {
     {
         if let Some(conn) = self.conn_map.get_mut(&key) {
             let had_rx = conn.has_pending_rx();
-            let was_expiring = conn.will_expire();
+            let prev_expiry = conn.expiry();
             let prev_state = conn.state();
 
             mut_fn(conn);
@@ -868,12 +872,14 @@ impl VsockMuxer {
                 self.rxq.push(MuxerRx::ConnRx(key));
             }
 
-            // If the connection wasn't previously scheduled for termination, add it to the
-            // kill queue.
-            if !was_expiring && conn.will_expire() {
-                // It's safe to unwrap here, since `conn.will_expire()` already guaranteed that
-                // an `conn.expiry` is available.
-                self.killq.push(key, conn.expiry().unwrap());
+            let new_expiry = conn.expiry();
+            if prev_expiry != new_expiry {
+                if let Some(deadline) = prev_expiry {
+                    self.expiries.remove(&(deadline, key));
+                }
+                if let Some(deadline) = new_expiry {
+                    self.expiries.insert((deadline, key));
+                }
             }
 
             let fd = conn.get_polled_fd();
@@ -931,27 +937,14 @@ impl VsockMuxer {
         }
     }
 
-    /// Check if any connections have timed out, and if so, schedule them for immediate
-    /// termination.
-    fn sweep_killq(&mut self) {
-        while let Some(key) = self.killq.pop() {
-            // Connections don't get removed from the kill queue when their kill timer is
-            // disarmed, since that would be a costly operation. This means we must check if
-            // the connection has indeed expired, prior to killing it.
-            let mut kill = false;
-            self.conn_map
-                .entry(key)
-                .and_modify(|conn| kill = conn.has_expired());
-            if kill {
-                self.kill_connection(key);
+    /// Terminate connections whose expiry deadline has elapsed at `now`.
+    fn expire_connections(&mut self, now: Instant) {
+        while let Some(&(deadline, key)) = self.expiries.first() {
+            if deadline > now {
+                break;
             }
-        }
-
-        if self.killq.is_empty() && !self.killq.is_synced() {
-            self.killq = MuxerKillQ::from_conn_map(&self.conn_map);
-            // If we've just re-created the kill queue, we can sweep it again; maybe there's
-            // more to kill.
-            self.sweep_killq();
+            self.expiries.pop_first();
+            self.kill_connection(key);
         }
     }
 
@@ -980,11 +973,10 @@ mod tests {
     use std::os::unix::net::UnixStream;
     use std::path::{Path, PathBuf};
     use std::time::Duration;
-    use std::{assert_matches, fs, thread};
+    use std::{assert_matches, fs};
 
     use virtio_queue::QueueOwnedT;
 
-    use super::super::super::csm::defs as csm_defs;
     use super::super::super::tests::TestContext as VsockTestContext;
     use super::*;
 
@@ -1786,68 +1778,41 @@ mod tests {
     }
 
     #[test]
-    fn test_muxer_killq() {
-        let mut ctx = MuxerTestContext::new("muxer_killq");
+    fn test_muxer_expiries() {
+        let mut ctx = MuxerTestContext::new("muxer_expiries");
         let local_port = 1026;
-        let peer_port_first = 1025;
-        let peer_port_last = peer_port_first + defs::MUXER_KILLQ_SIZE;
+        let peer_port_first = 1025u32;
+        let count = 130u32;
         let mut listener = ctx.create_local_listener(local_port);
 
-        for peer_port in peer_port_first..=peer_port_last {
-            ctx.init_pkt(local_port, peer_port as u32, uapi::VSOCK_OP_REQUEST);
+        for peer_port in peer_port_first..peer_port_first + count {
+            ctx.init_pkt(local_port, peer_port, uapi::VSOCK_OP_REQUEST);
             ctx.send();
             ctx.notify_muxer();
             ctx.recv();
             assert_eq!(ctx.pkt.op(), uapi::VSOCK_OP_RESPONSE);
-            assert_eq!(ctx.pkt.src_port(), local_port);
-            assert_eq!(ctx.pkt.dst_port(), peer_port as u32);
             close_stream(listener.accept());
             ctx.notify_muxer();
             ctx.recv();
             assert_eq!(ctx.pkt.op(), uapi::VSOCK_OP_SHUTDOWN);
-            assert_eq!(ctx.pkt.src_port(), local_port);
-            assert_eq!(ctx.pkt.dst_port(), peer_port as u32);
-            // The kill queue should be synchronized, up until the `defs::MUXER_KILLQ_SIZE`th
-            // connection we schedule for termination.
-            assert_eq!(
-                ctx.muxer.killq.is_synced(),
-                peer_port < peer_port_first + defs::MUXER_KILLQ_SIZE
-            );
         }
 
-        assert!(!ctx.muxer.killq.is_synced());
+        assert_eq!(ctx.muxer.expiries.len(), count as usize);
         assert!(!ctx.muxer.has_pending_rx());
 
-        // Wait for the kill timers to expire.
-        thread::sleep(Duration::from_millis(csm_defs::CONN_SHUTDOWN_TIMEOUT_MS));
+        let last_deadline = ctx.muxer.expiries.last().unwrap().0;
+        ctx.muxer.expire_connections(last_deadline);
 
-        // Trigger a kill queue sweep, by requesting a new connection.
-        ctx.init_pkt(
-            local_port,
-            peer_port_last as u32 + 1,
-            uapi::VSOCK_OP_REQUEST,
-        );
-        ctx.send();
-
-        // After sweeping the kill queue, it should now be synced (assuming the RX queue is larger
-        // than the kill queue, since an RST packet will be queued for each killed connection).
-        assert!(ctx.muxer.killq.is_synced());
+        assert!(ctx.muxer.expiries.is_empty());
         assert!(ctx.muxer.has_pending_rx());
-        // There should be `defs::MUXER_KILLQ_SIZE` RSTs in the RX queue, from terminating the
-        // dying connections in the recent killq sweep.
-        for _p in peer_port_first..peer_port_last {
+        for _ in 0..count {
             ctx.recv();
             assert_eq!(ctx.pkt.op(), uapi::VSOCK_OP_RST);
             assert_eq!(ctx.pkt.src_port(), local_port);
         }
 
-        // There should be one more packet in the RX queue: the connection response our request
-        // that triggered the kill queue sweep.
-        ctx.recv();
-        assert_eq!(ctx.pkt.op(), uapi::VSOCK_OP_RESPONSE);
-        assert_eq!(ctx.pkt.dst_port(), peer_port_last as u32 + 1);
-
         assert!(!ctx.muxer.has_pending_rx());
+        assert!(ctx.muxer.conn_map.is_empty());
     }
 
     #[test]
