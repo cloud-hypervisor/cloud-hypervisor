@@ -372,7 +372,13 @@ impl VsockChannel for VsockMuxer {
     /// Check if the muxer has any pending RX data, with which to fill a guest-provided RX
     /// buffer.
     fn has_pending_rx(&self) -> bool {
-        !self.rxq.is_empty() || !self.rxq.is_synced()
+        self.rxq.iter().any(|rx| match rx {
+            MuxerRx::RstPkt { .. } => true,
+            MuxerRx::ConnRx(key) => self
+                .conn_map
+                .get(&key)
+                .is_some_and(ConnectionEntry::has_pending_rx),
+        }) || (!self.rxq.is_synced() && self.conn_map.values().any(ConnectionEntry::has_pending_rx))
     }
 }
 
@@ -1012,7 +1018,13 @@ impl VsockMuxer {
                 break;
             }
             self.expiries.pop_first();
-            self.kill_connection(key);
+            if let Some(ConnectionEntry::Live(conn)) = self.conn_map.get(&key)
+                && conn.is_unsent_local_init()
+            {
+                self.remove_connection(key);
+            } else {
+                self.kill_connection(key);
+            }
         }
     }
 
@@ -2033,6 +2045,65 @@ mod tests {
         ctx.recv();
         assert_eq!(ctx.pkt.op(), uapi::VSOCK_OP_RST);
         assert!(ctx.muxer.conn_map.is_empty());
+    }
+
+    #[test]
+    fn test_local_init_expiry_before_and_after_request() {
+        let mut ctx = MuxerTestContext::new("local_init_expiry");
+
+        // An unsent request expires without queueing RST and leaves no pending RX, even when the
+        // RX queue still holds stale entries or has lost sync.
+        let mut unsent = UnixStream::connect(&ctx.muxer.host_sock_path).unwrap();
+        unsent.set_nonblocking(true).unwrap();
+        ctx.notify_muxer();
+        unsent.write_all(b"CONNECT 8\n").unwrap();
+        ctx.notify_muxer();
+        let unsent_port = ctx.muxer.local_port_last;
+        assert!(ctx.muxer.has_pending_rx());
+
+        let deadline = ctx.muxer.expiries.first().unwrap().0;
+        ctx.muxer.expire_connections(deadline);
+        assert_peer_closed(&mut unsent);
+        assert_eq!(ctx.count_epoll_listeners(), (0, 0));
+        assert!(ctx.muxer.expiries.is_empty());
+        assert!(!ctx.muxer.local_port_map.contains_key(&unsent_port));
+        assert!(!ctx.muxer.has_pending_rx());
+
+        for port in 0..=defs::MUXER_RXQ_SIZE as u32 {
+            ctx.muxer.rxq.push(MuxerRx::ConnRx(ConnMapKey {
+                socket_type: uapi::VSOCK_TYPE_STREAM,
+                local_port: 5000 + port,
+                peer_port: 5000 + port,
+            }));
+        }
+        assert!(!ctx.muxer.rxq.is_synced());
+        assert!(!ctx.muxer.has_pending_rx());
+        assert_matches!(ctx.muxer.recv_pkt(&mut ctx.pkt), Err(VsockError::NoData));
+
+        // A sent request keeps its port reserved until VSOCK_OP_RST is delivered.
+        let mut sent = UnixStream::connect(&ctx.muxer.host_sock_path).unwrap();
+        sent.set_nonblocking(true).unwrap();
+        ctx.notify_muxer();
+        sent.write_all(b"CONNECT 7\n").unwrap();
+        ctx.notify_muxer();
+        ctx.recv();
+        assert_eq!(ctx.pkt.op(), uapi::VSOCK_OP_REQUEST);
+        let sent_port = ctx.pkt.src_port();
+
+        let deadline = ctx.muxer.expiries.first().unwrap().0;
+        ctx.muxer.expire_connections(deadline);
+        assert_peer_closed(&mut sent);
+        assert_eq!(ctx.count_epoll_listeners(), (0, 0));
+        assert!(ctx.muxer.expiries.is_empty());
+        assert_eq!(ctx.muxer.local_port_map.get(&sent_port), Some(&7));
+        assert!(ctx.muxer.has_pending_rx());
+
+        ctx.recv();
+        assert_eq!(ctx.pkt.op(), uapi::VSOCK_OP_RST);
+        assert_eq!(ctx.pkt.src_port(), sent_port);
+        assert_eq!(ctx.pkt.dst_port(), 7);
+        assert!(ctx.muxer.conn_map.is_empty());
+        assert!(!ctx.muxer.has_pending_rx());
     }
 
     #[test]

@@ -188,8 +188,6 @@ where
         // Same thing goes for locally-initiated connections that need to yield a connection
         // request.
         if self.pending_rx.remove(PendingRx::Request) {
-            self.expiry =
-                Some(Instant::now() + Duration::from_millis(defs::CONN_REQUEST_TIMEOUT_MS));
             pkt.set_op(uapi::VSOCK_OP_REQUEST);
             return Ok(());
         }
@@ -634,7 +632,7 @@ where
             rx_cnt: Wrapping(0),
             last_fwd_cnt_to_peer: Wrapping(0),
             pending_rx: PendingRxSet::from(PendingRx::Request),
-            expiry: None,
+            expiry: Some(Instant::now() + Duration::from_millis(defs::CONN_REQUEST_TIMEOUT_MS)),
             host_write_shutdown: false,
             host_hung_up: false,
         }
@@ -661,6 +659,11 @@ where
     /// Check whether the connection only has a reset left to deliver to the guest.
     pub(crate) fn is_reset_pending(&self) -> bool {
         self.state == ConnState::Killed || self.pending_rx.contains(PendingRx::Rst)
+    }
+
+    /// Check whether a host-initiated connection has not yet sent its request to the guest.
+    pub(crate) fn is_unsent_local_init(&self) -> bool {
+        self.state == ConnState::LocalInit && self.pending_rx.contains(PendingRx::Request)
     }
 
     /// Send some raw, untracked, data straight to the underlying connected stream.
@@ -1047,14 +1050,12 @@ mod tests {
     #[test]
     fn test_local_request() {
         let mut ctx = CsmTestContext::new(ConnState::LocalInit);
-        // Host-initiated connections should first yield a connection request packet.
+        // Host-initiated connections should first yield a connection request packet, and arm
+        // their timeout timer immediately so requests behind an empty RX queue still expire.
         assert!(ctx.conn.has_pending_rx());
-        // Before yielding the connection request packet, the timeout kill timer shouldn't be
-        // armed.
-        assert_eq!(ctx.conn.expiry(), None);
+        assert!(ctx.conn.expiry().is_some_and(|t| t > Instant::now()));
         ctx.recv();
         assert_eq!(ctx.pkt.op(), uapi::VSOCK_OP_REQUEST);
-        // Since the request might time-out, the kill timer should now be armed.
         assert!(ctx.conn.expiry().is_some_and(|t| t > Instant::now()));
         ctx.init_pkt(uapi::VSOCK_OP_RESPONSE, 0);
         ctx.send();

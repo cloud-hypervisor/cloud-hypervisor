@@ -130,6 +130,11 @@ impl MuxerRxQ {
         self.q.pop_front()
     }
 
+    /// Iterate over the items currently queued.
+    pub(super) fn iter(&self) -> impl Iterator<Item = MuxerRx> + '_ {
+        self.q.iter().copied()
+    }
+
     /// Check if the RX queue is synchronized with the connection pool.
     pub(super) fn is_synced(&self) -> bool {
         self.synced
