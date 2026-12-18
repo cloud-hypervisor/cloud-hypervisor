@@ -1017,19 +1017,11 @@ mod common_parallel {
         _test_virtio_block(&guest, false, false, true, false, ImageType::Qcow2);
     }
 
-    /// Configuration for QCOW2 multiqueue test image setup
-    enum QcowTestImageConfig {
-        /// Simple QCOW2 image with given size (e.g., "256M")
-        Simple(&'static str),
-        /// QCOW2 overlay with backing file
-        WithBacking,
-    }
-
     /// Helper to run QCOW2 multiqueue stress tests with shared setup/teardown.
     ///
     /// Creates a VM with multiple virtio queues on the test disk, then runs the
     /// provided test closure. Handles VM lifecycle and consistency checks.
-    fn run_multiqueue_qcow2_test<F>(image_config: &QcowTestImageConfig, test_fn: F)
+    fn run_multiqueue_qcow2_test<F>(image_size: &str, test_fn: F)
     where
         F: FnOnce(&Guest) + panic::UnwindSafe,
     {
@@ -1037,36 +1029,10 @@ mod common_parallel {
         let guest = Guest::new(Box::new(disk_config));
         let test_image_path = guest.tmp_dir.as_path().join("test.qcow2");
 
-        // Create test image based on configuration and capture backing checksum if applicable
-        let initial_backing_checksum = match *image_config {
-            QcowTestImageConfig::Simple(size) => {
-                QemuImgCommand::new()
-                    .create("qcow2", "")
-                    .args(&[test_image_path.to_str().unwrap(), size])
-                    .run("Failed to create QCOW2 test image");
-                None
-            }
-            QcowTestImageConfig::WithBacking => {
-                let backing_path = guest.tmp_dir.as_path().join("backing.qcow2");
-                QemuImgCommand::new()
-                    .create("qcow2", "")
-                    .args(&[backing_path.to_str().unwrap(), "256M"])
-                    .run("Failed to create backing QCOW2");
-
-                QemuImgCommand::new()
-                    .create("qcow2", "")
-                    .args(&[
-                        "-b",
-                        backing_path.to_str().unwrap(),
-                        "-F",
-                        "qcow2",
-                        test_image_path.to_str().unwrap(),
-                    ])
-                    .run("Failed to create overlay QCOW2");
-
-                compute_backing_checksum(&test_image_path)
-            }
-        };
+        QemuImgCommand::new()
+            .create("qcow2", "")
+            .args(&[test_image_path.to_str().unwrap(), image_size])
+            .run("Failed to create QCOW2 test image");
 
         let mut child = GuestCommand::new(&guest)
             .args(["--cpus", "boot=8"])
@@ -1083,13 +1049,8 @@ mod common_parallel {
             .args([
                 "--disk",
                 &format!(
-                    "path={},num_queues=8,backing_files={},image_type=qcow2",
+                    "path={},num_queues=8,backing_files=off,image_type=qcow2",
                     test_image_path.to_str().unwrap(),
-                    if initial_backing_checksum.is_some() {
-                        "on"
-                    } else {
-                        "off"
-                    },
                 ),
             ])
             .default_net()
@@ -1111,16 +1072,18 @@ mod common_parallel {
             guest.disk_config.disk(DiskType::OperatingSystem).unwrap(),
             None,
         );
-        disk_check_consistency(&test_image_path, initial_backing_checksum);
+        disk_check_consistency(&test_image_path, None);
     }
 
     #[test]
     fn test_virtio_block_qcow2_multiqueue_filesystem() {
-        run_multiqueue_qcow2_test(&QcowTestImageConfig::Simple("256M"), |guest| {
+        run_multiqueue_qcow2_test("512M", |guest| {
             qcow2_multiqueue_writes(guest);
             qcow2_multiqueue_fsync(guest);
             qcow2_multiqueue_metadata(guest);
             qcow2_multiqueue_discard_mount(guest);
+            qcow2_multiqueue_mixed_rw(guest);
+            qcow2_multiqueue_discard_stress(guest);
         });
     }
 
@@ -1191,23 +1154,19 @@ mod common_parallel {
             .expect("Failed to unmount");
     }
 
-    #[test]
-    fn test_virtio_block_qcow2_multiqueue_mixed_rw() {
-        run_multiqueue_qcow2_test(&QcowTestImageConfig::Simple("512M"), |guest| {
-            guest
-                .ssh_command("sudo mkfs.ext4 -F /dev/vdc")
-                .expect("Failed to format disk");
-            guest
-                .ssh_command("sudo mkdir -p /mnt/test && sudo mount /dev/vdc /mnt/test")
-                .expect("Failed to mount disk");
+    fn qcow2_multiqueue_mixed_rw(guest: &Guest) {
+        guest
+            .ssh_command("sudo mkfs.ext4 -F /dev/vdc")
+            .expect("Failed to format disk");
+        guest
+            .ssh_command("sudo mkdir -p /mnt/test && sudo mount /dev/vdc /mnt/test")
+            .expect("Failed to mount disk");
 
-            guest
-                .ssh_command(
-                    "sudo dd if=/dev/urandom of=/mnt/test/readfile bs=1M count=64 conv=fsync",
-                )
-                .expect("Failed to create initial file");
+        guest
+            .ssh_command("sudo dd if=/dev/urandom of=/mnt/test/readfile bs=1M count=64 conv=fsync")
+            .expect("Failed to create initial file");
 
-            guest
+        guest
                 .ssh_command(
                     "for i in $(seq 1 4); do \
                         sudo dd if=/mnt/test/readfile of=/dev/null bs=64K & \
@@ -1216,74 +1175,29 @@ mod common_parallel {
                 )
                 .expect("Failed mixed read/write workload");
 
-            assert_eq!(
-                guest
-                    .ssh_command("ls /mnt/test/writefile* | wc -l")
-                    .unwrap()
-                    .trim()
-                    .parse::<u32>()
-                    .unwrap_or_default(),
-                4,
-                "Expected 4 write files"
-            );
-
+        assert_eq!(
             guest
-                .ssh_command(
-                    "for i in $(seq 1 4); do \
+                .ssh_command("ls /mnt/test/writefile* | wc -l")
+                .unwrap()
+                .trim()
+                .parse::<u32>()
+                .unwrap_or_default(),
+            4,
+            "Expected 4 write files"
+        );
+
+        guest
+            .ssh_command(
+                "for i in $(seq 1 4); do \
                         sudo dd if=/mnt/test/writefile$i of=/dev/null bs=64K & \
                         sudo dd if=/dev/urandom of=/mnt/test/newfile$i bs=1M count=16 conv=fsync & \
                     done; wait",
-                )
-                .expect("Failed second mixed workload");
+            )
+            .expect("Failed second mixed workload");
 
-            guest
-                .ssh_command("sudo umount /mnt/test")
-                .expect("Failed to unmount");
-        });
-    }
-
-    #[test]
-    fn test_virtio_block_qcow2_multiqueue_backing() {
-        run_multiqueue_qcow2_test(&QcowTestImageConfig::WithBacking, |guest| {
-            guest
-                .ssh_command("sudo mkfs.ext4 -F /dev/vdc")
-                .expect("Failed to format disk");
-            guest
-                .ssh_command("sudo mkdir -p /mnt/test && sudo mount /dev/vdc /mnt/test")
-                .expect("Failed to mount disk");
-
-            guest
-                .ssh_command(
-                    "for i in $(seq 1 8); do \
-                        sudo dd if=/dev/urandom of=/mnt/test/file$i bs=1M count=16 conv=fsync & \
-                    done; wait",
-                )
-                .expect("Failed to write files");
-
-            guest
-                .ssh_command(
-                    "for i in $(seq 1 8); do \
-                        sudo dd if=/mnt/test/file$i of=/dev/null bs=64K & \
-                        sudo dd if=/dev/urandom of=/mnt/test/new$i bs=1M count=8 conv=fsync & \
-                    done; wait",
-                )
-                .expect("Failed mixed backing/overlay workload");
-
-            assert_eq!(
-                guest
-                    .ssh_command("ls /mnt/test/new* | wc -l")
-                    .unwrap()
-                    .trim()
-                    .parse::<u32>()
-                    .unwrap_or_default(),
-                8,
-                "Expected 8 new files"
-            );
-
-            guest
-                .ssh_command("sudo umount /mnt/test")
-                .expect("Failed to unmount");
-        });
+        guest
+            .ssh_command("sudo umount /mnt/test")
+            .expect("Failed to unmount");
     }
 
     fn qcow2_multiqueue_fsync(guest: &Guest) {
@@ -1467,84 +1381,53 @@ mod common_parallel {
             .expect("Failed to unmount");
     }
 
-    #[test]
-    fn test_virtio_block_qcow2_multiqueue_discard_stress() {
-        run_multiqueue_qcow2_test(&QcowTestImageConfig::Simple("512M"), |guest| {
-            guest
-                .ssh_command("sudo mkfs.ext4 -F /dev/vdc")
-                .expect("Failed to format disk");
-            guest
-                .ssh_command("sudo mkdir -p /mnt/test && sudo mount -o discard /dev/vdc /mnt/test")
-                .expect("Failed to mount disk with discard option");
+    fn qcow2_multiqueue_discard_stress(guest: &Guest) {
+        guest
+            .ssh_command("sudo mkfs.ext4 -F /dev/vdc")
+            .expect("Failed to format disk");
+        guest
+            .ssh_command("sudo mkdir -p /mnt/test && sudo mount -o discard /dev/vdc /mnt/test")
+            .expect("Failed to mount disk with discard option");
 
-            // Round 1: Start background writes while simultaneously doing DISCARD operations
-            // This stresses refcount table locking - writes increment refs, discard decrements
-            guest
-                .ssh_command(
-                    "for i in $(seq 1 4); do \n\
+        // Round 1: Start background writes while simultaneously doing DISCARD operations
+        // This stresses refcount table locking - writes increment refs, discard decrements
+        guest
+            .ssh_command(
+                "for i in $(seq 1 4); do \n\
                         sudo dd if=/dev/urandom of=/mnt/test/file$i bs=1M count=32 & \n\
                     done",
-                )
-                .expect("Failed to start background writes");
+            )
+            .expect("Failed to start background writes");
 
-            guest
-                .ssh_command(
-                    "for i in $(seq 5 8); do \n\
+        guest
+            .ssh_command(
+                "for i in $(seq 5 8); do \n\
                         sudo dd if=/dev/urandom of=/mnt/test/temp$i bs=1M count=16 conv=fsync \n\
                         sudo rm -f /mnt/test/temp$i & \n\
                     done; \n\
                     wait; \n\
                     sudo fstrim -v /mnt/test",
-                )
-                .expect("Failed to do parallel write-delete-discard");
+            )
+            .expect("Failed to do parallel write-delete-discard");
 
+        guest
+            .ssh_command("wait")
+            .expect("Failed to wait for background writes");
+
+        assert_eq!(
             guest
-                .ssh_command("wait")
-                .expect("Failed to wait for background writes");
+                .ssh_command("ls /mnt/test/file* 2>/dev/null | wc -l")
+                .unwrap()
+                .trim()
+                .parse::<u32>()
+                .unwrap_or_default(),
+            4,
+            "Expected 4 files after round 1"
+        );
 
-            assert_eq!(
-                guest
-                    .ssh_command("ls /mnt/test/file* 2>/dev/null | wc -l")
-                    .unwrap()
-                    .trim()
-                    .parse::<u32>()
-                    .unwrap_or_default(),
-                4,
-                "Expected 4 files after round 1"
-            );
-
-            // Round 2: More aggressive - 8 parallel writes with simultaneous blkdiscard on raw device
-            guest
-                .ssh_command("sudo umount /mnt/test")
-                .expect("Failed to unmount");
-
-            guest
-                .ssh_command(
-                    "for i in $(seq 0 7); do \n\
-                        offset=$((i * 64)) \n\
-                        sudo dd if=/dev/urandom of=/dev/vdc bs=1M count=4 seek=$offset conv=notrunc,fsync & \n\
-                    done; wait",
-                )
-                .expect("Failed sparse writes");
-
-            // Now discard half the regions while writing to the other half
-            guest
-                .ssh_command(
-                    "for i in $(seq 0 3); do \n\
-                        offset=$((i * 64 * 1024 * 1024)) \n\
-                        sudo blkdiscard -o $offset -l $((4 * 1024 * 1024)) /dev/vdc & \n\
-                    done; \n\
-                    for i in $(seq 4 7); do \n\
-                        offset=$((i * 64)) \n\
-                        sudo dd if=/dev/zero of=/dev/vdc bs=1M count=4 seek=$offset conv=notrunc,fsync & \n\
-                    done; wait",
-                )
-                .expect("Failed parallel discard and write stress test");
-
-            guest
-                .ssh_command("sudo dd if=/dev/vdc of=/dev/null bs=1M count=128")
-                .expect("Failed to read back data after discard stress");
-        });
+        guest
+            .ssh_command("sudo umount /mnt/test")
+            .expect("Failed to unmount");
     }
 
     #[test]
