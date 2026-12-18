@@ -137,11 +137,11 @@ impl AsyncIo for QcowSync {
 
 #[cfg(test)]
 mod tests {
-    use std::fs::{File, OpenOptions, create_dir};
+    use std::fs::{File, OpenOptions, create_dir, read};
     use std::io::Write;
     use std::os::unix::fs::FileExt;
     use std::path::Path;
-    use std::sync::Arc;
+    use std::sync::{Arc, Barrier};
     use std::{assert_matches, env, thread};
 
     use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
@@ -164,6 +164,7 @@ mod tests {
         BackingFileConfig, Error as QcowError, ImageType, QcowDisk, QcowHeader, QcowTempDisk,
     };
     use crate::test_util::require_direct_io;
+    use crate::test_util::shared::QemuImgCommand;
 
     const TEST_L1_L2_ADDR_MASK: u64 = 0x00ff_ffff_ffff_fe00;
     const TEST_CLUSTER_USED_FLAG: u64 = 1 << 63;
@@ -1302,6 +1303,77 @@ mod tests {
         test_multi_queue_concurrent_reads_impl(true);
     }
 
+    #[test]
+    fn test_multi_queue_scattered_writes() {
+        const QUEUES: usize = 8;
+        const STRIDE: u64 = 128 * 1024 * 1024;
+        const WRITE_LEN: usize = 128 * 1024;
+        const PAGE: usize = 4096;
+        const PAGES: usize = WRITE_LEN / PAGE;
+        const SHARED_OFFSET: u64 = STRIDE * QUEUES as u64;
+
+        let image = {
+            let (image, disk) = create_disk_with_data(SHARED_OFFSET + 65536, &[], 0, true, false);
+            let start = Barrier::new(QUEUES);
+            thread::scope(|scope| {
+                for queue in 0..QUEUES {
+                    let disk = &disk;
+                    let start = &start;
+                    scope.spawn(move || {
+                        let offset = queue as u64 * STRIDE;
+                        let pattern = queue as u8 + 1;
+                        start.wait();
+                        async_write(
+                            disk,
+                            SHARED_OFFSET + (queue * PAGE) as u64,
+                            &[pattern; PAGE],
+                        );
+                        async_write(disk, offset, &vec![pattern; WRITE_LEN]);
+                        for step in 0..PAGES {
+                            let page = (step * 7 + queue) % PAGES;
+                            let page_offset = offset + (page * PAGE) as u64;
+                            assert_eq!(async_read(disk, page_offset, PAGE), [pattern; PAGE]);
+                            async_write(disk, page_offset, &[pattern + page as u8; PAGE]);
+                        }
+                        async_fsync(disk);
+                    });
+                }
+            });
+            image
+        };
+
+        {
+            let disk = QcowDisk::new(
+                image.as_file().try_clone().unwrap(),
+                false,
+                false,
+                false,
+                false,
+            )
+            .unwrap();
+            for queue in 0..QUEUES {
+                let offset = queue as u64 * STRIDE;
+                let actual = async_read(&disk, offset, WRITE_LEN + PAGE);
+                let (pages, _) = actual[..WRITE_LEN].as_chunks::<PAGE>();
+                for (page, data) in pages.iter().enumerate() {
+                    let expected = queue as u8 + 1 + page as u8;
+                    assert!(
+                        data.iter().all(|&byte| byte == expected),
+                        "queue {queue} page {page}"
+                    );
+                }
+                assert_eq!(actual[WRITE_LEN..], [0; PAGE]);
+                assert_eq!(
+                    async_read(&disk, SHARED_OFFSET + (queue * PAGE) as u64, PAGE),
+                    [queue as u8 + 1; PAGE]
+                );
+            }
+        }
+        QemuImgCommand::new()
+            .check(image.as_path().to_str().unwrap())
+            .run("Concurrent writes left an inconsistent QCOW2 image");
+    }
+
     fn test_multi_queue_concurrent_reads_qcow2_backing_impl(direct_io: bool) {
         // Same as above but reads go through a Qcow2Backing,
         // exercising concurrent metadata resolution + pread64 in the backing.
@@ -1357,6 +1429,122 @@ mod tests {
     fn test_multi_queue_concurrent_reads_qcow2_backing_direct_io() {
         require_direct_io!();
         test_multi_queue_concurrent_reads_qcow2_backing_impl(true);
+    }
+
+    #[test]
+    fn test_multi_queue_concurrent_overlay_writes() {
+        const QUEUES: usize = 8;
+        const CLUSTER: usize = 64 * 1024;
+        const SIZE: u64 = (QUEUES * 2 * CLUSTER) as u64;
+
+        let backing = {
+            let (backing, _disk) =
+                create_disk_with_data(SIZE, &vec![0xA5; SIZE as usize], 0, true, false);
+            backing
+        };
+        let backing_before = read(backing.as_path()).unwrap();
+        let config = BackingFileConfig {
+            path: backing.as_path().to_str().unwrap().to_owned(),
+            format: Some(ImageType::Qcow2),
+        };
+        let overlay = QcowTempDisk::new(SIZE, Some(&config), false, true, false)
+            .unwrap()
+            .into_tempfile();
+        let open = || {
+            QcowDisk::new(
+                overlay.as_file().try_clone().unwrap(),
+                false,
+                true,
+                true,
+                false,
+            )
+            .unwrap()
+        };
+        let offset = |queue| (queue * 2 * CLUSTER) as u64;
+        {
+            let disk = open();
+            let start = Barrier::new(QUEUES);
+            thread::scope(|scope| {
+                for queue in 0..QUEUES {
+                    let (disk, start) = (&disk, &start);
+                    scope.spawn(move || {
+                        start.wait();
+                        async_write(disk, offset(queue), &vec![queue as u8; CLUSTER]);
+                        assert_eq!(
+                            async_read(disk, offset(queue) + CLUSTER as u64, CLUSTER),
+                            [0xA5; CLUSTER]
+                        );
+                        async_fsync(disk);
+                    });
+                }
+            });
+        }
+        {
+            let disk = open();
+            for queue in 0..QUEUES {
+                assert_eq!(
+                    async_read(&disk, offset(queue), CLUSTER),
+                    [queue as u8; CLUSTER]
+                );
+                assert_eq!(
+                    async_read(&disk, offset(queue) + CLUSTER as u64, CLUSTER),
+                    [0xA5; CLUSTER]
+                );
+            }
+        }
+        assert_eq!(read(backing.as_path()).unwrap(), backing_before);
+        QemuImgCommand::new()
+            .check(overlay.as_path().to_str().unwrap())
+            .run("Concurrent writes left an inconsistent QCOW2 overlay");
+    }
+
+    #[test]
+    fn test_multi_queue_concurrent_discard_and_writes() {
+        const QUEUES: usize = 8;
+        const REGION: usize = 128 * 1024;
+        const SIZE: usize = QUEUES * REGION;
+
+        let image = {
+            let (image, disk) = create_disk_with_data(SIZE as u64, &[], 0, true, false);
+            async_write(&disk, 0, &vec![0xA5; SIZE]);
+            let start = Barrier::new(QUEUES);
+            thread::scope(|scope| {
+                for queue in 0..QUEUES {
+                    let (disk, start) = (&disk, &start);
+                    scope.spawn(move || {
+                        let offset = (queue * REGION) as u64;
+                        start.wait();
+                        if queue < QUEUES / 2 {
+                            let mut io = disk.create_async_io(1).unwrap();
+                            io.punch_hole(offset, REGION as u64, 1).unwrap();
+                            assert_eq!(next_completion(io.as_mut()), (1, 0));
+                        } else {
+                            async_write(disk, offset, &vec![queue as u8; REGION]);
+                        }
+                        async_fsync(disk);
+                    });
+                }
+            });
+            image
+        };
+        {
+            let disk = QcowDisk::new(
+                image.as_file().try_clone().unwrap(),
+                false,
+                false,
+                true,
+                false,
+            )
+            .unwrap();
+            for queue in 0..QUEUES {
+                let expected = if queue < QUEUES / 2 { 0 } else { queue as u8 };
+                let data = async_read(&disk, (queue * REGION) as u64, REGION);
+                assert!(data.iter().all(|&byte| byte == expected), "queue {queue}");
+            }
+        }
+        QemuImgCommand::new()
+            .check(image.as_path().to_str().unwrap())
+            .run("Concurrent discard and writes left an inconsistent QCOW2 image");
     }
 
     fn test_three_layer_backing_chain_impl(direct_io: bool) {
