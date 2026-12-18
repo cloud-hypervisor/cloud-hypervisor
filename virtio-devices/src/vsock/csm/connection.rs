@@ -658,6 +658,11 @@ where
         self.state
     }
 
+    /// Check whether the connection only has a reset left to deliver to the guest.
+    pub(crate) fn is_reset_pending(&self) -> bool {
+        self.state == ConnState::Killed || self.pending_rx.contains(PendingRx::Rst)
+    }
+
     /// Send some raw, untracked, data straight to the underlying connected stream.
     /// Returns: number of bytes written, or the error describing the write failure.
     ///
