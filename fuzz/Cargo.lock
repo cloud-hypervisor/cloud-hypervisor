@@ -808,6 +808,7 @@ dependencies = [
  "epoll",
  "libc",
  "log",
+ "serde",
  "thiserror",
  "vmm-sys-util",
 ]

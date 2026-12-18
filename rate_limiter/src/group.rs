@@ -14,7 +14,7 @@ use log::{error, info, warn};
 use thiserror::Error;
 use vmm_sys_util::eventfd::EventFd;
 
-use crate::{RateLimiter, TokenBucket, TokenType};
+use crate::{RateLimiter, RateLimiterState, TokenBucket, TokenType};
 
 /// Errors associated with rate-limiter group.
 #[derive(Debug, Error)]
@@ -203,6 +203,24 @@ impl RateLimiterGroup {
         })
     }
 
+    /// Returns the runtime state of the rate limiter in this group.
+    pub fn save_state(&self) -> RateLimiterState {
+        let inner = self.inner.rate_limiter.inner.lock().unwrap();
+        RateLimiterState {
+            bandwidth: inner.bandwidth.as_ref().map(TokenBucket::save_state),
+            ops: inner.ops.as_ref().map(TokenBucket::save_state),
+        }
+    }
+    /// Restores state returned by [`Self::save_state`].
+    pub fn restore_state(&self, state: &RateLimiterState) {
+        let mut inner = self.inner.rate_limiter.inner.lock().unwrap();
+        if let (Some(bucket), Some(saved)) = (inner.bandwidth.as_mut(), state.bandwidth.as_ref()) {
+            bucket.restore_state(saved);
+        }
+        if let (Some(bucket), Some(saved)) = (inner.ops.as_mut(), state.ops.as_ref()) {
+            bucket.restore_state(saved);
+        }
+    }
     /// Create a new RateLimiterGroupHandle.
     pub fn new_handle(&self) -> result::Result<RateLimiterGroupHandle, Error> {
         RateLimiterGroupHandle::new(Arc::clone(&self.inner))
