@@ -506,16 +506,14 @@ where
         // stream, unless we're in a state which doesn't allow moving data from host to guest.
         match self.state {
             ConnState::Killed | ConnState::PeerClosed(true, _) => (),
-            // The host send side is closed but it can still receive guest-to-host data, so the
-            // connection stays alive. Watch for EPOLLHUP (but not EPOLLIN, which would spin on the
-            // read EOF) so that an eventual full host close is still observed while the guest is
-            // idle, rather than leaving the fd unwatched until the next guest write.
-            ConnState::LocalClosed(_, true) => {
+            // Watch for EPOLLHUP (not EPOLLIN) so a full host close is observed while idle,
+            // without spinning on read EOF or reading host data before handshake completion.
+            ConnState::LocalClosed(_, true) | ConnState::LocalInit => {
                 if !self.host_hung_up {
                     evset.insert(epoll::Events::EPOLLHUP);
                 }
             }
-            ConnState::LocalInit | ConnState::PeerInit => (),
+            ConnState::PeerInit => (),
             _ if self.need_credit_update_from_peer() => (),
             _ => evset.insert(epoll::Events::EPOLLIN),
         }
@@ -526,6 +524,14 @@ where
     fn notify(&mut self, evset: epoll::Events) {
         if evset.contains(epoll::Events::EPOLLHUP) {
             self.host_hung_up = true;
+            if self.state == ConnState::LocalInit {
+                if self.pending_rx.remove(PendingRx::Request) {
+                    self.expiry = None;
+                } else {
+                    self.kill();
+                }
+                return;
+            }
             self.pending_rx.insert(PendingRx::Rw);
         }
 
@@ -664,6 +670,11 @@ where
     /// Check whether a host-initiated connection has not yet sent its request to the guest.
     pub(crate) fn is_unsent_local_init(&self) -> bool {
         self.state == ConnState::LocalInit && self.pending_rx.contains(PendingRx::Request)
+    }
+
+    /// Check whether a host-initiated connection hung up before its request reached the guest.
+    pub(crate) fn is_abandoned_local_init(&self) -> bool {
+        self.state == ConnState::LocalInit && self.host_hung_up
     }
 
     /// Send some raw, untracked, data straight to the underlying connected stream.
