@@ -383,13 +383,30 @@ impl<S: VhostUserFrontendReqHandler> VhostUserEpollHandler<S> {
         Ok(())
     }
 
-    fn reconnect(&mut self, helper: &mut EpollHelper) -> result::Result<(), EpollHelperError> {
-        let result = self.reconnect_inner(helper);
-        if result.is_err() {
-            // If reconnect fails, mark disconnected to avoid repeated failed socket calls.
-            self.disconnected.store(true, Ordering::Relaxed);
+    fn is_disconnected(&self) -> result::Result<bool, EpollHelperError> {
+        if self.disconnected.load(Ordering::Relaxed) {
+            return Ok(true);
         }
-        result
+
+        self.vu
+            .lock()
+            .unwrap()
+            .is_socket_alive()
+            .map(|alive| !alive)
+            .map_err(|e| EpollHelperError::HandleEvent(e.into()))
+    }
+
+    fn reconnect(&mut self, helper: &mut EpollHelper) -> result::Result<(), EpollHelperError> {
+        info!(
+            "vhost-user backend for socket {} disconnected, attempting reconnection",
+            self.socket_path
+        );
+        self.reconnect_inner(helper)
+            .map_err(|source| Error::Reconnect {
+                path: self.socket_path.clone(),
+                source,
+            })
+            .map_err(|e| EpollHelperError::HandleEvent(e.into()))
     }
 
     fn reconnect_inner(
@@ -478,16 +495,10 @@ impl<S: VhostUserFrontendReqHandler> EpollHelperHandler for VhostUserEpollHandle
         let ev_type = event.data as u16;
         let result = match ev_type {
             HUP_CONNECTION_EVENT => {
-                info!(
-                    "vhost-user backend for socket {} disconnected, attempting reconnection",
-                    self.socket_path
-                );
-                self.reconnect(helper)
-                    .map_err(|source| Error::Reconnect {
-                        path: self.socket_path.clone(),
-                        source,
-                    })
-                    .map_err(|e| EpollHelperError::HandleEvent(e.into()))
+                if self.is_disconnected()? {
+                    self.reconnect(helper)?;
+                }
+                Ok(())
             }
             BACKEND_REQ_EVENT => {
                 if let Some(backend_req_handler) = self.backend_req_handler.as_mut() {
@@ -510,18 +521,22 @@ impl<S: VhostUserFrontendReqHandler> EpollHelperHandler for VhostUserEpollHandle
             }
             RESUME_EVENT => {
                 let _ = self.resume_evt.read();
-                self.vu
-                    .lock()
-                    .unwrap()
-                    .resume(
-                        self.mem.memory().deref(),
-                        &self.queues,
-                        self.virtio_interrupt.as_ref(),
-                        self.acked_features,
-                        &self.backend_req_handler,
-                        self.inflight.as_mut(),
-                    )
-                    .map_err(|e| EpollHelperError::HandleEvent(e.into()))
+                if self.is_disconnected()? {
+                    self.reconnect(helper)
+                } else {
+                    self.vu
+                        .lock()
+                        .unwrap()
+                        .resume(
+                            self.mem.memory().deref(),
+                            &self.queues,
+                            self.virtio_interrupt.as_ref(),
+                            self.acked_features,
+                            &self.backend_req_handler,
+                            self.inflight.as_mut(),
+                        )
+                        .map_err(|e| EpollHelperError::HandleEvent(e.into()))
+                }
             }
             POSTCOPY_DONE_EVENT => self
                 .vu
@@ -873,12 +888,6 @@ impl VhostUserCommon {
     }
 
     fn resume_internal(&mut self) -> result::Result<(), MigratableError> {
-        if self.disconnected.load(Ordering::Relaxed) {
-            return Err(MigratableError::DeviceDisconnected(
-                self.socket_path.clone(),
-            ));
-        }
-
         let Some(evt) = &self.resume_evt else {
             return Ok(());
         };
