@@ -8,7 +8,7 @@ use std::sync::{OnceLock, mpsc};
 use std::{cmp, io, thread};
 
 use log::{info, warn};
-use util::cpu_set;
+use util::{MAX_HOST_CPUS, cpu_set};
 
 use crate::memory_manager::{Error, is_aligned};
 
@@ -221,8 +221,8 @@ fn node_cpu_set_within_current(node: u32) -> Option<(libc::cpu_set_t, usize)> {
         return None;
     }
 
-    let intersection = cpu_set::from_cpus((0..libc::CPU_SETSIZE as usize).filter(|&cpu| {
-        // SAFETY: cpu is below CPU_SETSIZE, node_set and current are initialized
+    let intersection = cpu_set::from_cpus((0..MAX_HOST_CPUS).filter(|&cpu| {
+        // SAFETY: cpu is below MAX_HOST_CPUS, node_set and current are initialized
         unsafe { libc::CPU_ISSET(cpu, &node_set) && libc::CPU_ISSET(cpu, &current) }
     }))?;
 
@@ -242,7 +242,7 @@ fn numa_node_cpu_set(node: u32) -> Option<(libc::cpu_set_t, usize)> {
             Some(e) => e.parse().ok()?,
             None => start,
         };
-        cpus.extend(start..=end.min(libc::CPU_SETSIZE as usize - 1));
+        cpus.extend(start..=end.min(MAX_HOST_CPUS - 1));
     }
     let cpu_set = cpu_set::from_cpus(cpus)?;
 
@@ -260,9 +260,9 @@ mod tests {
         // Node 0 exists with at least one CPU on any test host
         let (cpu_set, count) = numa_node_cpu_set(0).unwrap();
         assert!(count > 0);
-        let set_bits = (0..libc::CPU_SETSIZE as usize)
+        let set_bits = (0..MAX_HOST_CPUS)
             .filter(|&cpu| {
-                // SAFETY: cpu is below CPU_SETSIZE
+                // SAFETY: cpu is below MAX_HOST_CPUS
                 unsafe { libc::CPU_ISSET(cpu, &cpu_set) }
             })
             .count();
