@@ -19,7 +19,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
-use std::{io, mem, result, thread};
+use std::{io, result, thread};
 
 use block::async_io::AsyncIo;
 use block::disk_file::AsyncFullDiskFile;
@@ -40,7 +40,7 @@ use rate_limiter::group::{
 use seccompiler::SeccompAction;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use util::flatten_error_chain_to_string;
+use util::{cpu_set, flatten_error_chain_to_string};
 use virtio_bindings::virtio_blk::*;
 use virtio_bindings::virtio_config::*;
 use virtio_bindings::virtio_ring::{VIRTIO_RING_F_EVENT_IDX, VIRTIO_RING_F_INDIRECT_DESC};
@@ -717,32 +717,16 @@ impl BlockEpollHandler {
     }
 
     fn set_queue_thread_affinity(&self) {
-        // Prepare the CPU set the current queue thread is expected to run onto.
-        let cpuset = self.host_cpus.as_ref().map(|host_cpus| {
-            // SAFETY: all zeros is a valid pattern
-            let mut cpuset: libc::cpu_set_t = unsafe { mem::zeroed() };
-            // SAFETY: FFI call, trivially safe
-            unsafe { libc::CPU_ZERO(&mut cpuset) };
-            for host_cpu in host_cpus {
-                // SAFETY: FFI call, trivially safe
-                unsafe { libc::CPU_SET(*host_cpu, &mut cpuset) };
-            }
-            cpuset
-        });
-
-        // Schedule the thread to run on the expected CPU set
-        if let Some(cpuset) = cpuset.as_ref() {
-            let cpuset: *const libc::cpu_set_t = cpuset;
-            // SAFETY: FFI call with correct arguments
-            let ret = unsafe { libc::sched_setaffinity(0, size_of::<libc::cpu_set_t>(), cpuset) };
-
-            if ret != 0 {
-                error!(
-                    "Failed scheduling the virtqueue thread {} on the expected CPU set: {}",
-                    self.queue_index,
-                    io::Error::last_os_error()
-                );
-            }
+        if let Some(cpuset) = self
+            .host_cpus
+            .as_ref()
+            .and_then(|host_cpus| cpu_set::from_cpus(host_cpus.iter().copied()))
+            && let Err(e) = cpu_set::set_thread_affinity(&cpuset)
+        {
+            error!(
+                "Failed scheduling the virtqueue thread {} on the expected CPU set: {}",
+                self.queue_index, e
+            );
         }
     }
 

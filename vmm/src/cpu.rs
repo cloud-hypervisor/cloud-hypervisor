@@ -14,7 +14,6 @@
 use std::collections::BTreeMap;
 #[cfg(all(target_arch = "x86_64", feature = "guest_debug"))]
 use std::io::Write;
-use std::mem::zeroed;
 use std::os::unix::thread::JoinHandleExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Barrier, Condvar, Mutex, OnceLock};
@@ -69,7 +68,7 @@ use seccompiler::{BpfProgram, SeccompAction, apply_filter};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tracer::trace_scoped;
-use util::flatten_error_chain_to_string;
+use util::{cpu_set, flatten_error_chain_to_string};
 use vm_device::BusDevice;
 use vm_memory::GuestAddress;
 #[cfg(all(target_arch = "aarch64", feature = "guest_debug"))]
@@ -1360,18 +1359,10 @@ impl CpuManager {
         let panic_vcpu_run_interrupted = Arc::clone(&vcpu_run_interrupted);
         let vcpu_paused = Arc::clone(&vcpu_states[usize::try_from(vcpu_id).unwrap()].paused);
 
-        // Prepare the CPU set the current vCPU is expected to run onto.
-        let cpuset = self.affinity.get(&vcpu_id).map(|host_cpus| {
-            // SAFETY: all zeros is a valid pattern
-            let mut cpuset: libc::cpu_set_t = unsafe { zeroed() };
-            // SAFETY: FFI call, trivially safe
-            unsafe { libc::CPU_ZERO(&mut cpuset) };
-            for host_cpu in host_cpus {
-                // SAFETY: FFI call, trivially safe
-                unsafe { libc::CPU_SET(*host_cpu, &mut cpuset) };
-            }
-            cpuset
-        });
+        let cpuset = self
+            .affinity
+            .get(&vcpu_id)
+            .and_then(|host_cpus| cpu_set::from_cpus(host_cpus.iter().copied()));
 
         let core_scheduling = self.config.core_scheduling;
         let core_scheduling_group_leader = Arc::clone(&self.core_scheduling_group_leader);
@@ -1385,22 +1376,11 @@ impl CpuManager {
             thread::Builder::new()
                 .name(format!("vcpu{vcpu_id}"))
                 .spawn(move || {
-                    // Schedule the thread to run on the expected CPU set
-                    if let Some(cpuset) = cpuset.as_ref() {
-                        let cpuset: *const libc::cpu_set_t = cpuset;
-                        // SAFETY: FFI call with correct arguments
-                        let ret = unsafe {
-                            libc::sched_setaffinity(0, size_of::<libc::cpu_set_t>(), cpuset)
-                        };
-
-                        if ret != 0 {
-                            error!(
-                                "Failed scheduling the vCPU {} on the expected CPU set: {}",
-                                vcpu_id,
-                                io::Error::last_os_error()
-                            );
-                            return;
-                        }
+                    if let Some(cpuset) = cpuset.as_ref()
+                        && let Err(e) = cpu_set::set_thread_affinity(cpuset)
+                    {
+                        error!("Failed scheduling the vCPU {vcpu_id} on the expected CPU set: {e}");
+                        return;
                     }
 
                     // Set up core scheduling before seccomp locks down prctl.

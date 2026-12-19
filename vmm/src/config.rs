@@ -25,6 +25,7 @@ use option_parser::{
 use pci::NUM_DEVICE_IDS;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use util::MAX_HOST_CPUS;
 use virtio_bindings::virtio_blk::VIRTIO_BLK_ID_BYTES;
 use virtio_bindings::virtio_ids::*;
 use virtio_devices::block::MINIMUM_BLOCK_QUEUE_SIZE;
@@ -1921,6 +1922,18 @@ impl DiskConfig {
             return Err(ValidationError::InvalidQueueAffinity(
                 invalid.queue_index,
                 self.num_queues,
+            ));
+        }
+
+        if let Some(&host_cpu) = self
+            .queue_affinity
+            .iter()
+            .flat_map(|a| &a.host_cpus)
+            .find(|&&host_cpu| host_cpu >= MAX_HOST_CPUS)
+        {
+            return Err(ValidationError::CpuAffinityExceedsMax(
+                host_cpu,
+                MAX_HOST_CPUS,
             ));
         }
 
@@ -4019,12 +4032,10 @@ impl VmConfig {
             .iter()
             .flat_map(|affinity| &affinity.host_cpus)
         {
-            let max_affinity = 8 * size_of::<libc::cpu_set_t>();
-
-            if *affinity >= max_affinity {
+            if *affinity >= MAX_HOST_CPUS {
                 return Err(ValidationError::CpuAffinityExceedsMax(
                     *affinity,
-                    max_affinity,
+                    MAX_HOST_CPUS,
                 ));
             }
         }
@@ -8800,6 +8811,19 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         assert_eq!(
             invalid_config.validate(),
             Err(ValidationError::InvalidQueueAffinity(1, 1))
+        );
+
+        let mut invalid_config = valid_config.clone();
+        invalid_config.disks = vec![DiskConfig {
+            queue_affinity: Box::new([VirtQueueAffinity {
+                queue_index: 0,
+                host_cpus: Box::new([1024]),
+            }]),
+            ..raw_disk_fixture()
+        }];
+        assert_eq!(
+            invalid_config.validate(),
+            Err(ValidationError::CpuAffinityExceedsMax(1024, 1024))
         );
 
         // A block queue size that is not a power of 2 is rejected.

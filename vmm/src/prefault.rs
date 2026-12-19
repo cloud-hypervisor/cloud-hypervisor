@@ -3,11 +3,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::fs::read_to_string;
-use std::mem::zeroed;
 use std::sync::{OnceLock, mpsc};
 use std::{cmp, io, thread};
 
 use log::{info, warn};
+use util::{MAX_HOST_CPUS, cpu_set};
 
 use crate::memory_manager::{Error, is_aligned};
 
@@ -153,11 +153,7 @@ pub(crate) fn prefault_regions(regions: &[PrefaultRegion]) -> Result<(), Error> 
                     return Ok(());
                 }
                 if let Some(cpu_set) = range.cpu_set {
-                    // SAFETY: cpu_set is an initialized cpu_set_t of the size passed,
-                    // and pid 0 means sched_setaffinity applies to the calling thread.
-                    unsafe {
-                        libc::sched_setaffinity(0, size_of::<libc::cpu_set_t>(), &cpu_set);
-                    }
+                    let _ = cpu_set::set_thread_affinity(&cpu_set);
                 }
                 // SAFETY: the caller keeps the region mappings alive for the
                 // duration of this call
@@ -212,23 +208,12 @@ pub(crate) fn prefault_regions(regions: &[PrefaultRegion]) -> Result<(), Error> 
 fn node_cpu_set_within_current(node: u32) -> Option<(libc::cpu_set_t, usize)> {
     let (node_set, _) = numa_node_cpu_set(node)?;
 
-    // SAFETY: an all zero cpu_set_t is a valid empty set
-    let mut current = unsafe { zeroed::<libc::cpu_set_t>() };
-    // SAFETY: current is an initialized cpu_set_t of the size passed,
-    // and pid 0 means sched_getaffinity reads the calling thread
-    if unsafe { libc::sched_getaffinity(0, size_of::<libc::cpu_set_t>(), &mut current) } != 0 {
-        return None;
-    }
+    let current = cpu_set::get_thread_affinity().ok()?;
 
-    // SAFETY: an all zero cpu_set_t is a valid empty set
-    let mut intersection = unsafe { zeroed::<libc::cpu_set_t>() };
-    for cpu in 0..libc::CPU_SETSIZE as usize {
-        // SAFETY: cpu is below CPU_SETSIZE, node_set and current are initialized
-        if unsafe { libc::CPU_ISSET(cpu, &node_set) && libc::CPU_ISSET(cpu, &current) } {
-            // SAFETY: cpu is below CPU_SETSIZE
-            unsafe { libc::CPU_SET(cpu, &mut intersection) };
-        }
-    }
+    let intersection = cpu_set::from_cpus((0..MAX_HOST_CPUS).filter(|&cpu| {
+        // SAFETY: cpu is below MAX_HOST_CPUS, node_set and current are initialized
+        unsafe { libc::CPU_ISSET(cpu, &node_set) && libc::CPU_ISSET(cpu, &current) }
+    }))?;
 
     // SAFETY: intersection is an initialized cpu_set_t
     let count = unsafe { libc::CPU_COUNT(&intersection) } as usize;
@@ -238,8 +223,7 @@ fn node_cpu_set_within_current(node: u32) -> Option<(libc::cpu_set_t, usize)> {
 fn numa_node_cpu_set(node: u32) -> Option<(libc::cpu_set_t, usize)> {
     let cpulist = read_to_string(format!("/sys/devices/system/node/node{node}/cpulist")).ok()?;
 
-    // SAFETY: an all zero cpu_set_t is a valid empty set
-    let mut cpu_set = unsafe { zeroed::<libc::cpu_set_t>() };
+    let mut cpus = Vec::new();
     for part in cpulist.trim().split(',') {
         let mut bounds = part.splitn(2, '-');
         let start: usize = bounds.next()?.parse().ok()?;
@@ -247,11 +231,9 @@ fn numa_node_cpu_set(node: u32) -> Option<(libc::cpu_set_t, usize)> {
             Some(e) => e.parse().ok()?,
             None => start,
         };
-        for cpu in start..=end.min(libc::CPU_SETSIZE as usize - 1) {
-            // SAFETY: cpu is below CPU_SETSIZE
-            unsafe { libc::CPU_SET(cpu, &mut cpu_set) };
-        }
+        cpus.extend(start..=end.min(MAX_HOST_CPUS - 1));
     }
+    let cpu_set = cpu_set::from_cpus(cpus)?;
 
     // SAFETY: cpu_set is an initialized cpu_set_t
     let count = unsafe { libc::CPU_COUNT(&cpu_set) } as usize;
@@ -267,9 +249,9 @@ mod tests {
         // Node 0 exists with at least one CPU on any test host
         let (cpu_set, count) = numa_node_cpu_set(0).unwrap();
         assert!(count > 0);
-        let set_bits = (0..libc::CPU_SETSIZE as usize)
+        let set_bits = (0..MAX_HOST_CPUS)
             .filter(|&cpu| {
-                // SAFETY: cpu is below CPU_SETSIZE
+                // SAFETY: cpu is below MAX_HOST_CPUS
                 unsafe { libc::CPU_ISSET(cpu, &cpu_set) }
             })
             .count();
