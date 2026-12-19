@@ -8,6 +8,7 @@ use std::sync::{OnceLock, mpsc};
 use std::{cmp, io, thread};
 
 use log::{info, warn};
+use util::cpu_set;
 
 use crate::memory_manager::{Error, is_aligned};
 
@@ -220,15 +221,10 @@ fn node_cpu_set_within_current(node: u32) -> Option<(libc::cpu_set_t, usize)> {
         return None;
     }
 
-    // SAFETY: an all zero cpu_set_t is a valid empty set
-    let mut intersection = unsafe { zeroed::<libc::cpu_set_t>() };
-    for cpu in 0..libc::CPU_SETSIZE as usize {
+    let intersection = cpu_set::from_cpus((0..libc::CPU_SETSIZE as usize).filter(|&cpu| {
         // SAFETY: cpu is below CPU_SETSIZE, node_set and current are initialized
-        if unsafe { libc::CPU_ISSET(cpu, &node_set) && libc::CPU_ISSET(cpu, &current) } {
-            // SAFETY: cpu is below CPU_SETSIZE
-            unsafe { libc::CPU_SET(cpu, &mut intersection) };
-        }
-    }
+        unsafe { libc::CPU_ISSET(cpu, &node_set) && libc::CPU_ISSET(cpu, &current) }
+    }))?;
 
     // SAFETY: intersection is an initialized cpu_set_t
     let count = unsafe { libc::CPU_COUNT(&intersection) } as usize;
@@ -238,8 +234,7 @@ fn node_cpu_set_within_current(node: u32) -> Option<(libc::cpu_set_t, usize)> {
 fn numa_node_cpu_set(node: u32) -> Option<(libc::cpu_set_t, usize)> {
     let cpulist = read_to_string(format!("/sys/devices/system/node/node{node}/cpulist")).ok()?;
 
-    // SAFETY: an all zero cpu_set_t is a valid empty set
-    let mut cpu_set = unsafe { zeroed::<libc::cpu_set_t>() };
+    let mut cpus = Vec::new();
     for part in cpulist.trim().split(',') {
         let mut bounds = part.splitn(2, '-');
         let start: usize = bounds.next()?.parse().ok()?;
@@ -247,11 +242,9 @@ fn numa_node_cpu_set(node: u32) -> Option<(libc::cpu_set_t, usize)> {
             Some(e) => e.parse().ok()?,
             None => start,
         };
-        for cpu in start..=end.min(libc::CPU_SETSIZE as usize - 1) {
-            // SAFETY: cpu is below CPU_SETSIZE
-            unsafe { libc::CPU_SET(cpu, &mut cpu_set) };
-        }
+        cpus.extend(start..=end.min(libc::CPU_SETSIZE as usize - 1));
     }
+    let cpu_set = cpu_set::from_cpus(cpus)?;
 
     // SAFETY: cpu_set is an initialized cpu_set_t
     let count = unsafe { libc::CPU_COUNT(&cpu_set) } as usize;

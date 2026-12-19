@@ -5,6 +5,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 
+pub mod cpu_set;
+
 use std::error::Error as StdError;
 use std::iter;
 
