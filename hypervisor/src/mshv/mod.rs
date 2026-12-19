@@ -468,6 +468,12 @@ impl hypervisor::Hypervisor for MshvHypervisor {
                 ..Default::default()
             });
         }
+        // Windows requires this capability to bring hot-added CPUs online.
+        cpuid.push(CpuIdEntry {
+            function: HV_CPUID_FUNCTION_MS_HV_FEATURES,
+            edx: HV_FEATURE_CPU_DYNAMIC_PARTITIONING_AVAILABLE,
+            ..Default::default()
+        });
         Ok(cpuid)
     }
 
