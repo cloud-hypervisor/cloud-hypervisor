@@ -19,8 +19,8 @@
 use std::collections::{HashMap, VecDeque};
 
 use super::super::VsockChannel;
-use super::muxer::{ConnMapKey, MuxerRx};
-use super::{MuxerConnection, defs};
+use super::defs;
+use super::muxer::{ConnEntry, ConnMapKey, MuxerRx};
 
 /// The muxer RX queue.
 pub(super) struct MuxerRxQ {
@@ -48,10 +48,7 @@ impl MuxerRxQ {
     /// Note: the resulting queue may still be desynchronized, if there are too many connections
     ///       that have pending RX data. In that case, the muxer will first drain this queue, and
     ///       then try again to build a synchronized one.
-    pub(super) fn from_conn_map(
-        conn_map: &HashMap<ConnMapKey, MuxerConnection>,
-        start: usize,
-    ) -> Self {
+    pub(super) fn from_conn_map(conn_map: &HashMap<ConnMapKey, ConnEntry>, start: usize) -> Self {
         let mut q = VecDeque::new();
         let mut synced = true;
         let len = conn_map.len();
@@ -59,7 +56,11 @@ impl MuxerRxQ {
         let mut visited = 0;
 
         for (key, conn) in conn_map.iter().cycle().skip(start).take(len) {
-            if conn.has_pending_rx() {
+            let pending = match conn {
+                ConnEntry::Live(conn) => conn.has_pending_rx(),
+                ConnEntry::ResetPending => true,
+            };
+            if pending {
                 if q.len() >= Self::SIZE {
                     synced = false;
                     break;
