@@ -653,9 +653,9 @@ cmd_tests() {
     if [ -n "$CH_CUSTOM_KERNEL" ]; then
         say "Copying custom kernel from $CH_CUSTOM_KERNEL"
         if [ "$(uname -m)" = "aarch64" ]; then
-            cp "$CH_CUSTOM_KERNEL" "$CLH_INTEGRATION_WORKLOADS/Image-arm64"
+            cp "$CH_CUSTOM_KERNEL" "$CLH_INTEGRATION_WORKLOADS/Image-arm64" || die "Failed to copy custom kernel from $CH_CUSTOM_KERNEL"
         else
-            cp "$CH_CUSTOM_KERNEL" "$CLH_INTEGRATION_WORKLOADS/vmlinux-x86_64"
+            cp "$CH_CUSTOM_KERNEL" "$CLH_INTEGRATION_WORKLOADS/vmlinux-x86_64" || die "Failed to copy custom kernel from $CH_CUSTOM_KERNEL"
         fi
     fi
     if [ -n "$CH_CUSTOM_BZIMAGE" ]; then
@@ -717,11 +717,15 @@ cmd_tests() {
     fi
 
     if [ "$integration_cvm" = true ]; then
-        prepare_igvm_files
+        local igvm_volume_args=()
+        if [ "$(uname -m)" = "x86_64" ]; then
+            prepare_igvm_files
+            igvm_volume_args=(--volume "$DEST_IGVM_FILES_PATH:$CTR_IGVM_FILES_PATH")
+        fi
         say "Running CVM integration tests for $target..."
         run_container "$DOCKER_RUNTIME" run \
             "${common_args[@]}" \
-            --volume "$DEST_IGVM_FILES_PATH:$CTR_IGVM_FILES_PATH" \
+            "${igvm_volume_args[@]}" \
             "${common_env_args[@]}" \
             --env LLVM_PROFILE_FILE="$LLVM_PROFILE_FILE" \
             "$CTR_IMAGE" \

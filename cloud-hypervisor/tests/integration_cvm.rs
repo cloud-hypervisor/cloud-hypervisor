@@ -15,7 +15,7 @@ pub mod common {
     pub(crate) mod utils;
 }
 
-#[cfg(feature = "sev_snp")]
+#[cfg(any(feature = "sev_snp", feature = "pkvm"))]
 mod common_cvm {
     use block::ImageType;
     use common::tests_wrappers::*;
@@ -29,6 +29,17 @@ mod common_cvm {
             let disk_config = UbuntuDiskConfig::new($image_name.to_string());
             GuestFactory::new_confidential_guest_factory().create_guest(Box::new(disk_config))
         }};
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    fn aarch64_direct_acpi_boot(mut guest: Guest) -> Guest {
+        guest.kernel_cmdline = Some(format!("{DIRECT_KERNEL_BOOT_CMDLINE} acpi=on"));
+        guest
+    }
+
+    #[cfg(not(target_arch = "aarch64"))]
+    fn aarch64_direct_acpi_boot(guest: Guest) -> Guest {
+        guest
     }
 
     #[test]
@@ -77,6 +88,11 @@ mod common_cvm {
         use std::{fs, panic};
 
         let guest = basic_cvm_guest!(JAMMY_IMAGE_NAME);
+        let guest = if hotplug {
+            aarch64_direct_acpi_boot(guest)
+        } else {
+            guest
+        };
         let api_socket = temp_api_path(&guest.tmp_dir);
         let event_path = temp_event_monitor_path(&guest.tmp_dir);
         let shared_dir = guest.tmp_dir.as_path().join("virtiofs_shared");
@@ -174,7 +190,7 @@ mod common_cvm {
         _test_multi_cpu(&guest);
     }
 
-    #[cfg(all(feature = "kvm", feature = "fw_cfg"))]
+    #[cfg(all(feature = "sev_snp", feature = "kvm", feature = "fw_cfg"))]
     fn test_cpu_resize(boot_vcpus: u8, max_vcpus: u8) {
         use std::panic;
         use std::time::Duration;
@@ -262,7 +278,7 @@ mod common_cvm {
     }
 
     #[test]
-    #[cfg(all(feature = "kvm", feature = "fw_cfg"))]
+    #[cfg(all(feature = "sev_snp", feature = "kvm", feature = "fw_cfg"))]
     fn test_cpu_hotplug() {
         test_cpu_resize(2, 4);
     }
@@ -401,6 +417,7 @@ mod common_cvm {
     }
 
     #[test]
+    #[cfg(feature = "sev_snp")]
     fn test_split_irqchip() {
         let guest = basic_cvm_guest!(JAMMY_IMAGE_NAME);
         _test_split_irqchip(&guest);
@@ -458,6 +475,7 @@ mod common_cvm {
     }
 
     #[test]
+    #[cfg(feature = "sev_snp")]
     fn test_pci_bar_reprogramming() {
         let guest = basic_cvm_guest!(JAMMY_IMAGE_NAME);
         _test_pci_bar_reprogramming(&guest);
@@ -479,11 +497,12 @@ mod common_cvm {
 
     #[test]
     fn test_disk_hotplug() {
-        let guest = basic_cvm_guest!(JAMMY_IMAGE_NAME);
+        let guest = aarch64_direct_acpi_boot(basic_cvm_guest!(JAMMY_IMAGE_NAME));
         _test_disk_hotplug(&guest, false, false);
     }
 
     #[test]
+    #[cfg(feature = "sev_snp")]
     fn test_net_hotplug() {
         let guest = basic_cvm_guest!(JAMMY_IMAGE_NAME);
         _test_net_hotplug(&guest, NUM_PCI_SEGMENTS, None);
@@ -521,7 +540,7 @@ mod common_cvm {
 
     #[test]
     fn test_macvtap_hotplug() {
-        let guest = basic_cvm_guest!(JAMMY_IMAGE_NAME).with_cpu(2);
+        let guest = aarch64_direct_acpi_boot(basic_cvm_guest!(JAMMY_IMAGE_NAME).with_cpu(2));
         _test_macvtap(&guest, true, "guestmacvtap1", "hostmacvtap1");
     }
 

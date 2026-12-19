@@ -340,7 +340,7 @@ pub enum Error {
 pub type Result<T> = result::Result<T, Error>;
 
 #[derive(Debug, Error)]
-enum MigratableVmError {
+pub(crate) enum MigratableVmError {
     #[error("Invalid transition")]
     InvalidTransition(#[source] Error),
 
@@ -358,6 +358,14 @@ enum MigratableVmError {
 
     #[error("Could not resume the VM")]
     ResumeVm(#[source] hypervisor::HypervisorVmError),
+
+    #[cfg(feature = "pkvm")]
+    #[error("Pause is not supported with pKVM")]
+    PausePkvm,
+
+    #[cfg(feature = "pkvm")]
+    #[error("Snapshot is not supported with pKVM")]
+    SnapshotPkvm,
 
     #[cfg(target_arch = "aarch64")]
     #[error("Snapshot not supported with aarch64 nested virtualization")]
@@ -575,6 +583,11 @@ impl Drop for Vm {
 impl Vm {
     pub const HANDLED_SIGNALS: [i32; 1] = [SIGWINCH];
 
+    #[cfg(feature = "pkvm")]
+    pub(crate) fn is_pkvm_enabled(&self) -> bool {
+        self.config.lock().unwrap().is_pkvm_enabled()
+    }
+
     #[expect(clippy::needless_pass_by_value)]
     #[expect(clippy::too_many_arguments)]
     pub fn new_from_memory_manager(
@@ -726,16 +739,16 @@ impl Vm {
 
     /// Determine if VIRTIO_F_ACCESS_PLATFORM should be forced based on
     /// confidential computing features.
-    fn should_force_access_platform(_config: &Arc<Mutex<VmConfig>>) -> bool {
-        #[cfg(feature = "sev_snp")]
+    fn should_force_access_platform(config: &Arc<Mutex<VmConfig>>) -> bool {
+        #[cfg(any(feature = "sev_snp", feature = "pkvm"))]
         {
-            let config = _config.lock().unwrap();
-            #[cfg(feature = "sev_snp")]
-            if config.is_sev_snp_enabled() {
-                return true;
-            }
+            config.lock().unwrap().confidential_vm_type().is_some()
         }
-        false
+        #[cfg(not(any(feature = "sev_snp", feature = "pkvm")))]
+        {
+            let _ = config;
+            false
+        }
     }
 
     /// Determine if VM should stop on boot (for debugging).
@@ -1344,10 +1357,11 @@ impl Vm {
                 vm_config.lock().unwrap().deref().into();
             #[cfg(feature = "sev_snp")]
             {
-                hv_config.cvm =
-                    vm_config.lock().unwrap().vm_type().and_then(|vm_type| {
-                        hypervisor::CvmConfig::new(vm_type, igvm_file.as_ref())
-                    });
+                hv_config.cvm = vm_config
+                    .lock()
+                    .unwrap()
+                    .supported_vm_type()
+                    .and_then(|vm_type| hypervisor::CvmConfig::new(vm_type, igvm_file.as_ref()));
             }
             Self::create_hypervisor_vm(hypervisor.as_ref(), hv_config)?
         };
@@ -2082,6 +2096,12 @@ impl Vm {
         desired_memory: Option<u64>,
         desired_balloon: Option<u64>,
     ) -> Result<()> {
+        #[cfg(feature = "pkvm")]
+        if desired_memory.is_some() && self.is_pkvm_enabled() {
+            return Err(Error::ConfigValidation(
+                ValidationError::ConfidentialVmNoMemoryHotplug(hypervisor::VmType::Pkvm),
+            ));
+        }
         event!("vm", "resizing");
 
         if let Some(desired_vcpus) = desired_vcpus {
@@ -2386,10 +2406,12 @@ impl Vm {
     }
 
     pub fn add_vdpa(&mut self, mut vdpa_cfg: VdpaConfig) -> Result<PciDeviceInfo> {
-        // vDPA devices aren't supported with SEV-SNP
-        #[cfg(feature = "sev_snp")]
-        if self.config.lock().unwrap().is_sev_snp_enabled() {
-            return Err(Error::ConfigValidation(ValidationError::SevSnpNoVdpa));
+        // vDPA devices aren't supported with confidential VMs
+        #[cfg(any(feature = "sev_snp", feature = "pkvm"))]
+        if let Some(vm_type) = self.config.lock().unwrap().confidential_vm_type() {
+            return Err(Error::ConfigValidation(
+                ValidationError::ConfidentialVmNoVdpa(vm_type),
+            ));
         }
 
         let pci_device_info = self
@@ -2769,6 +2791,10 @@ impl Vm {
         gdb_request: &GdbRequestPayload,
         cpu_id: usize,
     ) -> Result<GdbResponsePayload> {
+        #[cfg(feature = "pkvm")]
+        if self.is_pkvm_enabled() {
+            return Err(Error::ConfigValidation(ValidationError::PkvmNoGdb));
+        }
         use GdbRequestPayload::*;
         match gdb_request {
             SetSingleStep(single_step) => {
@@ -2917,6 +2943,10 @@ impl Vm {
 
 impl Pausable for Vm {
     fn pause(&mut self) -> result::Result<(), MigratableError> {
+        #[cfg(feature = "pkvm")]
+        if self.is_pkvm_enabled() {
+            return Err(MigratableError::Pause(MigratableVmError::PausePkvm.into()));
+        }
         event!("vm", "pausing");
         let new_state = VmState::Paused;
         self.state
@@ -3026,6 +3056,13 @@ impl Vm {
         &mut self,
         config: &VmSnapshotConfig,
     ) -> result::Result<Snapshot, MigratableError> {
+        #[cfg(feature = "pkvm")]
+        if self.is_pkvm_enabled() {
+            return Err(MigratableError::Snapshot(
+                MigratableVmError::SnapshotPkvm.into(),
+            ));
+        }
+
         event!("vm", "snapshotting");
 
         #[cfg(target_arch = "aarch64")]

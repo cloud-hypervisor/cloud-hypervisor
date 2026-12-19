@@ -170,6 +170,10 @@ const KVM_REG_ARM_TIMER_CNT: u64 = KVM_REG_ARM64
     | ((3_u64 << KVM_REG_ARM64_SYSREG_CRM_SHIFT) & KVM_REG_ARM64_SYSREG_CRM_MASK as u64)
     | (2_u64 & KVM_REG_ARM64_SYSREG_OP2_MASK as u64);
 
+// KVM_VM_TYPE_ARM_PROTECTED (Linux >= 7.1), not yet in kvm-bindings.
+#[cfg(all(target_arch = "aarch64", feature = "pkvm"))]
+const KVM_VM_TYPE_ARM_PROTECTED: u64 = 1 << 31;
+
 #[cfg(target_arch = "aarch64")]
 const NANOS_PER_SECOND: u128 = 1_000_000_000;
 
@@ -468,6 +472,9 @@ fn device_type_name(device_type: u32) -> &'static str {
     }
 }
 
+#[cfg(all(target_arch = "aarch64", feature = "pkvm"))]
+type RetainedMappings = Arc<Mutex<Vec<Box<dyn Any + Send + Sync>>>>;
+
 /// Wrapper over KVM VM ioctls.
 pub struct KvmVm {
     fd: Arc<VmFd>,
@@ -480,6 +487,9 @@ pub struct KvmVm {
     memory_slots: Option<Arc<RwLock<HashMap<u32, KvmMemorySlot>>>>,
     #[cfg(feature = "sev_snp")]
     memory_conversion_handler: Arc<OnceLock<Arc<dyn vm::MemoryConversionHandler>>>,
+    // Follows `fd` so the VM fd closes before retained mappings unmap.
+    #[cfg(all(target_arch = "aarch64", feature = "pkvm"))]
+    retained_mappings: Option<RetainedMappings>,
 }
 
 impl KvmVm {
@@ -810,6 +820,8 @@ impl vm::Vm for KvmVm {
             memory_slots: self.memory_slots.clone(),
             #[cfg(feature = "sev_snp")]
             memory_conversion_handler: Arc::clone(&self.memory_conversion_handler),
+            #[cfg(all(target_arch = "aarch64", feature = "pkvm"))]
+            _retained_mappings: self.retained_mappings.clone(),
         };
         Ok(Box::new(vcpu))
     }
@@ -1075,6 +1087,19 @@ impl vm::Vm for KvmVm {
         }
 
         Ok(())
+    }
+
+    #[cfg(all(target_arch = "aarch64", feature = "pkvm"))]
+    fn can_remove_user_memory_region(&self) -> bool {
+        // pKVM forbids deleting memslots after launch.
+        self.retained_mappings.is_none()
+    }
+
+    #[cfg(all(target_arch = "aarch64", feature = "pkvm"))]
+    fn retain_memory_mapping(&self, mapping: Box<dyn Any + Send + Sync>) {
+        if let Some(retained) = &self.retained_mappings {
+            retained.lock().unwrap().push(mapping);
+        }
     }
 
     /// Removes a guest physical memory region.
@@ -1544,8 +1569,14 @@ impl hypervisor::Hypervisor for KvmHypervisor {
         // size from the host and use that when creating the VM, which may
         // avoid unnecessary VM creation failures.
         #[cfg(target_arch = "aarch64")]
-        if self.kvm.check_extension(Cap::ArmVmIPASize) {
-            vm_type = self.kvm.get_host_ipa_limit().try_into().unwrap();
+        {
+            if self.kvm.check_extension(Cap::ArmVmIPASize) {
+                vm_type = self.kvm.get_host_ipa_limit().try_into().unwrap();
+            }
+            #[cfg(feature = "pkvm")]
+            if matches!(_config.cvm, Some(crate::CvmConfig::Pkvm)) {
+                vm_type |= KVM_VM_TYPE_ARM_PROTECTED;
+            }
         }
 
         #[cfg(target_arch = "x86_64")]
@@ -1554,7 +1585,19 @@ impl hypervisor::Hypervisor for KvmHypervisor {
                 None => KVM_X86_DEFAULT_VM.into(),
                 #[cfg(feature = "sev_snp")]
                 Some(CvmConfig::SevSnp { .. }) => KVM_X86_SNP_VM.into(),
+                #[cfg(feature = "pkvm")]
+                Some(crate::CvmConfig::Pkvm) => {
+                    return Err(hypervisor::HypervisorError::PkvmNotSupported);
+                }
             };
+        }
+
+        #[cfg(all(
+            not(any(target_arch = "aarch64", target_arch = "x86_64")),
+            feature = "pkvm"
+        ))]
+        if matches!(_config.cvm, Some(crate::CvmConfig::Pkvm)) {
+            return Err(hypervisor::HypervisorError::PkvmNotSupported);
         }
 
         loop {
@@ -1663,7 +1706,11 @@ impl hypervisor::Hypervisor for KvmHypervisor {
         {
             Ok(Arc::new(KvmVm {
                 fd: Arc::new(fd),
+
                 memory_slots: None,
+                #[cfg(all(target_arch = "aarch64", feature = "pkvm"))]
+                retained_mappings: matches!(_config.cvm, Some(crate::CvmConfig::Pkvm))
+                    .then(|| Arc::new(Mutex::new(Vec::new()))),
             }))
         }
     }
@@ -1797,6 +1844,9 @@ pub struct KvmVcpu {
     memory_slots: Option<Arc<RwLock<HashMap<u32, KvmMemorySlot>>>>,
     #[cfg(feature = "sev_snp")]
     memory_conversion_handler: Arc<OnceLock<Arc<dyn vm::MemoryConversionHandler>>>,
+    // Follows `fd` so the vCPU fd closes before retained mappings unmap.
+    #[cfg(all(target_arch = "aarch64", feature = "pkvm"))]
+    _retained_mappings: Option<RetainedMappings>,
 }
 
 #[cfg(feature = "sev_snp")]
