@@ -707,10 +707,22 @@ impl FwCfg {
     }
 
     fn read_data(&mut self, data: &mut [u8]) {
-        if let Ok(content) = self.get_selected_content()
-            && Self::read_content(content, self.data_offset, data).is_ok()
-        {
-            self.data_offset += data.len() as u32;
+        let Ok(content) = self.get_selected_content() else {
+            data.fill(0);
+            return;
+        };
+        // Bytes beyond the end of the selected item read as zero. Without the
+        // clamp the guest gets back whatever the hypervisor left in the exit
+        // buffer, and a short read caused by the item shrinking under us would
+        // hand out a partially filled buffer.
+        let available = content.size().unwrap_or(0).saturating_sub(self.data_offset);
+        let op_size = cmp::min(available as usize, data.len());
+        let (item, beyond_item) = data.split_at_mut(op_size);
+        beyond_item.fill(0);
+        if Self::read_content(content, self.data_offset, item).is_ok() {
+            self.data_offset += op_size as u32;
+        } else {
+            item.fill(0);
         }
     }
 }
@@ -979,6 +991,47 @@ mod tests {
                 return;
             }
         }
+    }
+
+    #[test]
+    fn read_past_the_end_of_an_item_returns_zeros() {
+        let gm = GuestMemory::from_ranges(&[(GuestAddress(0), 0x1000)]).unwrap();
+        let mut fw_cfg = FwCfg::new(gm, None);
+
+        select(&mut fw_cfg, FW_CFG_SIGNATURE);
+        let mut data = [0xffu8; 4];
+        fw_cfg.read(0, FW_CFG_DATA_OFFSET, &mut data);
+        assert_eq!(&data, &FW_CFG_SIGNATURE_CONTENT);
+
+        data.fill(0xff);
+        fw_cfg.read(0, FW_CFG_DATA_OFFSET, &mut data);
+        assert_eq!(data, [0; 4]);
+    }
+
+    #[test]
+    fn read_straddling_the_end_of_an_item_is_zero_padded() {
+        let gm = GuestMemory::from_ranges(&[(GuestAddress(0), 0x1000)]).unwrap();
+        let mut fw_cfg = FwCfg::new(gm, None);
+
+        select(&mut fw_cfg, FW_CFG_SIGNATURE);
+        let mut data = [0xffu8; 3];
+        fw_cfg.read(0, FW_CFG_DATA_OFFSET, &mut data);
+        assert_eq!(&data, b"QEM");
+
+        data.fill(0xff);
+        fw_cfg.read(0, FW_CFG_DATA_OFFSET, &mut data);
+        assert_eq!(data, [b'U', 0, 0]);
+    }
+
+    #[test]
+    fn read_of_a_selector_without_an_item_returns_zeros() {
+        let gm = GuestMemory::from_ranges(&[(GuestAddress(0), 0x1000)]).unwrap();
+        let mut fw_cfg = FwCfg::new(gm, None);
+
+        select(&mut fw_cfg, FW_CFG_FILE_FIRST);
+        let mut data = [0xffu8; 4];
+        fw_cfg.read(0, FW_CFG_DATA_OFFSET, &mut data);
+        assert_eq!(data, [0; 4]);
     }
 
     #[test]
