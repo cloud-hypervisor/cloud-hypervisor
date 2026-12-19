@@ -3,7 +3,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::fs::read_to_string;
-use std::mem::zeroed;
 use std::sync::{OnceLock, mpsc};
 use std::{cmp, io, thread};
 
@@ -154,11 +153,7 @@ pub(crate) fn prefault_regions(regions: &[PrefaultRegion]) -> Result<(), Error> 
                     return Ok(());
                 }
                 if let Some(cpu_set) = range.cpu_set {
-                    // SAFETY: cpu_set is an initialized cpu_set_t of the size passed,
-                    // and pid 0 means sched_setaffinity applies to the calling thread.
-                    unsafe {
-                        libc::sched_setaffinity(0, size_of::<libc::cpu_set_t>(), &cpu_set);
-                    }
+                    let _ = cpu_set::set_thread_affinity(&cpu_set);
                 }
                 // SAFETY: the caller keeps the region mappings alive for the
                 // duration of this call
@@ -213,13 +208,7 @@ pub(crate) fn prefault_regions(regions: &[PrefaultRegion]) -> Result<(), Error> 
 fn node_cpu_set_within_current(node: u32) -> Option<(libc::cpu_set_t, usize)> {
     let (node_set, _) = numa_node_cpu_set(node)?;
 
-    // SAFETY: an all zero cpu_set_t is a valid empty set
-    let mut current = unsafe { zeroed::<libc::cpu_set_t>() };
-    // SAFETY: current is an initialized cpu_set_t of the size passed,
-    // and pid 0 means sched_getaffinity reads the calling thread
-    if unsafe { libc::sched_getaffinity(0, size_of::<libc::cpu_set_t>(), &mut current) } != 0 {
-        return None;
-    }
+    let current = cpu_set::get_thread_affinity().ok()?;
 
     let intersection = cpu_set::from_cpus((0..MAX_HOST_CPUS).filter(|&cpu| {
         // SAFETY: cpu is below MAX_HOST_CPUS, node_set and current are initialized
