@@ -1376,22 +1376,11 @@ impl CpuManager {
             thread::Builder::new()
                 .name(format!("vcpu{vcpu_id}"))
                 .spawn(move || {
-                    // Schedule the thread to run on the expected CPU set
-                    if let Some(cpuset) = cpuset.as_ref() {
-                        let cpuset: *const libc::cpu_set_t = cpuset;
-                        // SAFETY: FFI call with correct arguments
-                        let ret = unsafe {
-                            libc::sched_setaffinity(0, size_of::<libc::cpu_set_t>(), cpuset)
-                        };
-
-                        if ret != 0 {
-                            error!(
-                                "Failed scheduling the vCPU {} on the expected CPU set: {}",
-                                vcpu_id,
-                                io::Error::last_os_error()
-                            );
-                            return;
-                        }
+                    if let Some(cpuset) = cpuset.as_ref()
+                        && let Err(e) = cpu_set::set_thread_affinity(cpuset)
+                    {
+                        error!("Failed scheduling the vCPU {vcpu_id} on the expected CPU set: {e}");
+                        return;
                     }
 
                     // Set up core scheduling before seccomp locks down prctl.

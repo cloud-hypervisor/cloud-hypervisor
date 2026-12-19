@@ -717,24 +717,16 @@ impl BlockEpollHandler {
     }
 
     fn set_queue_thread_affinity(&self) {
-        let cpuset = self
+        if let Some(cpuset) = self
             .host_cpus
             .as_ref()
-            .and_then(|host_cpus| cpu_set::from_cpus(host_cpus.iter().copied()));
-
-        // Schedule the thread to run on the expected CPU set
-        if let Some(cpuset) = cpuset.as_ref() {
-            let cpuset: *const libc::cpu_set_t = cpuset;
-            // SAFETY: FFI call with correct arguments
-            let ret = unsafe { libc::sched_setaffinity(0, size_of::<libc::cpu_set_t>(), cpuset) };
-
-            if ret != 0 {
-                error!(
-                    "Failed scheduling the virtqueue thread {} on the expected CPU set: {}",
-                    self.queue_index,
-                    io::Error::last_os_error()
-                );
-            }
+            .and_then(|host_cpus| cpu_set::from_cpus(host_cpus.iter().copied()))
+            && let Err(e) = cpu_set::set_thread_affinity(&cpuset)
+        {
+            error!(
+                "Failed scheduling the virtqueue thread {} on the expected CPU set: {}",
+                self.queue_index, e
+            );
         }
     }
 
