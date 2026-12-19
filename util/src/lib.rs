@@ -10,6 +10,8 @@ use std::iter;
 
 use log::error;
 
+pub const MAX_HOST_CPUS: usize = 8 * size_of::<libc::cpu_set_t>();
+
 fn error_chain<'a, 'e>(
     top_error: &'a (dyn StdError + 'e),
 ) -> impl Iterator<Item = &'a (dyn StdError + 'e)> {
