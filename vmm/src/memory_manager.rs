@@ -4791,6 +4791,9 @@ mod tests {
         };
         before.write_obj::<u8>(0x55, GuestAddress(page)).unwrap();
         before
+            .write_slice(&vec![0; page as usize], GuestAddress(6 * page))
+            .unwrap();
+        before
             .write_obj::<u8>(0x77, GuestAddress(12 * page + 9))
             .unwrap();
         let entries = private_guest_ranges(&*before, &source, 0)
@@ -4822,7 +4825,7 @@ mod tests {
                 .pagemap
                 .private_ranges(host_addr, 16 * page, 0)
                 .unwrap(),
-            vec![page..2 * page, 12 * page..13 * page]
+            vec![page..2 * page, 6 * page..7 * page, 12 * page..13 * page]
         );
     }
 
