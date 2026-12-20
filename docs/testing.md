@@ -64,6 +64,7 @@ Arguments after `--` are forwarded directly to `cargo build`.
 ```shell
 scripts/dev_cli.sh tests [<test type>] [--libc musl|gnu] \
     [--hypervisor kvm|mshv] [--volumes /host:/ctr#...] \
+    [--page-size 4k|64k] \
     [-- <script args> [-- <binary args>]]
 ```
 
