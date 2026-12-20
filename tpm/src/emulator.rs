@@ -634,8 +634,11 @@ impl Emulator {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::io::OwnedFd;
     use std::os::unix::net::UnixListener;
+    use std::thread;
 
+    use vmm_sys_util::sock_ctrl_msg::ScmSocket;
     use vmm_sys_util::tempdir::TempDir;
 
     use super::Error::{ControlCmdFailed, InvalidStateBlob};
@@ -656,6 +659,36 @@ mod tests {
             established_bit: false,
         };
         (emulator, swtpm, dir)
+    }
+
+    fn startup_after(delay: Duration) -> Result<()> {
+        let (mut emulator, mut swtpm, _dir) = fake_swtpm(PTM_CAP_SET_DATAFD);
+        swtpm.write_all(&be_bytes(&[TPM_SUCCESS])).unwrap();
+        emulator.prepare_data_fd().unwrap();
+
+        let tpm = thread::spawn(move || {
+            let mut request = [0; 4];
+            let (_, data_fd) = swtpm.recv_with_fd(&mut request).unwrap();
+            assert_eq!(request, (Commands::CmdSetDatafd as u32).to_be_bytes());
+            let mut data_socket = UnixStream::from(OwnedFd::from(data_fd.unwrap()));
+            let mut cmd = [0; TPM2_STARTUP_CLEAR.len()];
+            data_socket.read_exact(&mut cmd).unwrap();
+            assert_eq!(cmd, TPM2_STARTUP_CLEAR);
+            thread::sleep(delay);
+            // TPM_ST_NO_SESSIONS, responseSize 10, TPM_RC_SUCCESS
+            data_socket
+                .write_all(&[0x80, 0x01, 0, 0, 0, 0x0a, 0, 0, 0, 0])
+                .unwrap();
+        });
+
+        let result = emulator.tpm2_startup_clear();
+        tpm.join().unwrap();
+        result
+    }
+
+    #[test]
+    fn test_startup_through_data_fd() {
+        startup_after(Duration::ZERO).unwrap();
     }
 
     #[test]
