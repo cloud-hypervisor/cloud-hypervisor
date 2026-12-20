@@ -1298,6 +1298,19 @@ impl Guest {
         self
     }
 
+    pub fn page_size(&self) -> u32 {
+        let size = env::var_os("CH_GUEST_PAGE_SIZE").unwrap_or_else(|| "4k".into());
+        match size.to_str() {
+            Some("4k") => 4096,
+            #[cfg(target_arch = "aarch64")]
+            Some("64k") => 65536,
+            _ => panic!(
+                "Unsupported CH_GUEST_PAGE_SIZE on {}: {size:?}",
+                env::consts::ARCH
+            ),
+        }
+    }
+
     pub fn default_net_string(&self) -> String {
         format!(
             "tap=,mac={},ip={},mask=255.255.255.128",

@@ -381,6 +381,7 @@ cmd_help() {
     echo "        --vm-type                    Type of VM to run. Options regular, confidential"
     echo "        --ci                         Use an XFS filesystem on a tmpfs as /tmp so that copies of guest images are reflinks. Needs sudo and xfsprogs."
     echo "        --all                        Run all tests."
+    echo "        --page-size                  Guest kernel page size: 4k (default) or 64k (aarch64 only)."
     echo ""
     echo "    build-container [--type]"
     echo "        Build the Cloud Hypervisor container."
@@ -515,6 +516,7 @@ cmd_tests() {
     libc="gnu"
     arg_vols=""
     hypervisor=""
+    page_size="4k"
     while [ $# -gt 0 ]; do
         case "$1" in
         "-h" | "--help") {
@@ -553,6 +555,15 @@ cmd_tests() {
             [[ "$1" =~ ^(regular|confidential)$ ]] ||
                 die "Invalid VM type: $1. Valid options are \"regular\" and \"confidential\"."
             vm_type="$1"
+            ;;
+        "--page-size")
+            shift
+            [[ "$1" =~ ^(4k|64k)$ ]] ||
+                die "Invalid guest page size: $1. Valid options are \"4k\" and \"64k\"."
+            if [ "$1" = 64k ] && [ "$(uname -m)" != aarch64 ]; then
+                die "64k guest pages require aarch64"
+            fi
+            page_size="$1"
             ;;
         "--") {
             shift
@@ -702,6 +713,7 @@ cmd_tests() {
         --env CH_CUSTOM_FIRMWARE="$CH_CUSTOM_FIRMWARE"
         --env CH_CUSTOM_OVMF="$CH_CUSTOM_OVMF"
         --env CH_NVIDIA_VFIO_DEVICE_PATH="${CH_NVIDIA_VFIO_DEVICE_PATH:-}"
+        --env CH_GUEST_PAGE_SIZE="$page_size"
         --env VM_TYPE="$vm_type"
     )
 
