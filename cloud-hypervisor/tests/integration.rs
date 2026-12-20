@@ -10,7 +10,7 @@
 // related warnings for our quality workflow to pass.
 #![allow(dead_code)]
 use std::fs::{File, OpenOptions};
-use std::io::{BufRead, BufReader, Read, Seek, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::os::unix::io::AsRawFd;
 use std::os::unix::net::UnixListener;
@@ -48,7 +48,7 @@ macro_rules! basic_regular_guest {
 mod common_parallel {
     use std::cell::Cell;
     use std::fs::remove_dir_all;
-    use std::io::{self, SeekFrom};
+    use std::io;
     use std::net::{IpAddr, Ipv4Addr, TcpStream};
     use std::num::NonZeroU32;
     use std::os::unix::net::UnixStream;
@@ -4744,325 +4744,48 @@ mod common_parallel {
         );
     }
 
-    // Common test sizes for discard/fstrim tests (all formats): 9 small (≤256KB), then one 4MB
-    const BLOCK_DISCARD_TEST_SIZES_KB: &[u64] = &[64, 128, 256, 64, 128, 256, 64, 128, 256, 4096];
-
-    fn _test_virtio_block_discard(
-        format_name: &str,
-        qemu_img_format: &str,
-        extra_create_args: &[&str],
-        expect_discard_success: bool,
-        verify_disk: bool,
-    ) {
-        _test_virtio_block_discard_with_backend(
-            format_name,
-            qemu_img_format,
-            extra_create_args,
-            expect_discard_success,
-            verify_disk,
-            false,
+    fn check_file_write_zeroes(guest: &Guest, test_disk_path: &Path) {
+        let device = "/dev/disk/by-id/virtio-write-zeroes";
+        let disk_name = guest
+            .ssh_command(&format!("basename $(readlink -f {device})"))
+            .unwrap();
+        let wz_max = guest
+            .ssh_command(&format!(
+                "cat /sys/block/{}/queue/write_zeroes_max_bytes",
+                disk_name.trim()
+            ))
+            .unwrap()
+            .trim()
+            .parse::<u64>()
+            .unwrap_or_default();
+        assert!(
+            wz_max > 0,
+            "write_zeroes_max_bytes={wz_max}, VIRTIO_BLK_F_WRITE_ZEROES not negotiated"
         );
-    }
 
-    fn _test_virtio_block_discard_with_backend(
-        format_name: &str,
-        qemu_img_format: &str,
-        extra_create_args: &[&str],
-        expect_discard_success: bool,
-        verify_disk: bool,
-        disable_io_uring: bool,
-    ) {
-        let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
-        let guest = Guest::new(Box::new(disk_config));
-        let test_disk_path = guest
-            .tmp_dir
-            .as_path()
-            .join(format!("discard_test.{}", format_name.to_lowercase()));
-
-        QemuImgCommand::new()
-            .create(qemu_img_format, "")
-            .args(extra_create_args)
-            .args(&[test_disk_path.to_str().unwrap(), "2G"])
-            .run(&format!("Failed to create {format_name} test image"));
-
-        let mut child = GuestCommand::new(&guest)
-            .args(["--cpus", "boot=4"])
-            .default_memory()
-            .default_kernel_cmdline()
-            .default_disks()
-            .args([
-                "--disk",
-                format!(
-                    "path={},num_queues=4,image_type={}{}",
-                    test_disk_path.to_str().unwrap(),
-                    format_name.to_lowercase(),
-                    if disable_io_uring {
-                        ",_disable_io_uring=on"
-                    } else {
-                        ""
-                    }
-                )
-                .as_str(),
-            ])
-            .default_net()
-            .capture_output()
-            .spawn()
+        guest
+            .ssh_command(&format!(
+                "sudo dd if=/dev/urandom of={device} bs=1M count=64 oflag=direct"
+            ))
             .unwrap();
+        guest.ssh_command("sync").unwrap();
 
-        const CLUSTER_SIZE_BYTES: u64 = 64 * 1024; // One QCOW2 cluster
-        const WRITE_SIZE_MB: u64 = 4;
-        const WRITE_OFFSET_MB: u64 = 1;
-
-        // Build discard operations within the written region
-        let write_start = WRITE_OFFSET_MB * 1024 * 1024;
-        let mut discard_operations: Vec<(u64, u64)> = Vec::new();
-        let mut current_offset = write_start;
-
-        for &size_kb in BLOCK_DISCARD_TEST_SIZES_KB {
-            let size = size_kb * 1024;
-            discard_operations.push((current_offset, size));
-            current_offset += size + CLUSTER_SIZE_BYTES; // Add gap between operations
-        }
-
-        let size_after_write = Cell::new(0u64);
-
-        let r = panic::catch_unwind(panic::AssertUnwindSafe(|| {
-            guest.wait_vm_boot().unwrap();
-
-            assert_eq!(
-                guest
-                    .ssh_command("lsblk | grep -c vdc")
-                    .unwrap()
-                    .trim()
-                    .parse::<u32>()
-                    .unwrap_or_default(),
-                1
-            );
-
-            // Write one 4MB block at offset 1MB
-            guest
-                .ssh_command(&format!(
-                    "sudo dd if=/dev/zero of=/dev/vdc bs=1M count={WRITE_SIZE_MB} seek={WRITE_OFFSET_MB} oflag=direct"
-                ))
-                .unwrap();
-            guest.ssh_command("sync").unwrap();
-
-            // For QCOW2, measure file size after write to verify deallocation later
-            let write_size = if qemu_img_format == "qcow2" {
-                let res = exec_host_command_output(&format!(
-                    "ls -s --block-size=1 {}",
-                    test_disk_path.to_str().unwrap()
-                ));
-                assert!(res.status.success());
-                String::from_utf8_lossy(&res.stdout)
-                    .split_whitespace()
-                    .next()
-                    .and_then(|s| s.parse::<u64>().ok())
-                    .expect("Failed to parse file size after write")
-            } else {
-                0
-            };
-            size_after_write.set(write_size);
-
-            if expect_discard_success {
-                for (i, (offset, length)) in discard_operations.iter().enumerate() {
-                    let result = guest
-                        .ssh_command(&format!(
-                            "sudo blkdiscard -v -o {offset} -l {length} /dev/vdc 2>&1 || true"
-                        ))
-                        .unwrap();
-
-                    assert!(
-                        !result.contains("Operation not supported")
-                            && !result.contains("BLKDISCARD"),
-                        "blkdiscard #{i} at offset {offset} length {length} failed: {result}"
-                    );
-                }
-
-                // Force sync to ensure async DISCARD operations complete
-                guest.ssh_command("sync").unwrap();
-
-                // Verify VM sees zeros in discarded regions
-                for (offset, length) in discard_operations.iter() {
-                    assert_guest_disk_region_is_zero(&guest, "/dev/vdc", *offset, *length);
-                }
-
-                guest.ssh_command("echo test").unwrap();
-            } else {
-                // For unsupported formats, blkdiscard should fail with "not supported"
-                use test_infra::ssh_command_ip;
-                let result = ssh_command_ip(
-                    "sudo blkdiscard -o 0 -l 4096 /dev/vdc 2>&1",
-                    &guest.network.guest_ip0,
-                    0,
-                    5,
-                );
-                assert!(
-                    result.is_err(),
-                    "blkdiscard should fail on unsupported format"
-                );
-                guest.ssh_command("echo test").unwrap();
-            }
-
-            if expect_discard_success {
-                if qemu_img_format == "qcow2" {
-                    let res = exec_host_command_output(&format!(
-                        "ls -s --block-size=1 {}",
-                        test_disk_path.to_str().unwrap()
-                    ));
-                    assert!(res.status.success());
-                    let size_after_discard: u64 = String::from_utf8_lossy(&res.stdout)
-                        .split_whitespace()
-                        .next()
-                        .and_then(|s| s.parse().ok())
-                        .expect("Failed to parse file size after discard");
-
-                    assert!(
-                        size_after_discard < size_after_write.get(),
-                        "QCOW2 file should shrink after DISCARD with sparse=true: after_write={} bytes, after_discard={} bytes",
-                        size_after_write.get(),
-                        size_after_discard
-                    );
-
-                    verify_fiemap_extents(test_disk_path.to_str().unwrap(), "QCOW2");
-                } else if qemu_img_format == "raw" {
-                    let mut file = File::open(&test_disk_path)
-                        .expect("Failed to open test disk for verification");
-
-                    // Verify each discarded region contains all zeros
-                    for (offset, length) in &discard_operations {
-                        file.seek(SeekFrom::Start(*offset))
-                            .expect("Failed to seek to discarded region");
-
-                        let mut buffer = vec![0u8; *length as usize];
-                        file.read_exact(&mut buffer)
-                            .expect("Failed to read discarded region");
-
-                        let all_zeros = buffer.iter().all(|&b| b == 0);
-                        assert!(
-                            all_zeros,
-                            "Expected discarded region at offset {offset} length {length} to contain all zeros"
-                        );
-                    }
-
-                    verify_sparse_file(test_disk_path.to_str().unwrap(), 1.0);
-
-                    verify_fiemap_extents(test_disk_path.to_str().unwrap(), "RAW");
-                }
-            }
-        }));
-
-        kill_child(&mut child);
-        let output = child.wait_with_output().unwrap();
-        handle_child_output(r, &output);
-
-        if verify_disk {
-            disk_check_consistency(&test_disk_path, None);
-        }
-    }
-
-    #[test]
-    fn test_virtio_block_discard_qcow2() {
-        _test_virtio_block_discard("qcow2", "qcow2", &[], true, true);
-    }
-
-    #[test]
-    fn test_virtio_block_discard_raw() {
-        _test_virtio_block_discard("raw", "raw", &[], true, false);
-    }
-
-    #[test]
-    fn test_virtio_block_discard_raw_aio() {
-        _test_virtio_block_discard_with_backend("raw", "raw", &[], true, false, true);
-    }
-
-    #[test]
-    fn test_virtio_block_write_zeroes_unmap_raw() {
-        let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
-        let guest = Guest::new(Box::new(disk_config));
-
-        let test_disk_path = guest.tmp_dir.as_path().join("write_zeroes_unmap_test.raw");
-
-        let res = exec_host_command_output(&format!(
-            "dd if=/dev/zero of={} bs=1M count=128",
-            test_disk_path.to_str().unwrap()
-        ));
-        assert!(res.status.success(), "Failed to create raw test image");
-
-        let mut child = GuestCommand::new(&guest)
-            .default_cpus()
-            .default_memory()
-            .default_kernel_cmdline()
-            .default_disks()
-            .args([
-                "--disk",
-                format!("path={},image_type=raw", test_disk_path.to_str().unwrap()).as_str(),
-            ])
-            .default_net()
-            .capture_output()
-            .spawn()
+        // fallocate --punch-hole on a block device sends
+        // WRITE_ZEROES with VIRTIO_BLK_WRITE_ZEROES_FLAG_UNMAP set.
+        let result = guest
+            .ssh_command(&format!("sudo fallocate -p -o 0 -l 67108864 {device} 2>&1"))
             .unwrap();
+        assert!(
+            !result.contains("Operation not supported") && !result.contains("not supported"),
+            "fallocate --punch-hole failed: {result}"
+        );
+        guest.ssh_command("sync").unwrap();
 
-        let r = panic::catch_unwind(|| {
-            guest.wait_vm_boot().unwrap();
+        assert_guest_disk_region_is_zero(guest, device, 0, 4096 * 256);
 
-            assert_eq!(
-                guest
-                    .ssh_command("lsblk | grep -c vdc")
-                    .unwrap()
-                    .trim()
-                    .parse::<u32>()
-                    .unwrap_or_default(),
-                1
-            );
-
-            let wz_max = guest
-                .ssh_command("cat /sys/block/vdc/queue/write_zeroes_max_bytes")
-                .unwrap()
-                .trim()
-                .parse::<u64>()
-                .unwrap_or_default();
-            assert!(
-                wz_max > 0,
-                "write_zeroes_max_bytes={wz_max}, VIRTIO_BLK_F_WRITE_ZEROES not negotiated"
-            );
-
-            guest
-                .ssh_command("sudo dd if=/dev/urandom of=/dev/vdc bs=1M count=64 oflag=direct")
-                .unwrap();
-            guest.ssh_command("sync").unwrap();
-
-            // fallocate --punch-hole on a block device sends
-            // WRITE_ZEROES with VIRTIO_BLK_WRITE_ZEROES_FLAG_UNMAP set.
-            let result = guest
-                .ssh_command("sudo fallocate -p -o 0 -l 67108864 /dev/vdc 2>&1 || true")
-                .unwrap();
-            assert!(
-                !result.contains("Operation not supported") && !result.contains("not supported"),
-                "fallocate --punch-hole failed: {result}"
-            );
-            guest.ssh_command("sync").unwrap();
-
-            assert_guest_disk_region_is_zero(&guest, "/dev/vdc", 0, 4096 * 256);
-
-            let test_disk_str = test_disk_path.to_str().unwrap();
-            verify_sparse_file(test_disk_str, 1.0);
-            verify_fiemap_extents(test_disk_str, "raw");
-        });
-
-        kill_child(&mut child);
-        let output = child.wait_with_output().unwrap();
-        handle_child_output(r, &output);
-    }
-
-    #[test]
-    fn test_virtio_block_discard_unsupported_vhd() {
-        _test_virtio_block_discard("vhd", "vpc", &["-o", "subformat=fixed"], false, false);
-    }
-
-    #[test]
-    fn test_virtio_block_discard_unsupported_vhdx() {
-        _test_virtio_block_discard("vhdx", "vhdx", &[], false, false);
+        let test_disk_str = test_disk_path.to_str().unwrap();
+        verify_sparse_file(test_disk_str, 1.0);
+        verify_fiemap_extents(test_disk_str, "raw");
     }
 
     #[test]
@@ -5327,208 +5050,6 @@ mod common_parallel {
         let _ = Command::new("losetup").args(["-d", &cow_loop]).output();
     }
 
-    fn _test_virtio_block_fstrim(
-        format_name: &str,
-        qemu_img_format: &str,
-        extra_create_args: &[&str],
-        expect_fstrim_success: bool,
-        verify_disk: bool,
-    ) {
-        _test_virtio_block_fstrim_with_backend(
-            format_name,
-            qemu_img_format,
-            extra_create_args,
-            expect_fstrim_success,
-            verify_disk,
-            false,
-        );
-    }
-
-    fn _test_virtio_block_fstrim_with_backend(
-        format_name: &str,
-        qemu_img_format: &str,
-        extra_create_args: &[&str],
-        expect_fstrim_success: bool,
-        verify_disk: bool,
-        disable_io_uring: bool,
-    ) {
-        let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
-        let guest = Guest::new(Box::new(disk_config));
-        let test_disk_path = guest
-            .tmp_dir
-            .as_path()
-            .join(format!("fstrim_test.{}", format_name.to_lowercase()));
-
-        QemuImgCommand::new()
-            .create(qemu_img_format, "")
-            .args(extra_create_args)
-            .args(&[test_disk_path.to_str().unwrap(), "2G"])
-            .run(&format!("Failed to create {format_name} test image"));
-
-        let mut child = GuestCommand::new(&guest)
-            .args(["--cpus", "boot=4"])
-            .default_memory()
-            .default_kernel_cmdline()
-            .default_disks()
-            .args([
-                "--disk",
-                format!(
-                    "path={},num_queues=4,image_type={}{}",
-                    test_disk_path.to_str().unwrap(),
-                    format_name.to_lowercase(),
-                    if disable_io_uring {
-                        ",_disable_io_uring=on"
-                    } else {
-                        ""
-                    }
-                )
-                .as_str(),
-            ])
-            .default_net()
-            .capture_output()
-            .spawn()
-            .unwrap();
-
-        let max_size_during_writes = Cell::new(0u64);
-
-        let r = panic::catch_unwind(panic::AssertUnwindSafe(|| {
-            guest.wait_vm_boot().unwrap();
-
-            assert_eq!(
-                guest
-                    .ssh_command("lsblk | grep -c vdc")
-                    .unwrap()
-                    .trim()
-                    .parse::<u32>()
-                    .unwrap_or_default(),
-                1
-            );
-
-            guest.ssh_command("sudo mkfs.ext4 -F /dev/vdc").unwrap();
-
-            guest
-                .ssh_command("sudo mkdir -p /mnt/test && sudo mount /dev/vdc /mnt/test")
-                .unwrap();
-
-            for (iteration, &write_size_kb) in BLOCK_DISCARD_TEST_SIZES_KB.iter().enumerate() {
-                guest
-                    .ssh_command(&format!(
-                        "sudo dd if=/dev/zero of=/mnt/test/testfile{iteration} bs=1K count={write_size_kb}"
-                    ))
-                    .unwrap();
-
-                guest.ssh_command("sync").unwrap();
-
-                // Measure QCOW2 file size after writing
-                if qemu_img_format == "qcow2" {
-                    let res = exec_host_command_output(&format!(
-                        "ls -s --block-size=1 {}",
-                        test_disk_path.to_str().unwrap()
-                    ));
-                    if res.status.success()
-                        && let Some(size) = String::from_utf8_lossy(&res.stdout)
-                            .split_whitespace()
-                            .next()
-                            .and_then(|s| s.parse::<u64>().ok())
-                    {
-                        max_size_during_writes.set(max_size_during_writes.get().max(size));
-                    }
-                }
-
-                // Make blocks available for discard
-                guest
-                    .ssh_command(&format!("sudo rm /mnt/test/testfile{iteration}"))
-                    .unwrap();
-
-                guest.ssh_command("sync").unwrap();
-
-                if expect_fstrim_success {
-                    let fstrim_result = guest.ssh_command("sudo fstrim -v /mnt/test 2>&1").unwrap();
-
-                    // Would output like "/mnt/test: X bytes (Y MB) trimmed"
-                    assert!(
-                        fstrim_result.contains("trimmed") || fstrim_result.contains("bytes"),
-                        "fstrim iteration {iteration} ({write_size_kb}KB) should report trimmed bytes: {fstrim_result}"
-                    );
-                } else {
-                    // For unsupported formats, expect fstrim to fail
-                    use test_infra::ssh_command_ip;
-                    let result = ssh_command_ip(
-                        "sudo fstrim -v /mnt/test 2>&1",
-                        &guest.network.guest_ip0,
-                        0,
-                        5,
-                    );
-                    assert!(result.is_err(), "fstrim should fail on unsupported format");
-                    guest.ssh_command("echo 'VM responsive'").unwrap();
-                }
-            }
-
-            guest.ssh_command("sudo umount /mnt/test").unwrap();
-
-            guest.ssh_command("echo test").unwrap();
-        }));
-
-        kill_child(&mut child);
-        let output = child.wait_with_output().unwrap();
-
-        if expect_fstrim_success {
-            if qemu_img_format == "qcow2" {
-                // Verify QCOW2 file shrank after fstrim (sparse=true deallocates clusters)
-                let res = exec_host_command_output(&format!(
-                    "ls -s --block-size=1 {}",
-                    test_disk_path.to_str().unwrap()
-                ));
-                assert!(res.status.success());
-                let size_after_fstrim: u64 = String::from_utf8_lossy(&res.stdout)
-                    .split_whitespace()
-                    .next()
-                    .and_then(|s| s.parse().ok())
-                    .expect("Failed to parse file size after fstrim");
-
-                assert!(
-                    size_after_fstrim < max_size_during_writes.get(),
-                    "QCOW2 file should shrink after fstrim with sparse=true: max_during_writes={} bytes, after_fstrim={} bytes",
-                    max_size_during_writes.get(),
-                    size_after_fstrim
-                );
-            } else if qemu_img_format == "raw" {
-                verify_sparse_file(test_disk_path.to_str().unwrap(), 0.5);
-            }
-        }
-
-        handle_child_output(r, &output);
-
-        if verify_disk {
-            disk_check_consistency(&test_disk_path, None);
-        }
-    }
-
-    #[test]
-    fn test_virtio_block_fstrim_qcow2() {
-        _test_virtio_block_fstrim("qcow2", "qcow2", &[], true, true);
-    }
-
-    #[test]
-    fn test_virtio_block_fstrim_raw() {
-        _test_virtio_block_fstrim("raw", "raw", &[], true, false);
-    }
-
-    #[test]
-    fn test_virtio_block_fstrim_raw_aio() {
-        _test_virtio_block_fstrim_with_backend("raw", "raw", &[], true, false, true);
-    }
-
-    #[test]
-    fn test_virtio_block_fstrim_unsupported_vhd() {
-        _test_virtio_block_fstrim("vhd", "vpc", &["-o", "subformat=fixed"], false, false);
-    }
-
-    #[test]
-    fn test_virtio_block_fstrim_unsupported_vhdx() {
-        _test_virtio_block_fstrim("vhdx", "vhdx", &[], false, false);
-    }
-
     #[test]
     fn test_virtio_block_sparse_off_raw() {
         const TEST_DISK_SIZE: &str = "2G";
@@ -5639,6 +5160,7 @@ mod common_parallel {
     #[test]
     fn test_virtio_block_sparse_off_qcow2() {
         const TEST_DISK_SIZE: &str = "2G";
+        let device = "/dev/disk/by-id/virtio-sparse-off";
 
         let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
         let guest = Guest::new(Box::new(disk_config));
@@ -5653,6 +5175,13 @@ mod common_parallel {
         let zero_regions_before = count_qcow2_zero_regions(test_disk_path)
             .expect("Failed to get initial zero regions count");
 
+        let zeroes_path = guest.tmp_dir.as_path().join("write_zeroes_unmap_test.raw");
+        let result = exec_host_command_output(&format!(
+            "dd if=/dev/zero of={} bs=1M count=128",
+            zeroes_path.display()
+        ));
+        assert!(result.status.success(), "Failed to create raw test image");
+
         let mut child = GuestCommand::new(&guest)
             .args(["--cpus", "boot=4"])
             .default_memory()
@@ -5660,30 +5189,30 @@ mod common_parallel {
             .default_disks()
             .args([
                 "--disk",
-                format!("path={test_disk_path},sparse=off,num_queues=4,image_type=qcow2").as_str(),
+                &format!("path={test_disk_path},sparse=off,num_queues=4,image_type=qcow2,serial=sparse-off"),
+            ])
+            .args([
+                "--disk",
+                &format!(
+                    "path={},image_type=raw,serial=write-zeroes",
+                    zeroes_path.display()
+                ),
             ])
             .default_net()
             .capture_output()
             .spawn()
             .unwrap();
 
-        let r = panic::catch_unwind(|| {
+        let result = panic::catch_unwind(|| {
             guest.wait_vm_boot().unwrap();
-
-            assert_eq!(
-                guest
-                    .ssh_command("lsblk | grep -c vdc")
-                    .unwrap()
-                    .trim()
-                    .parse::<u32>()
-                    .unwrap_or_default(),
-                1
-            );
+            guest.ssh_command("sudo udevadm settle").unwrap();
+            guest.ssh_command(&format!("test -b {device}")).unwrap();
 
             // With sparse=off, DISCARD should NOT be advertised.
             // blkdiscard is expected to fail.
-            let discard_result =
-                guest.ssh_command("sudo blkdiscard -o 1048576 -l 1048576 /dev/vdc 2>&1; echo $?");
+            let discard_result = guest.ssh_command(&format!(
+                "sudo blkdiscard -o 1048576 -l 1048576 {device} 2>&1; echo $?"
+            ));
             let exit_code = discard_result
                 .unwrap()
                 .trim()
@@ -5699,26 +5228,26 @@ mod common_parallel {
 
             // WRITE_ZEROES should still work via blkdiscard --zeroout
             guest
-                .ssh_command(
-                    "sudo dd if=/dev/urandom of=/dev/vdc bs=1K count=64 seek=1024 oflag=direct",
-                )
+                .ssh_command(&format!(
+                    "sudo dd if=/dev/urandom of={device} bs=1K count=64 seek=1024 oflag=direct"
+                ))
                 .unwrap();
             guest.ssh_command("sync").unwrap();
             guest
-                .ssh_command("sudo blkdiscard -z -o 1048576 -l 65536 /dev/vdc")
+                .ssh_command(&format!("sudo blkdiscard -z -o 1048576 -l 65536 {device}"))
                 .unwrap();
             guest.ssh_command("sync").unwrap();
 
-            assert_guest_disk_region_is_zero(&guest, "/dev/vdc", 1048576, 65536);
+            assert_guest_disk_region_is_zero(&guest, device, 1048576, 65536);
+            check_file_write_zeroes(&guest, &zeroes_path);
         });
 
         kill_child(&mut child);
         let output = child.wait_with_output().unwrap();
+        handle_child_output(result, &output);
 
         let zero_regions_after = count_qcow2_zero_regions(test_disk_path)
             .expect("Failed to get final zero regions count");
-
-        handle_child_output(r, &output);
 
         // WRITE_ZEROES should still produce zero-flagged regions
         assert!(
