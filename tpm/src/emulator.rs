@@ -21,7 +21,7 @@ use crate::{
 };
 
 const TPM_REQ_HDR_SIZE: usize = 10;
-const TPM_DATA_SOCKET_READ_TIMEOUT: Duration = Duration::from_millis(100);
+const TPM_STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
 const TPM_RC_INITIALIZE: u32 = 0x100;
 const TPM_BAD_ORDINAL: u32 = 0x0a;
 const TPM_RETRY: u32 = 0x800;
@@ -221,7 +221,7 @@ impl Emulator {
         );
 
         data_socket
-            .set_read_timeout(Some(TPM_DATA_SOCKET_READ_TIMEOUT))
+            .set_read_timeout(Some(TPM_STARTUP_TIMEOUT))
             .map_err(Error::PrepareDataFd)?;
         self.control_socket.set_datafd(data_socket.as_raw_fd());
         self.data_socket = Some(data_socket);
@@ -689,6 +689,11 @@ mod tests {
     #[test]
     fn test_startup_through_data_fd() {
         startup_after(Duration::ZERO).unwrap();
+    }
+
+    #[test]
+    fn test_startup_waits_for_slow_tpm() {
+        startup_after(Duration::from_millis(500)).unwrap();
     }
 
     #[test]
