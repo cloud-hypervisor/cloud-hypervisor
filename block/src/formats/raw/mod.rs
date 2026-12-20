@@ -172,14 +172,90 @@ impl disk_file::AsyncDiskFile for RawDisk {
 #[cfg(test)]
 mod tests {
     use std::fs::File;
+    use std::os::unix::fs::{FileExt, MetadataExt};
+    use std::sync::Arc;
 
+    use virtio_bindings::virtio_blk::{
+        VIRTIO_BLK_T_DISCARD, VIRTIO_BLK_T_WRITE_ZEROES, VIRTIO_BLK_WRITE_ZEROES_FLAG_UNMAP,
+    };
+    use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
     use vmm_sys_util::tempfile::TempFile;
 
     use super::*;
+    use crate::SECTOR_SIZE;
     use crate::async_io::AsyncIo;
     use crate::disk_file::{AsyncDiskFile, DiskSize, PhysicalSize, Resizable};
+    use crate::test_util::execute_virtio_blk_request;
 
     const TEST_SIZE: u64 = 0x1122_3344;
+
+    fn assert_virtio_range_requests(backend: RawBackend) {
+        const REGION: usize = 64 * 1024;
+        let file = TempFile::new().unwrap();
+        file.as_file()
+            .write_all_at(&vec![0xA5; 4 * REGION], 0)
+            .unwrap();
+        file.as_file().sync_all().unwrap();
+        let disk = RawDisk::new(file.as_file().try_clone().unwrap(), backend, false);
+        let mut io = disk.create_async_io(4).unwrap();
+        let mem = Arc::new(GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap());
+        let payload = GuestAddress(0xa000);
+
+        for (index, (request_type, flags)) in [
+            (VIRTIO_BLK_T_DISCARD, 0),
+            (
+                VIRTIO_BLK_T_WRITE_ZEROES,
+                VIRTIO_BLK_WRITE_ZEROES_FLAG_UNMAP,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let offset = (index + 1) * REGION;
+            let blocks_before = file.as_file().metadata().unwrap().blocks();
+            mem.write_obj((offset as u64 / SECTOR_SIZE).to_le(), payload)
+                .unwrap();
+            mem.write_obj(
+                ((REGION as u64 / SECTOR_SIZE) as u32).to_le(),
+                GuestAddress(payload.0 + 8),
+            )
+            .unwrap();
+            mem.write_obj(flags.to_le(), GuestAddress(payload.0 + 12))
+                .unwrap();
+            execute_virtio_blk_request(
+                io.as_mut(),
+                &mem,
+                request_type,
+                0,
+                (payload, 16),
+                (4 * REGION) as u64,
+                index as u64,
+            );
+            assert!(file.as_file().metadata().unwrap().blocks() < blocks_before);
+        }
+
+        let mut data = vec![0; 4 * REGION];
+        file.as_file().read_exact_at(&mut data, 0).unwrap();
+        assert!(data[..REGION].iter().all(|&byte| byte == 0xA5));
+        assert!(data[REGION..3 * REGION].iter().all(|&byte| byte == 0));
+        assert!(data[3 * REGION..].iter().all(|&byte| byte == 0xA5));
+    }
+
+    #[test]
+    fn virtio_range_requests_sync() {
+        assert_virtio_range_requests(RawBackend::Sync);
+    }
+
+    #[test]
+    fn virtio_range_requests_aio() {
+        assert_virtio_range_requests(RawBackend::Aio);
+    }
+
+    #[cfg(feature = "io_uring")]
+    #[test]
+    fn virtio_range_requests_async() {
+        assert_virtio_range_requests(RawBackend::IoUring);
+    }
 
     fn make_raw_file() -> File {
         let file: File = TempFile::new().unwrap().into_file();
