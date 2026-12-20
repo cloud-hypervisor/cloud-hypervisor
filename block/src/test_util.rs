@@ -12,7 +12,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use std::{env, thread};
 
-use virtio_bindings::virtio_blk::{VIRTIO_BLK_T_FLUSH, VIRTIO_BLK_T_IN};
+use virtio_bindings::virtio_blk::{
+    VIRTIO_BLK_T_DISCARD, VIRTIO_BLK_T_FLUSH, VIRTIO_BLK_T_IN, VIRTIO_BLK_T_WRITE_ZEROES,
+};
 use virtio_bindings::virtio_ring::{VRING_DESC_F_NEXT, VRING_DESC_F_WRITE};
 use virtio_queue::QueueT;
 use vm_memory::{Bytes, GuestAddress, GuestAddressSpace, GuestMemoryAtomic, GuestMemoryMmap};
@@ -102,6 +104,7 @@ pub(crate) fn execute_virtio_blk_request(
     let (request, status_addr) = Request::parse(&mut chain, None);
     assert_eq!(status_addr, Some(GuestAddress(0x9000)));
     let mut request = request.unwrap();
+    request.may_unmap = request_type == VIRTIO_BLK_T_WRITE_ZEROES;
     let result = request
         .execute_async(Arc::clone(mem), disk_size / SECTOR_SIZE, io, &[], user_data)
         .unwrap();
@@ -111,7 +114,11 @@ pub(crate) fn execute_virtio_blk_request(
     }
     let mut completion = wait_for_completion(io);
     assert_eq!(completion.user_data, user_data);
-    assert_eq!(completion.result, len as i32);
+    let expected = match request_type {
+        VIRTIO_BLK_T_DISCARD | VIRTIO_BLK_T_WRITE_ZEROES => 0,
+        _ => len as i32,
+    };
+    assert_eq!(completion.result, expected);
     request
         .complete_async(mem.as_ref(), &mut completion)
         .unwrap();

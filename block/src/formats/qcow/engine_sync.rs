@@ -139,7 +139,7 @@ impl AsyncIo for QcowSync {
 mod tests {
     use std::fs::{File, OpenOptions, create_dir, read};
     use std::io::Write;
-    use std::os::unix::fs::FileExt;
+    use std::os::unix::fs::{FileExt, MetadataExt};
     use std::path::Path;
     use std::sync::{Arc, Barrier};
     use std::{assert_matches, env, thread};
@@ -341,7 +341,6 @@ mod tests {
     // live data.
     #[test]
     fn relocated_metadata_clusters_are_reused() {
-        use std::os::unix::fs::MetadataExt;
         const CL: u64 = 65536;
         let virtual_size = 512 * 1024 * 1024; // one L2 table
         let (temp, disk) = create_disk_with_data(virtual_size, &[], 0, false, false);
@@ -1507,6 +1506,8 @@ mod tests {
         let image = {
             let (image, disk) = create_disk_with_data(SIZE as u64, &[], 0, true, false);
             async_write(&disk, 0, &vec![0xA5; SIZE]);
+            async_fsync(&disk);
+            let blocks_before = image.as_file().metadata().unwrap().blocks();
             let start = Barrier::new(QUEUES);
             thread::scope(|scope| {
                 for queue in 0..QUEUES {
@@ -1525,6 +1526,7 @@ mod tests {
                     });
                 }
             });
+            assert!(image.as_file().metadata().unwrap().blocks() < blocks_before);
             image
         };
         {
