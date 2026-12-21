@@ -28,6 +28,7 @@ use vm_migration::{MigratableError, Pausable, Snapshot};
 use vmm_sys_util::eventfd::EventFd;
 use vu_common_ctrl::VhostUserHandle;
 
+use crate::epoll_helper::{EPOLL_HELPER_EVENT_KILL, EPOLL_HELPER_EVENT_PAUSE};
 use crate::seccomp_filters::Thread;
 use crate::thread_helper::PauseCommon;
 use crate::{
@@ -378,7 +379,7 @@ impl<S: VhostUserFrontendReqHandler> VhostUserEpollHandler<S> {
             )?;
         }
 
-        helper.run(pause_common, self)?;
+        helper.run_with_timeout(pause_common, self, -1, true)?;
 
         Ok(())
     }
@@ -470,6 +471,25 @@ impl<S: VhostUserFrontendReqHandler> VhostUserEpollHandler<S> {
 }
 
 impl<S: VhostUserFrontendReqHandler> EpollHelperHandler for VhostUserEpollHandler<S> {
+    fn event_list(
+        &mut self,
+        _helper: &mut EpollHelper,
+        events: &mut [epoll::Event],
+    ) -> result::Result<(), EpollHelperError> {
+        if events
+            .iter()
+            .any(|event| event.data as u16 == HUP_CONNECTION_EVENT)
+        {
+            events.sort_by_key(|event| match event.data as u16 {
+                EPOLL_HELPER_EVENT_KILL => 0,
+                EPOLL_HELPER_EVENT_PAUSE => 1,
+                HUP_CONNECTION_EVENT => 2,
+                _ => 3,
+            });
+        }
+        Ok(())
+    }
+
     fn handle_event(
         &mut self,
         helper: &mut EpollHelper,
