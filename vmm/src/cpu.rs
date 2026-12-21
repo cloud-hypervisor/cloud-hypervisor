@@ -188,6 +188,10 @@ pub enum Error {
     #[error("Timeout when waiting for signal to be acknowledged")]
     SignalAcknowledgeTimeout,
 
+    #[cfg(target_arch = "x86_64")]
+    #[error("Error injecting NMI")]
+    InjectNmi(#[source] hypervisor::HypervisorCpuError),
+
     #[error("Error adding CpuManager to MMIO bus")]
     BusError(#[source] vm_device::BusError),
 
@@ -854,7 +858,6 @@ pub struct CpuManager {
     vm: Arc<dyn hypervisor::Vm>,
     vcpus_kill_signalled: Arc<AtomicBool>,
     vcpus_pause_signalled: Arc<AtomicBool>,
-    vcpus_kick_signalled: Arc<AtomicBool>,
     exit_evt: EventFd,
     guest_exit_evt: EventFd,
     #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
@@ -1110,7 +1113,6 @@ impl CpuManager {
             vm,
             vcpus_kill_signalled: Arc::new(AtomicBool::new(false)),
             vcpus_pause_signalled: Arc::new(AtomicBool::new(false)),
-            vcpus_kick_signalled: Arc::new(AtomicBool::new(false)),
             vcpu_states,
             exit_evt,
             guest_exit_evt,
@@ -1349,7 +1351,6 @@ impl CpuManager {
         let panic_exit_evt = self.exit_evt.try_clone().map_err(Error::EventFdClone)?;
         let vcpus_kill_signalled = Arc::clone(&self.vcpus_kill_signalled);
         let vcpus_pause_signalled = Arc::clone(&self.vcpus_pause_signalled);
-        let vcpus_kick_signalled = Arc::clone(&self.vcpus_kick_signalled);
 
         let mut vcpu_states = self.vcpu_states.lock().unwrap();
 
@@ -1502,18 +1503,6 @@ impl CpuManager {
                                 }
                                 vcpu_run_interrupted.set(false);
                                 vcpu_paused.set(false);
-                            }
-
-                            if vcpus_kick_signalled.load(Ordering::SeqCst) {
-                                vcpu_run_interrupted.set(true);
-                                #[cfg(target_arch = "x86_64")]
-                                match vcpu.lock().as_ref().unwrap().vcpu.nmi() {
-                                    Ok(()) => {}
-                                    Err(e) => {
-                                        error!("Error when inject nmi {e}");
-                                        break;
-                                    }
-                                }
                             }
 
                             // We've been told to terminate
@@ -2552,10 +2541,30 @@ impl CpuManager {
     }
 
     pub(crate) fn nmi(&mut self) -> Result<()> {
-        self.vcpus_kick_signalled.store(true, Ordering::SeqCst);
-        self.signal_vcpus()?;
-        self.vcpus_kick_signalled.store(false, Ordering::SeqCst);
+        #[cfg(target_arch = "x86_64")]
+        {
+            let already_paused = self.vcpus_pause_signalled.load(Ordering::SeqCst);
 
+            if !already_paused {
+                self.pause_vcpus()?;
+            }
+
+            let result = self
+                .vcpus
+                .iter()
+                .zip(self.vcpu_states.lock().unwrap().iter())
+                .filter(|(_, state)| state.active())
+                .try_for_each(|(vcpu, _)| {
+                    vcpu.lock().unwrap().vcpu.nmi().map_err(Error::InjectNmi)
+                });
+
+            if !already_paused {
+                self.resume_vcpus();
+            }
+
+            result
+        }
+        #[cfg(not(target_arch = "x86_64"))]
         Ok(())
     }
 }
