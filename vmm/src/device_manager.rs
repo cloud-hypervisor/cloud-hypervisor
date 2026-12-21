@@ -263,9 +263,13 @@ pub enum DeviceManagerError {
     #[error("Cannot create virtio-fs device")]
     CreateVirtioFs(#[source] vhost_user::Error),
 
-    /// Virtio-fs device was created without a socket.
-    #[error("Virtio-fs device was created without a socket")]
-    NoVirtioFsSock,
+    /// Cannot create the built-in virtio-fs device
+    #[error("Cannot create the built-in virtio-fs device")]
+    CreateBuiltinVirtioFs(#[source] io::Error),
+
+    /// Virtio-fs device was created without a source.
+    #[error("Virtio-fs device was created without a socket or shared directory")]
+    NoVirtioFsSource,
 
     /// Generic vhost-user device was created without a socket.
     #[error("Generic vhost-user device was created without a socket")]
@@ -3491,7 +3495,7 @@ impl DeviceManager {
 
         let mut node = device_node!(id);
 
-        if let Some(fs_socket) = fs_cfg.socket.to_str() {
+        if let Some(fs_socket) = fs_cfg.socket.as_ref().and_then(|socket| socket.to_str()) {
             let virtio_fs_device = Arc::new(Mutex::new(
                 vhost_user::Fs::new(
                     id.clone(),
@@ -3522,8 +3526,36 @@ impl DeviceManager {
                 pci_common: fs_cfg.pci_common.clone(),
                 dma_handler: None,
             })
+        } else if let Some(shared_dir) = fs_cfg.shared_dir.as_ref() {
+            let virtio_fs_device = Arc::new(Mutex::new(
+                virtio_devices::Fs::new(
+                    id.clone(),
+                    shared_dir,
+                    &fs_cfg.tag,
+                    fs_cfg.num_queues,
+                    fs_cfg.queue_size,
+                    self.seccomp_action.clone(),
+                    self.exit_evt
+                        .try_clone()
+                        .map_err(DeviceManagerError::EventFd)?,
+                    state_from_id(snapshot, id.as_str())
+                        .map_err(DeviceManagerError::RestoreGetState)?,
+                )
+                .map_err(DeviceManagerError::CreateBuiltinVirtioFs)?,
+            ));
+
+            // Update the device tree with the migratable device.
+            node.migratable = Some(Arc::clone(&virtio_fs_device) as Arc<Mutex<dyn Migratable>>);
+            self.device_tree.lock().unwrap().insert(id.clone(), node);
+
+            Ok(MetaVirtioDevice {
+                virtio_device: Arc::clone(&virtio_fs_device)
+                    as Arc<Mutex<dyn virtio_devices::VirtioDevice>>,
+                pci_common: fs_cfg.pci_common.clone(),
+                dma_handler: None,
+            })
         } else {
-            Err(DeviceManagerError::NoVirtioFsSock)
+            Err(DeviceManagerError::NoVirtioFsSource)
         }
     }
 

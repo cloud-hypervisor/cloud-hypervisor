@@ -923,8 +923,17 @@ pub(crate) fn test_boot_from_vhost_user_blk(
     handle_child_output(r, &output);
 }
 
+/// Backend used by the virtio-fs test wrapper.
+#[derive(Clone, Copy)]
+pub(crate) enum FsBackend {
+    /// External vhost-user daemon, started by the test.
+    VhostUser(fn(&TempDir, &str) -> (Child, String)),
+    /// In-process backend, no external daemon and no shared memory.
+    Builtin,
+}
+
 pub(crate) fn _test_virtio_fs(
-    prepare_daemon: &dyn Fn(&TempDir, &str) -> (Child, String),
+    backend: FsBackend,
     hotplug: bool,
     use_generic_vhost_user: bool,
     pci_segment: Option<u16>,
@@ -939,13 +948,54 @@ pub(crate) fn _test_virtio_fs(
     fs::write(shared_dir.join("file1"), "foo\n").unwrap();
     fs::write(shared_dir.join("file3"), "bar\n").unwrap();
 
-    let (mut daemon_child, virtiofsd_socket_path) =
-        prepare_daemon(&guest.tmp_dir, shared_dir.to_str().unwrap());
+    let builtin = matches!(backend, FsBackend::Builtin);
+    assert!(!(builtin && use_generic_vhost_user));
+
+    let start_daemon = |tmp_dir: &TempDir| -> (Option<Child>, String) {
+        match &backend {
+            FsBackend::VhostUser(prepare_daemon) => {
+                let (daemon_child, socket_path) =
+                    prepare_daemon(tmp_dir, shared_dir.to_str().unwrap());
+                (Some(daemon_child), socket_path)
+            }
+            FsBackend::Builtin => (None, String::new()),
+        }
+    };
+
+    let fs_params_for = |socket_path: &str| -> String {
+        let segment = if let Some(pci_segment) = pci_segment {
+            format!(",pci_segment={pci_segment}")
+        } else {
+            String::new()
+        };
+
+        if builtin {
+            format!(
+                "id=myfs0,shared_dir={},tag=myfs,num_queues=1,queue_size=1024{segment}",
+                shared_dir.to_str().unwrap()
+            )
+        } else {
+            format!(
+                "socket={socket_path},id=myfs0,{}{segment}",
+                if use_generic_vhost_user {
+                    "queue_sizes=[1024,1024],device_type=26"
+                } else {
+                    "tag=myfs,num_queues=1,queue_size=1024"
+                },
+            )
+        }
+    };
+
+    let (mut daemon_child, virtiofsd_socket_path) = start_daemon(&guest.tmp_dir);
 
     let mut guest_command = GuestCommand::new(&guest);
     guest_command.default_cpus().args([
         "--memory",
-        "size=512M,hotplug_method=acpi,hotplug_size=2048M,shared=on",
+        if builtin {
+            "size=512M,hotplug_method=acpi,hotplug_size=2048M"
+        } else {
+            "size=512M,hotplug_method=acpi,hotplug_size=2048M,shared=on"
+        },
     ]);
     if cfg!(target_arch = "aarch64") && hotplug {
         guest_command.args(["--firmware", edk2_path().to_str().unwrap()]);
@@ -964,20 +1014,7 @@ pub(crate) fn _test_virtio_fs(
         ]);
     }
 
-    let fs_params = format!(
-        "socket={},id=myfs0,{}{}",
-        virtiofsd_socket_path,
-        if use_generic_vhost_user {
-            "queue_sizes=[1024,1024],device_type=26"
-        } else {
-            "tag=myfs,num_queues=1,queue_size=1024"
-        },
-        if let Some(pci_segment) = pci_segment {
-            format!(",pci_segment={pci_segment}")
-        } else {
-            String::new()
-        }
-    );
+    let fs_params = fs_params_for(&virtiofsd_socket_path);
 
     if !hotplug {
         guest_command.args([
@@ -1083,37 +1120,28 @@ pub(crate) fn _test_virtio_fs(
     });
 
     let (r, hotplug_daemon_child) = if r.is_ok() && hotplug {
-        let _ = daemon_child.kill();
-        let _ = daemon_child.wait();
-        // Remove the stale socket so wait_for_virtiofsd_socket actually waits,
-        // and the pid file, which virtiofsd's sandboxed child keeps locked
-        // until it has exited, possibly after the parent waited for above.
-        let _ = fs::remove_file(&virtiofsd_socket_path);
-        let _ = fs::remove_file(format!("{virtiofsd_socket_path}.pid"));
+        if let Some(mut daemon_child) = daemon_child.take() {
+            let _ = daemon_child.kill();
+            let _ = daemon_child.wait();
+            // Remove the stale socket so wait_for_virtiofsd_socket actually
+            // waits, and the pid file, which virtiofsd's sandboxed child keeps
+            // locked until it has exited, possibly after the parent waited for
+            // above.
+            let _ = fs::remove_file(&virtiofsd_socket_path);
+            let _ = fs::remove_file(format!("{virtiofsd_socket_path}.pid"));
+        }
 
-        let (daemon_child, virtiofsd_socket_path) =
-            prepare_daemon(&guest.tmp_dir, shared_dir.to_str().unwrap());
+        let (daemon_child, virtiofsd_socket_path) = start_daemon(&guest.tmp_dir);
+        let fs_params = fs_params_for(&virtiofsd_socket_path);
 
         let r = panic::catch_unwind(|| {
             // Wait for the daemon socket to be ready
-            assert!(wait_until(Duration::from_secs(10), || Path::new(
-                &virtiofsd_socket_path
-            )
-            .exists()));
-            let fs_params = format!(
-                "id=myfs0,socket={},{}{}",
-                virtiofsd_socket_path,
-                if use_generic_vhost_user {
-                    "queue_sizes=[1024,1024],device_type=26"
-                } else {
-                    "tag=myfs,num_queues=1,queue_size=1024"
-                },
-                if let Some(pci_segment) = pci_segment {
-                    format!(",pci_segment={pci_segment}")
-                } else {
-                    String::new()
-                }
-            );
+            if !builtin {
+                assert!(wait_until(Duration::from_secs(10), || Path::new(
+                    &virtiofsd_socket_path
+                )
+                .exists()));
+            }
 
             // Add back and check it works
             let (cmd_success, cmd_output, _) =
@@ -1146,7 +1174,7 @@ pub(crate) fn _test_virtio_fs(
             );
         });
 
-        (r, Some(daemon_child))
+        (r, daemon_child)
     } else {
         (r, None)
     };
@@ -1154,8 +1182,10 @@ pub(crate) fn _test_virtio_fs(
     kill_child(&mut child);
     let output = child.wait_with_output().unwrap();
 
-    let _ = daemon_child.kill();
-    let _ = daemon_child.wait();
+    if let Some(mut daemon_child) = daemon_child {
+        let _ = daemon_child.kill();
+        let _ = daemon_child.wait();
+    }
 
     if let Some(mut daemon_child) = hotplug_daemon_child {
         let _ = daemon_child.kill();

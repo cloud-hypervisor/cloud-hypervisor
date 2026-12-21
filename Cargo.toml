@@ -106,8 +106,12 @@ vhost = { version = "0.18.1", default-features = false }
 vhost-user-backend = { version = "0.24.1", default-features = false }
 virtio-bindings = "0.2.6"
 virtio-queue = "0.18.0"
+# fuse-backend-rs 0.14 is built against the previous rust-vmm releases, keep a
+# second copy of the crates it shares types with.
+virtio-queue-017 = { package = "virtio-queue", version = "0.17.0" }
 vm-fdt = { version = "0.3.0", default-features = false }
 vm-memory = { version = "0.18.0", default-features = false }
+vm-memory-017 = { package = "vm-memory", version = "0.17.1", default-features = false }
 vmm-sys-util = "0.15.0"
 
 # igvm crates
@@ -129,6 +133,7 @@ dhat = "0.3.3"
 dirs = "7.0.0"
 env_logger = { version = "0.11.10", default-features = false }
 epoll = "4.4.0"
+fuse-backend-rs = { version = "0.14.0", default-features = false }
 getrandom = { version = "0.4.3", features = ["std"] }
 jiff = { version = "1.1.0", default-features = false, features = [
   "std",

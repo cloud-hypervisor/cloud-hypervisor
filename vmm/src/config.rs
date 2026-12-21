@@ -70,9 +70,12 @@ pub enum Error {
     /// Filesystem tag is too long
     #[error("Error parsing --fs: max tag length is {VIRTIO_FS_TAG_LEN}")]
     ParseFsTagTooLong,
-    /// Filesystem socket is missing
-    #[error("Error parsing --fs: socket missing")]
-    ParseFsSockMissing,
+    /// Filesystem source is missing
+    #[error("Error parsing --fs: either socket or shared_dir must be specified")]
+    ParseFsSourceMissing,
+    /// Filesystem source is ambiguous
+    #[error("Error parsing --fs: socket and shared_dir are mutually exclusive")]
+    ParseFsSourceAmbiguous,
     /// Generic vhost-user device type is invalid
     #[error(
         "Error parsing --generic-vhost-user: device_type {0:?} invalid (leading zeros or unknown string)"
@@ -349,6 +352,12 @@ pub enum ValidationError {
     /// Invalid number of queues
     #[error("Invalid number of queues: {0}")]
     InvalidNumQueues(usize),
+    /// No source for the virtio-fs device
+    #[error("virtio-fs requires either a vhost-user socket or a shared directory")]
+    FsSourceMissing,
+    /// More than one source for the virtio-fs device
+    #[error("virtio-fs socket and shared directory are mutually exclusive")]
+    FsSourceAmbiguous,
     /// Insufficient vCPUs for queues
     #[error("Queue count ({0}) must not exceed boot vCPUs ({1})")]
     TooManyQueues(u16 /* queues */, usize /* vCPUs */),
@@ -2455,8 +2464,8 @@ impl GenericVhostUserConfig {
 
 impl FsConfig {
     pub const SYNTAX: &'static str = "virtio-fs parameters \
-        \"tag=<tag_name>,socket=<socket_path>,num_queues=<number_of_queues>,\
-        queue_size=<size_of_each_queue>,id=<device_id>,\
+        \"tag=<tag_name>,socket=<socket_path>,shared_dir=<host_directory>,\
+        num_queues=<number_of_queues>,queue_size=<size_of_each_queue>,id=<device_id>,\
         pci_segment=<segment_id>,pci_device_id=<pci_slot>\"";
 
     pub fn parse(fs: &str) -> Result<Self> {
@@ -2466,6 +2475,7 @@ impl FsConfig {
             .add("queue_size")
             .add("num_queues")
             .add("socket")
+            .add("shared_dir")
             .add_all(PciDeviceCommonConfig::OPTIONS);
         parser.parse(fs).map_err(Error::ParseFileSystem)?;
 
@@ -2473,7 +2483,14 @@ impl FsConfig {
         if tag.len() > vhost_user::VIRTIO_FS_TAG_LEN {
             return Err(Error::ParseFsTagTooLong);
         }
-        let socket = PathBuf::from(parser.get("socket").ok_or(Error::ParseFsSockMissing)?);
+        let socket = parser.get("socket").map(PathBuf::from);
+        let shared_dir = parser.get("shared_dir").map(PathBuf::from);
+
+        match (socket.is_some(), shared_dir.is_some()) {
+            (false, false) => return Err(Error::ParseFsSourceMissing),
+            (true, true) => return Err(Error::ParseFsSourceAmbiguous),
+            _ => {}
+        }
 
         let queue_size = parser
             .convert("queue_size")
@@ -2490,12 +2507,19 @@ impl FsConfig {
             pci_common,
             tag,
             socket,
+            shared_dir,
             num_queues,
             queue_size,
         })
     }
 
     pub fn validate(&self, vm_config: &VmConfig) -> ValidationResult<()> {
+        match (self.socket.is_some(), self.shared_dir.is_some()) {
+            (false, false) => return Err(ValidationError::FsSourceMissing),
+            (true, true) => return Err(ValidationError::FsSourceAmbiguous),
+            _ => {}
+        }
+
         if self.num_queues == 0 {
             return Err(ValidationError::InvalidNumQueues(self.num_queues.into()));
         }
@@ -4085,7 +4109,9 @@ impl VmConfig {
             Self::validate_identifier(&mut id_list, &net.pci_common.id)?;
         }
 
-        if !self.fs.is_empty() && !self.backed_by_shared_memory() {
+        // Only the vhost-user backend shares guest memory with an external
+        // process, the built-in one serves the directory in-process.
+        if self.fs.iter().any(|fs| fs.socket.is_some()) && !self.backed_by_shared_memory() {
             return Err(ValidationError::VhostUserRequiresSharedMemory);
         }
         for fs in &self.fs {
@@ -6300,7 +6326,8 @@ pub(crate) mod tests {
     fn fs_fixture() -> FsConfig {
         FsConfig {
             pci_common: PciDeviceCommonConfig::default(),
-            socket: PathBuf::from("/tmp/sock"),
+            socket: Some(PathBuf::from("/tmp/sock")),
+            shared_dir: None,
             tag: "mytag".to_owned(),
             num_queues: 1,
             queue_size: 1024,
@@ -6309,7 +6336,7 @@ pub(crate) mod tests {
 
     #[test]
     fn test_parse_fs() -> Result<()> {
-        // "tag" and "socket" must be supplied
+        // "tag" and one of "socket"/"shared_dir" must be supplied
         FsConfig::parse("").unwrap_err();
         FsConfig::parse("tag=mytag").unwrap_err();
         FsConfig::parse("socket=/tmp/sock").unwrap_err();
@@ -6322,6 +6349,18 @@ pub(crate) mod tests {
                 ..fs_fixture()
             }
         );
+        assert_eq!(
+            FsConfig::parse("tag=mytag,shared_dir=/tmp/shared")?,
+            FsConfig {
+                socket: None,
+                shared_dir: Some(PathBuf::from("/tmp/shared")),
+                ..fs_fixture()
+            }
+        );
+        assert!(matches!(
+            FsConfig::parse("tag=mytag,socket=/tmp/sock,shared_dir=/tmp/shared"),
+            Err(Error::ParseFsSourceAmbiguous)
+        ));
 
         Ok(())
     }
@@ -8514,7 +8553,8 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         invalid_config.fs = vec![FsConfig {
             pci_common: PciDeviceCommonConfig::default(),
             tag: "test".to_string(),
-            socket: PathBuf::from("/tmp/fs.sock"),
+            socket: Some(PathBuf::from("/tmp/fs.sock")),
+            shared_dir: None,
             num_queues: 0,
             queue_size: 1024,
         }];
@@ -8522,6 +8562,21 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             invalid_config.validate(),
             Err(ValidationError::InvalidNumQueues(0))
         );
+
+        let mut invalid_config = valid_config.clone();
+        invalid_config.fs = vec![fs_fixture()];
+        assert_eq!(
+            invalid_config.validate(),
+            Err(ValidationError::VhostUserRequiresSharedMemory)
+        );
+
+        let mut builtin_fs_config = valid_config.clone();
+        builtin_fs_config.fs = vec![FsConfig {
+            socket: None,
+            shared_dir: Some(PathBuf::from("/tmp/shared_dir")),
+            ..fs_fixture()
+        }];
+        builtin_fs_config.validate().unwrap();
 
         let mut invalid_config = valid_config.clone();
         invalid_config.serial.output = ConsoleOutput::Tty;

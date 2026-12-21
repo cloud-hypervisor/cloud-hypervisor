@@ -727,7 +727,13 @@ pub struct FsConfig {
     #[serde(flatten)]
     pub pci_common: PciDeviceCommonConfig,
     pub tag: String,
-    pub socket: PathBuf,
+    /// vhost-user socket path. Mutually exclusive with `shared_dir`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub socket: Option<PathBuf>,
+    /// Host directory served by the built-in FUSE backend. Mutually exclusive
+    /// with `socket`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_dir: Option<PathBuf>,
     #[serde(default = "default_fsconfig_num_queues")]
     pub num_queues: u16,
     #[serde(default = "default_fsconfig_queue_size")]
@@ -744,7 +750,12 @@ pub fn default_fsconfig_queue_size() -> u16 {
 
 impl ApplyLandlock for FsConfig {
     fn apply_landlock(&self, landlock: &mut Landlock) -> LandlockResult<()> {
-        landlock.add_rule_with_access(&self.socket, "rw")?;
+        if let Some(socket) = self.socket.as_ref() {
+            landlock.add_rule_with_access(socket, "rw")?;
+        }
+        if let Some(shared_dir) = self.shared_dir.as_ref() {
+            landlock.add_rule_with_access(shared_dir, "rw")?;
+        }
         Ok(())
     }
 }

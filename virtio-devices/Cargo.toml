@@ -15,6 +15,7 @@ sev_snp = ["mshv-ioctls"]
 block = { path = "../block" }
 epoll = { workspace = true }
 event_monitor = { path = "../event_monitor" }
+fuse-backend-rs = { workspace = true, features = ["virtiofs"] }
 hypervisor = { path = "../hypervisor" }
 libc = { workspace = true }
 log = { workspace = true }
@@ -38,6 +39,7 @@ vhost = { workspace = true, features = [
 ] }
 virtio-bindings = { workspace = true }
 virtio-queue = { workspace = true }
+virtio-queue-017 = { workspace = true }
 vm-allocator = { path = "../vm-allocator" }
 vm-device = { path = "../vm-device" }
 vm-memory = { workspace = true, features = [
@@ -46,6 +48,7 @@ vm-memory = { workspace = true, features = [
   "backend-mmap",
   "rawfd",
 ] }
+vm-memory-017 = { workspace = true, features = ["backend-mmap"] }
 vm-migration = { path = "../vm-migration" }
 vm-virtio = { path = "../vm-virtio" }
 vmm-sys-util = { workspace = true }

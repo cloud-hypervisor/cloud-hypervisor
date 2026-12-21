@@ -2031,42 +2031,72 @@ mod common_parallel {
 
     #[test]
     fn test_virtio_fs() {
-        _test_virtio_fs(&prepare_virtiofsd, false, false, None);
+        _test_virtio_fs(FsBackend::VhostUser(prepare_virtiofsd), false, false, None);
     }
 
     #[test]
     fn test_virtio_fs_hotplug() {
-        _test_virtio_fs(&prepare_virtiofsd, true, false, None);
+        _test_virtio_fs(FsBackend::VhostUser(prepare_virtiofsd), true, false, None);
     }
 
     #[test]
     fn test_virtio_fs_multi_segment_hotplug() {
-        _test_virtio_fs(&prepare_virtiofsd, true, false, Some(15));
+        _test_virtio_fs(
+            FsBackend::VhostUser(prepare_virtiofsd),
+            true,
+            false,
+            Some(15),
+        );
     }
 
     #[test]
     fn test_virtio_fs_multi_segment() {
-        _test_virtio_fs(&prepare_virtiofsd, false, false, Some(15));
+        _test_virtio_fs(
+            FsBackend::VhostUser(prepare_virtiofsd),
+            false,
+            false,
+            Some(15),
+        );
+    }
+
+    #[test]
+    fn test_virtio_fs_builtin() {
+        _test_virtio_fs(FsBackend::Builtin, false, false, None);
+    }
+
+    #[test]
+    fn test_virtio_fs_builtin_hotplug() {
+        _test_virtio_fs(FsBackend::Builtin, true, false, None);
     }
 
     #[test]
     fn test_generic_vhost_user() {
-        _test_virtio_fs(&prepare_virtiofsd, false, true, None);
+        _test_virtio_fs(FsBackend::VhostUser(prepare_virtiofsd), false, true, None);
     }
 
     #[test]
     fn test_generic_vhost_user_hotplug() {
-        _test_virtio_fs(&prepare_virtiofsd, true, true, None);
+        _test_virtio_fs(FsBackend::VhostUser(prepare_virtiofsd), true, true, None);
     }
 
     #[test]
     fn test_generic_vhost_user_multi_segment_hotplug() {
-        _test_virtio_fs(&prepare_virtiofsd, true, true, Some(15));
+        _test_virtio_fs(
+            FsBackend::VhostUser(prepare_virtiofsd),
+            true,
+            true,
+            Some(15),
+        );
     }
 
     #[test]
     fn test_generic_vhost_user_multi_segment() {
-        _test_virtio_fs(&prepare_virtiofsd, false, true, Some(15));
+        _test_virtio_fs(
+            FsBackend::VhostUser(prepare_virtiofsd),
+            false,
+            true,
+            Some(15),
+        );
     }
 
     #[test]

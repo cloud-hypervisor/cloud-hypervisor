@@ -864,14 +864,37 @@ fn vmm_thread_rules(
         (libc::SYS_timerfd_settime, vec![]),
         (
             libc::SYS_umask,
-            or![and![Cond::new(0, ArgLen::Dword, Eq, 0o077)?]],
+            or![
+                and![Cond::new(0, ArgLen::Dword, Eq, 0o077)?],
+                // The in-process virtio-fs backend clears the umask while
+                // importing its shared directory, as virtiofsd does.
+                and![Cond::new(0, ArgLen::Dword, Eq, 0)?],
+            ],
         ),
         #[cfg(target_arch = "x86_64")]
         (libc::SYS_unlink, vec![]),
-        #[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
         (libc::SYS_unlinkat, vec![]),
         (libc::SYS_userfaultfd, vec![]),
         (libc::SYS_wait4, vec![]),
+        // The in-process virtio-fs backend runs on virtio-fs worker threads,
+        // which inherit this filter, and performs the file system operations
+        // requested by the guest. The device specific filter is not enough,
+        // every syscall has to be allowed by this filter as well.
+        (libc::SYS_copy_file_range, vec![]),
+        (libc::SYS_fchmod, vec![]),
+        (libc::SYS_fchmodat, vec![]),
+        (libc::SYS_fchown, vec![]),
+        (libc::SYS_fchownat, vec![]),
+        (libc::SYS_fstatfs, vec![]),
+        (libc::SYS_linkat, vec![]),
+        (libc::SYS_mkdirat, vec![]),
+        (libc::SYS_mknodat, vec![]),
+        (libc::SYS_renameat, vec![]),
+        (libc::SYS_renameat2, vec![]),
+        (libc::SYS_setresgid, vec![]),
+        (libc::SYS_setresuid, vec![]),
+        (libc::SYS_symlinkat, vec![]),
+        (libc::SYS_utimensat, vec![]),
         (libc::SYS_writev, vec![]),
     ])
 }
@@ -1411,6 +1434,38 @@ mod tests {
         }
         for syscall in [libc::SYS_accept4, libc::SYS_setsockopt] {
             assert!(rules.iter().any(|(number, _)| *number == syscall));
+        }
+    }
+
+    // Virtio-fs worker threads inherit this filter, so the host file system
+    // operations of the built-in backend have to be allowed by it as well as by
+    // the device specific filter.
+    #[cfg(feature = "kvm")]
+    #[test]
+    fn test_virtio_fs_operations_allowed() {
+        let rules = get_seccomp_rules(Thread::Vmm, Some(HypervisorType::Kvm)).unwrap();
+        for syscall in [
+            libc::SYS_copy_file_range,
+            libc::SYS_fchmod,
+            libc::SYS_fchmodat,
+            libc::SYS_fchown,
+            libc::SYS_fchownat,
+            libc::SYS_fstatfs,
+            libc::SYS_linkat,
+            libc::SYS_mkdirat,
+            libc::SYS_mknodat,
+            libc::SYS_renameat,
+            libc::SYS_renameat2,
+            libc::SYS_setresgid,
+            libc::SYS_setresuid,
+            libc::SYS_symlinkat,
+            libc::SYS_unlinkat,
+            libc::SYS_utimensat,
+        ] {
+            assert!(
+                rules.iter().any(|(number, _)| *number == syscall),
+                "syscall {syscall} must be allowed by the VMM filter"
+            );
         }
     }
 }

@@ -211,10 +211,16 @@ To ask the VMM to add additional disk device, use the `add-disk` API.
 
 ### Add Fs Device
 
-To ask the VMM to add additional fs device, use the `add-fs` API.
+To ask the VMM to add an additional fs device, use the `add-fs` API. Both the
+vhost-user backend (`socket=`) and the built-in backend (`shared_dir=`) are
+supported. Set `id=` when the device will be removed later.
 
 ```shell
-./ch-remote --api-socket=/tmp/ch-socket add-fs tag=myfs,socket=/foo/bar/virtiofs.sock
+./ch-remote --api-socket=/tmp/ch-socket add-fs \
+    id=myfs0,tag=myfs,socket=/foo/bar/virtiofs.sock
+# Built-in backend:
+./ch-remote --api-socket=/tmp/ch-socket add-fs \
+    id=myfs0,tag=myfs,shared_dir=/foo/bar/shared
 ```
 
 ### Add Net Device
@@ -257,10 +263,14 @@ After a reboot the added PCI device will remain.
 
 ### Remove PCI device
 
-Removing a PCI device works the same way for all kinds of PCI devices. The unique identifier related to the device must be provided. This identifier can be provided by the user when adding the new device, or by default Cloud Hypervisor will assign one.
+Removing a PCI device works the same way for all removable PCI devices. The unique identifier related to the device must be provided. This identifier can be provided by the user when adding the new device, or by default Cloud Hypervisor will assign one.
 
 ```shell
 ./ch-remote --api-socket=/tmp/ch-socket remove-device _disk0
 ```
+
+For virtio-fs, unmount the share in the guest before removing the device. The
+device is ejected after the guest handles the ACPI hotplug request; wait for
+the `vm.device-removed` event before re-adding a device with the same `id`.
 
 As per adding a PCI device to the guest, after a reboot the VM will be running without the removed PCI device.

@@ -21,6 +21,7 @@ pub enum Thread {
     VirtioBalloon,
     VirtioBlock,
     VirtioConsole,
+    VirtioFs,
     VirtioIommu,
     VirtioMem,
     VirtioNet,
@@ -255,6 +256,60 @@ fn virtio_vhost_fs_thread_rules() -> Vec<(i64, Vec<SeccompRule>)> {
     ]
 }
 
+fn virtio_fs_thread_rules() -> Vec<(i64, Vec<SeccompRule>)> {
+    vec![
+        (libc::SYS_capget, vec![]),
+        (libc::SYS_capset, vec![]),
+        (libc::SYS_copy_file_range, vec![]),
+        (libc::SYS_fallocate, vec![]),
+        (libc::SYS_fchmod, vec![]),
+        (libc::SYS_fchmodat, vec![]),
+        (libc::SYS_fchown, vec![]),
+        (libc::SYS_fchownat, vec![]),
+        (libc::SYS_fdatasync, vec![]),
+        (libc::SYS_fgetxattr, vec![]),
+        (libc::SYS_flistxattr, vec![]),
+        (libc::SYS_fremovexattr, vec![]),
+        (libc::SYS_fsetxattr, vec![]),
+        (libc::SYS_fstat, vec![]),
+        (libc::SYS_fstatfs, vec![]),
+        (libc::SYS_fsync, vec![]),
+        (libc::SYS_ftruncate, vec![]),
+        (libc::SYS_getdents64, vec![]),
+        (libc::SYS_getegid, vec![]),
+        (libc::SYS_geteuid, vec![]),
+        (libc::SYS_getgid, vec![]),
+        (libc::SYS_getuid, vec![]),
+        (libc::SYS_getxattr, vec![]),
+        (libc::SYS_linkat, vec![]),
+        (libc::SYS_listxattr, vec![]),
+        (libc::SYS_lseek, vec![]),
+        (libc::SYS_mkdirat, vec![]),
+        (libc::SYS_mknodat, vec![]),
+        (libc::SYS_newfstatat, vec![]),
+        (libc::SYS_pread64, vec![]),
+        (libc::SYS_preadv, vec![]),
+        (libc::SYS_pwrite64, vec![]),
+        (libc::SYS_pwritev, vec![]),
+        (libc::SYS_readlinkat, vec![]),
+        (libc::SYS_readv, vec![]),
+        (libc::SYS_removexattr, vec![]),
+        (libc::SYS_renameat, vec![]),
+        (libc::SYS_renameat2, vec![]),
+        (libc::SYS_sched_getaffinity, vec![]),
+        (libc::SYS_set_robust_list, vec![]),
+        (libc::SYS_setresgid, vec![]),
+        (libc::SYS_setresuid, vec![]),
+        (libc::SYS_setxattr, vec![]),
+        (libc::SYS_statfs, vec![]),
+        (libc::SYS_statx, vec![]),
+        (libc::SYS_symlinkat, vec![]),
+        (libc::SYS_unlinkat, vec![]),
+        (libc::SYS_utimensat, vec![]),
+        (libc::SYS_writev, vec![]),
+    ]
+}
+
 fn virtio_generic_vhost_user_thread_rules() -> Vec<(i64, Vec<SeccompRule>)> {
     vec![
         (libc::SYS_clock_nanosleep, vec![]),
@@ -364,6 +419,7 @@ fn get_seccomp_rules(thread_type: Thread) -> Vec<(i64, Vec<SeccompRule>)> {
         Thread::VirtioBalloon => virtio_balloon_thread_rules(),
         Thread::VirtioBlock => virtio_block_thread_rules(),
         Thread::VirtioConsole => virtio_console_thread_rules(),
+        Thread::VirtioFs => virtio_fs_thread_rules(),
         Thread::VirtioIommu => virtio_iommu_thread_rules(),
         Thread::VirtioMem => virtio_mem_thread_rules(),
         Thread::VirtioNet => virtio_net_thread_rules(),
@@ -380,6 +436,12 @@ fn get_seccomp_rules(thread_type: Thread) -> Vec<(i64, Vec<SeccompRule>)> {
         Thread::VirtioWatchdog => virtio_watchdog_thread_rules(),
     };
     rules.append(&mut virtio_thread_common());
+    if matches!(thread_type, Thread::VirtioFs) {
+        // The built-in virtio-fs backend opens files with write access, which
+        // the read-only openat() rule from the common set would reject.
+        rules.retain(|(syscall, _)| *syscall != libc::SYS_openat);
+        rules.push((libc::SYS_openat, vec![]));
+    }
     rules
 }
 
@@ -470,6 +532,48 @@ mod tests {
         }
         for syscall in [libc::SYS_accept4, libc::SYS_setsockopt] {
             assert!(rules.iter().any(|(number, _)| *number == syscall));
+        }
+    }
+
+    #[test]
+    fn test_fs_allows_writable_openat() {
+        let rules = get_seccomp_rules(Thread::VirtioFs);
+        let mut openat_rules = rules
+            .iter()
+            .filter(|(number, _)| *number == libc::SYS_openat);
+
+        let openat_rule = openat_rules.next().expect("openat() must be allowed");
+        assert!(openat_rule.1.is_empty());
+        assert!(openat_rules.next().is_none());
+
+        get_seccomp_filter(&SeccompAction::Trap, Thread::VirtioFs).unwrap();
+    }
+
+    #[test]
+    fn test_fs_allows_host_file_system_operations() {
+        let rules = get_seccomp_rules(Thread::VirtioFs);
+        for syscall in [
+            libc::SYS_copy_file_range,
+            libc::SYS_fchmod,
+            libc::SYS_fchmodat,
+            libc::SYS_fchown,
+            libc::SYS_fchownat,
+            libc::SYS_fstatfs,
+            libc::SYS_linkat,
+            libc::SYS_mkdirat,
+            libc::SYS_mknodat,
+            libc::SYS_renameat,
+            libc::SYS_renameat2,
+            libc::SYS_setresgid,
+            libc::SYS_setresuid,
+            libc::SYS_symlinkat,
+            libc::SYS_unlinkat,
+            libc::SYS_utimensat,
+        ] {
+            assert!(
+                rules.iter().any(|(number, _)| *number == syscall),
+                "syscall {syscall} must be allowed by the virtio-fs filter"
+            );
         }
     }
 }

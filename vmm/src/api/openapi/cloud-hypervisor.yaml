@@ -1489,7 +1489,6 @@ components:
 
     FsConfig:
       required:
-        - socket
         - tag
       type: object
       properties:
@@ -1497,6 +1496,10 @@ components:
           type: string
         socket:
           type: string
+          description: vhost-user socket path. Mutually exclusive with shared_dir.
+        shared_dir:
+          type: string
+          description: Host directory served by the built-in FUSE backend. Mutually exclusive with socket.
         num_queues:
           type: integer
           format: uint16

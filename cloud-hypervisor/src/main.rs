@@ -1934,6 +1934,22 @@ mod tests {
             (
                 vec![
                     "cloud-hypervisor", "--kernel", "/path/to/kernel",
+                    "--memory", "shared=true",
+                    "--fs",
+                    "tag=virtiofs1,shared_dir=/path/to/dir",
+                ],
+                r#"{
+                    "payload": {"kernel": "/path/to/kernel"},
+                    "memory" : { "shared": true, "size": 536870912 },
+                    "fs": [
+                        {"tag": "virtiofs1", "shared_dir": "/path/to/dir"}
+                    ]
+                }"#,
+                true,
+            ),
+            (
+                vec![
+                    "cloud-hypervisor", "--kernel", "/path/to/kernel",
                     "--memory", "shared=true", "--cpus", "boot=4",
                     "--fs",
                     "tag=virtiofs1,socket=/path/to/sock1,num_queues=4,queue_size=128"
