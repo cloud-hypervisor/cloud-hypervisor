@@ -170,9 +170,16 @@ mod tests {
     use crate::disk_file::{AsyncDiskFile, DiskSize, PhysicalSize, Resizable};
     use crate::factory::{DiskOpenOptions, open_disk};
     use crate::test_util::shared::QemuImgCommand;
-    use crate::test_util::{execute_virtio_blk_request, read_disk_data, require_direct_io};
+    use crate::test_util::{
+        check_direct_io_4k, execute_virtio_blk_request, read_disk_data, require_direct_io,
+    };
 
     const VHD_REQUEST_DATA: GuestAddress = GuestAddress(0x10000);
+
+    #[test]
+    fn direct_io_4k_vhd() {
+        check_direct_io_4k(ImageType::FixedVhd, "vpc", "subformat=fixed");
+    }
 
     /// Minimal fixed VHD footer (disk type = 2, current_size = 0x11223344).
     fn fixed_vhd_footer() -> &'static [u8] {

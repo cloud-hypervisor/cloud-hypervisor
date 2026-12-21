@@ -124,7 +124,14 @@ mod tests {
     use crate::ImageType;
     use crate::factory::{DiskOpenOptions, open_disk};
     use crate::test_util::shared::QemuImgCommand;
-    use crate::test_util::{execute_virtio_blk_request, read_disk_data, require_direct_io};
+    use crate::test_util::{
+        check_direct_io_4k, execute_virtio_blk_request, read_disk_data, require_direct_io,
+    };
+
+    #[test]
+    fn direct_io_4k_vhdx() {
+        check_direct_io_4k(ImageType::Vhdx, "vhdx", "");
+    }
 
     fn assert_data_round_trip(direct: bool) {
         const BLOCK_SIZE: usize = 1 << 20;
