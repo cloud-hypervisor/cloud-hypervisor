@@ -6330,7 +6330,7 @@ mod common_parallel {
         let event_path = temp_event_monitor_path(&guest.tmp_dir);
 
         let kernel_path = direct_kernel_boot_path();
-        let cmd_line = format!("{} {}", DIRECT_KERNEL_BOOT_CMDLINE, "unknown_nmi_panic=1");
+        let cmd_line = format!("{DIRECT_KERNEL_BOOT_CMDLINE} nmi_watchdog=0");
 
         let mut cmd = GuestCommand::new(&guest);
         cmd.args(["--cpus", "boot=4"])
@@ -6349,6 +6349,30 @@ mod common_parallel {
         let r = panic::catch_unwind(|| {
             guest.wait_vm_boot().unwrap();
 
+            let nmi_counts = || {
+                guest
+                    .ssh_command("awk '/NMI:/ {print $2, $3, $4, $5}' /proc/interrupts")
+                    .unwrap()
+                    .split_whitespace()
+                    .map(|count| count.parse::<u64>().unwrap())
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(nmi_counts(), vec![0; 4]);
+            for count in 1..=3 {
+                assert!(remote_command(&api_socket, "nmi", None));
+                assert!(wait_until(Duration::from_secs(5), || {
+                    nmi_counts() == vec![count; 4]
+                }));
+            }
+
+            assert!(remote_command(&api_socket, "pause", None));
+            assert!(remote_command(&api_socket, "nmi", None));
+            assert!(remote_command(&api_socket, "resume", None));
+            assert_eq!(nmi_counts(), vec![3; 4]);
+
+            guest
+                .ssh_command("echo 1 | sudo tee /proc/sys/kernel/unknown_nmi_panic")
+                .unwrap();
             assert!(remote_command(&api_socket, "nmi", None));
 
             assert!(wait_for_latest_events_exact_str(

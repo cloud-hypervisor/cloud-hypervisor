@@ -189,6 +189,9 @@ pub enum Error {
     #[error("Timeout when waiting for signal to be acknowledged")]
     SignalAcknowledgeTimeout,
 
+    #[error("Cannot pause an exited vCPU thread")]
+    VcpuExitedBeforePause,
+
     #[error("Error adding CpuManager to MMIO bus")]
     BusError(#[source] vm_device::BusError),
 
@@ -855,7 +858,6 @@ pub struct CpuManager {
     vm: Arc<dyn hypervisor::Vm>,
     vcpus_kill_signalled: Arc<AtomicBool>,
     vcpus_pause_signalled: Arc<AtomicBool>,
-    vcpus_kick_signalled: Arc<AtomicBool>,
     exit_evt: EventFd,
     guest_exit_evt: EventFd,
     #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
@@ -903,6 +905,22 @@ impl VcpuAck {
         self.changed.notify_all();
     }
 
+    fn acknowledge_nmi(&self, pending: &AtomicBool) -> bool {
+        if !pending.load(Ordering::SeqCst) {
+            return false;
+        }
+
+        // Serialize taking the request and its ACK with the manager's reset,
+        // so a timed-out request cannot acknowledge a later request.
+        let mut value = self.value.lock().unwrap();
+        if !pending.swap(false, Ordering::SeqCst) {
+            return false;
+        }
+        *value = true;
+        self.changed.notify_all();
+        true
+    }
+
     /// Waits until the flag equals `value`.
     fn wait(&self, value: bool) {
         let guard = self.value.lock().unwrap();
@@ -934,6 +952,7 @@ struct VcpuState {
     handle: Option<thread::JoinHandle<()>>,
     /// Instructs the thread to exit the run-vCPU loop.
     kill: Arc<AtomicBool>,
+    nmi_pending: Arc<AtomicBool>,
     /// Used to ACK interruption from the run vCPU loop to the CPU Manager.
     vcpu_run_interrupted: Arc<VcpuAck>,
     /// Used to ACK state changes from the run vCPU loop to the CPU Manager.
@@ -965,17 +984,27 @@ impl VcpuState {
         }
     }
 
-    /// Blocks until the vCPU thread has acknowledged the signal. It retries to send
-    /// the signal every 10ms. Times out after 1000ms.
+    /// Blocks until the vCPU thread has acknowledged the signal, or the pause
+    /// itself when `pausing`. It retries the signal every 10ms and times out
+    /// after 1000ms. An exited thread cannot acknowledge a pause.
     ///
     /// This is the counterpart of [`Self::signal_thread`].
-    fn wait_until_signal_acknowledged(&self) -> Result<()> {
-        if let Some(_handle) = self.handle.as_ref() {
+    fn wait_until_signal_acknowledged(&self, pausing: bool) -> Result<()> {
+        if let Some(handle) = self.handle.as_ref() {
+            let ack = if pausing {
+                &self.paused
+            } else {
+                &self.vcpu_run_interrupted
+            };
             for attempt in 1..=100 {
-                if self
-                    .vcpu_run_interrupted
-                    .wait_timeout(true, time::Duration::from_millis(10))
-                {
+                if handle.is_finished() {
+                    return if pausing {
+                        Err(Error::VcpuExitedBeforePause)
+                    } else {
+                        Ok(())
+                    };
+                }
+                if ack.wait_timeout(true, time::Duration::from_millis(10)) {
                     return Ok(());
                 }
                 if attempt < 100 {
@@ -1111,7 +1140,6 @@ impl CpuManager {
             vm,
             vcpus_kill_signalled: Arc::new(AtomicBool::new(false)),
             vcpus_pause_signalled: Arc::new(AtomicBool::new(false)),
-            vcpus_kick_signalled: Arc::new(AtomicBool::new(false)),
             vcpu_states,
             exit_evt,
             guest_exit_evt,
@@ -1350,11 +1378,11 @@ impl CpuManager {
         let panic_exit_evt = self.exit_evt.try_clone().map_err(Error::EventFdClone)?;
         let vcpus_kill_signalled = Arc::clone(&self.vcpus_kill_signalled);
         let vcpus_pause_signalled = Arc::clone(&self.vcpus_pause_signalled);
-        let vcpus_kick_signalled = Arc::clone(&self.vcpus_kick_signalled);
 
         let mut vcpu_states = self.vcpu_states.lock().unwrap();
 
         let vcpu_kill = Arc::clone(&vcpu_states[usize::try_from(vcpu_id).unwrap()].kill);
+        let nmi_pending = Arc::clone(&vcpu_states[usize::try_from(vcpu_id).unwrap()].nmi_pending);
         let vcpu_run_interrupted =
             Arc::clone(&vcpu_states[usize::try_from(vcpu_id).unwrap()].vcpu_run_interrupted);
         let panic_vcpu_run_interrupted = Arc::clone(&vcpu_run_interrupted);
@@ -1524,8 +1552,7 @@ impl CpuManager {
                                 vcpu_paused.set(false);
                             }
 
-                            if vcpus_kick_signalled.load(Ordering::SeqCst) {
-                                vcpu_run_interrupted.set(true);
+                            if vcpu_run_interrupted.acknowledge_nmi(&nmi_pending) {
                                 #[cfg(target_arch = "x86_64")]
                                 match vcpu.lock().as_ref().unwrap().vcpu.nmi() {
                                     Ok(()) => {}
@@ -1825,7 +1852,7 @@ impl CpuManager {
     ///
     /// Calls [`VcpuState::signal_thread`] and
     /// [`VcpuState::wait_until_signal_acknowledged`] for each vCPU.
-    fn signal_vcpus(&mut self) -> Result<()> {
+    fn signal_vcpus(&mut self, pausing: bool) -> Result<()> {
         let vcpu_count = self.vcpu_states.lock().unwrap().len();
 
         // Splitting this into two loops reduced the time to pause many vCPUs
@@ -1841,7 +1868,7 @@ impl CpuManager {
         }
         for cpu_id in 0..vcpu_count {
             let vcpu_states = self.vcpu_states.lock().unwrap();
-            vcpu_states[cpu_id].wait_until_signal_acknowledged()?;
+            vcpu_states[cpu_id].wait_until_signal_acknowledged(pausing)?;
         }
 
         Ok(())
@@ -1859,7 +1886,7 @@ impl CpuManager {
             state.unpark_thread();
         }
 
-        self.signal_vcpus()?;
+        self.signal_vcpus(false)?;
 
         // Wait for all the threads to finish. This removes the state from the vector.
         for mut state in self.vcpu_states.lock().unwrap().drain(..) {
@@ -2535,11 +2562,26 @@ impl CpuManager {
     }
 
     pub(crate) fn nmi(&mut self) -> Result<()> {
-        self.vcpus_kick_signalled.store(true, Ordering::SeqCst);
-        self.signal_vcpus()?;
-        self.vcpus_kick_signalled.store(false, Ordering::SeqCst);
+        if self.vcpus_pause_signalled.load(Ordering::SeqCst) {
+            return Ok(());
+        }
 
-        Ok(())
+        for state in self.vcpu_states.lock().unwrap().iter() {
+            if state
+                .handle
+                .as_ref()
+                .is_some_and(|handle| !handle.is_finished())
+            {
+                state.vcpu_run_interrupted.set(false);
+                state.nmi_pending.store(true, Ordering::SeqCst);
+            }
+        }
+
+        let result = self.signal_vcpus(false);
+        for state in self.vcpu_states.lock().unwrap().iter() {
+            state.nmi_pending.store(false, Ordering::SeqCst);
+        }
+        result
     }
 }
 
@@ -2894,18 +2936,9 @@ impl Pausable for CpuManager {
         // Tell the vCPUs to pause themselves next time they exit
         self.vcpus_pause_signalled.store(true, Ordering::SeqCst);
 
-        self.signal_vcpus()
+        self.signal_vcpus(true)
             .map_err(MigratableCpuError::SignalVcpus)
             .map_err(|e| MigratableError::Pause(e.into()))?;
-
-        // The vCPU thread will change its paused state before parking, wait here for each
-        // activated vCPU change their state to ensure they have parked.
-        for state in self.vcpu_states.lock().unwrap().iter() {
-            if state.active() {
-                // wait for vCPU to update state
-                state.paused.wait(true);
-            }
-        }
 
         Ok(())
     }
@@ -3517,7 +3550,7 @@ impl AcpiCpuHotplugController {
         info!("Removing vCPU: cpu_id = {cpu_id}");
         state.kill.store(true, Ordering::SeqCst);
         state.signal_thread();
-        state.wait_until_signal_acknowledged()?;
+        state.wait_until_signal_acknowledged(false)?;
         state.join_thread()?;
         state.handle = None;
 
@@ -3677,6 +3710,83 @@ mod tests {
     use vm_migration::MigratableError;
 
     use crate::cpu::parallel_map;
+
+    #[test]
+    fn nmi_acknowledges_only_pending_requests() {
+        use super::*;
+
+        let ack = VcpuAck::default();
+        let pending = AtomicBool::new(true);
+
+        assert!(ack.acknowledge_nmi(&pending));
+        assert!(!pending.load(Ordering::SeqCst));
+        assert!(ack.wait_timeout(true, time::Duration::ZERO));
+
+        ack.set(false);
+        assert!(!ack.acknowledge_nmi(&pending));
+        assert!(!ack.wait_timeout(true, time::Duration::ZERO));
+
+        // Cancel a timed-out request before retrying it.
+        pending.store(true, Ordering::SeqCst);
+        assert!(!ack.wait_timeout(true, time::Duration::ZERO));
+        pending.store(false, Ordering::SeqCst);
+        assert!(!ack.acknowledge_nmi(&pending));
+        assert!(!ack.wait_timeout(true, time::Duration::ZERO));
+
+        pending.store(true, Ordering::SeqCst);
+        assert!(ack.acknowledge_nmi(&pending));
+        assert!(ack.wait_timeout(true, time::Duration::ZERO));
+        assert!(!pending.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn exited_vcpu_can_be_stopped_but_not_paused() {
+        use super::*;
+
+        let mut state = VcpuState {
+            handle: Some(thread::spawn(|| {})),
+            ..Default::default()
+        };
+        while !state.handle.as_ref().unwrap().is_finished() {
+            thread::yield_now();
+        }
+        state.wait_until_signal_acknowledged(false).unwrap();
+        assert_matches!(
+            state.wait_until_signal_acknowledged(true),
+            Err(Error::VcpuExitedBeforePause)
+        );
+        state.vcpu_run_interrupted.set(true);
+        assert_matches!(
+            state.wait_until_signal_acknowledged(true),
+            Err(Error::VcpuExitedBeforePause)
+        );
+        state.join_thread().unwrap();
+    }
+
+    #[test]
+    fn pause_does_not_accept_an_nmi_acknowledgement() {
+        use vmm_sys_util::signal::block_signal;
+
+        use super::*;
+
+        let ready = Arc::new(Barrier::new(2));
+        let thread_ready = Arc::clone(&ready);
+        let mut state = VcpuState {
+            handle: Some(thread::spawn(move || {
+                block_signal(SIGRTMIN()).unwrap();
+                thread_ready.wait();
+                thread::sleep(time::Duration::from_millis(50));
+            })),
+            ..Default::default()
+        };
+        state.vcpu_run_interrupted.set(true);
+        ready.wait();
+        assert_matches!(
+            state.wait_until_signal_acknowledged(true),
+            Err(Error::VcpuExitedBeforePause)
+        );
+        state.join_thread().unwrap();
+    }
 
     #[test]
     fn cpu_hotplug_controller_restore() {
