@@ -14,7 +14,7 @@ use thiserror::Error;
 use util::flatten_error_chain_to_string;
 use vfio_bindings::bindings::vfio::*;
 use vfio_ioctls::VfioIrq;
-use vfio_user::{Client, Error as VfioUserError};
+use vfio_user::{Client, DmaMapFlags, Error as VfioUserError};
 use vm_allocator::page_size::get_page_size;
 use vm_allocator::{GuestMemoryNotification, GuestRegion, GuestRegionError, MemorySlotAllocator};
 use vm_device::Resource;
@@ -481,8 +481,15 @@ where
         iova: u64,
         gpa: u64,
         size: u64,
-        _permissions: DmaMappingPermissions,
+        permissions: DmaMappingPermissions,
     ) -> result::Result<(), ExternalDmaMappingError> {
+        let flags = match permissions {
+            DmaMappingPermissions::None => return Ok(()),
+            DmaMappingPermissions::Read => DmaMapFlags::READ,
+            DmaMappingPermissions::Write => DmaMapFlags::WRITE,
+            DmaMappingPermissions::ReadWrite => DmaMapFlags::READ | DmaMapFlags::WRITE,
+        };
+
         let mem = self.memory.memory();
         let guest_addr = GuestAddress(gpa);
         let region = mem
@@ -513,7 +520,7 @@ where
         self.client
             .lock()
             .unwrap()
-            .dma_map(offset, iova, size, file_offset.file().as_raw_fd())
+            .dma_map_with_flags(offset, iova, size, file_offset.file().as_raw_fd(), flags)
             .map_err(|e| ExternalDmaMappingError::Map {
                 iova,
                 gpa,
@@ -565,7 +572,7 @@ mod tests {
     use std::io::Write;
     use std::thread;
 
-    use vfio_user::{DmaMapFlags, DmaUnmapFlags, IrqInfo, Server, ServerBackend};
+    use vfio_user::{DmaUnmapFlags, IrqInfo, Server, ServerBackend};
     use vmm_sys_util::tempdir::TempDir;
 
     use super::*;
