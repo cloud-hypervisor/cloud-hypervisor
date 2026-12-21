@@ -120,11 +120,17 @@ mod tests {
     use crate::formats::vmdk::descriptor::ExtentAccess;
     use crate::test_util::shared::QemuImgCommand;
     use crate::test_util::{
-        execute_virtio_blk_request, read_disk_data, read_disk_range, require_direct_io,
+        check_direct_io_4k, execute_virtio_blk_request, read_disk_data, read_disk_range,
+        require_direct_io,
     };
 
     const SECTOR: u64 = 512;
     const DATA_ADDRESS: GuestAddress = GuestAddress(0x10000);
+
+    #[test]
+    fn direct_io_4k_vmdk() {
+        check_direct_io_4k(ImageType::FlatVmdk, "vmdk", "subformat=monolithicFlat");
+    }
 
     // Builds a flat VMDK in `dir`: a descriptor plus one backing data file per
     // extent. When `allocate` is true the extent files are filled with real

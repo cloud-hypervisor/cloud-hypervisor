@@ -13,17 +13,21 @@ use std::time::{Duration, Instant};
 use std::{env, thread};
 
 use virtio_bindings::virtio_blk::{
-    VIRTIO_BLK_T_DISCARD, VIRTIO_BLK_T_FLUSH, VIRTIO_BLK_T_IN, VIRTIO_BLK_T_WRITE_ZEROES,
+    VIRTIO_BLK_T_DISCARD, VIRTIO_BLK_T_FLUSH, VIRTIO_BLK_T_IN, VIRTIO_BLK_T_OUT,
+    VIRTIO_BLK_T_WRITE_ZEROES,
 };
 use virtio_bindings::virtio_ring::{VRING_DESC_F_NEXT, VRING_DESC_F_WRITE};
 use virtio_queue::QueueT;
 use vm_memory::{Bytes, GuestAddress, GuestAddressSpace, GuestMemoryAtomic, GuestMemoryMmap};
 use vm_virtio::queue::testing::VirtQueue;
+use vmm_sys_util::tempdir::TempDir;
 use vmm_sys_util::tempfile::TempFile;
 
+use self::shared::QemuImgCommand;
 use crate::aligned_buffer::AlignedBuffer;
 use crate::async_io::{AsyncIo, AsyncIoCompletion};
-use crate::{Request, SECTOR_SIZE};
+use crate::factory::{DiskOpenOptions, open_disk};
+use crate::{DiskTopology, ImageType, Request, SECTOR_SIZE};
 
 #[path = "../../cloud-hypervisor/tests/common/mod.rs"]
 pub mod shared;
@@ -188,3 +192,77 @@ macro_rules! require_direct_io {
 }
 
 pub(crate) use require_direct_io;
+
+pub(crate) fn check_direct_io_4k(image_type: ImageType, format: &str, format_options: &str) {
+    require_direct_io!();
+
+    const OFFSET: u64 = 4096;
+    const LENGTH: usize = 8 * 4096;
+    let dir = TempDir::new().unwrap();
+    let path = dir.as_path().join("disk.vmdk");
+    QemuImgCommand::new()
+        .create(format, format_options)
+        .args(&[path.to_str().unwrap(), "64M"])
+        .run(&format!("Failed to create {image_type} image"));
+
+    let disk = open_disk(
+        &DiskOpenOptions {
+            path: &path,
+            readonly: false,
+            direct: true,
+            sparse: true,
+            backing_files: image_type == ImageType::FlatVmdk,
+            disable_io_uring: true,
+            disable_aio: true,
+        },
+        image_type,
+    )
+    .unwrap();
+
+    let expected = match image_type {
+        ImageType::Qcow2 | ImageType::Vhdx => SECTOR_SIZE,
+        _ => {
+            let backing_path = if image_type == ImageType::FlatVmdk {
+                path.with_file_name("disk-flat.vmdk")
+            } else {
+                path
+            };
+            let file = OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_DIRECT)
+                .open(backing_path)
+                .unwrap();
+            DiskTopology::probe(&file).unwrap().logical_block_size
+        }
+    };
+    assert_eq!(disk.topology().logical_block_size, expected);
+
+    let disk_size = disk.logical_size().unwrap();
+    let mut io = disk.create_async_io(4).unwrap();
+    let payload = GuestAddress(0xa000);
+    let mem = Arc::new(GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x12000)]).unwrap());
+    let pattern = vec![0xA5; LENGTH];
+    mem.write_slice(&pattern, payload).unwrap();
+    execute_virtio_blk_request(
+        io.as_mut(),
+        &mem,
+        VIRTIO_BLK_T_OUT,
+        OFFSET,
+        (payload, LENGTH),
+        disk_size,
+        1,
+    );
+    execute_virtio_blk_request(
+        io.as_mut(),
+        &mem,
+        VIRTIO_BLK_T_FLUSH,
+        0,
+        (payload, 0),
+        disk_size,
+        2,
+    );
+    assert_eq!(
+        read_disk_range(io.as_mut(), &mem, payload, OFFSET, LENGTH, disk_size),
+        pattern
+    );
+}
