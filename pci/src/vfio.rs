@@ -30,7 +30,8 @@ use vfio_bindings::bindings::vfio::{
     vfio_device_mig_state_VFIO_DEVICE_STATE_STOP_COPY as VFIO_DEV_STATE_STOP_COPY, *,
 };
 use vfio_ioctls::{
-    DmaLoggingRange, VfioDevice, VfioIrq, VfioOps, VfioRegionInfoCap, VfioRegionSparseMmapArea,
+    DmaLoggingRange, DmaMapFlags, VfioDevice, VfioIrq, VfioOps, VfioRegionInfoCap,
+    VfioRegionSparseMmapArea,
 };
 #[cfg(feature = "kvm")]
 use vfio_ioctls::{VfioIommufd, VfioRegionDmaRange};
@@ -3229,8 +3230,15 @@ where
         iova: u64,
         gpa: u64,
         size: u64,
-        _permissions: DmaMappingPermissions,
+        permissions: DmaMappingPermissions,
     ) -> result::Result<(), ExternalDmaMappingError> {
+        let flags = match permissions {
+            DmaMappingPermissions::None => return Ok(()),
+            DmaMappingPermissions::Read => DmaMapFlags::READ,
+            DmaMappingPermissions::Write => DmaMapFlags::WRITE,
+            DmaMappingPermissions::ReadWrite => DmaMapFlags::READ | DmaMapFlags::WRITE,
+        };
+
         let mem = self.memory.memory();
         let guest_addr = GuestAddress(gpa);
         let mut vfio_bars = self.vfio_bars.lock().unwrap();
@@ -3261,16 +3269,17 @@ where
             Err(p) => p,
         };
 
-        // vfio_dma_map is unsound and ought to be marked as unsafe
         // SAFETY: find_user_address and GuestMemoryBackend::get_slice() guarantee that
         // the returned pointer is valid for up to `size` bytes.
-        unsafe { self.vfio_ops.vfio_dma_map(iova, size as usize, user_addr) }.map_err(|e| {
-            ExternalDmaMappingError::Map {
-                iova,
-                gpa,
-                size,
-                source: e.into(),
-            }
+        unsafe {
+            self.vfio_ops
+                .vfio_dma_map_with_flags(iova, size as usize, user_addr, flags)
+        }
+        .map_err(|e| ExternalDmaMappingError::Map {
+            iova,
+            gpa,
+            size,
+            source: e.into(),
         })?;
         if let Some(owner) = peer_bar_owner {
             vfio_bars.add_peer_mapping(self.pci_bdf, iova, owner);
