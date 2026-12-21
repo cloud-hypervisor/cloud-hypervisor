@@ -2514,6 +2514,43 @@ impl CpuManager {
         self.hypervisor.hypervisor_type()
     }
 
+    fn pause_vcpus(&mut self) -> Result<()> {
+        // Tell the vCPUs to pause themselves next time they exit
+        self.vcpus_pause_signalled.store(true, Ordering::SeqCst);
+
+        self.signal_vcpus()?;
+
+        // The vCPU thread will change its paused state before parking, wait here for each
+        // activated vCPU change their state to ensure they have parked.
+        for state in self.vcpu_states.lock().unwrap().iter() {
+            if state.active() {
+                // wait for vCPU to update state
+                state.paused.wait(true);
+            }
+        }
+
+        Ok(())
+    }
+
+    fn resume_vcpus(&mut self) {
+        // Ensure that vCPUs keep running after being unpark() in
+        // their run vCPU loop.
+        self.vcpus_pause_signalled.store(false, Ordering::SeqCst);
+
+        let vcpu_states = self.vcpu_states.lock().unwrap();
+
+        // Unpark all the vCPU threads.
+        // Step 1/2: signal each thread
+        for state in vcpu_states.iter() {
+            state.unpark_thread();
+        }
+        // Step 2/2: wait for state ACK
+        for state in vcpu_states.iter() {
+            // wait for vCPU to update state
+            state.paused.wait(false);
+        }
+    }
+
     pub(crate) fn nmi(&mut self) -> Result<()> {
         self.vcpus_kick_signalled.store(true, Ordering::SeqCst);
         self.signal_vcpus()?;
@@ -2871,23 +2908,9 @@ impl Aml for CpuManager {
 
 impl Pausable for CpuManager {
     fn pause(&mut self) -> result::Result<(), MigratableError> {
-        // Tell the vCPUs to pause themselves next time they exit
-        self.vcpus_pause_signalled.store(true, Ordering::SeqCst);
-
-        self.signal_vcpus()
+        self.pause_vcpus()
             .map_err(MigratableCpuError::SignalVcpus)
-            .map_err(|e| MigratableError::Pause(e.into()))?;
-
-        // The vCPU thread will change its paused state before parking, wait here for each
-        // activated vCPU change their state to ensure they have parked.
-        for state in self.vcpu_states.lock().unwrap().iter() {
-            if state.active() {
-                // wait for vCPU to update state
-                state.paused.wait(true);
-            }
-        }
-
-        Ok(())
+            .map_err(|e| MigratableError::Pause(e.into()))
     }
 
     fn resume(&mut self) -> result::Result<(), MigratableError> {
@@ -2905,26 +2928,7 @@ impl Pausable for CpuManager {
                 .map_err(|e| MigratableError::Resume(e.into()))?;
         }
 
-        // Ensure that vCPUs keep running after being unpark() in
-        // their run vCPU loop.
-        self.vcpus_pause_signalled.store(false, Ordering::SeqCst);
-
-        let vcpu_states = self.vcpu_states.lock().unwrap();
-
-        // Unpark all the vCPU threads.
-        // Step 1/2: signal each thread
-        {
-            for state in vcpu_states.iter() {
-                state.unpark_thread();
-            }
-        }
-        // Step 2/2: wait for state ACK
-        {
-            for state in vcpu_states.iter() {
-                // wait for vCPU to update state
-                state.paused.wait(false);
-            }
-        }
+        self.resume_vcpus();
         Ok(())
     }
 }
