@@ -1776,7 +1776,16 @@ impl VfioCommon {
             let ext_cap_hdr = self.vfio_wrapper.read_config_dword(current_offset);
 
             let cap_id: u16 = (ext_cap_hdr & 0xffff) as u16;
-            let cap_next: u32 = (ext_cap_hdr >> 20) & 0xfff;
+            let mut cap_next: u32 = (ext_cap_hdr >> 20) & 0xfff;
+
+            if cap_next != 0
+                && (cap_next < PCI_CONFIG_EXTENDED_CAPABILITY_OFFSET
+                    || !cap_next.is_multiple_of(PCI_EXT_CAP_ALIGN)
+                    || occupied.contains(&cap_next))
+            {
+                warn!("Ignoring invalid extended capability pointer {cap_next:#x}");
+                cap_next = 0;
+            }
 
             match PciExpressCapabilityId::from(cap_id) {
                 PciExpressCapabilityId::AlternativeRoutingIdentificationInterpretation
@@ -4472,6 +4481,39 @@ mod tests {
         let head = common.read_config_register(0x100 / 4);
         assert_eq!(head & 0xffff, PciExpressCapabilityId::NullCapability as u32);
         assert_eq!(head >> PCI_EXT_CAP_NEXT_SHIFT, offset);
+    }
+
+    #[test]
+    fn extended_capability_chain_stays_in_the_extended_space() {
+        let pasid = PasidCap::new(16, false, false);
+        let appended = PCIE_CONFIG_SPACE_SIZE - pasid.size();
+
+        // A next pointer below the extended configuration space must not make
+        // the walk carry on through the standard header.
+        let mock = MockConfigSpace::new(&[
+            (0x100, PciExpressCapabilityId::AdvancedErrorReporting, 0x40),
+            (0x40, PciExpressCapabilityId::AdvancedErrorReporting, 0),
+        ]);
+        let mut common = test_vfio_common_with_pasid(mock);
+
+        common.parse_extended_capabilities().unwrap();
+
+        assert!(!common.patches.contains_key(&(0x40 / 4)));
+        let kept = common.read_config_register(0x100 / 4);
+        assert_eq!(kept >> PCI_EXT_CAP_NEXT_SHIFT, appended);
+
+        // A chain pointing back at a capability already walked ends there
+        // instead of looping forever.
+        let mock = MockConfigSpace::new(&[
+            (0x100, PciExpressCapabilityId::AdvancedErrorReporting, 0x140),
+            (0x140, PciExpressCapabilityId::AdvancedErrorReporting, 0x100),
+        ]);
+        let mut common = test_vfio_common_with_pasid(mock);
+
+        common.parse_extended_capabilities().unwrap();
+
+        let kept = common.read_config_register(0x140 / 4);
+        assert_eq!(kept >> PCI_EXT_CAP_NEXT_SHIFT, appended);
     }
 
     #[test]
