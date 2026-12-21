@@ -668,7 +668,7 @@ impl EpollHelperHandler for ConsoleEpollHandler {
     fn event_list(
         &mut self,
         helper: &mut EpollHelper,
-        events: &[epoll::Event],
+        events: &mut [epoll::Event],
     ) -> Result<(), EpollHelperError> {
         if self.file_event_registered {
             for event in events {
