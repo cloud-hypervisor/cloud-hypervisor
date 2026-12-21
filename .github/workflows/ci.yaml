@@ -849,7 +849,7 @@ jobs:
     needs: [preflight]
     if: *mq-if
     runs-on: noble-vfio
-    timeout-minutes: 40
+    timeout-minutes: 65
     env:
       AUTH_DOWNLOAD_TOKEN: ${{ secrets.AUTH_DOWNLOAD_TOKEN }}
       CH_NVIDIA_VFIO_DEVICE_PATH: /sys/bus/pci/devices/0000:18:00.0
@@ -863,10 +863,9 @@ jobs:
       - name: Run VFIO integration tests
         timeout-minutes: 25
         run: scripts/dev_cli.sh tests --integration-vfio
-    # Most tests are failing with musl, see #6790
-    # - name: Run VFIO integration tests for musl
-    #   timeout-minutes: 25
-    #   run: scripts/dev_cli.sh tests --integration-vfio --libc musl
+      - name: Run VFIO integration tests for musl
+        timeout-minutes: 25
+        run: scripts/dev_cli.sh tests --integration-vfio --libc musl
   integration-windows:
     name: integration-windows
     needs: [preflight]
