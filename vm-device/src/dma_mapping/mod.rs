@@ -43,6 +43,14 @@ pub enum ExternalDmaMappingError {
     },
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DmaMappingPermissions {
+    None,
+    Read,
+    Write,
+    ReadWrite,
+}
+
 /// Trait to trigger DMA mapping updates for devices managed by virtio-iommu
 ///
 /// Trait meant for triggering the DMA mapping update related to an external
@@ -51,7 +59,13 @@ pub enum ExternalDmaMappingError {
 /// guest.
 pub trait ExternalDmaMapping: Send + Sync {
     /// Map a memory range
-    fn map(&self, iova: u64, gpa: u64, size: u64) -> Result<(), ExternalDmaMappingError>;
+    fn map(
+        &self,
+        iova: u64,
+        gpa: u64,
+        size: u64,
+        permissions: DmaMappingPermissions,
+    ) -> Result<(), ExternalDmaMappingError>;
 
     /// Unmap a memory range
     fn unmap(&self, iova: u64, size: u64) -> Result<(), ExternalDmaMappingError>;

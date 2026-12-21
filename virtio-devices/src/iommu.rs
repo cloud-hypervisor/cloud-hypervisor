@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use util::flatten_error_chain_to_string;
 use virtio_queue::{DescriptorChain, Queue, QueueT};
-use vm_device::dma_mapping::{ExternalDmaMapping, ExternalDmaMappingError};
+use vm_device::dma_mapping::{DmaMappingPermissions, ExternalDmaMapping, ExternalDmaMappingError};
 use vm_device::interrupt::{InterruptRemapping, MsiIrqSourceConfig};
 use vm_memory::{
     Address, Bytes, GuestAddress, GuestAddressSpace, GuestMemoryBackend, GuestMemoryError,
@@ -374,7 +374,8 @@ impl ExternalMapping {
     }
 
     fn map(&self, iova: u64, gpa: u64, size: u64) -> result::Result<(), ExternalDmaMappingError> {
-        self.backend.map(iova, gpa, size)
+        self.backend
+            .map(iova, gpa, size, DmaMappingPermissions::ReadWrite)
     }
 
     fn unmap(&self, iova: u64, size: u64) {
@@ -1709,7 +1710,9 @@ mod tests {
     use seccompiler::SeccompAction;
     use virtio_bindings::virtio_ring::{VRING_DESC_F_NEXT, VRING_DESC_F_WRITE};
     use virtio_queue::{Queue, QueueT};
-    use vm_device::dma_mapping::{ExternalDmaMapping, ExternalDmaMappingError};
+    use vm_device::dma_mapping::{
+        DmaMappingPermissions, ExternalDmaMapping, ExternalDmaMappingError,
+    };
     use vm_memory::{Bytes, GuestAddress, GuestAddressSpace};
     use vm_virtio::AccessType;
     use vm_virtio::queue::testing::VirtQueue;
@@ -1731,7 +1734,13 @@ mod tests {
     struct MockMapping;
 
     impl ExternalDmaMapping for MockMapping {
-        fn map(&self, _iova: u64, _gpa: u64, _size: u64) -> Result<(), ExternalDmaMappingError> {
+        fn map(
+            &self,
+            _iova: u64,
+            _gpa: u64,
+            _size: u64,
+            _permissions: DmaMappingPermissions,
+        ) -> Result<(), ExternalDmaMappingError> {
             Ok(())
         }
 
@@ -2095,7 +2104,13 @@ mod tests {
     struct FailingMapping;
 
     impl ExternalDmaMapping for FailingMapping {
-        fn map(&self, iova: u64, gpa: u64, size: u64) -> Result<(), ExternalDmaMappingError> {
+        fn map(
+            &self,
+            iova: u64,
+            gpa: u64,
+            size: u64,
+            _permissions: DmaMappingPermissions,
+        ) -> Result<(), ExternalDmaMappingError> {
             Err(ExternalDmaMappingError::Map {
                 iova,
                 gpa,
@@ -2344,7 +2359,13 @@ mod tests {
     }
 
     impl ExternalDmaMapping for UnmapRecorder {
-        fn map(&self, _iova: u64, _gpa: u64, _size: u64) -> Result<(), ExternalDmaMappingError> {
+        fn map(
+            &self,
+            _iova: u64,
+            _gpa: u64,
+            _size: u64,
+            _permissions: DmaMappingPermissions,
+        ) -> Result<(), ExternalDmaMappingError> {
             Ok(())
         }
 
@@ -2366,9 +2387,15 @@ mod tests {
     }
 
     impl ExternalDmaMapping for DmaRecorder {
-        fn map(&self, iova: u64, gpa: u64, size: u64) -> Result<(), ExternalDmaMappingError> {
+        fn map(
+            &self,
+            iova: u64,
+            gpa: u64,
+            size: u64,
+            permissions: DmaMappingPermissions,
+        ) -> Result<(), ExternalDmaMappingError> {
             if self.fail_map_at == Some(iova) {
-                return FailingMapping.map(iova, gpa, size);
+                return FailingMapping.map(iova, gpa, size, permissions);
             }
             self.maps.lock().unwrap().push((iova, gpa, size));
             Ok(())

@@ -20,7 +20,7 @@ use vhost::{VhostBackend, VringConfigData};
 use virtio_queue::desc::RawDescriptor;
 use virtio_queue::{Queue, QueueT};
 use vm_allocator::{GuestMemoryNotification, GuestRegion};
-use vm_device::dma_mapping::{ExternalDmaMapping, ExternalDmaMappingError};
+use vm_device::dma_mapping::{DmaMappingPermissions, ExternalDmaMapping, ExternalDmaMappingError};
 use vm_memory::{Address, GuestAddress, GuestAddressSpace, GuestMemoryBackend, GuestMemoryRegion};
 use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
 use vm_virtio::AccessPlatform;
@@ -625,7 +625,17 @@ impl<M: GuestAddressSpace + Sync + Send> ExternalDmaMapping for VdpaDmaMapping<M
 where
     M::M: GuestMemoryBackend,
 {
-    fn map(&self, iova: u64, gpa: u64, size: u64) -> result::Result<(), ExternalDmaMappingError> {
+    fn map(
+        &self,
+        iova: u64,
+        gpa: u64,
+        size: u64,
+        permissions: DmaMappingPermissions,
+    ) -> result::Result<(), ExternalDmaMappingError> {
+        if permissions == DmaMappingPermissions::None {
+            return Ok(());
+        }
+
         let mem = self.memory.memory();
         let guest_addr = GuestAddress(gpa);
         let user_addr = get_host_address_range(&*mem, guest_addr, size as usize).map_err(|e| {
@@ -677,7 +687,7 @@ where
 {
     fn region_added(&self, region: &GuestRegion) {
         let gpa = region.start_addr().raw_value();
-        if let Err(e) = self.map(gpa, gpa, region.len()) {
+        if let Err(e) = self.map(gpa, gpa, region.len(), DmaMappingPermissions::ReadWrite) {
             error!("FATAL: vDPA: {}", flatten_error_chain_to_string(&e));
             process::exit(1);
         }

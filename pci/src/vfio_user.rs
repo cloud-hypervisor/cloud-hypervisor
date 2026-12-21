@@ -18,7 +18,7 @@ use vfio_user::{Client, Error as VfioUserError};
 use vm_allocator::page_size::get_page_size;
 use vm_allocator::{GuestMemoryNotification, GuestRegion, GuestRegionError, MemorySlotAllocator};
 use vm_device::Resource;
-use vm_device::dma_mapping::{ExternalDmaMapping, ExternalDmaMappingError};
+use vm_device::dma_mapping::{DmaMappingPermissions, ExternalDmaMapping, ExternalDmaMappingError};
 use vm_device::interrupt::{InterruptManager, InterruptSourceGroup, MsiIrqGroupConfig};
 use vm_memory::{Address, GuestAddress, GuestAddressSpace, GuestMemoryBackend, GuestMemoryRegion};
 use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
@@ -476,7 +476,13 @@ impl<M: GuestAddressSpace + Sync + Send> ExternalDmaMapping for VfioUserDmaMappi
 where
     M::M: GuestMemoryBackend,
 {
-    fn map(&self, iova: u64, gpa: u64, size: u64) -> result::Result<(), ExternalDmaMappingError> {
+    fn map(
+        &self,
+        iova: u64,
+        gpa: u64,
+        size: u64,
+        _permissions: DmaMappingPermissions,
+    ) -> result::Result<(), ExternalDmaMappingError> {
         let mem = self.memory.memory();
         let guest_addr = GuestAddress(gpa);
         let region = mem
@@ -536,7 +542,7 @@ where
     fn region_added(&self, region: &GuestRegion) {
         if region.file_offset().is_some() {
             let gpa = region.start_addr().raw_value();
-            if let Err(e) = self.map(gpa, gpa, region.len()) {
+            if let Err(e) = self.map(gpa, gpa, region.len(), DmaMappingPermissions::ReadWrite) {
                 error!("FATAL: vfio-user: {}", flatten_error_chain_to_string(&e));
                 process::exit(1);
             }

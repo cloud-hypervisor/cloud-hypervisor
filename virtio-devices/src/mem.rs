@@ -26,7 +26,7 @@ use seccompiler::SeccompAction;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use virtio_queue::{DescriptorChain, Queue, QueueT};
-use vm_device::dma_mapping::{ExternalDmaMapping, ExternalDmaMappingError};
+use vm_device::dma_mapping::{DmaMappingPermissions, ExternalDmaMapping, ExternalDmaMappingError};
 use vm_memory::{
     Address, Bytes, GuestAddress, GuestAddressSpace, GuestMemoryBackend, GuestMemoryError,
     GuestMemoryRegion,
@@ -548,7 +548,12 @@ impl MemEpollHandler {
             let mut gpa = addr;
             for _ in 0..nb_blocks {
                 for handler in &handlers {
-                    if let Err(e) = handler.map(gpa, gpa, config.block_size) {
+                    if let Err(e) = handler.map(
+                        gpa,
+                        gpa,
+                        config.block_size,
+                        DmaMappingPermissions::ReadWrite,
+                    ) {
                         error!(
                             "Failed DMA mapping addr 0x{gpa:x} size 0x{:x}: {e}",
                             config.block_size
@@ -872,7 +877,12 @@ impl Mem {
                 if *plugged {
                     let gpa = config.addr + (idx as u64 * config.block_size);
                     handler
-                        .map(gpa, gpa, config.block_size)
+                        .map(
+                            gpa,
+                            gpa,
+                            config.block_size,
+                            DmaMappingPermissions::ReadWrite,
+                        )
                         .map_err(Error::DmaMap)?;
                 }
             }
@@ -1056,6 +1066,7 @@ mod tests {
             iova: u64,
             _gpa: u64,
             size: u64,
+            _permissions: DmaMappingPermissions,
         ) -> result::Result<(), ExternalDmaMappingError> {
             self.maps.lock().unwrap().push((iova, size));
             Ok(())
