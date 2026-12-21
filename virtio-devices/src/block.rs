@@ -1497,7 +1497,7 @@ mod tests {
     fn make_block_with_serial(dir: &Path, serial: Option<&str>, num_queues: u16) -> Block {
         let path = dir.join("serial.raw");
         fs::write(&path, vec![0u8; 4096]).unwrap();
-        make_block(&path, ImageType::Raw, true, serial, num_queues)
+        make_block(&path, ImageType::Raw, true, serial, num_queues, None)
     }
 
     fn make_block(
@@ -1506,6 +1506,7 @@ mod tests {
         sparse: bool,
         serial: Option<&str>,
         num_queues: u16,
+        guest_block_size: Option<u32>,
     ) -> Block {
         let disk = open_disk(
             &DiskOpenOptions {
@@ -1536,9 +1537,27 @@ mod tests {
             BTreeMap::new(),
             sparse,
             LockGranularityChoice::default(),
-            None,
+            guest_block_size,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn advertises_logical_block_size() {
+        let dir = TempDir::new_with_prefix("/dev/shm/ch-block-size").unwrap();
+        let path = dir.as_path().join("disk.raw");
+        fs::write(&path, [0u8; 4096]).unwrap();
+
+        for (guest_block_size, expected) in [(None, 512), (Some(4096), 4096)] {
+            let block = make_block(&path, ImageType::Raw, true, None, 1, guest_block_size);
+            assert!(has_feature(block.features(), VIRTIO_BLK_F_BLK_SIZE.into()));
+            let mut size = [0; 4];
+            block.read_config(
+                std::mem::offset_of!(VirtioBlockConfig, blk_size) as u64,
+                &mut size,
+            );
+            assert_eq!(u32::from_le_bytes(size), expected);
+        }
     }
 
     #[test]
@@ -1570,7 +1589,7 @@ mod tests {
             );
 
             for sparse in [false, true] {
-                let block = make_block(&path, image_type, sparse, None, 1);
+                let block = make_block(&path, image_type, sparse, None, 1, None);
                 let features = block.features();
                 let discard = supports_sparse && sparse;
                 assert_eq!(
