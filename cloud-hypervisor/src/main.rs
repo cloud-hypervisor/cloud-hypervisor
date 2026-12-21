@@ -228,6 +228,14 @@ enum FdTableError {
     Dup2(#[source] io::Error),
 }
 
+#[derive(Error, Debug)]
+enum FdLimitError {
+    #[error("Failed to obtain file limit")]
+    GetRLimit(#[source] io::Error),
+    #[error("Failed to set file limit")]
+    SetRLimit(#[source] io::Error),
+}
+
 fn default_vcpus() -> String {
     format!(
         "boot={},max_phys_bits={}",
@@ -754,7 +762,10 @@ fn start_vmm(
         None
     };
 
-    if let Err(e) = expand_fdtable() {
+    if let Err(e) = increase_fd_limit() {
+        warn!("Error increasing open FD limit: {e}");
+    }
+    if let Err(e) = expand_fd_table() {
         warn!("Error expanding FD table: {e}");
     }
 
@@ -1057,7 +1068,7 @@ fn start_vmm(
 //
 // The code tries to resize the table to an adequate size for most use cases,
 // 4096, this way we avoid any expansion that might take place later.
-fn expand_fdtable() -> Result<(), FdTableError> {
+fn expand_fd_table() -> Result<(), FdTableError> {
     let mut limits = libc::rlimit {
         rlim_cur: 0,
         rlim_max: 0,
@@ -1100,6 +1111,27 @@ fn expand_fdtable() -> Result<(), FdTableError> {
     }
     // SAFETY: FFI call, trivially
     unsafe { libc::close(table_size - 1) };
+
+    Ok(())
+}
+
+fn increase_fd_limit() -> Result<(), FdLimitError> {
+    let mut limits = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+
+    // SAFETY: FFI call with valid arguments
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limits) } < 0 {
+        return Err(FdLimitError::GetRLimit(io::Error::last_os_error()));
+    }
+
+    limits.rlim_cur = limits.rlim_cur.max(limits.rlim_max.min(4096));
+
+    // SAFETY: FFI call with valid arguments
+    if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limits) } < 0 {
+        return Err(FdLimitError::SetRLimit(io::Error::last_os_error()));
+    }
 
     Ok(())
 }
