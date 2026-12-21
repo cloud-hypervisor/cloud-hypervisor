@@ -79,7 +79,7 @@ pub trait EpollHelperHandler {
     fn event_list(
         &mut self,
         _helper: &mut EpollHelper,
-        _events: &[epoll::Event],
+        _events: &mut [epoll::Event],
     ) -> Result<(), EpollHelperError> {
         Ok(())
     }
@@ -197,7 +197,7 @@ impl EpollHelper {
             }
 
             if enable_event_list {
-                handler.event_list(self, &events[..num_events])?;
+                handler.event_list(self, &mut events[..num_events])?;
             }
 
             for event in events.iter().take(num_events) {
