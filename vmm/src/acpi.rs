@@ -321,7 +321,7 @@ fn create_facp_table(
     trace_scoped!("create_facp_table");
 
     // Revision 6 of the ACPI FADT table is 276 bytes long
-    let mut facp = Sdt::new(*b"FACP", 276, 6, *b"CLOUDH", *b"CHFACP  ", 1);
+    let mut facp = Sdt::new(*b"FACP", 276, 6, *b"CLOUDH", *b"CLOUDH  ", 1);
 
     {
         if let Some(address) = device_manager.acpi_platform_addresses().reset_reg_address {
@@ -1324,7 +1324,7 @@ fn create_acpi_tables_internal(
     }
 
     // XSDT
-    let mut xsdt = Sdt::new(*b"XSDT", 36, 1, *b"CLOUDH", *b"CHXSDT  ", 1);
+    let mut xsdt = Sdt::new(*b"XSDT", 36, 1, *b"CLOUDH", *b"CLOUDH  ", 1);
     for table_pointer in &xsdt_table_pointers {
         xsdt.append(*table_pointer);
     }
