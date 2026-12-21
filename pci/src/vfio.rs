@@ -1776,18 +1776,18 @@ impl VfioCommon {
             let ext_cap_hdr = self.vfio_wrapper.read_config_dword(current_offset);
 
             let cap_id: u16 = (ext_cap_hdr & 0xffff) as u16;
-            let cap_next: u16 = ((ext_cap_hdr >> 20) & 0xfff) as u16;
+            let cap_next: u32 = (ext_cap_hdr >> 20) & 0xfff;
 
             match PciExpressCapabilityId::from(cap_id) {
                 PciExpressCapabilityId::AlternativeRoutingIdentificationInterpretation
                 | PciExpressCapabilityId::ResizeableBar
                 | PciExpressCapabilityId::SingleRootIoVirtualization => match last_kept_offset {
-                    Some(offset) => self.override_next_extended_cap(offset, cap_next.into()),
+                    Some(offset) => self.override_next_extended_cap(offset, cap_next),
                     None => self.patch_reg(
                         (PCI_CONFIG_EXTENDED_CAPABILITY_OFFSET / 4) as usize,
                         0xffff_ffff,
                         (PciExpressCapabilityId::NullCapability as u32)
-                            | (u32::from(cap_next) << PCI_EXT_CAP_NEXT_SHIFT),
+                            | (cap_next << PCI_EXT_CAP_NEXT_SHIFT),
                         0xffff_ffff,
                     ),
                 },
@@ -1798,7 +1798,7 @@ impl VfioCommon {
                 break;
             }
 
-            current_offset = cap_next.into();
+            current_offset = cap_next;
         }
 
         self.add_extended_caps(
