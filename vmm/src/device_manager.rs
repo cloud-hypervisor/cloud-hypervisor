@@ -126,7 +126,7 @@ use vm_allocator::page_size::get_page_size;
 use vm_allocator::{
     GuestMemoryNotification, GuestRegionError, InterruptAllocError, SystemAllocator,
 };
-use vm_device::dma_mapping::{ExternalDmaMapping, ExternalDmaMappingError};
+use vm_device::dma_mapping::{DmaMappingPermissions, ExternalDmaMapping, ExternalDmaMappingError};
 use vm_device::interrupt::{
     InterruptIndex, InterruptManager, InterruptRemapping, LegacyIrqGroupConfig, MsiIrqGroupConfig,
 };
@@ -818,7 +818,10 @@ pub struct VfioContext {
 impl GuestMemoryNotification for VfioContext {
     fn region_added(&self, region: &GuestRegion) {
         let gpa = region.start_addr().raw_value();
-        if let Err(e) = self.dma_mapping.map(gpa, gpa, region.len()) {
+        if let Err(e) =
+            self.dma_mapping
+                .map(gpa, gpa, region.len(), DmaMappingPermissions::ReadWrite)
+        {
             error!("FATAL: VFIO: {}", flatten_error_chain_to_string(&e));
             process::exit(1);
         }
@@ -4031,7 +4034,7 @@ impl DeviceManager {
                 for region in zone.regions() {
                     let gpa = region.start_addr().raw_value();
                     vdpa_mapping
-                        .map(gpa, gpa, region.len())
+                        .map(gpa, gpa, region.len(), DmaMappingPermissions::ReadWrite)
                         .map_err(DeviceManagerError::VirtioDmaMap)?;
                 }
             }
@@ -4616,7 +4619,7 @@ impl DeviceManager {
                     for region in zone.regions() {
                         let gpa = region.start_addr().raw_value();
                         vfio_mapping
-                            .map(gpa, gpa, region.len())
+                            .map(gpa, gpa, region.len(), DmaMappingPermissions::ReadWrite)
                             .map_err(|e| DeviceManagerError::VfioDmaMap(e, gpa, region.len()))?;
                     }
                 }
@@ -4911,7 +4914,7 @@ impl DeviceManager {
                     if region.file_offset().is_some() {
                         let gpa = region.start_addr().raw_value();
                         vfio_user_mapping
-                            .map(gpa, gpa, region.len())
+                            .map(gpa, gpa, region.len(), DmaMappingPermissions::ReadWrite)
                             .map_err(DeviceManagerError::VfioUserDmaMap)?;
                     }
                 }

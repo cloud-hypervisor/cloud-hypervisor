@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, Weak};
 use hypervisor::MemoryConversionHandler;
 use log::error;
 use util::flatten_error_chain_to_string;
-use vm_device::dma_mapping::{ExternalDmaMapping, ExternalDmaMappingError};
+use vm_device::dma_mapping::{DmaMappingPermissions, ExternalDmaMapping, ExternalDmaMappingError};
 
 /// Minimum private/shared conversion granularity.
 pub(crate) const PAGE_SIZE_4K: u64 = 4096;
@@ -88,7 +88,7 @@ impl CvmSharedPageTracker {
         let mut inner = self.inner.lock().unwrap();
         let shared = inner.regions.iter().flat_map(TrackedRegion::shared_gpas);
         for (mapped, gpa) in shared.enumerate() {
-            if let Err(e) = handler.map(gpa, gpa, PAGE_SIZE_4K) {
+            if let Err(e) = handler.map(gpa, gpa, PAGE_SIZE_4K, DmaMappingPermissions::ReadWrite) {
                 // The handler stays unregistered, so no later conversion would
                 // ever unmap what the replay already mapped.
                 Self::undo_replay(handler.as_ref(), &inner.regions, mapped);
@@ -160,7 +160,7 @@ impl CvmSharedPageTracker {
             }
             let gpa = region.base + i as u64 * PAGE_SIZE_4K;
             if let Some(handler) = handler {
-                handler.map(gpa, gpa, PAGE_SIZE_4K)?;
+                handler.map(gpa, gpa, PAGE_SIZE_4K, DmaMappingPermissions::ReadWrite)?;
             }
             region.shared[i / BITS_PER_U64] |= 1 << (i % BITS_PER_U64);
         }
@@ -230,6 +230,7 @@ mod tests {
             iova: u64,
             gpa: u64,
             size: u64,
+            _permissions: DmaMappingPermissions,
         ) -> result::Result<(), ExternalDmaMappingError> {
             assert_eq!(iova, gpa, "tracker must identity-map (iova == gpa)");
             if self.fail_map_gpa == Some(gpa) {

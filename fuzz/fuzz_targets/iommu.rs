@@ -16,7 +16,7 @@ use virtio_devices::{
 };
 use virtio_queue::{Queue, QueueT};
 use vm_allocator::GuestMemory;
-use vm_device::dma_mapping::{ExternalDmaMapping, ExternalDmaMappingError};
+use vm_device::dma_mapping::{DmaMappingPermissions, ExternalDmaMapping, ExternalDmaMappingError};
 use vm_memory::{Bytes, GuestAddress, GuestAddressSpace, GuestMemoryBackend};
 use vm_migration::{Pausable, Snapshottable};
 use vm_virtio::{AccessPlatform, AccessType};
@@ -224,7 +224,13 @@ impl FuzzExternalMapping {
 }
 
 impl ExternalDmaMapping for FuzzExternalMapping {
-    fn map(&self, iova: u64, gpa: u64, size: u64) -> Result<(), ExternalDmaMappingError> {
+    fn map(
+        &self,
+        iova: u64,
+        gpa: u64,
+        size: u64,
+        _permissions: DmaMappingPermissions,
+    ) -> Result<(), ExternalDmaMappingError> {
         if self.fail_on_map {
             Err(ExternalDmaMappingError::Map {
                 iova,
