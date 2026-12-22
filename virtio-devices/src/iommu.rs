@@ -493,8 +493,10 @@ impl Request {
                         .map_err(Error::GuestMemory)?;
                     debug!("Attach request 0x{req:x?}");
 
+                    let bypass = req.flags & VIRTIO_IOMMU_ATTACH_F_BYPASS != 0;
                     if req.reserved.iter().any(|&b| b != 0)
                         || (req.flags & !VIRTIO_IOMMU_ATTACH_F_BYPASS) != 0
+                        || (bypass && acked_features & (1 << VIRTIO_IOMMU_F_BYPASS_CONFIG) == 0)
                     {
                         return Err(Error::InvalidAttachRequest);
                     }
@@ -502,8 +504,6 @@ impl Request {
                     // Copy the value to use it as a proper reference.
                     let domain_id = req.domain;
                     let endpoint_id = req.endpoint;
-                    let bypass =
-                        (req.flags & VIRTIO_IOMMU_ATTACH_F_BYPASS) == VIRTIO_IOMMU_ATTACH_F_BYPASS;
 
                     mapping.check_valid_endpoint(endpoint_id)?;
 
@@ -1931,7 +1931,7 @@ mod tests {
             (0, 0),
             reserved_regions,
             None,
-            1 << super::VIRTIO_IOMMU_F_MAP_UNMAP,
+            (1 << super::VIRTIO_IOMMU_F_MAP_UNMAP) | (1 << super::VIRTIO_IOMMU_F_BYPASS_CONFIG),
         );
         guest_memory.memory().read_slice(reply, reply_addr).unwrap();
         result
