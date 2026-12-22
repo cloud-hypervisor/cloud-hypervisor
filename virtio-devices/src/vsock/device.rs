@@ -8,9 +8,10 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the THIRD-PARTY file.
 
-use std::os::unix::io::AsRawFd;
+use std::os::unix::io::{AsRawFd, FromRawFd};
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
 use std::{fs, io, result};
 
 use event_monitor::event;
@@ -22,7 +23,9 @@ use virtio_queue::{Queue, QueueOwnedT, QueueT};
 use vm_memory::GuestAddressSpace;
 use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
 use vm_virtio::AccessPlatform;
+use vmm_sys_util::errno::Error as ErrnoError;
 use vmm_sys_util::eventfd::EventFd;
+use vmm_sys_util::timerfd::TimerFd;
 
 /// This is the `VirtioDevice` implementation for our vsock device. It handles the virtio-level
 /// device logic: feature negotiation, device configuration, and device activation.
@@ -50,10 +53,10 @@ use crate::device::ActivationContext;
 use crate::seccomp_filters::Thread;
 use crate::thread_helper::PauseCommon;
 use crate::{
-    ActivateResult, EPOLL_HELPER_EVENT_LAST, EpollHelper, EpollHelperError, EpollHelperHandler,
-    Error as DeviceError, FeatureResult, GuestMemory, VIRTIO_F_ACCESS_PLATFORM, VIRTIO_F_IN_ORDER,
-    VIRTIO_F_VERSION_1, VirtioCommon, VirtioDevice, VirtioDeviceType, VirtioInterrupt,
-    VirtioInterruptType,
+    ActivateError, ActivateResult, EPOLL_HELPER_EVENT_LAST, EpollHelper, EpollHelperError,
+    EpollHelperHandler, Error as DeviceError, FeatureResult, GuestMemory, VIRTIO_F_ACCESS_PLATFORM,
+    VIRTIO_F_IN_ORDER, VIRTIO_F_VERSION_1, VirtioCommon, VirtioDevice, VirtioDeviceType,
+    VirtioInterrupt, VirtioInterruptType,
 };
 
 const QUEUE_SIZE: u16 = 256;
@@ -68,6 +71,23 @@ pub(super) const TX_QUEUE_EVENT: u16 = EPOLL_HELPER_EVENT_LAST + 2;
 pub(super) const EVT_QUEUE_EVENT: u16 = EPOLL_HELPER_EVENT_LAST + 3;
 // Notification coming from the backend.
 pub(super) const BACKEND_EVENT: u16 = EPOLL_HELPER_EVENT_LAST + 4;
+// Connection expiry timer fired.
+pub(super) const EXPIRY_TIMER_EVENT: u16 = EPOLL_HELPER_EVENT_LAST + 5;
+
+pub(super) fn new_expiry_timer() -> result::Result<TimerFd, ErrnoError> {
+    // SAFETY: timerfd_create takes no pointers and the return value is checked.
+    let fd = unsafe {
+        libc::timerfd_create(
+            libc::CLOCK_MONOTONIC,
+            libc::TFD_CLOEXEC | libc::TFD_NONBLOCK,
+        )
+    };
+    if fd < 0 {
+        return Err(ErrnoError::last());
+    }
+    // SAFETY: fd is a newly created timerfd uniquely owned by TimerFd.
+    Ok(unsafe { TimerFd::from_raw_fd(fd) })
+}
 
 #[derive(Error, Debug)]
 enum Error {
@@ -85,6 +105,12 @@ enum Error {
     SignalUsedRxQueue(#[source] DeviceError),
     #[error("Failed to signal used TX queue")]
     SignalUsedTxQueue(#[source] DeviceError),
+    #[error("Failed to arm expiry timer")]
+    ArmExpiryTimer(#[source] ErrnoError),
+    #[error("Failed to disarm expiry timer")]
+    DisarmExpiryTimer(#[source] ErrnoError),
+    #[error("Failed to read expiry timer")]
+    ReadExpiryTimer(#[source] ErrnoError),
 }
 
 /// The `VsockEpollHandler` implements the runtime logic of our vsock device:
@@ -115,6 +141,8 @@ pub(crate) struct VsockEpollHandler<B: VsockBackend> {
     pub access_platform: Option<Arc<dyn AccessPlatform>>,
     pub backend_parked: bool,
     pub seqpacket_negotiated: bool,
+    pub expiry_timer: TimerFd,
+    pub armed_expiry: Option<Instant>,
 }
 
 impl<B> VsockEpollHandler<B>
@@ -276,12 +304,41 @@ where
         Ok(used_descs)
     }
 
+    fn sync_expiry_timer(&mut self) -> result::Result<(), EpollHelperError> {
+        let next = self.backend.read().unwrap().next_expiry();
+        if next == self.armed_expiry {
+            return Ok(());
+        }
+        match next {
+            Some(deadline) => {
+                // Clamp overdue deadlines to 1 ns because zero disarms a timerfd.
+                let delay = deadline
+                    .saturating_duration_since(Instant::now())
+                    .max(Duration::from_nanos(1));
+                self.expiry_timer
+                    .reset(delay, None)
+                    .map_err(Error::ArmExpiryTimer)
+                    .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
+            }
+            None => {
+                self.expiry_timer
+                    .clear()
+                    .map_err(Error::DisarmExpiryTimer)
+                    .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
+            }
+        }
+        self.armed_expiry = next;
+        Ok(())
+    }
+
     fn run(&mut self, pause_common: &PauseCommon) -> result::Result<(), EpollHelperError> {
         let mut helper = EpollHelper::new(&self.kill_evt, &self.pause_evt)?;
         helper.add_event(self.queue_evts[0].as_raw_fd(), RX_QUEUE_EVENT)?;
         helper.add_event(self.queue_evts[1].as_raw_fd(), TX_QUEUE_EVENT)?;
         helper.add_event(self.queue_evts[2].as_raw_fd(), EVT_QUEUE_EVENT)?;
         helper.add_event(self.backend.read().unwrap().get_polled_fd(), BACKEND_EVENT)?;
+        helper.add_event(self.expiry_timer.as_raw_fd(), EXPIRY_TIMER_EVENT)?;
+        self.sync_expiry_timer()?;
         helper.run(pause_common, self)?;
 
         Ok(())
@@ -368,11 +425,27 @@ where
                 }
                 self.rx_and_park(helper)?;
             }
+            EXPIRY_TIMER_EVENT => {
+                debug!("vsock: expiry timer event");
+                match self.expiry_timer.wait() {
+                    Ok(_) => {}
+                    Err(err) if err.errno() == libc::EAGAIN => return Ok(()),
+                    Err(err) => {
+                        return Err(EpollHelperError::HandleEvent(
+                            Error::ReadExpiryTimer(err).into(),
+                        ));
+                    }
+                }
+                self.armed_expiry = None;
+                self.backend.write().unwrap().expire(Instant::now());
+                self.rx_and_park(helper)?;
+            }
             _ => {
                 return Err(EpollHelperError::UnexpectedEvent(ev_type));
             }
         }
 
+        self.sync_expiry_timer()?;
         Ok(())
     }
 }
@@ -563,6 +636,8 @@ where
             access_platform: self.common.access_platform(),
             backend_parked: false,
             seqpacket_negotiated: self.common.acked_features & (1 << VIRTIO_VSOCK_F_SEQPACKET) != 0,
+            expiry_timer: new_expiry_timer().map_err(ActivateError::CreateTimerFd)?,
+            armed_expiry: None,
         };
 
         self.common.spawn_worker(
@@ -1001,6 +1076,70 @@ mod tests {
             Some(epoll::Events::EPOLLIN)
         );
         assert!(!ctx.handler.backend_parked);
+    }
+
+    #[test]
+    fn test_backend_expiry_timer() {
+        let test_ctx = TestContext::new();
+        let mut ctx = test_ctx.create_epoll_handler_context();
+        let mut helper = EpollHelper::new(&ctx.handler.kill_evt, &ctx.handler.pause_evt).unwrap();
+        let fd = ctx.handler.backend.read().unwrap().get_polled_fd();
+        helper.add_event(fd, BACKEND_EVENT).unwrap();
+        helper
+            .add_event(ctx.handler.expiry_timer.as_raw_fd(), EXPIRY_TIMER_EVENT)
+            .unwrap();
+
+        ctx.handler.sync_expiry_timer().unwrap();
+        assert!(!ctx.handler.expiry_timer.is_armed().unwrap());
+
+        // Future deadline arms the timer, and clearing it disarms the timer.
+        let now = Instant::now();
+        ctx.handler.backend.write().unwrap().next_expiry = Some(now + Duration::from_secs(5));
+        ctx.handler.sync_expiry_timer().unwrap();
+        assert!(ctx.handler.expiry_timer.is_armed().unwrap());
+
+        ctx.handler.backend.write().unwrap().next_expiry = None;
+        ctx.handler.sync_expiry_timer().unwrap();
+        assert!(!ctx.handler.expiry_timer.is_armed().unwrap());
+
+        // A stale timer event after clearing returns cleanly without blocking.
+        let stale_event = epoll::Event::new(epoll::Events::EPOLLIN, EXPIRY_TIMER_EVENT as u64);
+        ctx.handler.handle_event(&mut helper, &stale_event).unwrap();
+        assert_eq!(ctx.handler.backend.read().unwrap().expired_cnt, 0);
+
+        // Overdue deadline still fires through epoll and triggers expire() plus RX draining.
+        ctx.handler.backend.write().unwrap().next_expiry =
+            Some(now.checked_sub(Duration::from_millis(1)).unwrap());
+        ctx.handler.backend.write().unwrap().set_pending_rx(true);
+        ctx.handler.sync_expiry_timer().unwrap();
+
+        let mut events = [epoll::Event::new(epoll::Events::empty(), 0); 4];
+        let count = epoll::wait(helper.as_raw_fd(), 1000, &mut events).unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(events[0].data as u16, EXPIRY_TIMER_EVENT);
+
+        ctx.handler.handle_event(&mut helper, &events[0]).unwrap();
+        assert_eq!(ctx.handler.backend.read().unwrap().expired_cnt, 1);
+        assert_eq!(ctx.guest_rxvq.used.idx.get(), 1);
+        assert!(ctx.handler.backend_parked);
+        assert!(!ctx.handler.expiry_timer.is_armed().unwrap());
+
+        // Expiry still fires while the backend is parked with no RX buffers left.
+        ctx.handler.backend.write().unwrap().next_expiry = Some(
+            Instant::now()
+                .checked_sub(Duration::from_millis(1))
+                .unwrap(),
+        );
+        ctx.handler.sync_expiry_timer().unwrap();
+
+        let count = epoll::wait(helper.as_raw_fd(), 1000, &mut events).unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(events[0].data as u16, EXPIRY_TIMER_EVENT);
+
+        ctx.handler.handle_event(&mut helper, &events[0]).unwrap();
+        assert_eq!(ctx.handler.backend.read().unwrap().expired_cnt, 2);
+        assert!(ctx.handler.backend_parked);
+        assert!(!ctx.handler.expiry_timer.is_armed().unwrap());
     }
 
     #[test]

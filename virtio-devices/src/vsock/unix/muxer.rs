@@ -451,6 +451,14 @@ impl VsockBackend for VsockMuxer {
     fn set_local_port_last(&mut self, local_port_last: u32) {
         self.local_port_last = local_port_last;
     }
+
+    fn next_expiry(&self) -> Option<Instant> {
+        self.expiries.first().map(|(deadline, _)| *deadline)
+    }
+
+    fn expire(&mut self, now: Instant) {
+        self.expire_connections(now);
+    }
 }
 
 impl VsockMuxer {
@@ -685,8 +693,6 @@ impl VsockMuxer {
 
     /// Add a new connection to the active connection pool.
     fn add_connection(&mut self, key: ConnMapKey, conn: MuxerConnection) -> Result<()> {
-        self.expire_connections(Instant::now());
-
         if self.conn_map.len() >= defs::MAX_CONNECTIONS {
             info!(
                 "vsock: muxer connection limit reached ({})",

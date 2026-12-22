@@ -16,6 +16,7 @@ mod unix;
 use std::os::unix::io::RawFd;
 use std::result;
 use std::str::FromStr;
+use std::time::Instant;
 
 use packet::VsockPacket;
 use thiserror::Error;
@@ -202,6 +203,10 @@ pub trait VsockBackend: VsockChannel + VsockEpollListener + Send {
         None
     }
     fn set_local_port_last(&mut self, _local_port_last: u32) {}
+    fn next_expiry(&self) -> Option<Instant> {
+        None
+    }
+    fn expire(&mut self, _now: Instant) {}
 }
 
 #[cfg(any(test, fuzzing))]
@@ -254,6 +259,8 @@ pub mod tests {
         pub rx_ok_cnt: usize,
         pub tx_ok_cnt: usize,
         pub evset: Option<epoll::Events>,
+        pub next_expiry: Option<Instant>,
+        pub expired_cnt: usize,
     }
     impl TestBackend {
         #[expect(clippy::new_without_default)]
@@ -266,6 +273,8 @@ pub mod tests {
                 rx_ok_cnt: 0,
                 tx_ok_cnt: 0,
                 evset: None,
+                next_expiry: None,
+                expired_cnt: 0,
             }
         }
         pub fn set_rx_err(&mut self, err: Option<VsockError>) {
@@ -312,7 +321,18 @@ pub mod tests {
             self.evset = Some(evset);
         }
     }
-    impl VsockBackend for TestBackend {}
+    impl VsockBackend for TestBackend {
+        fn next_expiry(&self) -> Option<Instant> {
+            self.next_expiry
+        }
+
+        fn expire(&mut self, now: Instant) {
+            if self.next_expiry.is_some_and(|deadline| deadline <= now) {
+                self.next_expiry = None;
+                self.expired_cnt += 1;
+            }
+        }
+    }
 
     pub struct TestContext {
         pub cid: u64,
@@ -400,6 +420,8 @@ pub mod tests {
                     access_platform: None,
                     backend_parked: false,
                     seqpacket_negotiated: false,
+                    expiry_timer: device::new_expiry_timer().unwrap(),
+                    armed_expiry: None,
                 },
             }
         }
