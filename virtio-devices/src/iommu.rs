@@ -373,13 +373,19 @@ impl ExternalMapping {
         Self { backend }
     }
 
-    fn map(&self, iova: u64, gpa: u64, size: u64) -> result::Result<(), ExternalDmaMappingError> {
+    fn map(&self, iova: u64, mapping: &Mapping) -> result::Result<(), ExternalDmaMappingError> {
+        let permissions = mapping.permissions();
+        if permissions == DmaMappingPermissions::None {
+            return Ok(());
+        }
         self.backend
-            .map(iova, gpa, size, DmaMappingPermissions::ReadWrite)
+            .map(iova, mapping.gpa, mapping.size, permissions)
     }
 
-    fn unmap(&self, iova: u64, size: u64) {
-        if let Err(e) = self.backend.unmap(iova, size) {
+    fn unmap(&self, iova: u64, mapping: &Mapping) {
+        if mapping.permissions() != DmaMappingPermissions::None
+            && let Err(e) = self.backend.unmap(iova, mapping.size)
+        {
             error!(
                 "Failed to unmap external DMA: {}",
                 flatten_error_chain_to_string(&e)
@@ -390,7 +396,7 @@ impl ExternalMapping {
 
     fn map_ranges(&self, mappings: &BTreeMap<u64, Mapping>) -> result::Result<(), Error> {
         for (&iova, mapping) in mappings {
-            if let Err(e) = self.map(iova, mapping.gpa, mapping.size) {
+            if let Err(e) = self.map(iova, mapping) {
                 self.unmap_ranges(mappings.range(..iova));
                 return Err(Error::ExternalMapping(e));
             }
@@ -400,7 +406,7 @@ impl ExternalMapping {
 
     fn unmap_ranges<'a>(&self, mappings: impl IntoIterator<Item = (&'a u64, &'a Mapping)>) {
         for (&iova, mapping) in mappings {
-            self.unmap(iova, mapping.size);
+            self.unmap(iova, mapping);
         }
     }
 }
@@ -818,6 +824,18 @@ impl Mapping {
             AccessType::Write => self.flags & VIRTIO_IOMMU_MAP_F_WRITE != 0,
         }
     }
+
+    fn permissions(&self) -> DmaMappingPermissions {
+        match (
+            self.allows(AccessType::Read),
+            self.allows(AccessType::Write),
+        ) {
+            (true, false) => DmaMappingPermissions::Read,
+            (false, true) => DmaMappingPermissions::Write,
+            (true, true) => DmaMappingPermissions::ReadWrite,
+            (false, false) => DmaMappingPermissions::None,
+        }
+    }
 }
 
 fn identity_mappings_from_guest_memory(guest_memory: &GuestMemory) -> BTreeMap<u64, Mapping> {
@@ -1058,10 +1076,15 @@ impl IommuMapping {
             )
         };
 
+        let mapping = Mapping {
+            gpa: req.phys_start,
+            size,
+            flags: req.flags,
+        };
         let mut mapped: Vec<EndpointId> = Vec::new();
         let rollback = |mapped: &[EndpointId]| {
             for endpoint_id in mapped {
-                ext_mapping[endpoint_id].unmap(req.virt_start, size);
+                ext_mapping[endpoint_id].unmap(req.virt_start, &mapping);
             }
         };
         // For viommu all endpoints receive their own VFIO container, as a result
@@ -1069,7 +1092,7 @@ impl IommuMapping {
         // mapping is done on a per-container level, not a per-domain level
         for endpoint_id in endpoint_ids {
             if let Some(ext_map) = ext_mapping.get(&endpoint_id) {
-                if let Err(e) = ext_map.map(req.virt_start, req.phys_start, size) {
+                if let Err(e) = ext_map.map(req.virt_start, &mapping) {
                     rollback(&mapped);
                     return Err(Error::ExternalMapping(e));
                 }
@@ -1086,14 +1109,7 @@ impl IommuMapping {
             rollback(&mapped);
             return Err(Error::MappingCountExceeded);
         }
-        domain.mappings.insert(
-            req.virt_start,
-            Mapping {
-                gpa: req.phys_start,
-                size,
-                flags: req.flags,
-            },
-        );
+        domain.mappings.insert(req.virt_start, mapping);
         Ok(())
     }
 
@@ -1891,7 +1907,12 @@ mod tests {
 
     #[test]
     fn device_writes_require_map_write_flag() {
-        let mapping = Arc::new(iommu_mapping(&[]));
+        let mut iommu = new_iommu();
+        iommu.mapping = Arc::new(iommu_mapping(&[]));
+        let backend = Arc::new(DmaRecorder::default());
+        iommu
+            .add_external_mapping(0, Arc::<DmaRecorder>::clone(&backend))
+            .unwrap();
         for (virt_start, phys_start, flags) in [
             (
                 0x1000,
@@ -1899,6 +1920,8 @@ mod tests {
                 super::VIRTIO_IOMMU_MAP_F_READ | super::VIRTIO_IOMMU_MAP_F_WRITE,
             ),
             (0x2000, 0x5000, super::VIRTIO_IOMMU_MAP_F_READ),
+            (0x3000, 0x6000, super::VIRTIO_IOMMU_MAP_F_WRITE),
+            (0x4000, 0x7000, 0),
         ] {
             let request = VirtioIommuReqMap {
                 domain: 0,
@@ -1907,14 +1930,20 @@ mod tests {
                 phys_start,
                 flags,
             };
-            let (_, status) =
-                process_request(VIRTIO_IOMMU_T_MAP, request, &mapping, &BTreeMap::new());
+            let (_, status) = process_request(
+                VIRTIO_IOMMU_T_MAP,
+                request,
+                &iommu.mapping,
+                &iommu.ext_mapping.lock().unwrap(),
+            );
             assert_eq!(status, VIRTIO_IOMMU_S_OK);
         }
 
+        let mapping = &iommu.mapping;
         let write = |addr, size| mapping.translate_gva(0, addr, size, AccessType::Write);
         assert_eq!(write(0x1000, 0x100).unwrap(), 0x4000);
         write(0x2000, 0x100).unwrap_err();
+        write(0x4000, 0x100).unwrap_err();
         // A write spanning both mappings needs both to allow writes.
         write(0x1f00, 0x200).unwrap_err();
         // Both mappings allow reads.
@@ -1924,6 +1953,28 @@ mod tests {
                 .unwrap(),
             0x4f00
         );
+
+        attach_test_endpoint(mapping, 7, 0);
+        let late_backend = Arc::new(DmaRecorder::default());
+        iommu
+            .add_external_mapping(7, Arc::<DmaRecorder>::clone(&late_backend))
+            .unwrap();
+        let mapping = &iommu.mapping;
+        assert_eq!(remaining_iovas(mapping), [0x1000, 0x2000, 0x3000, 0x4000]);
+        let (_, status) = run_unmap(0x4000, 0x4fff, mapping, &iommu.ext_mapping.lock().unwrap());
+        assert_eq!(status, VIRTIO_IOMMU_S_OK);
+        assert_eq!(remaining_iovas(mapping), [0x1000, 0x2000, 0x3000]);
+        for backend in [backend, late_backend] {
+            assert!(backend.unmaps.lock().unwrap().is_empty());
+            assert_eq!(
+                *backend.permissions.lock().unwrap(),
+                [
+                    DmaMappingPermissions::ReadWrite,
+                    DmaMappingPermissions::Read,
+                    DmaMappingPermissions::Write,
+                ]
+            );
+        }
     }
 
     const TAIL_LEN: usize = size_of::<VirtioIommuReqTail>();
@@ -2381,6 +2432,7 @@ mod tests {
     #[derive(Default)]
     struct DmaRecorder {
         maps: Mutex<Vec<(u64, u64, u64)>>,
+        permissions: Mutex<Vec<DmaMappingPermissions>>,
         unmaps: Mutex<Vec<(u64, u64)>>,
         fail_map_at: Option<u64>,
         fail_unmap: bool,
@@ -2398,6 +2450,7 @@ mod tests {
                 return FailingMapping.map(iova, gpa, size, permissions);
             }
             self.maps.lock().unwrap().push((iova, gpa, size));
+            self.permissions.lock().unwrap().push(permissions);
             Ok(())
         }
 
