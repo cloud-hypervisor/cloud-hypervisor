@@ -1633,6 +1633,20 @@ impl VirtioDevice for Iommu {
 
     fn reset(&mut self) {
         self.common.reset();
+
+        let backends = self.ext_mapping.lock().unwrap();
+        let mut endpoints = self.mapping.endpoints.write().unwrap();
+        let mut domains = self.mapping.domains.write().unwrap();
+        for domain in domains.values() {
+            for endpoint_id in &domain.endpoint_ids {
+                if let Some(backend) = backends.get(endpoint_id) {
+                    backend.unmap_ranges(&domain.mappings);
+                }
+            }
+        }
+        endpoints.clear();
+        domains.clear();
+
         event!("virtio-device", "reset", "id", &self.id);
     }
 }
