@@ -70,6 +70,7 @@ const STATUS_BUFFER_LEN: u32 = 64;
 const STATUS_TAIL_LEN: u32 = 4;
 const INVALID_DESC_ADDR: u64 = MEM_SIZE as u64 + 0x1000;
 const INVALID_STATUS_ADDR: u64 = MEM_SIZE as u64 + 0x2000;
+const VIRTIO_IOMMU_F_MAP_UNMAP_BIT: u64 = 1 << 2;
 const VIRTIO_IOMMU_F_BYPASS_CONFIG_BIT: u64 = 1 << 6;
 const IOMMU_BYPASS_CONFIG_OFFSET: u64 = 36;
 
@@ -275,7 +276,7 @@ fuzz_target!(|bytes: &[u8]| -> Corpus {
     iommu.write_config(IOMMU_BYPASS_CONFIG_OFFSET + 1, &[1]);
     iommu.write_config(IOMMU_BYPASS_CONFIG_OFFSET, &[]);
     iommu.write_config(IOMMU_BYPASS_CONFIG_OFFSET, &[1]);
-    iommu.ack_features(VIRTIO_IOMMU_F_BYPASS_CONFIG_BIT);
+    iommu.ack_features(VIRTIO_IOMMU_F_MAP_UNMAP_BIT | VIRTIO_IOMMU_F_BYPASS_CONFIG_BIT);
     iommu.write_config(IOMMU_BYPASS_CONFIG_OFFSET, &[0]);
     let _ = mapping.translate_gva(u32::MAX, 0x1000, 0x100, AccessType::Read);
     iommu.write_config(IOMMU_BYPASS_CONFIG_OFFSET, &[1]);

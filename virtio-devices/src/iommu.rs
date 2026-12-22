@@ -134,7 +134,6 @@ struct VirtioIommuReqHead {
 const VIRTIO_IOMMU_S_OK: u8 = 0;
 #[expect(dead_code)]
 const VIRTIO_IOMMU_S_IOERR: u8 = 1;
-#[expect(dead_code)]
 const VIRTIO_IOMMU_S_UNSUPP: u8 = 2;
 const VIRTIO_IOMMU_S_DEVERR: u8 = 3;
 const VIRTIO_IOMMU_S_INVAL: u8 = 4;
@@ -288,6 +287,8 @@ pub enum Error {
     InvalidDetachRequestWrongDomain,
     #[error("Guest sent us invalid MAP request")]
     InvalidMapRequest,
+    #[error("MAP_UNMAP feature was not negotiated")]
+    MapUnmapNotNegotiated,
     #[error("Guest sent us MAP request with an invalid range")]
     InvalidMapRequestRange,
     #[error("Invalid to map because the domain is in bypass mode")]
@@ -337,6 +338,7 @@ impl Error {
             | Self::InvalidUnmapRequest
             | Self::InvalidUnmapRequestBypassDomain
             | Self::InvalidProbeRequest => Some(VIRTIO_IOMMU_S_INVAL),
+            Self::MapUnmapNotNegotiated => Some(VIRTIO_IOMMU_S_UNSUPP),
             Self::InvalidMapRequestRange
             | Self::InvalidUnmapRequestRange
             | Self::InvalidUnmapRequestPartialOverlap => Some(VIRTIO_IOMMU_S_RANGE),
@@ -413,6 +415,7 @@ impl Request {
     // before running the VM, but at runtime, a new domain <=> mapping hashmap
     // is created based on the information provided from the guest driver for
     // virtio-iommu (giving the link endpoint_id <=> domain).
+    #[expect(clippy::too_many_arguments)]
     fn parse<M>(
         desc_chain: &mut DescriptorChain<M>,
         guest_memory: &GuestMemory,
@@ -421,6 +424,7 @@ impl Request {
         msi_iova_space: (u64, u64),
         reserved_regions: &[(u64, u64)],
         input_range: Option<(u64, u64)>,
+        acked_features: u64,
     ) -> result::Result<usize, Error>
     where
         M: Deref,
@@ -538,6 +542,10 @@ impl Request {
                     mapping.detach_endpoint(endpoint_id, domain_id, ext_mapping);
                 }
                 VIRTIO_IOMMU_T_MAP => {
+                    if acked_features & (1 << VIRTIO_IOMMU_F_MAP_UNMAP) == 0 {
+                        return Err(Error::MapUnmapNotNegotiated);
+                    }
+
                     if desc_size_left != size_of::<VirtioIommuReqMap>() {
                         return Err(Error::InvalidMapRequest);
                     }
@@ -549,7 +557,10 @@ impl Request {
                         .map_err(Error::GuestMemory)?;
                     debug!("Map request 0x{req:x?}");
 
-                    if (req.flags & !VIRTIO_IOMMU_MAP_F_MASK) != 0 {
+                    if req.flags & !VIRTIO_IOMMU_MAP_F_MASK != 0
+                        || (req.flags & VIRTIO_IOMMU_MAP_F_MMIO != 0
+                            && acked_features & (1 << VIRTIO_IOMMU_F_MMIO) == 0)
+                    {
                         return Err(Error::InvalidMapRequest);
                     }
 
@@ -689,6 +700,7 @@ struct IommuEpollHandler {
     msi_iova_space: (u64, u64),
     reserved_regions: Vec<(u64, u64)>,
     input_range: Option<(u64, u64)>,
+    acked_features: u64,
 }
 
 impl IommuEpollHandler {
@@ -707,6 +719,7 @@ impl IommuEpollHandler {
                 self.msi_iova_space,
                 &self.reserved_regions,
                 self.input_range,
+                self.acked_features,
             ) {
                 Ok(len) => len as u32,
                 Err(e) => {
@@ -1615,6 +1628,7 @@ impl VirtioDevice for Iommu {
             msi_iova_space: self.msi_iova_space,
             reserved_regions: self.reserved_regions.clone(),
             input_range: self.input_range,
+            acked_features: self.common.acked_features,
         };
 
         self.common.spawn_worker(
@@ -1913,6 +1927,7 @@ mod tests {
             (0, 0),
             reserved_regions,
             None,
+            1 << super::VIRTIO_IOMMU_F_MAP_UNMAP,
         );
         guest_memory.memory().read_slice(reply, reply_addr).unwrap();
         result
@@ -2456,6 +2471,7 @@ mod tests {
             msi_iova_space: (0, 0),
             reserved_regions: Vec::new(),
             input_range: None,
+            acked_features: 1 << super::VIRTIO_IOMMU_F_MAP_UNMAP,
         };
 
         // Let coverage profiling fail without trapping before exit_group.
