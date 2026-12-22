@@ -573,6 +573,10 @@ impl Request {
                     mapping.map_domain(&req, ext_mapping)?;
                 }
                 VIRTIO_IOMMU_T_UNMAP => {
+                    if acked_features & (1 << VIRTIO_IOMMU_F_MAP_UNMAP) == 0 {
+                        return Err(Error::MapUnmapNotNegotiated);
+                    }
+
                     if desc_size_left != size_of::<VirtioIommuReqUnmap>() {
                         return Err(Error::InvalidUnmapRequest);
                     }
