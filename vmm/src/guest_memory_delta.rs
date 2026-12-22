@@ -139,6 +139,76 @@ impl GuestMemoryDeltaHeader {
     }
 }
 
+// Align to file offsets: a zero page can straddle two allocated blocks.
+const ZERO_CHUNK: u64 = 64 * 1024;
+
+fn zero_run_len<M: GuestMemoryBackend>(
+    guest_memory: &M,
+    gpa: u64,
+    length: u64,
+) -> Result<u64, MigratableError> {
+    // Small probes let us reject nonzero chunks early.
+    const PROBE: usize = 4096;
+    let mut buf = [0u8; PROBE];
+    let mut len = 0;
+    while length - len >= ZERO_CHUNK {
+        for offset in (0..ZERO_CHUNK).step_by(PROBE) {
+            guest_memory
+                .read_slice(&mut buf, GuestAddress(gpa + len + offset))
+                .map_err(MemoryManagerError::SnapshotWrite)
+                .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+            if buf != [0; PROBE] {
+                return Ok(len);
+            }
+        }
+        len += ZERO_CHUNK;
+    }
+    Ok(len)
+}
+
+// Use a new file so skipped bytes read as zeroes and override the base.
+fn write_delta_range<M: GuestMemoryBackend>(
+    guest_memory: &M,
+    file: &mut File,
+    file_offset: u64,
+    entry: &MemoryRange,
+) -> Result<(), MigratableError> {
+    let write_data = |file: &mut File, start: u64, end: u64| {
+        if start == end {
+            return Ok(());
+        }
+        write_guest_range(
+            guest_memory,
+            file,
+            file_offset + start,
+            entry.gpa + start,
+            end - start,
+        )
+    };
+
+    let mut data_start = 0;
+    let mut pos = file_offset.next_multiple_of(ZERO_CHUNK) - file_offset;
+    while pos + ZERO_CHUNK <= entry.length {
+        let len = zero_run_len(guest_memory, entry.gpa + pos, entry.length - pos)?;
+        if len > 0 {
+            write_data(file, data_start, pos)?;
+            // A trailing hole has no later write to extend the file.
+            if let Err(e) = file.set_len(file_offset + pos + len) {
+                if e.kind() == io::ErrorKind::Unsupported {
+                    return write_data(file, pos, entry.length);
+                }
+                return Err(MigratableError::MigrateSend(
+                    MemoryManagerError::SnapshotWriteSparse(e).into(),
+                ));
+            }
+            data_start = pos + len;
+        }
+        // The first nonzero chunk needs writing, not another scan.
+        pos += len + ZERO_CHUNK;
+    }
+    write_data(file, data_start, entry.length)
+}
+
 /// Writes a memory delta file at `path` with the guest memory of `entries`
 pub(crate) fn write_memory_delta<M: GuestMemoryBackend>(
     guest_memory: &M,
@@ -161,13 +231,7 @@ pub(crate) fn write_memory_delta<M: GuestMemoryBackend>(
         .map_err(|e| MigratableError::MigrateSend(e.into()))?;
     let mut file_offset = header_bytes.len() as u64;
     for entry in header.entries() {
-        write_guest_range(
-            guest_memory,
-            &mut file,
-            file_offset,
-            entry.gpa,
-            entry.length,
-        )?;
+        write_delta_range(guest_memory, &mut file, file_offset, entry)?;
         file_offset += entry.length;
     }
     file.sync_all()
@@ -218,6 +282,10 @@ pub(crate) fn apply_memory_delta<M: GuestMemoryBackend>(
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
+    use vm_memory::GuestAddressSpace;
+
     use super::*;
 
     fn encode_header(entries: &[MemoryRange]) -> Vec<u8> {
@@ -244,6 +312,86 @@ mod tests {
             length: 0x100000,
         });
         layout
+    }
+
+    #[test]
+    fn zero_run_stops_at_partial_or_nonzero_chunk() {
+        let size = 3 * ZERO_CHUNK;
+        let mem = crate::GuestMemory::from_ranges(&[(GuestAddress(0), size as usize)])
+            .unwrap()
+            .memory();
+        assert_eq!(zero_run_len(&*mem, 0, size - 1).unwrap(), 2 * ZERO_CHUNK);
+        assert!(matches!(
+            zero_run_len(&*mem, 0, size + ZERO_CHUNK),
+            Err(MigratableError::MigrateSend(_))
+        ));
+
+        mem.write_obj(1u8, GuestAddress(2 * ZERO_CHUNK - 1))
+            .unwrap();
+        assert_eq!(zero_run_len(&*mem, 0, size).unwrap(), ZERO_CHUNK);
+        assert_eq!(zero_run_len(&*mem, ZERO_CHUNK, ZERO_CHUNK).unwrap(), 0);
+    }
+
+    #[test]
+    fn zero_range_needs_no_data_blocks() {
+        use std::os::unix::fs::MetadataExt;
+
+        let length = 2 * ZERO_CHUNK;
+        // Some filesystems allocate blocks on extension.
+        let mut file = tempfile::tempfile().unwrap();
+        if let Err(e) = file.set_len(length) {
+            assert_eq!(e.kind(), io::ErrorKind::Unsupported);
+            return;
+        }
+        if file.metadata().unwrap().blocks() != 0 {
+            return;
+        }
+        file.set_len(0).unwrap();
+        let mem = crate::GuestMemory::from_ranges(&[(GuestAddress(0), length as usize)])
+            .unwrap()
+            .memory();
+        write_delta_range(&*mem, &mut file, 0, &MemoryRange { gpa: 0, length }).unwrap();
+        let metadata = file.metadata().unwrap();
+        assert_eq!(metadata.len(), length);
+        assert_eq!(metadata.blocks(), 0);
+    }
+
+    #[test]
+    fn sparse_delta_preserves_offsets_and_overwrites_the_base() {
+        let chunk = ZERO_CHUNK as usize;
+        let header_len = (PREFIX_LEN + 2 * ENTRY_LEN) as usize;
+        // Leave a gap between guest ranges and a hole at EOF.
+        let first = 0..5 * chunk;
+        let second = 6 * chunk..8 * chunk - header_len;
+        let entries = [first.clone(), second.clone()].map(|range| MemoryRange {
+            gpa: range.start as u64,
+            length: range.len() as u64,
+        });
+        let mut data = vec![0u8; 8 * chunk];
+        data[0] = 1;
+        data[3 * chunk - header_len - 1] = 2;
+        data[first.end - 1] = 3;
+        data[second.start] = 4;
+        let mem = crate::GuestMemory::from_ranges(&[(GuestAddress(0), data.len())])
+            .unwrap()
+            .memory();
+        mem.write_slice(&data, GuestAddress(0)).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("delta");
+        write_memory_delta(&*mem, entries.to_vec(), &path).unwrap();
+
+        let mut expected = encode_header(&entries);
+        expected.extend_from_slice(&data[first.clone()]);
+        expected.extend_from_slice(&data[second.clone()]);
+        assert!(fs::read(&path).unwrap() == expected);
+
+        let mut restored = vec![7; data.len()];
+        mem.write_slice(&restored, GuestAddress(0)).unwrap();
+        apply_memory_delta(&*mem, &path, &layout()).unwrap();
+        mem.read_slice(&mut restored, GuestAddress(0)).unwrap();
+        data[first.end..second.start].fill(7);
+        data[second.end..].fill(7);
+        assert!(restored == data);
     }
 
     #[test]
