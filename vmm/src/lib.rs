@@ -222,6 +222,9 @@ pub enum Error {
     #[error("Error sending GDB request")]
     GdbResponseSend(#[source] SendError<gdb::GdbResponse>),
 
+    #[error("Cannot create a signal handler")]
+    SignalHandlerCreate(#[source] io::Error),
+
     #[error("Cannot spawn a signal handler thread")]
     SignalHandlerSpawn(#[source] io::Error),
 
@@ -1113,66 +1116,65 @@ impl Vmm {
     }
 
     fn setup_signal_handler(&mut self, landlock_enable: bool) -> Result<()> {
-        let signals = Signals::new(Self::HANDLED_SIGNALS);
-        match signals {
-            Ok(signals) => {
-                self.signals = Some(signals.handle());
-                let exit_evt = self.exit_evt.try_clone().map_err(Error::EventFdClone)?;
-                let original_termios_opt = Arc::clone(&self.original_termios_opt);
+        let signals = Signals::new(Self::HANDLED_SIGNALS).map_err(Error::SignalHandlerCreate)?;
+        self.signals = Some(signals.handle());
+        let exit_evt = self.exit_evt.try_clone().map_err(Error::EventFdClone)?;
+        let original_termios_opt = Arc::clone(&self.original_termios_opt);
 
-                let signal_handler_seccomp_filter =
-                    get_seccomp_filter(&self.seccomp_action, Thread::SignalHandler, None)
-                        .map_err(Error::CreateSeccompFilter)?;
-                self.threads.push(
-                    thread::Builder::new()
-                        .name("vmm_signal_handler".to_string())
-                        .spawn(move || {
-                            if !signal_handler_seccomp_filter.is_empty() && let Err(e) = apply_filter(&signal_handler_seccomp_filter)
-                                    .map_err(Error::ApplySeccompFilter)
-                                {
-                                    error!(
-                                        "Error applying seccomp filter: {}",
-                                        flatten_error_chain_to_string(&e)
-                                    );
-                                    exit_evt.write(1).ok();
-                                    return;
-                                }
+        let signal_handler_seccomp_filter =
+            get_seccomp_filter(&self.seccomp_action, Thread::SignalHandler, None)
+                .map_err(Error::CreateSeccompFilter)?;
+        self.threads.push(
+            thread::Builder::new()
+                .name("vmm_signal_handler".to_string())
+                .spawn(move || {
+                    if !signal_handler_seccomp_filter.is_empty()
+                        && let Err(e) = apply_filter(&signal_handler_seccomp_filter)
+                            .map_err(Error::ApplySeccompFilter)
+                    {
+                        error!(
+                            "Error applying seccomp filter: {}",
+                            flatten_error_chain_to_string(&e)
+                        );
+                        exit_evt.write(1).ok();
+                        return;
+                    }
 
-                            if landlock_enable{
-                                match Landlock::new() {
-                                    Ok(landlock) => {
-                                        let _ = landlock.restrict_self().map_err(Error::ApplyLandlock).map_err(|e| {
-                                            error!(
-                                                "Error applying Landlock to signal handler thread: {}",
-                                                flatten_error_chain_to_string(&e)
-                                            );
-                                            exit_evt.write(1).ok();
-                                        });
-                                    }
-                                    Err(e) => {
+                    if landlock_enable {
+                        match Landlock::new() {
+                            Ok(landlock) => {
+                                let _ = landlock
+                                    .restrict_self()
+                                    .map_err(Error::ApplyLandlock)
+                                    .map_err(|e| {
                                         error!(
-                                            "Error creating Landlock object: {}",
+                                            "Error applying Landlock to signal handler thread: {}",
                                             flatten_error_chain_to_string(&e)
                                         );
                                         exit_evt.write(1).ok();
-                                    }
-                                }
+                                    });
                             }
+                            Err(e) => {
+                                error!(
+                                    "Error creating Landlock object: {}",
+                                    flatten_error_chain_to_string(&e)
+                                );
+                                exit_evt.write(1).ok();
+                            }
+                        }
+                    }
 
-                            panic::catch_unwind(AssertUnwindSafe(|| {
-                                Vmm::signal_handler(signals, original_termios_opt.as_ref(), &exit_evt);
-                            }))
-                            .map_err(|_| {
-                                error!("vmm signal_handler thread panicked");
-                                exit_evt.write(1).ok()
-                            })
-                            .ok();
-                        })
-                        .map_err(Error::SignalHandlerSpawn)?,
-                );
-            }
-            Err(e) => error!("Signal not found {e}"),
-        }
+                    panic::catch_unwind(AssertUnwindSafe(|| {
+                        Vmm::signal_handler(signals, original_termios_opt.as_ref(), &exit_evt);
+                    }))
+                    .map_err(|_| {
+                        error!("vmm signal_handler thread panicked");
+                        exit_evt.write(1).ok()
+                    })
+                    .ok();
+                })
+                .map_err(Error::SignalHandlerSpawn)?,
+        );
         Ok(())
     }
 
