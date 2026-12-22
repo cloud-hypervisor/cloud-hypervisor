@@ -1700,7 +1700,7 @@ mod tests {
         VirtioIommuReqMap, VirtioIommuReqProbe, VirtioIommuReqTail, VirtioIommuReqUnmap,
     };
     use crate::seccomp_filters::{Thread, get_seccomp_filter};
-    use crate::{DmaRemapping, GuestMemory, VirtioInterrupt, VirtioInterruptType};
+    use crate::{DmaRemapping, GuestMemory, VirtioDevice, VirtioInterrupt, VirtioInterruptType};
 
     /// Test stub for VfioDmaMapping.
     struct MockMapping;
@@ -2725,6 +2725,63 @@ mod tests {
             ]
         );
         assert_eq!(remaining_iovas(&iommu.mapping), vec![0x3000]);
+    }
+
+    #[test]
+    fn reset_detaches_endpoints_and_allows_reattach() {
+        let mut iommu = new_iommu();
+        let backends = [0, 7].map(|endpoint_id| {
+            iommu.mapping.register_valid_endpoint(endpoint_id);
+            let backend = Arc::new(DmaRecorder::default());
+            iommu
+                .add_external_mapping(endpoint_id, Arc::<DmaRecorder>::clone(&backend))
+                .unwrap();
+            backend
+        });
+
+        let attach_and_map = |iommu: &Iommu| {
+            let mappings = iommu.ext_mapping.lock().unwrap();
+            for endpoint in [0, 7] {
+                let (len, status) = process_request(
+                    VIRTIO_IOMMU_T_ATTACH,
+                    VirtioIommuReqAttach {
+                        endpoint,
+                        ..Default::default()
+                    },
+                    &iommu.mapping,
+                    &mappings,
+                );
+                assert_eq!(len.unwrap(), TAIL_LEN);
+                assert_eq!(status, VIRTIO_IOMMU_S_OK);
+            }
+            let (len, status) = process_request(
+                VIRTIO_IOMMU_T_MAP,
+                VirtioIommuReqMap {
+                    domain: 0,
+                    virt_start: 0x1000,
+                    virt_end: 0x1fff,
+                    phys_start: 0x4000,
+                    flags: Mapping::unrestricted_flags(),
+                },
+                &iommu.mapping,
+                &mappings,
+            );
+            assert_eq!(len.unwrap(), TAIL_LEN);
+            assert_eq!(status, VIRTIO_IOMMU_S_OK);
+        };
+
+        attach_and_map(&iommu);
+        iommu.reset();
+        assert!(iommu.mapping.endpoints.read().unwrap().is_empty());
+        assert!(iommu.mapping.domains.read().unwrap().is_empty());
+        for backend in &backends {
+            assert_eq!(*backend.unmaps.lock().unwrap(), [(0x1000, 0x1000)]);
+        }
+
+        attach_and_map(&iommu);
+        for backend in backends {
+            assert_eq!(*backend.maps.lock().unwrap(), [(0x1000, 0x4000, 0x1000); 2]);
+        }
     }
 
     #[test]
