@@ -120,6 +120,10 @@ pub(crate) enum Error {
 
     #[error("VM state was created with hypervisor {state:?} and cannot be restored with {host}")]
     StateHypervisorMismatch { state: String, host: String },
+
+    #[cfg(feature = "pkvm")]
+    #[error("Restore is not supported with pKVM")]
+    RestorePkvm,
 }
 
 const GUARANTEED_PREVIOUS_RELEASES: u32 = 2;
