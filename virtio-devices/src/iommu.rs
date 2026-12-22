@@ -311,6 +311,8 @@ pub enum Error {
     DomainCountExceeded(usize),
     #[error("Guest sent us invalid PROBE request")]
     InvalidProbeRequest,
+    #[error("PROBE feature was not negotiated")]
+    ProbeNotNegotiated,
     #[error("No such endpoint: {0}")]
     MissingEndpoint(EndpointId),
     #[error("Failed to perform external mapping")]
@@ -338,7 +340,7 @@ impl Error {
             | Self::InvalidUnmapRequest
             | Self::InvalidUnmapRequestBypassDomain
             | Self::InvalidProbeRequest => Some(VIRTIO_IOMMU_S_INVAL),
-            Self::MapUnmapNotNegotiated => Some(VIRTIO_IOMMU_S_UNSUPP),
+            Self::MapUnmapNotNegotiated | Self::ProbeNotNegotiated => Some(VIRTIO_IOMMU_S_UNSUPP),
             Self::InvalidMapRequestRange
             | Self::InvalidUnmapRequestRange
             | Self::InvalidUnmapRequestPartialOverlap => Some(VIRTIO_IOMMU_S_RANGE),
@@ -599,6 +601,11 @@ impl Request {
                 VIRTIO_IOMMU_T_PROBE => {
                     // Even an error status follows the advertised properties area.
                     reply.resize(probe_size(reserved_regions) as usize, 0);
+
+                    if acked_features & (1 << VIRTIO_IOMMU_F_PROBE) == 0 {
+                        return Err(Error::ProbeNotNegotiated);
+                    }
+
                     if desc_size_left != size_of::<VirtioIommuReqProbe>() {
                         return Err(Error::InvalidProbeRequest);
                     }
@@ -1931,7 +1938,9 @@ mod tests {
             (0, 0),
             reserved_regions,
             None,
-            (1 << super::VIRTIO_IOMMU_F_MAP_UNMAP) | (1 << super::VIRTIO_IOMMU_F_BYPASS_CONFIG),
+            (1 << super::VIRTIO_IOMMU_F_MAP_UNMAP)
+                | (1 << super::VIRTIO_IOMMU_F_BYPASS_CONFIG)
+                | (1 << super::VIRTIO_IOMMU_F_PROBE),
         );
         guest_memory.memory().read_slice(reply, reply_addr).unwrap();
         result
