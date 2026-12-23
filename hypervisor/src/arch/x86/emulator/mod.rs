@@ -746,9 +746,8 @@ mod mock_vmm {
                 feature = "kvm" => {
                     let std_regs: StandardRegisters = kvm_bindings::kvm_regs::default().into();
                 }
-                feature = "mshv" => {
-                    let std_regs: StandardRegisters =
-                        mshv_bindings::StandardRegisters::default().into();
+                feature = "mshv_emulator" => {
+                    let std_regs = StandardRegisters::Mshv(Default::default());
                 }
                 _ => {
                     panic!("Unsupported hypervisor type!")
