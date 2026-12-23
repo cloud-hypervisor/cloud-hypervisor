@@ -157,6 +157,7 @@ dependencies = [
  "devices",
  "epoll",
  "hypervisor",
+ "iced-x86",
  "libc",
  "libfuzzer-sys",
  "linux-loader",

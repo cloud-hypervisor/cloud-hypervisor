@@ -11,6 +11,8 @@ use crate::arch::x86::emulator::{CpuStateManager, Error};
 use crate::arch::x86::regs::DF;
 
 pub(super) mod cmp;
+#[cfg(fuzzing)]
+pub(super) mod fuzz;
 pub(super) mod mov;
 pub(super) mod movs;
 pub(super) mod or;

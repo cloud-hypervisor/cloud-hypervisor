@@ -7,11 +7,12 @@
 #[cfg(target_arch = "x86_64")]
 mod x86emul {
     use arbitrary::Unstructured;
-    use hypervisor::arch::emulator::{PlatformEmulator, PlatformError};
-    use hypervisor::arch::x86::emulator::{CpuStateManager, Emulator, EmulatorCpuState};
+    use hypervisor::arch::emulator::{EmulationError, PlatformEmulator, PlatformError};
+    use hypervisor::arch::x86::emulator::{CpuMode, CpuStateManager, Emulator, EmulatorCpuState};
     use hypervisor::arch::x86::regs::{CR0_PE, DF, EFER_LMA};
     use hypervisor::arch::x86::{DescriptorTable, SegmentRegister, SpecialRegisters};
     use hypervisor::StandardRegisters;
+    use iced_x86::Register;
     use libfuzzer_sys::{fuzz_target, Corpus};
 
     const MEMORY_SIZE: usize = 256;
@@ -20,7 +21,7 @@ mod x86emul {
 
     const SEGMENT_CODE_RX_ACCESSED: u8 = 0xB;
     const SEGMENT_DATA_RW_ACCESSED: u8 = 0x3;
-    const SEGMENT_DATA_RO: u8 = 0x2;
+    const SEGMENT_DATA_RO: u8 = 0x1;
     const SEGMENT_DATA_EXPAND_DOWN_RW_ACCESSED: u8 = 0x7;
 
     #[derive(Debug)]
@@ -38,6 +39,68 @@ mod x86emul {
         Fetch,
         ReadMemory,
         WriteMemory,
+        ReadReg(Register),
+        WriteReg(Register),
+    }
+
+    // Unlike the in-memory register file, a platform can fail individual
+    // register accesses, including the final index updates of REP operations.
+    #[derive(Clone, Debug)]
+    struct CpuState {
+        inner: EmulatorCpuState,
+        fault: FaultMode,
+    }
+
+    impl CpuStateManager for CpuState {
+        fn read_reg(&self, reg: Register) -> Result<u64, PlatformError> {
+            if self.fault == FaultMode::ReadReg(reg) {
+                return Err(PlatformError::InvalidRegister("mock register read".into()));
+            }
+            self.inner.read_reg(reg)
+        }
+
+        fn write_reg(&mut self, reg: Register, value: u64) -> Result<(), PlatformError> {
+            if self.fault == FaultMode::WriteReg(reg) {
+                return Err(PlatformError::InvalidRegister("mock register write".into()));
+            }
+            self.inner.write_reg(reg, value)
+        }
+
+        fn read_segment(&self, reg: Register) -> Result<SegmentRegister, PlatformError> {
+            self.inner.read_segment(reg)
+        }
+
+        fn write_segment(
+            &mut self,
+            reg: Register,
+            value: SegmentRegister,
+        ) -> Result<(), PlatformError> {
+            self.inner.write_segment(reg, value)
+        }
+
+        fn mode(&self) -> Result<CpuMode, PlatformError> {
+            self.inner.mode()
+        }
+
+        fn ip(&self) -> u64 {
+            self.inner.ip()
+        }
+
+        fn set_ip(&mut self, ip: u64) {
+            self.inner.set_ip(ip);
+        }
+
+        fn flags(&self) -> u64 {
+            self.inner.flags()
+        }
+
+        fn set_flags(&mut self, flags: u64) {
+            self.inner.set_flags(flags);
+        }
+
+        fn efer(&self) -> u64 {
+            self.inner.efer()
+        }
     }
 
     #[derive(Clone, Copy)]
@@ -65,7 +128,7 @@ mod x86emul {
     }
 
     impl PlatformEmulator for EmulatorContext {
-        type CpuState = EmulatorCpuState;
+        type CpuState = CpuState;
 
         fn read_memory(&self, gva: u64, data: &mut [u8]) -> Result<(), PlatformError> {
             if self.fault == FaultMode::ReadMemory {
@@ -126,7 +189,10 @@ mod x86emul {
                 ));
             }
 
-            Ok(self.state.clone())
+            Ok(CpuState {
+                inner: self.state.clone(),
+                fault: self.fault,
+            })
         }
 
         fn set_cpu_state(
@@ -367,18 +433,18 @@ mod x86emul {
         regs.rip = 0x1000;
 
         if matches!(profile, CpuProfile::ExpandDownSegments) {
-            regs.rsi = 0x80;
-            regs.rdi = 0x80;
-            regs.rax = 0x80;
+            regs.rsi = 0x20;
+            regs.rdi = 0x20;
+            regs.rax = 0x20;
         }
 
         if matches!(
             profile,
             CpuProfile::ExpandDownSegmentsOk | CpuProfile::ExpandDownSegmentsOk16
         ) {
-            regs.rsi = 0x10;
-            regs.rdi = 0x10;
-            regs.rax = 0x10;
+            regs.rsi = 0x80;
+            regs.rdi = 0x90;
+            regs.rax = 0x80;
         }
 
         if matches!(profile, CpuProfile::GranularSegments) {
@@ -459,11 +525,16 @@ mod x86emul {
     fn exercise_cpu_state_manager(input: &FuzzInput) {
         let mut state = build_state(input, CpuProfile::Protected);
 
-        for value in [187usize, 188, 189, 193] {
-            if let Ok(reg) = TryFrom::try_from(value) {
-                let _ = state.read_reg(reg);
-                let _ = state.write_reg(reg, input.regs.rax);
-            }
+        for reg in [
+            Register::RAX,
+            Register::CR0,
+            Register::CR2,
+            Register::CR3,
+            Register::CR4,
+            Register::CR8,
+        ] {
+            state.write_reg(reg, input.regs.rax).unwrap();
+            assert_eq!(state.read_reg(reg).unwrap(), input.regs.rax);
         }
 
         let replacement = segment_register(
@@ -474,18 +545,77 @@ mod x86emul {
             (input.selector >> 1) & 1,
             (input.selector >> 2) & 1,
         );
-        for value in 71usize..=76 {
-            if let Ok(reg) = TryFrom::try_from(value) {
-                let _ = state.read_segment(reg);
-                let _ = state.write_segment(reg, replacement);
-            }
+        for reg in [
+            Register::CS,
+            Register::DS,
+            Register::ES,
+            Register::FS,
+            Register::GS,
+            Register::SS,
+        ] {
+            state.write_segment(reg, replacement).unwrap();
+            assert_eq!(state.read_segment(reg).unwrap(), replacement);
         }
 
-        if let Ok(reg) = TryFrom::try_from(77usize) {
-            let _ = state.read_reg(reg);
-            let _ = state.write_reg(reg, input.regs.rax);
-            let _ = state.read_segment(reg);
-            let _ = state.write_segment(reg, replacement);
+        let _ = state.read_reg(Register::XMM0);
+        let _ = state.write_reg(Register::XMM0, input.regs.rax);
+        let _ = state.read_segment(Register::XMM0);
+        let _ = state.write_segment(Register::XMM0, replacement);
+    }
+
+    fn exercise_string_faults(input: &FuzzInput) {
+        use FaultMode::{ReadMemory, ReadReg, WriteMemory, WriteReg};
+        use Register::{ECX, RAX, RDI, RSI};
+
+        // One byte always fits, even at the last normalized address. This
+        // makes the injected failure the only reason for REP to stop.
+        let mut state = build_state(input, CpuProfile::Protected);
+        state.regs.set_rcx(1);
+        for (opcode, fault) in [
+            (0xa4, ReadMemory),
+            (0xa4, WriteMemory),
+            (0xaa, WriteMemory),
+            (0xa4, ReadReg(ECX)),
+            (0xa4, ReadReg(RSI)),
+            (0xa4, ReadReg(RDI)),
+            (0xa4, WriteReg(RSI)),
+            (0xa4, WriteReg(RDI)),
+            (0xa4, WriteReg(ECX)),
+            (0xaa, ReadReg(ECX)),
+            (0xaa, ReadReg(RAX)),
+            (0xaa, ReadReg(RDI)),
+            (0xaa, WriteReg(RDI)),
+            (0xaa, WriteReg(ECX)),
+        ] {
+            let mut ctx = EmulatorContext {
+                state: state.clone(),
+                memory: input.memory,
+                fetch_bytes: input.secondary_insn,
+                fault,
+            };
+            let Err(EmulationError::EmulationError(handler)) =
+                Emulator::new(&mut ctx).emulate_first_insn(0, &[0xf3, opcode])
+            else {
+                panic!("Expected handler failure for {opcode:#x} with {fault:?}");
+            };
+            let error = handler
+                .source()
+                .unwrap()
+                .downcast_ref::<EmulationError>()
+                .unwrap();
+            assert!(matches!(
+                (fault, error),
+                (
+                    ReadMemory,
+                    EmulationError::PlatformEmulationError(PlatformError::MemoryReadFailure(_))
+                ) | (
+                    WriteMemory,
+                    EmulationError::PlatformEmulationError(PlatformError::MemoryWriteFailure(_))
+                ) | (ReadReg(_) | WriteReg(_), EmulationError::InvalidOperand(_))
+            ));
+            if !matches!(fault, WriteReg(_)) {
+                assert_eq!(ctx.memory, input.memory);
+            }
         }
     }
 
@@ -566,6 +696,13 @@ mod x86emul {
 
         let main_profiles = [CpuProfile::Protected, CpuProfile::Real, CpuProfile::Long];
         exercise_cpu_state_manager(input);
+        exercise_string_faults(input);
+        hypervisor::arch::x86::emulator::check_operands(&mut EmulatorContext {
+            state: build_state(input, CpuProfile::Long),
+            memory: input.memory,
+            fetch_bytes: input.secondary_insn,
+            fault: FaultMode::None,
+        });
 
         for insn in SUPPORTED_INSNS {
             for profile in &main_profiles {
@@ -609,13 +746,15 @@ mod x86emul {
             );
         }
 
-        run_emulation(
-            input,
-            CpuProfile::ReadOnlySegments,
-            &[0x88, 0x30],
-            true,
-            [0x88, 0x30, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-        );
+        for insn in [&[0x88, 0x30][..], &[0xa4], &[0xaa]] {
+            run_emulation(
+                input,
+                CpuProfile::ReadOnlySegments,
+                insn,
+                true,
+                input.secondary_insn,
+            );
+        }
         run_emulation(
             input,
             CpuProfile::ExpandDownSegments,
@@ -762,12 +901,11 @@ mod x86emul {
             Err(_) => return Corpus::Reject,
         };
 
-        run_harness(&input);
-
         if input.primary_insn.iter().all(|b| *b == 0) {
             return Corpus::Reject;
         }
 
+        run_harness(&input);
         Corpus::Keep
     });
 }
