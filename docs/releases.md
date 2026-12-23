@@ -66,5 +66,5 @@ and then be considered EOL.
 Starting with `v54`, snapshot/restore and live migration from the previous two
 major releases to the current release ("n-2")  is guaranteed to work, excluding
 experimental features such as postcopy. See
-[Version Compatibility](docs/live_migration.md#version-compatibility) for
+[Version Compatibility](live_migration.md#version-compatibility) for
 details.
