@@ -1701,6 +1701,30 @@ impl VfioCommon {
         );
     }
 
+    fn hide_extended_capability(
+        &mut self,
+        offset: u32,
+        size: u32,
+        next: u32,
+        previous: Option<u32>,
+    ) {
+        let end = offset + size;
+
+        for reg in (offset..end).step_by(PCI_CONFIG_REGISTER_SIZE) {
+            self.patch_reg((reg / 4) as usize, 0xffff_ffff, 0, 0xffff_ffff);
+        }
+
+        match previous {
+            Some(offset) => self.override_next_extended_cap(offset, next),
+            None => self.patch_reg(
+                (PCI_CONFIG_EXTENDED_CAPABILITY_OFFSET / 4) as usize,
+                0xffff_ffff,
+                next << PCI_EXT_CAP_NEXT_SHIFT,
+                0xffff_ffff,
+            ),
+        }
+    }
+
     fn add_extended_cap(
         &mut self,
         last_offset: u32,
@@ -1770,12 +1794,10 @@ impl VfioCommon {
 
     fn parse_extended_capabilities(&mut self) -> Result<(), VfioPciError> {
         let mut current_offset = PCI_CONFIG_EXTENDED_CAPABILITY_OFFSET;
-        let mut last_kept_offset: Option<u32> = None;
+        let mut last_kept_offset = None;
         let mut occupied: Vec<Range<u32>> = Vec::new();
 
         loop {
-            occupied.push(current_offset..current_offset + PCI_CONFIG_REGISTER_SIZE as u32);
-
             let ext_cap_hdr = self.vfio_wrapper.read_config_dword(current_offset);
 
             let cap_id: u16 = (ext_cap_hdr & 0xffff) as u16;
@@ -1784,26 +1806,38 @@ impl VfioCommon {
             if cap_next != 0
                 && (cap_next < PCI_CONFIG_EXTENDED_CAPABILITY_OFFSET
                     || !cap_next.is_multiple_of(PCI_EXT_CAP_ALIGN)
+                    || cap_next == current_offset
                     || occupied.iter().any(|used| used.start == cap_next))
             {
                 warn!("Ignoring invalid extended capability pointer {cap_next:#x}");
                 cap_next = 0;
             }
 
-            match PciExpressCapabilityId::from(cap_id) {
-                PciExpressCapabilityId::AlternativeRoutingIdentificationInterpretation
-                | PciExpressCapabilityId::ResizeableBar
-                | PciExpressCapabilityId::SingleRootIoVirtualization => match last_kept_offset {
-                    Some(offset) => self.override_next_extended_cap(offset, cap_next),
-                    None => self.patch_reg(
-                        (PCI_CONFIG_EXTENDED_CAPABILITY_OFFSET / 4) as usize,
-                        0xffff_ffff,
-                        (PciExpressCapabilityId::NullCapability as u32)
-                            | (cap_next << PCI_EXT_CAP_NEXT_SHIFT),
-                        0xffff_ffff,
-                    ),
-                },
-                _ => last_kept_offset = Some(current_offset),
+            let cap_size = match PciExpressCapabilityId::from(cap_id) {
+                PciExpressCapabilityId::AlternativeRoutingIdentificationInterpretation => {
+                    Some(PCI_EXT_CAP_ARI_SIZEOF)
+                }
+                PciExpressCapabilityId::SingleRootIoVirtualization => {
+                    Some(PCI_EXT_CAP_SRIOV_SIZEOF)
+                }
+                PciExpressCapabilityId::ResizeableBar => {
+                    let control = self
+                        .vfio_wrapper
+                        .read_config_dword(current_offset + PCI_REBAR_CTRL);
+                    let num_bars =
+                        (control & PCI_REBAR_CTRL_NBAR_MASK) >> PCI_REBAR_CTRL_NBAR_SHIFT;
+
+                    Some(PCI_REBAR_HEADER_SIZE + PCI_REBAR_ENTRY_SIZE * num_bars)
+                }
+                _ => None,
+            };
+
+            if let Some(cap_size) = cap_size {
+                self.hide_extended_capability(current_offset, cap_size, cap_next, last_kept_offset);
+                occupied.push(current_offset..current_offset + cap_size);
+            } else {
+                last_kept_offset = Some(current_offset);
+                occupied.push(current_offset..current_offset + PCI_CONFIG_REGISTER_SIZE as u32);
             }
 
             if cap_next == 0 {
@@ -3033,6 +3067,16 @@ const PCI_CONFIG_CAPABILITY_OFFSET: u32 = 0x34;
 const PCI_CONFIG_CAPABILITY_PTR_MASK: u8 = !0b11;
 // Extended capabilities register offset in the PCI config space.
 const PCI_CONFIG_EXTENDED_CAPABILITY_OFFSET: u32 = 0x100;
+// Size of the ARI capability
+const PCI_EXT_CAP_ARI_SIZEOF: u32 = 8;
+// Size of the SR-IOV capability
+const PCI_EXT_CAP_SRIOV_SIZEOF: u32 = 0x40;
+// Resizable BAR capability constants
+const PCI_REBAR_CTRL: u32 = 8;
+const PCI_REBAR_CTRL_NBAR_MASK: u32 = 0x0000_00e0;
+const PCI_REBAR_CTRL_NBAR_SHIFT: u32 = 5;
+const PCI_REBAR_HEADER_SIZE: u32 = 4;
+const PCI_REBAR_ENTRY_SIZE: u32 = 8;
 // IO BAR when first BAR bit is 1.
 const PCI_CONFIG_IO_BAR: u32 = 0x1;
 // 64-bit memory bar flag.
@@ -4365,6 +4409,11 @@ mod tests {
                 let header = (*id as u32) | (next << PCI_EXT_CAP_NEXT_SHIFT);
                 let start = *offset as usize;
                 space[start..start + 4].copy_from_slice(&header.to_le_bytes());
+                if *id == PciExpressCapabilityId::ResizeableBar
+                    && let Some(control) = space.get_mut(start + 8..start + 12)
+                {
+                    control.copy_from_slice(&(1u32 << PCI_REBAR_CTRL_NBAR_SHIFT).to_le_bytes());
+                }
             }
 
             Arc::new(MockConfigSpace {
@@ -4535,7 +4584,11 @@ mod tests {
         // device, even though that one is hidden from the guest.
         let mock = MockConfigSpace::new(&[
             (0x100, PciExpressCapabilityId::AdvancedErrorReporting, 0xff8),
-            (0xff8, PciExpressCapabilityId::SingleRootIoVirtualization, 0),
+            (
+                0xff8,
+                PciExpressCapabilityId::AlternativeRoutingIdentificationInterpretation,
+                0,
+            ),
         ]);
         let mut common = test_vfio_common_with_pasid(mock);
         assert_matches!(
