@@ -9,10 +9,12 @@ use iced_x86::Register;
 use log::debug;
 use mshv_bindings::*;
 
+use self::backend::EmulatorVcpu;
 use crate::arch::emulator::{PlatformEmulator, PlatformError};
 use crate::arch::x86::emulator::{CpuStateManager, EmulatorCpuState};
-use crate::cpu::Vcpu;
 use crate::mshv::{Error, MshvVcpu};
+
+mod backend;
 
 /// Returns how many bytes of an access at `gva` are in the first page.
 fn first_page_len(gva: u64, len: usize) -> Result<usize, PlatformError> {
@@ -79,8 +81,8 @@ fn cached_gpa(
     Some((cached_gpa & page_base) | (gva & page_offset_mask))
 }
 
-pub struct MshvEmulatorContext<'a> {
-    pub vcpu: &'a MshvVcpu,
+pub struct MshvEmulatorContext<'a, V = MshvVcpu> {
+    pub vcpu: &'a V,
     /// Initial (GVA, GPA) mapping provided by the hypervisor if the hypervisor provided a
     /// valid mapping. Used as a fast path in [`MshvEmulatorContext::translate`] to avoid a
     /// translate hypercall. `None` when the hypervisor did not provide a valid mapping.
@@ -91,7 +93,7 @@ pub struct MshvEmulatorContext<'a> {
     pub mapping_flags: u32,
 }
 
-impl MshvEmulatorContext<'_> {
+impl<V: EmulatorVcpu> MshvEmulatorContext<'_, V> {
     // Do the actual gva -> gpa translation
     #[expect(non_upper_case_globals)]
     fn translate(&self, gva: u64, flags: u32) -> Result<u64, PlatformError> {
@@ -129,10 +131,10 @@ impl MshvEmulatorContext<'_> {
             gpa
         );
 
-        let vm_ops =
-            self.vcpu.vm_ops.as_ref().ok_or_else(|| {
-                PlatformError::MemoryReadFailure(Error::MissingEmulatorVmOps.into())
-            })?;
+        let vm_ops = self
+            .vcpu
+            .vm_ops()
+            .ok_or_else(|| PlatformError::MemoryReadFailure(Error::MissingEmulatorVmOps.into()))?;
         if vm_ops.guest_mem_read(gpa, data).is_err() {
             vm_ops
                 .mmio_read(gpa, data)
@@ -171,10 +173,10 @@ impl MshvEmulatorContext<'_> {
             gpa
         );
 
-        let vm_ops =
-            self.vcpu.vm_ops.as_ref().ok_or_else(|| {
-                PlatformError::MemoryWriteFailure(Error::MissingEmulatorVmOps.into())
-            })?;
+        let vm_ops = self
+            .vcpu
+            .vm_ops()
+            .ok_or_else(|| PlatformError::MemoryWriteFailure(Error::MissingEmulatorVmOps.into()))?;
         if vm_ops.guest_mem_write(gpa, data).is_err() {
             vm_ops
                 .mmio_write(gpa, data)
@@ -190,13 +192,10 @@ impl MshvEmulatorContext<'_> {
         old_state: &<Self as PlatformEmulator>::CpuState,
         new_state: &<Self as PlatformEmulator>::CpuState,
     ) -> Result<(), PlatformError> {
-        if cpu_id != self.vcpu.vp_index as usize {
+        let vp_index = self.vcpu.vp_index();
+        if cpu_id != vp_index as usize {
             return Err(PlatformError::SetCpuStateFailure(
-                Error::CpuIdMismatch {
-                    cpu_id,
-                    vp_index: self.vcpu.vp_index,
-                }
-                .into(),
+                Error::CpuIdMismatch { cpu_id, vp_index }.into(),
             ));
         }
 
@@ -213,10 +212,9 @@ impl MshvEmulatorContext<'_> {
             // registers. Use the VP register page to write only segments,
             // avoiding IOCTLs for other special registers (tr, ldt, gdt,
             // idt, cr*, efer, etc.) that emulation never modifies.
-            if let Some(reg_page) = self.vcpu.fd.get_vp_reg_page() {
-                let vp_reg_page = reg_page.0;
+            if let Some(vp_reg_page) = self.vcpu.vp_reg_page() {
                 let sregs: SpecialRegisters = new_state.sregs.into();
-                // SAFETY: vp_reg_page is a valid mapped pointer
+                // SAFETY: EmulatorVcpu guarantees exclusive access to a valid page.
                 unsafe {
                     (*vp_reg_page).__bindgen_anon_3.__bindgen_anon_1.cs = sregs.cs.into();
                     (*vp_reg_page).__bindgen_anon_3.__bindgen_anon_1.ds = sregs.ds.into();
@@ -239,7 +237,7 @@ impl MshvEmulatorContext<'_> {
 }
 
 /// Platform emulation for Hyper-V
-impl PlatformEmulator for MshvEmulatorContext<'_> {
+impl<V: EmulatorVcpu> PlatformEmulator for MshvEmulatorContext<'_, V> {
     type CpuState = EmulatorCpuState;
 
     fn read_memory(&self, gva: u64, data: &mut [u8]) -> Result<(), PlatformError> {
@@ -262,13 +260,10 @@ impl PlatformEmulator for MshvEmulatorContext<'_> {
     }
 
     fn cpu_state(&self, cpu_id: usize) -> Result<Self::CpuState, PlatformError> {
-        if cpu_id != self.vcpu.vp_index as usize {
+        let vp_index = self.vcpu.vp_index();
+        if cpu_id != vp_index as usize {
             return Err(PlatformError::GetCpuStateFailure(
-                Error::CpuIdMismatch {
-                    cpu_id,
-                    vp_index: self.vcpu.vp_index,
-                }
-                .into(),
+                Error::CpuIdMismatch { cpu_id, vp_index }.into(),
             ));
         }
 
@@ -281,10 +276,9 @@ impl PlatformEmulator for MshvEmulatorContext<'_> {
         // from special registers. Read them directly from the VP register
         // page to avoid IOCTLs for other special registers (tr, ldt, gdt,
         // idt, cr2, apic_base, etc.) that emulation doesn't use.
-        let sregs = if let Some(reg_page) = self.vcpu.fd.get_vp_reg_page() {
-            let vp_reg_page = reg_page.0;
+        let sregs = if let Some(vp_reg_page) = self.vcpu.vp_reg_page() {
             let mut mshv_sregs = SpecialRegisters::default();
-            // SAFETY: vp_reg_page is a valid mapped pointer
+            // SAFETY: EmulatorVcpu guarantees exclusive access to a valid page.
             unsafe {
                 mshv_sregs.cs = (*vp_reg_page).__bindgen_anon_3.__bindgen_anon_1.cs.into();
                 mshv_sregs.ds = (*vp_reg_page).__bindgen_anon_3.__bindgen_anon_1.ds.into();
@@ -309,13 +303,10 @@ impl PlatformEmulator for MshvEmulatorContext<'_> {
     }
 
     fn set_cpu_state(&self, cpu_id: usize, state: Self::CpuState) -> Result<(), PlatformError> {
-        if cpu_id != self.vcpu.vp_index as usize {
+        let vp_index = self.vcpu.vp_index();
+        if cpu_id != vp_index as usize {
             return Err(PlatformError::SetCpuStateFailure(
-                Error::CpuIdMismatch {
-                    cpu_id,
-                    vp_index: self.vcpu.vp_index,
-                }
-                .into(),
+                Error::CpuIdMismatch { cpu_id, vp_index }.into(),
             ));
         }
 
@@ -332,7 +323,7 @@ impl PlatformEmulator for MshvEmulatorContext<'_> {
 
     fn fetch(&self, ip: u64, instruction_bytes: &mut [u8]) -> Result<(), PlatformError> {
         let rip =
-            self.cpu_state(self.vcpu.vp_index as usize)?
+            self.cpu_state(self.vcpu.vp_index() as usize)?
                 .linearize(Register::CS, ip, false)?;
         self.read_memory_flags(
             rip,
