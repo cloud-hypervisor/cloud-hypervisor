@@ -151,6 +151,11 @@ pub fn default_platformconfig_vfio_p2p_dma() -> bool {
     true
 }
 
+#[cfg(all(target_arch = "aarch64", feature = "kvm"))]
+pub fn default_platformconfig_gic_vpe() -> bool {
+    true
+}
+
 #[serde_with::skip_serializing_none]
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct PlatformConfig {
@@ -189,6 +194,9 @@ pub struct PlatformConfig {
     pub iommufd_fd: ExternalFd,
     #[serde(default = "default_platformconfig_vfio_p2p_dma")]
     pub vfio_p2p_dma: bool,
+    #[cfg(all(target_arch = "aarch64", feature = "kvm"))]
+    #[serde(default = "default_platformconfig_gic_vpe")]
+    pub gic_vpe: bool,
     #[serde(default)]
     pub vm_type: VmType,
 }
