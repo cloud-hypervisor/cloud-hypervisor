@@ -7,7 +7,7 @@
 
 use std::os::unix::net::UnixListener;
 use std::sync::mpsc;
-use std::{cmp, io, path, result};
+use std::{cmp, io, result};
 
 use gdbstub::arch::Arch;
 use gdbstub::common::{Signal, Tid};
@@ -540,14 +540,10 @@ impl run_blocking::BlockingEventLoop for GdbEventLoop {
     }
 }
 
-pub(crate) fn gdb_thread(mut gdbstub: GdbStub, path: &path::Path) {
-    let listener = match UnixListener::bind(path) {
-        Ok(s) => s,
-        Err(e) => {
-            error!("Failed to create a Unix domain socket listener: {e}");
-            return;
-        }
-    };
+pub(crate) fn gdb_thread(mut gdbstub: GdbStub, listener: &UnixListener) {
+    // Safe to unwrap since the listener was bound to a local path.
+    let local_addr = listener.local_addr().unwrap();
+    let path = local_addr.as_pathname().unwrap();
     info!("Waiting for a GDB connection on {}...", path.display());
 
     let (stream, addr) = match listener.accept() {
