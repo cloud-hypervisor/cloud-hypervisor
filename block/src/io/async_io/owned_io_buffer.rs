@@ -34,7 +34,15 @@ impl OwnedIoBufferStorage {
             return Ok(Self::Vec(vec![0; len]));
         }
 
-        let alloc_len = len.max(1).next_multiple_of(alignment);
+        let alloc_len = len
+            .max(1)
+            .checked_next_multiple_of(alignment)
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("Buffer length {len} overflows when aligned to {alignment} bytes"),
+                )
+            })?;
         let layout = Layout::from_size_align(alloc_len, alignment)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
         // SAFETY: layout has non-zero size because alloc_len is at least 1.
@@ -170,5 +178,16 @@ impl OwnedIoBuffer {
     /// Returns the total number of bytes described by the retained iovecs.
     pub fn total_len(&self) -> usize {
         self.iovecs.iter().map(|iov| iov.iov_len).sum()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_new_rejects_length_overflow() {
+        let err = OwnedIoBuffer::new(usize::MAX, 512).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
     }
 }
