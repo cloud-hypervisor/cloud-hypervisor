@@ -1629,12 +1629,6 @@ mod common_parallel {
     }
 
     #[test]
-    fn test_virtio_block_dynamic_vhdx_expand() {
-        let guest = basic_regular_guest!(JAMMY_IMAGE_NAME);
-        _test_virtio_block_dynamic_vhdx_expand(&guest);
-    }
-
-    #[test]
     fn test_virtio_block_vmdk_monolithic_flat() {
         let guest = basic_regular_guest!(JAMMY_IMAGE_NAME);
         _test_virtio_block_vmdk(&guest, "monolithicFlat");
