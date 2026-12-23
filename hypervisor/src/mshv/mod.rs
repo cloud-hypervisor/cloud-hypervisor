@@ -303,7 +303,6 @@ enum Error {
     #[cfg(target_arch = "x86_64")]
     #[error("Invalid emulator memory access at {gva:#x} with length {len}")]
     InvalidEmulatorMemoryAccess { gva: u64, len: usize },
-    #[cfg(target_arch = "x86_64")]
     #[error("Emulator VM operations are unavailable")]
     MissingEmulatorVmOps,
     #[cfg(target_arch = "x86_64")]
@@ -312,6 +311,9 @@ enum Error {
     #[cfg(target_arch = "aarch64")]
     #[error("Failed to decode instruction using syndrome register")]
     DecodeSyndrome,
+    #[cfg(target_arch = "aarch64")]
+    #[error("Cannot advance emulator PC {0:#x}")]
+    InvalidEmulatorPc(u64),
 }
 
 /// Wrapper over mshv system ioctls.
