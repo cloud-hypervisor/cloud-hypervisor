@@ -300,6 +300,15 @@ enum Error {
     #[cfg(target_arch = "x86_64")]
     #[error("CPU id {cpu_id} does not match vCPU index {vp_index}")]
     CpuIdMismatch { cpu_id: usize, vp_index: u8 },
+    #[cfg(target_arch = "x86_64")]
+    #[error("Invalid emulator memory access at {gva:#x} with length {len}")]
+    InvalidEmulatorMemoryAccess { gva: u64, len: usize },
+    #[cfg(target_arch = "x86_64")]
+    #[error("Emulator VM operations are unavailable")]
+    MissingEmulatorVmOps,
+    #[cfg(target_arch = "x86_64")]
+    #[error("Intercept instruction byte count {count} exceeds buffer length {capacity}")]
+    InvalidInstructionByteCount { count: usize, capacity: usize },
     #[cfg(target_arch = "aarch64")]
     #[error("Failed to decode instruction using syndrome register")]
     DecodeSyndrome,
@@ -726,6 +735,9 @@ impl cpu::Vcpu for MshvVcpu {
                 | hv_message_type_HVMSG_GPA_INTERCEPT) => {
                     let info = x.to_memory_info().unwrap();
                     let insn_len = info.instruction_byte_count as usize;
+                    let insn_bytes =
+                        emulator::intercept_instruction_bytes(&info.instruction_bytes, insn_len)
+                            .map_err(|e| cpu::HypervisorCpuError::RunVcpu(e.into()))?;
                     let gva = info.guest_virtual_address;
                     let gpa = info.guest_physical_address;
 
@@ -761,11 +773,7 @@ impl cpu::Vcpu for MshvVcpu {
 
                     // Emulate the trapped instruction, and only the first one.
                     let new_state = emul
-                        .emulate_insn_stream(
-                            &old_state,
-                            &info.instruction_bytes[..insn_len],
-                            Some(1),
-                        )
+                        .emulate_insn_stream(&old_state, insn_bytes, Some(1))
                         .map_err(|e| cpu::HypervisorCpuError::RunVcpu(e.into()))?;
 
                     // Set CPU state back.
