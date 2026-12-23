@@ -1979,7 +1979,10 @@ impl MemoryManager {
                 epoll_fd,
                 epoll::ControlOptions::EPOLL_CTL_ADD,
                 uffd.fd().as_raw_fd(),
-                epoll::Event::new(epoll::Events::EPOLLIN, idx as u64),
+                epoll::Event::new(
+                    epoll::Events::EPOLLIN | epoll::Events::EPOLLEXCLUSIVE,
+                    idx as u64,
+                ),
             )
             .map_err(io::Error::other)?;
         }
@@ -2040,7 +2043,10 @@ impl MemoryManager {
                         epoll_fd,
                         epoll::ControlOptions::EPOLL_CTL_ADD,
                         uffds[idx].1.fd().as_raw_fd(),
-                        epoll::Event::new(epoll::Events::EPOLLIN, idx as u64),
+                        epoll::Event::new(
+                            epoll::Events::EPOLLIN | epoll::Events::EPOLLEXCLUSIVE,
+                            idx as u64,
+                        ),
                     )
                     .map_err(io::Error::other)?;
                 }
