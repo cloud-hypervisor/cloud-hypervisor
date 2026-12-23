@@ -18,7 +18,8 @@ use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottabl
 
 use crate::PciBdf;
 use crate::configuration::{
-    PciBarConfiguration, PciBarRegionType, PciBridgeSubclass, PciClassCode, PciConfiguration,
+    PciBarConfiguration, PciBarRegionType, PciBridgeSubclass, PciCapability, PciCapabilityId,
+    PciClassCode, PciConfiguration,
 };
 use crate::device::{DeviceRelocation, PciDevice, UNASSIGNED_BAR_ADDRESS};
 
@@ -59,6 +60,27 @@ pub enum PciRootError {
 }
 pub(crate) type Result<T> = result::Result<T, PciRootError>;
 
+struct RootPcieCapability;
+
+impl PciCapability for RootPcieCapability {
+    fn bytes(&self) -> &[u8] {
+        const VERSION: u8 = 2;
+        const ROOT_COMPLEX_INTEGRATED_ENDPOINT: u8 = 0x9;
+        const ROLE_BASED_ERROR_REPORTING: u8 = 1 << 7;
+        const PAYLOAD: [u8; 0x3c - 2] = {
+            let mut bytes = [0; 0x3c - 2];
+            bytes[0] = (ROOT_COMPLEX_INTEGRATED_ENDPOINT << 4) | VERSION;
+            bytes[3] = ROLE_BASED_ERROR_REPORTING;
+            bytes
+        };
+        &PAYLOAD
+    }
+
+    fn id(&self) -> PciCapabilityId {
+        PciCapabilityId::PciExpress
+    }
+}
+
 /// Emulates the PCI Root bridge device.
 pub struct PciRoot {
     /// Configuration space.
@@ -68,24 +90,25 @@ pub struct PciRoot {
 impl PciRoot {
     /// Create an empty PCI root bridge.
     pub fn new(config: Option<PciConfiguration>) -> Self {
-        if let Some(config) = config {
-            PciRoot { config }
-        } else {
-            PciRoot {
-                config: PciConfiguration::new(
-                    VENDOR_ID_INTEL,
-                    DEVICE_ID_INTEL_VIRT_PCIE_HOST,
-                    0,
-                    PciClassCode::BridgeDevice,
-                    &PciBridgeSubclass::HostBridge,
-                    None,
-                    0,
-                    0,
-                    None,
-                    None,
-                ),
-            }
-        }
+        let config = config.unwrap_or_else(|| {
+            let mut config = PciConfiguration::new(
+                VENDOR_ID_INTEL,
+                DEVICE_ID_INTEL_VIRT_PCIE_HOST,
+                0,
+                PciClassCode::BridgeDevice,
+                &PciBridgeSubclass::HostBridge,
+                None,
+                0,
+                0,
+                None,
+                None,
+            );
+            config
+                .add_capability(&RootPcieCapability)
+                .expect("PCI Express capability fits in empty host bridge configuration space");
+            config
+        });
+        PciRoot { config }
     }
 }
 
@@ -804,6 +827,32 @@ mod tests {
             Arc::new(Bus::new()),
             Arc::new(Bus::new()),
         )
+    }
+
+    #[test]
+    fn host_bridge_advertises_pcie_capability() {
+        let mut config_mmio = PciConfigMmio::new(Arc::new(Mutex::new(setup_bus())));
+        let mut status = [0; 2];
+        config_mmio.read(0, 0x06, &mut status);
+        assert_ne!(u16::from_le_bytes(status) & (1 << 4), 0);
+
+        let mut pointer = [0];
+        config_mmio.read(0, 0x34, &mut pointer);
+        assert!((0x40..=0xc4).contains(&pointer[0]));
+        assert_eq!(pointer[0] & 3, 0);
+        let offset = u64::from(pointer[0]);
+
+        let mut capability = [0; 4];
+        config_mmio.read(0, offset, &mut capability);
+        assert_eq!(capability, [0x10, 0, 0x92, 0]);
+
+        config_mmio.write(0, offset + 2, &[0xff, 0xff]);
+        config_mmio.read(0, offset, &mut capability);
+        assert_eq!(capability, [0x10, 0, 0x92, 0]);
+
+        let mut device_capabilities = [0; 4];
+        config_mmio.read(0, offset + 4, &mut device_capabilities);
+        assert_eq!(u32::from_le_bytes(device_capabilities), 1 << 15);
     }
 
     #[test]
