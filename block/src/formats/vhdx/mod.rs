@@ -121,6 +121,7 @@ mod tests {
     use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
     use vmm_sys_util::tempfile::TempFile;
 
+    use super::test_util::create_dynamic_vhdx;
     use crate::ImageType;
     use crate::factory::{DiskOpenOptions, open_disk};
     use crate::test_util::shared::QemuImgCommand;
@@ -131,6 +132,59 @@ mod tests {
     #[test]
     fn direct_io_4k_vhdx() {
         check_direct_io_4k(ImageType::Vhdx, "vhdx", "");
+    }
+
+    #[test]
+    fn dynamic_vhdx_expands_to_full_capacity() {
+        const MIB: usize = 1 << 20;
+        const DISK_SIZE: u64 = 100 << 20;
+        const DATA_ADDRESS: GuestAddress = GuestAddress(0x10000);
+
+        let image = create_dynamic_vhdx(100, None);
+        assert_eq!(fs::metadata(image.as_path()).unwrap().len(), 8 << 20);
+        let options = DiskOpenOptions {
+            path: image.as_path(),
+            readonly: false,
+            direct: false,
+            sparse: false,
+            backing_files: false,
+            disable_io_uring: true,
+            disable_aio: true,
+        };
+        let mem = Arc::new(
+            GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), MIB + 0x20000)]).unwrap(),
+        );
+        mem.write_slice(&vec![0xa5; MIB], DATA_ADDRESS).unwrap();
+        {
+            let disk = open_disk(&options, ImageType::Vhdx).unwrap();
+            assert_eq!(disk.logical_size().unwrap(), DISK_SIZE);
+            let mut io = disk.create_async_io(16).unwrap();
+            for offset in (0..DISK_SIZE).step_by(MIB) {
+                execute_virtio_blk_request(
+                    io.as_mut(),
+                    &mem,
+                    VIRTIO_BLK_T_OUT,
+                    offset,
+                    (DATA_ADDRESS, MIB),
+                    DISK_SIZE,
+                    1,
+                );
+            }
+            assert_eq!(fs::metadata(image.as_path()).unwrap().len(), 112 << 20);
+            execute_virtio_blk_request(
+                io.as_mut(),
+                &mem,
+                VIRTIO_BLK_T_FLUSH,
+                0,
+                (DATA_ADDRESS, 0),
+                DISK_SIZE,
+                2,
+            );
+        }
+
+        QemuImgCommand::new()
+            .check(image.as_path().to_str().unwrap())
+            .run("Expanded VHDX failed its consistency check");
     }
 
     fn assert_data_round_trip(direct: bool) {
