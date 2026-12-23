@@ -2250,6 +2250,13 @@ impl VfioCommon {
     }
 
     pub(crate) fn read_config_register(&mut self, reg_idx: usize) -> u32 {
+        // If the patch emulates the whole register, directly return the patch value
+        if let Some(patch) = self.patches.get(&reg_idx)
+            && patch.mask == 0xffff_ffff
+        {
+            return patch.patch;
+        }
+
         // When reading the BARs, we trap it and return what comes
         // from our local configuration space. We want the guest to
         // use that and not the VFIO device BARs as it does not map
@@ -4344,6 +4351,7 @@ mod tests {
 
     struct MockConfigSpace {
         space: Mutex<Vec<u8>>,
+        reads: Mutex<Vec<u64>>,
     }
 
     impl MockConfigSpace {
@@ -4358,6 +4366,7 @@ mod tests {
 
             Arc::new(MockConfigSpace {
                 space: Mutex::new(space),
+                reads: Mutex::new(Vec::new()),
             })
         }
 
@@ -4370,6 +4379,7 @@ mod tests {
 
     impl Vfio for MockConfigSpace {
         fn region_read(&self, _index: u32, offset: u64, data: &mut [u8]) {
+            self.reads.lock().unwrap().push(offset);
             let space = self.space.lock().unwrap();
             let start = offset as usize;
             data.copy_from_slice(&space[start..start + data.len()]);
@@ -4540,6 +4550,22 @@ mod tests {
             common.parse_extended_capabilities(),
             Err(VfioPciError::ExtendedCapNoSpace(_))
         );
+    }
+
+    #[test]
+    fn fully_patched_config_reads_do_not_access_device() {
+        let mock = MockConfigSpace::new(&[]);
+        mock.write_config_dword(0x40, 0xaabb_ccdd);
+        mock.write_config_dword(0x50, 0xaabb_ccdd);
+        let mut common = test_vfio_common(Arc::clone(&mock), None);
+        common.patch_reg(0x40 / 4, 0xffff_ffff, 0x1122_3344, 0xffff_ffff);
+        common.patch_reg(0x50 / 4, 0x0000_ffff, 0x1234, 0x0000_ffff);
+
+        assert_eq!(common.read_config_register(0x40 / 4), 0x1122_3344);
+        assert!(mock.reads.lock().unwrap().is_empty());
+
+        assert_eq!(common.read_config_register(0x50 / 4), 0xaabb_1234);
+        assert!(mock.reads.lock().unwrap().contains(&0x50));
     }
 
     #[test]
