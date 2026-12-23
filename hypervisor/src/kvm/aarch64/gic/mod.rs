@@ -6,7 +6,7 @@ mod dist_regs;
 mod icc_regs;
 mod redist_regs;
 
-use dist_regs::{get_dist_regs, read_ctlr, set_dist_regs, write_ctlr};
+use dist_regs::{disable_vpe, get_dist_regs, read_ctlr, set_dist_regs, write_ctlr};
 use icc_regs::{get_icc_regs, set_icc_regs};
 use kvm_ioctls::DeviceFd;
 use redist_regs::{get_gicr_typers, get_redist_regs, set_redist_regs};
@@ -116,6 +116,9 @@ pub struct KvmGicV3Its {
 
     /// Number of CPUs handled by the device
     vcpu_count: u64,
+
+    /// Whether GICv4.1 vPE allocation (for direct vSGI and vLPI injection) is enabled
+    vpe: bool,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -246,6 +249,11 @@ impl KvmGicV3Its {
             )?;
         }
 
+        // Disabling vPEs must happen before GIC initialization
+        if !self.vpe {
+            disable_vpe(&self.device)?;
+        }
+
         // Finalize the GIC.
         Self::set_device_attribute(
             &self.device,
@@ -312,6 +320,7 @@ impl KvmGicV3Its {
             msi_addr: config.msi_addr,
             msi_size: config.msi_size,
             vcpu_count: config.vcpu_count,
+            vpe: config.vpe,
         };
 
         gic_device.init_device_attributes(vm, config.nr_irqs, config.maintenance_irq)?;
@@ -365,6 +374,7 @@ impl Vgic for KvmGicV3Its {
             msi_size: self.msi_size,
             nr_irqs: 0,
             maintenance_irq: None,
+            vpe: self.vpe,
         }
     }
 
@@ -525,13 +535,32 @@ impl Vgic for KvmGicV3Its {
 
 #[cfg(test)]
 mod tests {
+    use std::result;
+
+    use kvm_ioctls::DeviceFd;
+
     use crate::HypervisorVmConfig;
+    use crate::aarch64::gic::dist_regs::{GICD_TYPER2, GICD_TYPER2_NASSGICAP};
     use crate::aarch64::gic::{
         get_dist_regs, get_gicr_typers, get_icc_regs, get_redist_regs, set_dist_regs, set_icc_regs,
         set_redist_regs,
     };
-    use crate::arch::aarch64::gic::{Vgic, VgicConfig};
-    use crate::kvm::KvmGicV3Its;
+    use crate::arch::aarch64::gic::{Error, Vgic, VgicConfig};
+    use crate::kvm::kvm_bindings::{KVM_DEV_ARM_VGIC_GRP_DIST_REGS, kvm_device_attr};
+    use crate::kvm::{KvmGicV3Its, KvmVm};
+
+    fn read_typer2(gic: &DeviceFd) -> result::Result<u32, kvm_ioctls::Error> {
+        let mut val = 0;
+        let mut attr = kvm_device_attr {
+            group: KVM_DEV_ARM_VGIC_GRP_DIST_REGS,
+            attr: u64::from(GICD_TYPER2),
+            addr: &raw mut val as u64,
+            flags: 0,
+        };
+        // SAFETY: `attr.addr` points to a valid mutable u32 for the ioctl duration.
+        unsafe { gic.get_device_attr(&mut attr) }?;
+        Ok(val)
+    }
 
     fn create_test_vgic_config() -> VgicConfig {
         VgicConfig {
@@ -546,6 +575,7 @@ mod tests {
             msi_size: 0x02_0000,
             nr_irqs: 256,
             maintenance_irq: None,
+            vpe: true,
         }
     }
 
@@ -624,6 +654,7 @@ mod tests {
             msi_size: 0x02_0000,
             nr_irqs: 256,
             maintenance_irq: None,
+            vpe: true,
         }
     }
 
@@ -671,5 +702,42 @@ mod tests {
 
         assert_eq!(get_redist_regs(&gic.device, &typer0).unwrap(), expected0);
         assert_eq!(get_redist_regs(&gic.device, &typer1).unwrap(), expected1);
+    }
+
+    #[test]
+    fn test_create_gic_vpe_off() {
+        let hv = crate::new().unwrap();
+        let pre_init_supported = {
+            let probe_vm = hv.create_vm(HypervisorVmConfig::default()).unwrap();
+            let _ = probe_vm.create_vcpu(0, None).unwrap();
+            let dev =
+                KvmGicV3Its::create_device(probe_vm.as_any().downcast_ref::<KvmVm>().unwrap())
+                    .unwrap();
+            read_typer2(&dev).is_ok()
+        };
+
+        let vm = hv.create_vm(HypervisorVmConfig::default()).unwrap();
+        let vcpu = vm.create_vcpu(0, None).unwrap();
+        let mut kvi = vcpu.create_vcpu_init();
+        vm.get_preferred_target(&mut kvi).unwrap();
+        vcpu.vcpu_init(&kvi).unwrap();
+
+        let mut config = create_test_vgic_config();
+        config.vpe = false;
+        if !pre_init_supported {
+            assert!(matches!(
+                KvmGicV3Its::new(&*vm, &config),
+                Err(Error::DisableGicVpe(_))
+            ));
+            return;
+        }
+
+        let mut gic = KvmGicV3Its::new(&*vm, &config).expect("Cannot create gic");
+        assert!(!gic.config().vpe);
+        assert_eq!(read_typer2(&gic.device).unwrap() & GICD_TYPER2_NASSGICAP, 0);
+
+        let snapshot = gic.state().unwrap();
+        gic.set_state(&snapshot).unwrap();
+        assert_eq!(read_typer2(&gic.device).unwrap() & GICD_TYPER2_NASSGICAP, 0);
     }
 }

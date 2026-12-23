@@ -129,6 +129,7 @@ impl Gic {
             msi_size: layout::GIC_V3_ITS_SIZE,
             nr_irqs: layout::IRQ_NUM,
             maintenance_irq: None,
+            vpe: true,
         })
     }
 

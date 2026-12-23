@@ -27,6 +27,9 @@ pub enum Error {
     /// Error while getting device attributes for the GIC.
     #[error("Failed getting device attributes for the GIC")]
     GetDeviceAttribute(#[source] HypervisorDeviceError),
+    /// Error while disabling GIC vPE allocation.
+    #[error("Disabling GIC vPE allocation requires host kernel support (Linux v6.17+)")]
+    DisableGicVpe(#[source] Box<Error>),
 }
 pub type Result<T> = result::Result<T, Error>;
 
@@ -41,6 +44,7 @@ pub struct VgicConfig {
     pub msi_size: u64,
     pub nr_irqs: u32,
     pub maintenance_irq: Option<u32>,
+    pub vpe: bool,
 }
 
 #[derive(Clone, Serialize)]
