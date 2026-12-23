@@ -15,6 +15,8 @@ use crate::arch::x86::emulator::{CpuStateManager, EmulatorCpuState};
 use crate::mshv::{Error, MshvVcpu};
 
 mod backend;
+#[cfg(fuzzing)]
+pub mod fuzz;
 
 /// Returns how many bytes of an access at `gva` are in the first page.
 fn first_page_len(gva: u64, len: usize) -> Result<usize, PlatformError> {

@@ -436,6 +436,7 @@ dependencies = [
  "libc",
  "log",
  "mshv-bindings",
+ "mshv-ioctls",
  "serde",
  "serde_json",
  "serde_with",
@@ -646,6 +647,18 @@ dependencies = [
  "serde_derive",
  "vmm-sys-util",
  "zerocopy",
+]
+
+[[package]]
+name = "mshv-ioctls"
+version = "0.7.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a282f87d11105de6fca8e4b0a61833508db1198c0141c17ddf244224f8b0a2e9"
+dependencies = [
+ "libc",
+ "mshv-bindings",
+ "thiserror",
+ "vmm-sys-util",
 ]
 
 [[package]]
@@ -1115,6 +1128,8 @@ dependencies = [
  "kvm-ioctls",
  "libc",
  "log",
+ "mshv-bindings",
+ "mshv-ioctls",
  "thiserror",
  "vfio-bindings",
  "vm-memory",
