@@ -906,6 +906,11 @@ mod x86emul {
         }
 
         run_harness(&input);
+        hypervisor::mshv::emulator::fuzz::replay(
+            &build_state(&input, CpuProfile::Long),
+            &input.primary_insn,
+            input.selector,
+        );
         Corpus::Keep
     });
 }

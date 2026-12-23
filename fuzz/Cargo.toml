@@ -12,7 +12,7 @@ cargo-fuzz = true
 default = ["mshv_emulator"]
 igvm = []
 ivshmem = []
-mshv_emulator = ["dep:iced-x86", "hypervisor/mshv_emulator"]
+mshv_emulator = ["dep:iced-x86", "hypervisor/mshv", "vmm/mshv"]
 pvmemcontrol = []
 
 [dependencies]

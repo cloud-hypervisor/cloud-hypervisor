@@ -3,6 +3,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+#[cfg(feature = "mshv")]
+use crate::arch::x86::emulator::Emulator;
+
+#[cfg(feature = "mshv")]
+impl<T: CpuStateManager> Emulator<'_, T> {
+    pub(crate) fn supports_code(code: Code) -> bool {
+        Self::get_handler(code).is_some()
+    }
+}
 
 /// Check operand contracts that the instruction dispatcher normally enforces.
 pub fn check_operands<T: CpuStateManager>(platform: &mut dyn PlatformEmulator<CpuState = T>) {
