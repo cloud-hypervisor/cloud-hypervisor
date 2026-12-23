@@ -451,6 +451,11 @@ mod tests {
         assert_eq!(read.len, 0);
         assert!(!read.eof);
         assert_ne!(pkt.flags() & VSOCK_FLAGS_SEQ_EOM, 0);
+        assert_eq!(
+            // SAFETY: peer owns a connected socket descriptor.
+            unsafe { libc::shutdown(peer.as_raw_fd(), libc::SHUT_WR) },
+            0
+        );
         drop(peer);
         assert!(
             transport
