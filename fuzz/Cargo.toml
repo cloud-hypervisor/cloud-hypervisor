@@ -12,7 +12,7 @@ cargo-fuzz = true
 default = ["mshv_emulator"]
 igvm = []
 ivshmem = []
-mshv_emulator = ["hypervisor/mshv_emulator"]
+mshv_emulator = ["dep:iced-x86", "hypervisor/mshv_emulator"]
 pvmemcontrol = []
 
 [dependencies]
@@ -23,7 +23,7 @@ block = { path = "../block", features = ["test-utils"] }
 crc-any = "3.0.0"
 devices = { path = "../devices" }
 epoll = "4.4.0"
-hypervisor = { path = "../hypervisor", features = ["mshv_emulator"] }
+hypervisor = { path = "../hypervisor" }
 libc = "0.2.186"
 libfuzzer-sys = "0.4.12"
 linux-loader = { version = "0.14.0", features = ["bzimage", "elf", "pe"] }
@@ -44,6 +44,12 @@ vmm-sys-util = "0.15.0"
 zerocopy = { version = "0.8.50", default-features = false, features = [
   "derive",
 ] }
+
+[target.'cfg(target_arch = "x86_64")'.dependencies]
+iced-x86 = { version = "1.21.0", default-features = false, optional = true }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fuzzing)'] }
 
 # Prevent this from interfering with workspaces
 [workspace]
