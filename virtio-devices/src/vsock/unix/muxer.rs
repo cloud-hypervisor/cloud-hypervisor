@@ -1003,6 +1003,23 @@ mod tests {
     const PEER_CID: u32 = 3;
     const PEER_BUF_ALLOC: u32 = 64 * 1024;
 
+    fn assert_peer_closed(stream: &mut UnixStream) {
+        // Wait out any parallel test subprocess between fork() and exec() holding a copy of the
+        // closed CLOEXEC descriptor.
+        stream.set_nonblocking(false).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        assert_eq!(stream.read_to_end(&mut Vec::new()).unwrap(), 0);
+    }
+
+    fn close_stream(stream: UnixStream) {
+        // Shut down both sides before dropping so EPOLLIN and EPOLLHUP are visible to the peer
+        // even while a parallel test subprocess still holds an inherited CLOEXEC descriptor.
+        stream.shutdown(Shutdown::Both).unwrap();
+        drop(stream);
+    }
+
     struct MuxerTestContext {
         _vsock_test_ctx: VsockTestContext,
         pkt: VsockPacket,
@@ -1507,14 +1524,11 @@ mod tests {
     fn test_local_close() {
         let peer_port = 1025;
         let mut ctx = MuxerTestContext::new("local_close");
-        let local_port;
-        {
-            let (_stream, local_port_) = ctx.local_connect(peer_port);
-            local_port = local_port_;
-        }
-        // Local var `_stream` was now dropped, thus closing the local stream. After the muxer gets
-        // notified via EPOLLIN, it should attempt to gracefully shutdown the connection, issuing a
-        // VSOCK_OP_SHUTDOWN with both no-more-send and no-more-recv indications set.
+        let (stream, local_port) = ctx.local_connect(peer_port);
+        close_stream(stream);
+        // After the local stream closes and the muxer gets notified via EPOLLIN, it should attempt
+        // to gracefully shutdown the connection, issuing a VSOCK_OP_SHUTDOWN with both
+        // no-more-send and no-more-recv indications set.
         ctx.notify_muxer();
         assert!(ctx.muxer.has_pending_rx());
         ctx.recv();
@@ -1659,8 +1673,7 @@ mod tests {
         assert!(!ctx.muxer.conn_map.contains_key(&key));
 
         // The muxer should also drop / close the local Unix socket for this connection.
-        let mut buf = vec![0u8; 16];
-        assert_eq!(stream.read(buf.as_mut_slice()).unwrap(), 0);
+        assert_peer_closed(&mut stream);
     }
 
     #[test]
@@ -1788,9 +1801,7 @@ mod tests {
             assert_eq!(ctx.pkt.op(), uapi::VSOCK_OP_RESPONSE);
             assert_eq!(ctx.pkt.src_port(), local_port);
             assert_eq!(ctx.pkt.dst_port(), peer_port as u32);
-            {
-                let _stream = listener.accept();
-            }
+            close_stream(listener.accept());
             ctx.notify_muxer();
             ctx.recv();
             assert_eq!(ctx.pkt.op(), uapi::VSOCK_OP_SHUTDOWN);
