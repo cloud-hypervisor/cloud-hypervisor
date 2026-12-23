@@ -10,6 +10,8 @@ use std::io::{Read, Write, stdout};
 use std::net::TcpListener;
 use std::num::NonZeroU32;
 use std::os::unix::io::{AsRawFd, FromRawFd, RawFd};
+#[cfg(feature = "guest_debug")]
+use std::os::unix::net::UnixListener;
 use std::panic::AssertUnwindSafe;
 #[cfg(feature = "guest_debug")]
 use std::path::PathBuf;
@@ -207,6 +209,14 @@ pub enum Error {
     /// The API server socket is already in use by another running instance
     #[error("API socket {0:?} is already in use by another running instance")]
     ApiSocketInUse(path::PathBuf),
+
+    #[cfg(feature = "guest_debug")]
+    #[error("Error binding GDB socket {path:?}")]
+    GdbSocketBind {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
 
     #[cfg(feature = "guest_debug")]
     #[error("Failed to start the GDB thread")]
@@ -832,6 +842,10 @@ pub fn start_vmm_thread(
 
     #[cfg(feature = "guest_debug")]
     if let Some(debug_path) = debug_path {
+        let listener = UnixListener::bind(&debug_path).map_err(|e| Error::GdbSocketBind {
+            path: debug_path,
+            source: e,
+        })?;
         let target = gdb::GdbStub::new(
             gdb_sender,
             gdb_debug_event,
@@ -840,7 +854,7 @@ pub fn start_vmm_thread(
         );
         thread::Builder::new()
             .name("gdb".to_owned())
-            .spawn(move || gdb::gdb_thread(target, &debug_path))
+            .spawn(move || gdb::gdb_thread(target, &listener))
             .map_err(Error::GdbThreadSpawn)?;
     }
 
