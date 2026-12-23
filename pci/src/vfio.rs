@@ -5,6 +5,7 @@
 
 use std::any::Any;
 use std::collections::{BTreeMap, HashMap};
+use std::ops::Range;
 use std::os::fd::BorrowedFd;
 #[cfg(feature = "kvm")]
 use std::os::fd::OwnedFd;
@@ -1704,18 +1705,20 @@ impl VfioCommon {
         &mut self,
         last_offset: u32,
         offset: u32,
-        occupied: &[u32],
+        occupied: &[Range<u32>],
         cap: &dyn PciExpressCapability,
     ) -> Result<(), VfioPciError> {
-        let end = offset.checked_add(cap.size());
+        let end = offset
+            .checked_add(cap.size())
+            .filter(|end| *end <= PCIE_CONFIG_SPACE_SIZE)
+            .ok_or(VfioPciError::ExtendedCapNoSpace(cap.id() as u16))?;
 
         if last_offset >= offset
             || !offset.is_multiple_of(PCI_EXT_CAP_ALIGN)
             || offset < PCI_CONFIG_EXTENDED_CAPABILITY_OFFSET
-            || end.is_none_or(|end| end > PCIE_CONFIG_SPACE_SIZE)
             || occupied
                 .iter()
-                .any(|used| (offset..offset + cap.size()).contains(used))
+                .any(|used| offset < used.end && used.start < end)
         {
             return Err(VfioPciError::ExtendedCapNoSpace(cap.id() as u16));
         }
@@ -1747,7 +1750,7 @@ impl VfioCommon {
     fn add_extended_caps(
         &mut self,
         last_offset: u32,
-        occupied: &[u32],
+        occupied: &[Range<u32>],
     ) -> Result<(), VfioPciError> {
         let caps = self.extended_caps.clone();
         let total: u32 = caps.iter().map(|cap| cap.size()).sum();
@@ -1768,10 +1771,10 @@ impl VfioCommon {
     fn parse_extended_capabilities(&mut self) -> Result<(), VfioPciError> {
         let mut current_offset = PCI_CONFIG_EXTENDED_CAPABILITY_OFFSET;
         let mut last_kept_offset: Option<u32> = None;
-        let mut occupied = Vec::new();
+        let mut occupied: Vec<Range<u32>> = Vec::new();
 
         loop {
-            occupied.push(current_offset);
+            occupied.push(current_offset..current_offset + PCI_CONFIG_REGISTER_SIZE as u32);
 
             let ext_cap_hdr = self.vfio_wrapper.read_config_dword(current_offset);
 
@@ -1781,7 +1784,7 @@ impl VfioCommon {
             if cap_next != 0
                 && (cap_next < PCI_CONFIG_EXTENDED_CAPABILITY_OFFSET
                     || !cap_next.is_multiple_of(PCI_EXT_CAP_ALIGN)
-                    || occupied.contains(&cap_next))
+                    || occupied.iter().any(|used| used.start == cap_next))
             {
                 warn!("Ignoring invalid extended capability pointer {cap_next:#x}");
                 cap_next = 0;
