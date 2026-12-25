@@ -15,14 +15,35 @@ use crate::cpu::Vcpu;
 use crate::mshv::{Error, MshvVcpu};
 
 /// Returns how many bytes of an access at `gva` are in the first page.
-fn first_page_len(gva: u64, len: usize) -> usize {
+fn first_page_len(gva: u64, len: usize) -> Result<usize, PlatformError> {
     let page_size = HV_HYP_PAGE_SIZE as usize;
     let page_offset = gva as usize % page_size;
     let bytes_left_in_page = page_size - page_offset;
     let first_len = cmp::min(len, bytes_left_in_page);
-    // We only handle one page cross-page access
-    assert!(len - first_len <= page_size);
-    first_len
+    let last_offset = len.saturating_sub(1);
+    if len - first_len > page_size
+        || u64::try_from(last_offset)
+            .ok()
+            .and_then(|offset| gva.checked_add(offset))
+            .is_none()
+    {
+        return Err(PlatformError::InvalidAddress(
+            Error::InvalidEmulatorMemoryAccess { gva, len }.into(),
+        ));
+    }
+    Ok(first_len)
+}
+
+pub(in crate::mshv) fn intercept_instruction_bytes(
+    bytes: &[u8],
+    count: usize,
+) -> Result<&[u8], Error> {
+    bytes
+        .get(..count)
+        .ok_or(Error::InvalidInstructionByteCount {
+            count,
+            capacity: bytes.len(),
+        })
 }
 
 /// Returns the `HV_TRANSLATE_GVA_VALIDATE_*` checks the guest access behind a
@@ -108,9 +129,11 @@ impl MshvEmulatorContext<'_> {
             gpa
         );
 
-        if let Some(vm_ops) = &self.vcpu.vm_ops
-            && vm_ops.guest_mem_read(gpa, data).is_err()
-        {
+        let vm_ops =
+            self.vcpu.vm_ops.as_ref().ok_or_else(|| {
+                PlatformError::MemoryReadFailure(Error::MissingEmulatorVmOps.into())
+            })?;
+        if vm_ops.guest_mem_read(gpa, data).is_err() {
             vm_ops
                 .mmio_read(gpa, data)
                 .map_err(|e| PlatformError::MemoryReadFailure(e.into()))?;
@@ -125,7 +148,10 @@ impl MshvEmulatorContext<'_> {
         data: &mut [u8],
         flags: u32,
     ) -> Result<(), PlatformError> {
-        let len = first_page_len(gva, data.len());
+        let len = first_page_len(gva, data.len())?;
+        if data.is_empty() {
+            return Ok(());
+        }
 
         self.r(gva, &mut data[..len], flags)?;
 
@@ -145,9 +171,11 @@ impl MshvEmulatorContext<'_> {
             gpa
         );
 
-        if let Some(vm_ops) = &self.vcpu.vm_ops
-            && vm_ops.guest_mem_write(gpa, data).is_err()
-        {
+        let vm_ops =
+            self.vcpu.vm_ops.as_ref().ok_or_else(|| {
+                PlatformError::MemoryWriteFailure(Error::MissingEmulatorVmOps.into())
+            })?;
+        if vm_ops.guest_mem_write(gpa, data).is_err() {
             vm_ops
                 .mmio_write(gpa, data)
                 .map_err(|e| PlatformError::MemoryWriteFailure(e.into()))?;
@@ -219,7 +247,10 @@ impl PlatformEmulator for MshvEmulatorContext<'_> {
     }
 
     fn write_memory(&mut self, gva: u64, data: &[u8]) -> Result<(), PlatformError> {
-        let len = first_page_len(gva, data.len());
+        let len = first_page_len(gva, data.len())?;
+        if data.is_empty() {
+            return Ok(());
+        }
 
         self.w(gva, &data[..len])?;
 
@@ -317,10 +348,32 @@ mod tests {
 
     #[test]
     fn test_first_page_len() {
-        assert_eq!(first_page_len(0x1000, 8), 8);
-        assert_eq!(first_page_len(0x1ff8, 8), 8);
-        assert_eq!(first_page_len(0x1ff8, 16), 8);
-        assert_eq!(first_page_len(0x1fff, 2), 1);
+        assert_eq!(first_page_len(0x1000, 8).unwrap(), 8);
+        assert_eq!(first_page_len(0x1ff8, 8).unwrap(), 8);
+        assert_eq!(first_page_len(0x1ff8, 16).unwrap(), 8);
+        assert_eq!(first_page_len(0x1fff, 2).unwrap(), 1);
+        assert_eq!(
+            first_page_len(0x1fff, HV_HYP_PAGE_SIZE as usize + 1).unwrap(),
+            1
+        );
+        assert_eq!(first_page_len(u64::MAX, 1).unwrap(), 1);
+        assert_eq!(first_page_len(u64::MAX, 0).unwrap(), 0);
+        first_page_len(u64::MAX, 2).unwrap_err();
+        first_page_len(0x1fff, HV_HYP_PAGE_SIZE as usize + 2).unwrap_err();
+    }
+
+    #[test]
+    fn test_intercept_instruction_byte_count() {
+        let bytes = [0x90; 16];
+        assert!(intercept_instruction_bytes(&bytes, 0).unwrap().is_empty());
+        assert_eq!(intercept_instruction_bytes(&bytes, 16).unwrap(), &bytes);
+        assert!(matches!(
+            intercept_instruction_bytes(&bytes, 17),
+            Err(Error::InvalidInstructionByteCount {
+                count: 17,
+                capacity: 16
+            })
+        ));
     }
 
     #[test]
