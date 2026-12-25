@@ -572,6 +572,11 @@ mod tests {
             ])
             .run("Failed to create QCOW2 overlay fixture");
         assert_qcow2_round_trip(&image, expected, true);
+        if format == "qcow2" {
+            QemuImgCommand::new()
+                .check(backing.to_str().unwrap())
+                .run("QCOW2 backing fixture failed its consistency check");
+        }
         assert_eq!(fs::read(backing).unwrap(), original);
     }
 
