@@ -3203,11 +3203,19 @@ mod common_parallel {
     }
 
     #[test]
+    #[cfg_attr(
+        all(feature = "mshv", target_arch = "aarch64"),
+        ignore = "vCPU state save/restore is not implemented for MSHV on aarch64"
+    )]
     fn test_snapshot_restore_offload() {
         snapshot_restore_common::_test_snapshot_restore_offload(false, false, None);
     }
 
     #[test]
+    #[cfg_attr(
+        all(feature = "mshv", target_arch = "aarch64"),
+        ignore = "vCPU state save/restore is not implemented for MSHV on aarch64"
+    )]
     fn test_snapshot_restore_offload_virtio_mem() {
         snapshot_restore_common::_test_snapshot_restore_offload(true, false, None);
     }
@@ -8371,41 +8379,73 @@ mod common_parallel {
     }
 
     #[test]
+    #[cfg_attr(
+        all(feature = "mshv", target_arch = "aarch64"),
+        ignore = "vCPU state save/restore is not implemented for MSHV on aarch64"
+    )]
     fn test_live_migration_basic() {
         _test_live_migration(false, false, false);
     }
 
     #[test]
+    #[cfg_attr(
+        all(feature = "mshv", target_arch = "aarch64"),
+        ignore = "vCPU state save/restore is not implemented for MSHV on aarch64"
+    )]
     fn test_live_migration_memfds() {
         _test_live_migration(false, true, false);
     }
 
     #[test]
+    #[cfg_attr(
+        all(feature = "mshv", target_arch = "aarch64"),
+        ignore = "vCPU state save/restore is not implemented for MSHV on aarch64"
+    )]
     fn test_live_migration_basic_paused() {
         _test_live_migration(false, false, true);
     }
 
     #[test]
+    #[cfg_attr(
+        all(feature = "mshv", target_arch = "aarch64"),
+        ignore = "vCPU state save/restore is not implemented for MSHV on aarch64"
+    )]
     fn test_live_migration_memfds_paused() {
         _test_live_migration(false, true, true);
     }
 
     #[test]
+    #[cfg_attr(
+        all(feature = "mshv", target_arch = "aarch64"),
+        ignore = "vCPU state save/restore is not implemented for MSHV on aarch64"
+    )]
     fn test_live_migration_tcp() {
         _test_live_migration_tcp(NonZeroU32::new(1).unwrap(), false);
     }
 
     #[test]
+    #[cfg_attr(
+        all(feature = "mshv", target_arch = "aarch64"),
+        ignore = "vCPU state save/restore is not implemented for MSHV on aarch64"
+    )]
     fn test_live_migration_tcp_parallel_connections() {
         _test_live_migration_tcp(NonZeroU32::new(8).unwrap(), false);
     }
 
     #[test]
+    #[cfg_attr(
+        all(feature = "mshv", target_arch = "aarch64"),
+        ignore = "vCPU state save/restore is not implemented for MSHV on aarch64"
+    )]
     fn test_live_migration_tcp_tls() {
         _test_live_migration_tcp(NonZeroU32::new(1).unwrap(), true);
     }
 
     #[test]
+    #[cfg_attr(
+        all(feature = "mshv", target_arch = "aarch64"),
+        ignore = "vCPU state save/restore is not implemented for MSHV on aarch64"
+    )]
     fn test_live_migration_tcp_tls_parallel_connections() {
         _test_live_migration_tcp(NonZeroU32::new(8).unwrap(), true);
     }
@@ -8424,6 +8464,10 @@ mod common_parallel {
     // to `receive-migration`. Here both VMMs share one tap, and once the source
     // exits, the guest is only reachable through the queues of the destination.
     #[test]
+    #[cfg_attr(
+        all(feature = "mshv", target_arch = "aarch64"),
+        ignore = "vCPU state save/restore is not implemented for MSHV on aarch64"
+    )]
     fn test_live_migration_tcp_net_fds() {
         let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
         let guest = Guest::new(Box::new(disk_config));
@@ -8682,6 +8726,10 @@ mod common_parallel {
     /// Moves a TCP serial console and a socket virtio console to new
     /// addresses.
     #[test]
+    #[cfg_attr(
+        all(feature = "mshv", target_arch = "aarch64"),
+        ignore = "vCPU state save/restore is not implemented for MSHV on aarch64"
+    )]
     fn test_live_migration_console_new_outputs() {
         let guest = basic_regular_guest!(JAMMY_IMAGE_NAME);
         let old_socket = guest.tmp_dir.as_path().join("old.sock");
@@ -8717,6 +8765,10 @@ mod common_parallel {
 
     /// Moves TCP and socket tee consoles to new endpoints and tee files.
     #[test]
+    #[cfg_attr(
+        all(feature = "mshv", target_arch = "aarch64"),
+        ignore = "vCPU state save/restore is not implemented for MSHV on aarch64"
+    )]
     fn test_live_migration_console_tee() {
         let guest = basic_regular_guest!(JAMMY_IMAGE_NAME);
         let old_socket = guest.tmp_dir.as_path().join("old.sock");
@@ -8795,11 +8847,19 @@ mod common_parallel {
     }
 
     #[test]
+    #[cfg_attr(
+        all(feature = "mshv", target_arch = "aarch64"),
+        ignore = "vCPU state save/restore is not implemented for MSHV on aarch64"
+    )]
     fn test_live_migration_tcp_integrity_net() {
         _test_live_migration_tcp_integrity::<NetIntegrityStream>();
     }
 
     #[test]
+    #[cfg_attr(
+        all(feature = "mshv", target_arch = "aarch64"),
+        ignore = "vCPU state save/restore is not implemented for MSHV on aarch64"
+    )]
     fn test_live_migration_tcp_integrity_block() {
         _test_live_migration_tcp_integrity::<BlkIntegrityReader>();
     }
@@ -8823,26 +8883,46 @@ mod common_parallel {
     }
 
     #[test]
+    #[cfg_attr(
+        all(feature = "mshv", target_arch = "aarch64"),
+        ignore = "vCPU state save/restore is not implemented for MSHV on aarch64"
+    )]
     fn test_live_migration_tcp_timeout_cancel() {
         _test_live_migration_tcp_timeout(TimeoutStrategy::Cancel);
     }
 
     #[test]
+    #[cfg_attr(
+        all(feature = "mshv", target_arch = "aarch64"),
+        ignore = "vCPU state save/restore is not implemented for MSHV on aarch64"
+    )]
     fn test_live_migration_tcp_timeout_ignore() {
         _test_live_migration_tcp_timeout(TimeoutStrategy::Ignore);
     }
 
     #[test]
+    #[cfg_attr(
+        all(feature = "mshv", target_arch = "aarch64"),
+        ignore = "vCPU state save/restore is not implemented for MSHV on aarch64"
+    )]
     fn test_live_migration_failure_unix_precopy() {
         _test_live_migration_failure(TestLiveMigrationFailure::UnixPrecopy);
     }
 
     #[test]
+    #[cfg_attr(
+        all(feature = "mshv", target_arch = "aarch64"),
+        ignore = "vCPU state save/restore is not implemented for MSHV on aarch64"
+    )]
     fn test_live_migration_failure_tcp_precopy() {
         _test_live_migration_failure(TestLiveMigrationFailure::TcpPrecopy);
     }
 
     #[test]
+    #[cfg_attr(
+        all(feature = "mshv", target_arch = "aarch64"),
+        ignore = "vCPU state save/restore is not implemented for MSHV on aarch64"
+    )]
     fn test_live_migration_failure_tcp_precopy_parallel_connections() {
         _test_live_migration_failure(TestLiveMigrationFailure::TcpPrecopyParallelConnections);
     }
@@ -9128,16 +9208,28 @@ mod common_parallel {
     }
 
     #[test]
+    #[cfg_attr(
+        all(feature = "mshv", target_arch = "aarch64"),
+        ignore = "vCPU state save/restore is not implemented for MSHV on aarch64"
+    )]
     fn test_live_migration_tcp_cancel_immediately() {
         _test_live_migration_tcp_cancellation(TestCancellationStrategy::SingleConnectionImmediate);
     }
 
     #[test]
+    #[cfg_attr(
+        all(feature = "mshv", target_arch = "aarch64"),
+        ignore = "vCPU state save/restore is not implemented for MSHV on aarch64"
+    )]
     fn test_live_migration_tcp_cancel_immediately_parallel_connections() {
         _test_live_migration_tcp_cancellation(TestCancellationStrategy::MultiConnectionImmediate);
     }
 
     #[test]
+    #[cfg_attr(
+        all(feature = "mshv", target_arch = "aarch64"),
+        ignore = "vCPU state save/restore is not implemented for MSHV on aarch64"
+    )]
     fn test_live_migration_tcp_cancel_during_precopy() {
         _test_live_migration_tcp_cancellation(
             TestCancellationStrategy::SingleConnectionAfterPrecopy,
@@ -9145,6 +9237,10 @@ mod common_parallel {
     }
 
     #[test]
+    #[cfg_attr(
+        all(feature = "mshv", target_arch = "aarch64"),
+        ignore = "vCPU state save/restore is not implemented for MSHV on aarch64"
+    )]
     fn test_live_migration_tcp_cancel_during_precopy_parallel_connections() {
         _test_live_migration_tcp_cancellation(
             TestCancellationStrategy::MultiConnectionAfterPrecopy,
@@ -9154,11 +9250,19 @@ mod common_parallel {
     // TODO: Add test of live upgrade paused vm after cloud-hypervisor-static
     // version is updated.
     #[test]
+    #[cfg_attr(
+        all(feature = "mshv", target_arch = "aarch64"),
+        ignore = "vCPU state save/restore is not implemented for MSHV on aarch64"
+    )]
     fn test_live_upgrade_basic() {
         _test_live_migration(true, false, false);
     }
 
     #[test]
+    #[cfg_attr(
+        all(feature = "mshv", target_arch = "aarch64"),
+        ignore = "vCPU state save/restore is not implemented for MSHV on aarch64"
+    )]
     fn test_live_upgrade_memfds() {
         _test_live_migration(true, true, false);
     }
@@ -9571,11 +9675,19 @@ mod common_parallel {
     }
 
     #[test]
+    #[cfg_attr(
+        all(feature = "mshv", target_arch = "aarch64"),
+        ignore = "vCPU state save/restore is not implemented for MSHV on aarch64"
+    )]
     fn test_live_migration_virtio_fs() {
         _test_live_migration_virtio_fs(false);
     }
 
     #[test]
+    #[cfg_attr(
+        all(feature = "mshv", target_arch = "aarch64"),
+        ignore = "vCPU state save/restore is not implemented for MSHV on aarch64"
+    )]
     fn test_live_migration_virtio_fs_memfds() {
         _test_live_migration_virtio_fs(true);
     }
@@ -9776,21 +9888,37 @@ mod common_parallel {
     }
 
     #[test]
+    #[cfg_attr(
+        all(feature = "mshv", target_arch = "aarch64"),
+        ignore = "vCPU state save/restore is not implemented for MSHV on aarch64"
+    )]
     fn test_live_migration_balloon() {
         _test_live_migration_balloon(false, false);
     }
 
     #[test]
+    #[cfg_attr(
+        all(feature = "mshv", target_arch = "aarch64"),
+        ignore = "vCPU state save/restore is not implemented for MSHV on aarch64"
+    )]
     fn test_live_migration_balloon_memfds() {
         _test_live_migration_balloon(false, true);
     }
 
     #[test]
+    #[cfg_attr(
+        all(feature = "mshv", target_arch = "aarch64"),
+        ignore = "vCPU state save/restore is not implemented for MSHV on aarch64"
+    )]
     fn test_live_upgrade_balloon() {
         _test_live_migration_balloon(true, false);
     }
 
     #[test]
+    #[cfg_attr(
+        all(feature = "mshv", target_arch = "aarch64"),
+        ignore = "vCPU state save/restore is not implemented for MSHV on aarch64"
+    )]
     fn test_live_upgrade_balloon_memfds() {
         _test_live_migration_balloon(true, true);
     }
@@ -10042,21 +10170,37 @@ mod common_parallel {
     }
 
     #[test]
+    #[cfg_attr(
+        all(feature = "mshv", target_arch = "aarch64"),
+        ignore = "vCPU state save/restore is not implemented for MSHV on aarch64"
+    )]
     fn test_live_migration_numa() {
         _test_live_migration_numa(false, false);
     }
 
     #[test]
+    #[cfg_attr(
+        all(feature = "mshv", target_arch = "aarch64"),
+        ignore = "vCPU state save/restore is not implemented for MSHV on aarch64"
+    )]
     fn test_live_migration_numa_memfds() {
         _test_live_migration_numa(false, true);
     }
 
     #[test]
+    #[cfg_attr(
+        all(feature = "mshv", target_arch = "aarch64"),
+        ignore = "vCPU state save/restore is not implemented for MSHV on aarch64"
+    )]
     fn test_live_upgrade_numa() {
         _test_live_migration_numa(true, false);
     }
 
     #[test]
+    #[cfg_attr(
+        all(feature = "mshv", target_arch = "aarch64"),
+        ignore = "vCPU state save/restore is not implemented for MSHV on aarch64"
+    )]
     fn test_live_upgrade_numa_memfds() {
         _test_live_migration_numa(true, true);
     }
@@ -10255,6 +10399,10 @@ mod common_parallel {
     }
 
     #[test]
+    #[cfg_attr(
+        all(feature = "mshv", target_arch = "aarch64"),
+        ignore = "vCPU state save/restore is not implemented for MSHV on aarch64"
+    )]
     fn test_live_migration_watchdog() {
         _test_live_migration_watchdog(false, false);
     }
@@ -10293,6 +10441,10 @@ mod common_parallel {
     }
 
     #[test]
+    #[cfg_attr(
+        all(feature = "mshv", target_arch = "aarch64"),
+        ignore = "vCPU state save/restore is not implemented for MSHV on aarch64"
+    )]
     fn test_snapshot_restore_virtio_fs() {
         let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
         let guest = Guest::new(Box::new(disk_config));
@@ -10487,6 +10639,10 @@ mod common_parallel {
     }
 
     #[test]
+    #[cfg_attr(
+        all(feature = "mshv", target_arch = "aarch64"),
+        ignore = "vCPU state save/restore is not implemented for MSHV on aarch64"
+    )]
     fn test_snapshot_restore_net_queue_pairs() {
         let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
         let guest = Guest::new(Box::new(disk_config));
@@ -10655,6 +10811,10 @@ mod common_parallel {
 
     #[test]
     #[cfg(not(target_arch = "riscv64"))]
+    #[cfg_attr(
+        all(feature = "mshv", target_arch = "aarch64"),
+        ignore = "vCPU state save/restore is not implemented for MSHV on aarch64"
+    )]
     fn test_fw_cfg_snapshot_restore() {
         let guest = basic_regular_guest!(JAMMY_IMAGE_NAME);
         let api_socket = temp_api_path(&guest.tmp_dir);
@@ -10947,6 +11107,10 @@ mod common_parallel {
     }
 
     #[test]
+    #[cfg_attr(
+        all(feature = "mshv", target_arch = "aarch64"),
+        ignore = "vCPU state save/restore is not implemented for MSHV on aarch64"
+    )]
     fn test_snapshot_restore_hotplug_virtiomem() {
         snapshot_restore_common::_test_snapshot_restore(
             snapshot_restore_common::SnapshotRestoreTest {
@@ -10957,6 +11121,10 @@ mod common_parallel {
     }
 
     #[test]
+    #[cfg_attr(
+        all(feature = "mshv", target_arch = "aarch64"),
+        ignore = "vCPU state save/restore is not implemented for MSHV on aarch64"
+    )]
     fn test_snapshot_restore_basic() {
         snapshot_restore_common::_test_snapshot_restore(
             snapshot_restore_common::SnapshotRestoreTest::default(),
@@ -10964,6 +11132,10 @@ mod common_parallel {
     }
 
     #[test]
+    #[cfg_attr(
+        all(feature = "mshv", target_arch = "aarch64"),
+        ignore = "vCPU state save/restore is not implemented for MSHV on aarch64"
+    )]
     fn test_snapshot_restore_prefault() {
         snapshot_restore_common::_test_snapshot_restore(
             snapshot_restore_common::SnapshotRestoreTest {
@@ -10974,6 +11146,10 @@ mod common_parallel {
     }
 
     #[test]
+    #[cfg_attr(
+        all(feature = "mshv", target_arch = "aarch64"),
+        ignore = "vCPU state save/restore is not implemented for MSHV on aarch64"
+    )]
     fn test_snapshot_restore_prefault_virtio_mem() {
         let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
         let guest = Guest::new(Box::new(disk_config));
@@ -11073,6 +11249,10 @@ mod common_parallel {
     }
 
     #[test]
+    #[cfg_attr(
+        all(feature = "mshv", target_arch = "aarch64"),
+        ignore = "vCPU state save/restore is not implemented for MSHV on aarch64"
+    )]
     fn test_snapshot_restore_vmgenid() {
         snapshot_restore_common::_test_snapshot_restore(
             snapshot_restore_common::SnapshotRestoreTest {
@@ -11083,6 +11263,10 @@ mod common_parallel {
     }
 
     #[test]
+    #[cfg_attr(
+        all(feature = "mshv", target_arch = "aarch64"),
+        ignore = "vCPU state save/restore is not implemented for MSHV on aarch64"
+    )]
     fn test_snapshot_restore_new_console_file() {
         snapshot_restore_common::_test_snapshot_restore(
             snapshot_restore_common::SnapshotRestoreTest {
@@ -11093,6 +11277,10 @@ mod common_parallel {
     }
 
     #[test]
+    #[cfg_attr(
+        all(feature = "mshv", target_arch = "aarch64"),
+        ignore = "vCPU state save/restore is not implemented for MSHV on aarch64"
+    )]
     fn test_snapshot_restore_with_resume() {
         snapshot_restore_common::_test_snapshot_restore(
             snapshot_restore_common::SnapshotRestoreTest {
@@ -11408,6 +11596,10 @@ mod common_parallel {
 
     #[test]
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[cfg_attr(
+        all(feature = "mshv", target_arch = "aarch64"),
+        ignore = "vCPU state save/restore is not implemented for MSHV on aarch64"
+    )]
     fn test_snapshot_restore_pvpanic() {
         snapshot_restore_common::_test_snapshot_restore_devices(true);
     }
@@ -11537,6 +11729,10 @@ mod common_parallel {
 
     #[test]
     #[cfg(not(target_arch = "riscv64"))]
+    #[cfg_attr(
+        all(feature = "mshv", target_arch = "aarch64"),
+        ignore = "vCPU state save/restore is not implemented for MSHV on aarch64"
+    )]
     fn test_acpi_tad_snapshot_restore() {
         let mut guest = basic_regular_guest!(JAMMY_IMAGE_NAME);
         let acpi = if cfg!(target_arch = "aarch64") {
@@ -11979,6 +12175,10 @@ mod ivshmem {
     }
 
     #[test]
+    #[cfg_attr(
+        all(feature = "mshv", target_arch = "aarch64"),
+        ignore = "vCPU state save/restore is not implemented for MSHV on aarch64"
+    )]
     fn test_snapshot_restore_ivshmem() {
         let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
         let guest = Guest::new(Box::new(disk_config));
@@ -12117,11 +12317,19 @@ mod ivshmem {
     }
 
     #[test]
+    #[cfg_attr(
+        all(feature = "mshv", target_arch = "aarch64"),
+        ignore = "vCPU state save/restore is not implemented for MSHV on aarch64"
+    )]
     fn test_live_migration_ivshmem() {
         _test_live_migration_ivshmem(false);
     }
 
     #[test]
+    #[cfg_attr(
+        all(feature = "mshv", target_arch = "aarch64"),
+        ignore = "vCPU state save/restore is not implemented for MSHV on aarch64"
+    )]
     fn test_live_migration_ivshmem_memfds() {
         _test_live_migration_ivshmem(true);
     }
@@ -13419,6 +13627,10 @@ mod common_sequential {
     use crate::*;
 
     #[test]
+    #[cfg_attr(
+        all(feature = "mshv", target_arch = "aarch64"),
+        ignore = "vCPU state save/restore is not implemented for MSHV on aarch64"
+    )]
     fn test_snapshot_restore_with_fd() {
         let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
         let guest = Guest::new(Box::new(disk_config));
