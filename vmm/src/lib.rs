@@ -287,6 +287,10 @@ pub(crate) enum MigrationSendError {
     #[error("Invalid send migration configuration")]
     InvalidConfig(#[source] VmSendMigrationConfigError),
 
+    #[cfg(feature = "pkvm")]
+    #[error("Live migration is not supported with pKVM")]
+    Pkvm,
+
     #[cfg(target_arch = "aarch64")]
     #[error("Live migration not supported with aarch64 nested virtualization")]
     NestedVirtualization,
@@ -337,6 +341,10 @@ pub(crate) enum MigrationSendError {
 
 #[derive(Debug, Error)]
 enum MigrationReceiveError {
+    #[cfg(feature = "pkvm")]
+    #[error("Live migration is not supported with pKVM")]
+    Pkvm,
+
     #[error("Invalid receive migration configuration")]
     InvalidConfig(#[source] VmReceiveMigrationConfigError),
 
@@ -483,12 +491,9 @@ enum PostcopyError {
 impl From<&VmConfig> for hypervisor::HypervisorVmConfig {
     fn from(_value: &VmConfig) -> Self {
         hypervisor::HypervisorVmConfig {
-            #[cfg(feature = "sev_snp")]
             cvm: _value
-                .vm_type()
-                .and_then(|vm_type| hypervisor::CvmConfig::new(vm_type, None)),
-            #[cfg(not(feature = "sev_snp"))]
-            cvm: None,
+                .supported_vm_type()
+                .and_then(hypervisor::CvmConfig::from_vm_type),
             #[cfg(feature = "sev_snp")]
             mem_size: _value.memory.total_size(),
             nested: _value.cpus.nested,
@@ -626,6 +631,8 @@ pub fn feature_list() -> Box<[String]> {
         "kvm".to_string(),
         #[cfg(feature = "mshv")]
         "mshv".to_string(),
+        #[cfg(feature = "pkvm")]
+        "pkvm".to_string(),
         #[cfg(feature = "sev_snp")]
         "sev_snp".to_string(),
         #[cfg(feature = "tracing")]
@@ -1611,6 +1618,24 @@ impl Vmm {
         let vm_migration_config: VmMigrationConfig = serde_json::from_slice(&data)
             .map_err(MigrationReceiveError::DeserializeConfig)
             .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
+
+        vm_migration_config
+            .vm_config
+            .lock()
+            .unwrap()
+            .validate_vm_type()
+            .map_err(|e| MigratableError::MigrateReceive(e.into()))?;
+        #[cfg(feature = "pkvm")]
+        if vm_migration_config
+            .vm_config
+            .lock()
+            .unwrap()
+            .is_pkvm_enabled()
+        {
+            return Err(MigratableError::MigrateReceive(
+                MigrationReceiveError::Pkvm.into(),
+            ));
+        }
 
         {
             let mut vm_config = vm_migration_config.vm_config.lock().unwrap();
@@ -2921,6 +2946,12 @@ impl RequestHandler for Vmm {
                 if vm.restoring() {
                     return Err(VmError::VmRestoring);
                 }
+                #[cfg(feature = "pkvm")]
+                if vm.is_pkvm_enabled() {
+                    return Err(VmError::Snapshot(MigratableError::Snapshot(
+                        vm::MigratableVmError::SnapshotPkvm.into(),
+                    )));
+                }
                 // Drain console_info so that FDs are not reused
                 let _ = self.console_info.take();
                 vm.snapshot_with_config(config)
@@ -2951,6 +2982,17 @@ impl RequestHandler for Vmm {
                 let vm_config = Arc::new(Mutex::new(
                     recv_vm_config(source_url).map_err(VmError::Restore)?,
                 ));
+                vm_config
+                    .lock()
+                    .unwrap()
+                    .validate_vm_type()
+                    .map_err(VmError::ConfigValidation)?;
+                #[cfg(feature = "pkvm")]
+                if vm_config.lock().unwrap().is_pkvm_enabled() {
+                    return Err(VmError::Restore(MigratableError::Restore(
+                        migration::Error::RestorePkvm.into(),
+                    )));
+                }
                 restore_cfg
                     .validate(&vm_config.lock().unwrap().clone())
                     .map_err(VmError::ConfigValidation)?;
@@ -3758,6 +3800,12 @@ impl RequestHandler for Vmm {
     ) -> result::Result<(), MigratableError> {
         match self.vm {
             VmOwnership::Owned(ref vm) => {
+                #[cfg(feature = "pkvm")]
+                if vm.is_pkvm_enabled() {
+                    return Err(MigratableError::MigrateSend(
+                        MigrationSendError::Pkvm.into(),
+                    ));
+                }
                 if vm.restoring() {
                     return Err(MigratableError::Conflict(
                         MigrationConflictError::OnDemandRestoreInProgress.into(),

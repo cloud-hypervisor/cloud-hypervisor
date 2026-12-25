@@ -92,6 +92,7 @@ pub const KVM_ARM64_SVE_VLS_REGID: u64 =
     KVM_REG_ARM64 | KVM_REG_SIZE_U512 | KVM_REG_ARM64_SVE as u64 | 0xffff;
 
 pub fn check_required_kvm_extensions(kvm: &Kvm) -> KvmResult<()> {
+    // Probe the system KVM fd; older pKVM VM fds omit some extensions.
     macro_rules! check_extension {
         ($cap:expr) => {
             if !kvm.check_extension($cap) {

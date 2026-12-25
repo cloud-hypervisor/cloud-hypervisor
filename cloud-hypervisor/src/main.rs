@@ -1145,6 +1145,10 @@ fn main() {
     compile_error!("Feature 'igvm' needs feature 'kvm' or 'mshv'");
     #[cfg(all(feature = "sev_snp", not(any(feature = "kvm", feature = "mshv"))))]
     compile_error!("Feature 'sev_snp' needs feature 'kvm' or 'mshv'");
+    #[cfg(all(feature = "pkvm", not(target_arch = "aarch64")))]
+    compile_error!("Feature 'pkvm' needs target 'aarch64'");
+    #[cfg(all(feature = "pkvm", not(feature = "kvm")))]
+    compile_error!("Feature 'pkvm' needs feature 'kvm'");
 
     #[cfg(feature = "dhat-heap")]
     let _profiler = dhat::Profiler::new_heap();

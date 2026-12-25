@@ -13,6 +13,8 @@ cargo_args=("")
 features="fw_cfg,ivshmem,pvmemcontrol"
 if [[ $(uname -m) = "x86_64" ]]; then
     features+=",hypervisor/mshv_emulator,sev_snp"
+elif [[ $(uname -m) = "aarch64" ]]; then
+    features+=",pkvm,guest_debug"
 fi
 cargo_args+=("--features $features")
 

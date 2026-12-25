@@ -330,6 +330,21 @@ pub enum VmType {
     Default,
     #[cfg(feature = "sev_snp")]
     SevSnp,
+    #[cfg(all(target_arch = "aarch64", feature = "pkvm"))]
+    Pkvm,
+}
+
+impl fmt::Display for VmType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = match self {
+            VmType::Default => "default",
+            #[cfg(feature = "sev_snp")]
+            VmType::SevSnp => "SEV-SNP",
+            #[cfg(all(target_arch = "aarch64", feature = "pkvm"))]
+            VmType::Pkvm => "pKVM",
+        };
+        f.write_str(name)
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -344,6 +359,8 @@ impl FromStr for VmType {
             "default" => Ok(VmType::Default),
             #[cfg(feature = "sev_snp")]
             "sev_snp" => Ok(VmType::SevSnp),
+            #[cfg(all(target_arch = "aarch64", feature = "pkvm"))]
+            "pkvm" => Ok(VmType::Pkvm),
             _ => Err(ParseVmTypeError(s.to_owned())),
         }
     }
@@ -354,16 +371,28 @@ impl FromStr for VmType {
 pub enum CvmConfig {
     #[cfg(feature = "sev_snp")]
     SevSnp { vmsa_features: u64 },
+    #[cfg(all(target_arch = "aarch64", feature = "pkvm"))]
+    Pkvm,
 }
 
 impl CvmConfig {
+    pub fn from_vm_type(vm_type: VmType) -> Option<Self> {
+        match vm_type {
+            VmType::Default => None,
+            #[cfg(feature = "sev_snp")]
+            VmType::SevSnp => Some(CvmConfig::SevSnp { vmsa_features: 0 }),
+            #[cfg(all(target_arch = "aarch64", feature = "pkvm"))]
+            VmType::Pkvm => Some(CvmConfig::Pkvm),
+        }
+    }
+
     #[cfg(feature = "sev_snp")]
     pub fn new(vm_type: VmType, igvm: Option<&igvm::IgvmFile>) -> Option<Self> {
         match vm_type {
-            VmType::Default => None,
             VmType::SevSnp => Some(CvmConfig::SevSnp {
                 vmsa_features: igvm.map_or(0, sev_features),
             }),
+            other => Self::from_vm_type(other),
         }
     }
 }

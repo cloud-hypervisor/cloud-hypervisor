@@ -92,6 +92,12 @@ pub enum HypervisorError {
     ///
     #[error("Nested virtualization (--cpus nested=on) is not supported by the host")]
     NestedVirtualizationNotSupported,
+    #[cfg(all(target_arch = "aarch64", feature = "pkvm"))]
+    ///
+    /// Protected KVM requested on a hypervisor backend that does not support it
+    ///
+    #[error("Protected KVM is not supported by this hypervisor")]
+    PkvmNotSupported,
 }
 
 /// Result type for returning from a function
