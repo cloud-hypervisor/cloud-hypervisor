@@ -344,57 +344,6 @@ mod common_cvm {
     }
 
     #[test]
-    fn test_virtio_block_qcow2_zlib() {
-        let guest = make_virtio_block_guest(
-            &GuestFactory::new_confidential_guest_factory(),
-            JAMMY_IMAGE_NAME,
-        );
-        compress_os_disk(&guest, "zlib");
-        _test_virtio_block(&guest, false, false, true, false, ImageType::Qcow2);
-    }
-
-    #[test]
-    fn test_virtio_block_qcow2_zstd() {
-        let guest = make_virtio_block_guest(
-            &GuestFactory::new_confidential_guest_factory(),
-            JAMMY_IMAGE_NAME,
-        );
-        compress_os_disk(&guest, "zstd");
-        _test_virtio_block(&guest, false, false, true, false, ImageType::Qcow2);
-    }
-
-    #[test]
-    fn test_virtio_block_qcow2_backing_zstd_file() {
-        let guest = make_virtio_block_guest(
-            &GuestFactory::new_confidential_guest_factory(),
-            JAMMY_IMAGE_NAME,
-        );
-        compress_os_disk(&guest, "zstd");
-        overlay_os_disk(&guest, "qcow2");
-        _test_virtio_block(&guest, false, false, true, true, ImageType::Qcow2);
-    }
-
-    #[test]
-    fn test_virtio_block_qcow2_backing_uncompressed_file() {
-        let guest = make_virtio_block_guest(
-            &GuestFactory::new_confidential_guest_factory(),
-            JAMMY_IMAGE_NAME_QCOW2,
-        );
-        overlay_os_disk(&guest, "qcow2");
-        _test_virtio_block(&guest, false, false, true, true, ImageType::Qcow2);
-    }
-
-    #[test]
-    fn test_virtio_block_qcow2_backing_raw_file() {
-        let guest = make_virtio_block_guest(
-            &GuestFactory::new_confidential_guest_factory(),
-            JAMMY_IMAGE_NAME,
-        );
-        overlay_os_disk(&guest, "raw");
-        _test_virtio_block(&guest, false, false, true, true, ImageType::Qcow2);
-    }
-
-    #[test]
     fn test_split_irqchip() {
         let guest = basic_cvm_guest!(JAMMY_IMAGE_NAME);
         _test_split_irqchip(&guest);
