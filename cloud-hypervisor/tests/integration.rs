@@ -5345,6 +5345,10 @@ mod common_parallel {
             .capture_output();
 
         if pci_segment.is_some() {
+            // Avoid slow PL011 output while enumerating the PCI segments.
+            #[cfg(target_arch = "aarch64")]
+            cmd.args(["--serial", "off"]);
+
             cmd.args([
                 "--platform",
                 &format!("num_pci_segments={MAX_NUM_PCI_SEGMENTS}"),
