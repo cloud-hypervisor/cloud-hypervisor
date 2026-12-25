@@ -2780,15 +2780,27 @@ impl MemoryManager {
             .ok_or(Error::CreateSystemAllocator)?,
         ));
 
-        let acpi_address = if dynamic
-            && config.hotplug_method == HotplugMethod::Acpi
-            && (config.hotplug_size.unwrap_or_default() > 0)
-        {
+        // The platform MMIO allocator hands out addresses in allocation order,
+        // so a restored VM must allocate this region exactly where its snapshot
+        // recorded it. Otherwise a config that dropped 'hotplug_size' (e.g. a
+        // copy-on-write restore) moves every later allocation and the ACPI
+        // tables built by the original boot point at the wrong devices.
+        // Snapshots from older releases do not record the address and keep
+        // deriving the region from the config.
+        let restored_acpi_address = restore_data.and_then(|data| data.acpi_address);
+        let acpi_hotplug_region = restored_acpi_address.is_some()
+            || (config.hotplug_method == HotplugMethod::Acpi
+                && config.hotplug_size.unwrap_or_default() > 0);
+        let acpi_address = if dynamic && acpi_hotplug_region {
             Some(
                 allocator
                     .lock()
                     .unwrap()
-                    .allocate_platform_mmio_addresses(None, MEMORY_MANAGER_ACPI_SIZE as u64, None)
+                    .allocate_platform_mmio_addresses(
+                        restored_acpi_address.map(GuestAddress),
+                        MEMORY_MANAGER_ACPI_SIZE as u64,
+                        None,
+                    )
                     .ok_or(Error::AllocateMmioAddress)?,
             )
         } else {
@@ -3642,6 +3654,7 @@ impl MemoryManager {
             next_hotplug_slot: self.next_hotplug_slot,
             snapshot_mode: SnapshotMode::Full,
             platform_device_area_size: self.platform_device_area_size,
+            acpi_address: self.acpi_address.map(|address| address.0),
         }
     }
 
@@ -4154,6 +4167,10 @@ pub struct MemoryManagerSnapshotData {
     // Missing in snapshots from releases with the 1 MiB area
     #[serde(default = "legacy_platform_device_area_size")]
     platform_device_area_size: u64,
+    // Missing in snapshots from releases that derived the ACPI hotplug region
+    // from the config only
+    #[serde(default)]
+    acpi_address: Option<u64>,
 }
 
 impl MemoryManager {
@@ -4910,6 +4927,7 @@ mod tests {
             next_hotplug_slot: 0,
             snapshot_mode: SnapshotMode::Delta,
             platform_device_area_size: PLATFORM_DEVICE_AREA_SIZE,
+            acpi_address: None,
         };
         let mut json = serde_json::to_value(&data).unwrap();
         assert_eq!(json["snapshot_mode"], "Delta");
@@ -5038,5 +5056,33 @@ mod tests {
                 ]
             );
         }
+    }
+
+    #[test]
+    fn snapshot_data_records_the_acpi_hotplug_region() {
+        let state = MemoryManagerSnapshotData {
+            memory_ranges: MemoryRangeTable::default(),
+            guest_ram_region_states: Vec::new(),
+            start_of_device_area: 0,
+            boot_ram: 0,
+            current_ram: 0,
+            arch_mem_regions: Vec::new(),
+            hotplug_slots: Vec::new(),
+            next_memory_slot: 0,
+            selected_slot: 0,
+            next_hotplug_slot: 0,
+            snapshot_mode: SnapshotMode::Full,
+            platform_device_area_size: PLATFORM_DEVICE_AREA_SIZE,
+            acpi_address: Some(0x01ff_ffe8),
+        };
+
+        let mut json = serde_json::to_value(&state).unwrap();
+        let restored: MemoryManagerSnapshotData = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(restored.acpi_address, Some(0x01ff_ffe8));
+
+        // Snapshots from releases that did not record the region
+        json.as_object_mut().unwrap().remove("acpi_address");
+        let restored: MemoryManagerSnapshotData = serde_json::from_value(json).unwrap();
+        assert_eq!(restored.acpi_address, None);
     }
 }
