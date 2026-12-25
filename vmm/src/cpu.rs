@@ -2503,11 +2503,19 @@ impl CpuManager {
         self.hypervisor.hypervisor_type()
     }
 
+    /// Parks all vCPU threads. On error, the pause request is withdrawn and
+    /// the vCPUs keep running.
     fn pause_vcpus(&mut self) -> Result<()> {
         // Tell the vCPUs to pause themselves next time they exit
         self.vcpus_pause_signalled.store(true, Ordering::SeqCst);
 
-        self.signal_vcpus()?;
+        if let Err(e) = self.signal_vcpus() {
+            // A failed pause must leave the vCPUs running, as the VM stays in
+            // its previous state and nothing would unpark them: release those
+            // that have already parked and keep the late ones from parking.
+            self.resume_vcpus();
+            return Err(e);
+        }
 
         // The vCPU thread will change its paused state before parking, wait here for each
         // activated vCPU change their state to ensure they have parked.
