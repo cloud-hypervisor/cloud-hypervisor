@@ -18,6 +18,7 @@ use vm_device::BusDevice;
 use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
 use vmm_sys_util::eventfd::EventFd;
 
+// Bits 0-6 of the index port select the register.
 const INDEX_MASK: u8 = 0x7f;
 const INDEX_OFFSET: u64 = 0x0;
 const DATA_OFFSET: u64 = 0x1;
@@ -148,7 +149,7 @@ impl BusDevice for Cmos {
                 const UIP_HOLD_LENGTH: i64 = 8 * NANOSECONDS_PER_SECOND / 32768;
                 let update_in_progress =
                     i64::from(now.subsec_nanosecond()) >= NANOSECONDS_PER_SECOND - UIP_HOLD_LENGTH;
-                match self.index {
+                match self.index & INDEX_MASK {
                     0x00 => to_bcd(now.second() as u8),
                     0x02 => to_bcd(now.minute() as u8),
                     0x04 => to_bcd(now.hour() as u8),
