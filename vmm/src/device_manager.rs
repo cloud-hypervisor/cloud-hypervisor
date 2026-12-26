@@ -1832,14 +1832,23 @@ impl DeviceManager {
             .unwrap()
             .nested()
             .then_some(AARCH64_GIC_MAINT_IRQ);
+        let (boot_vcpus, gic_vpe) = {
+            let config = self.config.lock().unwrap();
+            #[cfg(feature = "kvm")]
+            let gic_vpe = config.platform.as_ref().is_none_or(|p| p.gic_vpe);
+            #[cfg(not(feature = "kvm"))]
+            let gic_vpe = true;
+            (config.cpus.boot_vcpus, gic_vpe)
+        };
         let interrupt_controller: Arc<Mutex<gic::Gic>> = Arc::new(Mutex::new(
             gic::Gic::new(
-                self.config.lock().unwrap().cpus.boot_vcpus,
+                boot_vcpus,
                 Arc::clone(&self.msi_interrupt_manager)
                     as Arc<dyn InterruptManager<GroupConfig = MsiIrqGroupConfig>>,
                 Arc::clone(&self.address_manager.vm),
                 maintenance_irq,
                 vgic_state.as_ref(),
+                gic_vpe,
             )
             .map_err(DeviceManagerError::CreateInterruptController)?,
         ));

@@ -115,6 +115,7 @@ impl Vgic for MshvGicV2M {
             msi_size: self.gits_size,
             nr_irqs: 0,
             maintenance_irq: None,
+            vpe: true,
         }
     }
 
