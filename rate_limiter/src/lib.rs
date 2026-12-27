@@ -47,11 +47,11 @@
 //! trait and provides an *event-handler* as part of its API. This *event-handler*
 //! needs to be called by the user on every event on the rate limiter's `AsRawFd` FD.
 
+use std::io;
 use std::os::unix::io::{AsRawFd, RawFd};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
-use std::{cmp, io};
 
 use log::error;
 use thiserror::Error;
@@ -113,6 +113,9 @@ pub struct TokenBucket {
 
     // Internal state descriptors.
     budget: u64,
+    // Fractional tokens carried across refills in units of `1 / processed_refill_time`
+    // (always strictly less than `processed_refill_time`).
+    remainder: u128,
     last_update: Instant,
 
     // Fields used for pre-processing optimizations.
@@ -359,6 +362,7 @@ impl TokenBucket {
             refill_time: complete_refill_time_ms,
             // Start off full.
             budget: size,
+            remainder: 0,
             // Last updated is now.
             last_update: Instant::now(),
             processed_capacity,
@@ -422,6 +426,7 @@ impl TokenBucket {
             one_time_burst: 0,
             refill_time: complete_refill_time_ms,
             budget: 0,
+            remainder: 0,
             last_update: Instant::now(),
             processed_capacity: 0,
             processed_refill_time: 0,
@@ -464,16 +469,32 @@ impl TokenBucket {
         }
 
         // Compute time passed since last refill/update.
-        let time_delta = self.last_update.elapsed().as_nanos() as u64;
-        self.last_update = Instant::now();
+        let now = Instant::now();
+        // Cap elapsed time so the refill product fits u128.
+        let time_delta = now
+            .duration_since(self.last_update)
+            .as_nanos()
+            .min(u128::from(u64::MAX)) as u64;
+        self.last_update = now;
 
         // At each 'time_delta' nanoseconds the bucket should refill with:
         // refill_amount = (time_delta * size) / (complete_refill_time_ms * 1_000_000)
         // `processed_capacity` and `processed_refill_time` are the result of simplifying above
         // fraction formula with their greatest-common-factor.
-        let refill = u128::from(time_delta) * u128::from(self.processed_capacity)
-            / self.processed_refill_time;
-        self.budget = (u128::from(self.budget) + refill).min(u128::from(self.size)) as u64;
+        // Carry fractional tokens in units of `1 / processed_refill_time` so short intervals
+        // that accrue less than one whole token still accumulate across calls.
+        let refill = u128::from(time_delta) * u128::from(self.processed_capacity);
+        let whole = refill / self.processed_refill_time;
+        let fraction = refill % self.processed_refill_time + self.remainder;
+        let whole = whole + fraction / self.processed_refill_time;
+        let needed = u128::from(self.size - self.budget);
+        if whole >= needed {
+            self.budget = self.size;
+            self.remainder = 0;
+        } else {
+            self.budget += whole as u64;
+            self.remainder = fraction % self.processed_refill_time;
+        }
 
         if tokens > self.budget {
             // This operation requests a bandwidth higher than the bucket size
@@ -517,7 +538,10 @@ impl TokenBucket {
             self.one_time_burst += tokens;
             return;
         }
-        self.budget = cmp::min(self.budget + tokens, self.size);
+        self.budget = self.budget.saturating_add(tokens).min(self.size);
+        if self.budget == self.size {
+            self.remainder = 0;
+        }
     }
 
     fn block_timer_expired(&mut self) {
@@ -841,6 +865,7 @@ pub(crate) mod tests {
         // Resets the token bucket: budget set to max capacity and last-updated set to now.
         fn reset(&mut self) {
             self.budget = self.size;
+            self.remainder = 0;
             self.last_update = Instant::now();
         }
 
@@ -1178,6 +1203,102 @@ pub(crate) mod tests {
         thread::sleep(Duration::from_millis(10));
         l.event_handler().unwrap();
         assert!(!l.is_blocked());
+    }
+
+    #[test]
+    fn test_rate_limiter_low_ops_rate() {
+        // 5 ops/s accrues 0.5 tokens per 100 ms refill timer tick.
+        let l = RateLimiter::new(0, 0, 0, 5, 0, 1000).unwrap();
+        for _ in 0..5 {
+            assert!(l.consume(1, TokenType::Ops));
+        }
+
+        let start = Instant::now();
+        let mut done = 0;
+        while start.elapsed() < Duration::from_millis(1500) && done < 2 {
+            if l.is_blocked() {
+                thread::sleep(Duration::from_millis(5));
+                if l.event_handler().is_err() {
+                    continue;
+                }
+            }
+            if l.consume(1, TokenType::Ops) {
+                done += 1;
+            }
+        }
+        assert!(
+            done >= 2,
+            "low-rate limiter stalled after draining bucket: got {done} ops"
+        );
+    }
+
+    #[test]
+    fn test_token_bucket_fractional_refill() {
+        let tick = Duration::from_millis(REFILL_TIMER_INTERVAL_MS);
+
+        // Low rates (< 10/s) and non-multiples must accumulate fractional tokens across 100 ms ticks.
+        for (size, refill_ms, ticks, expected) in [
+            (1, 1000, 100, 10),
+            (3, 1000, 10, 3),
+            (5, 1000, 100, 50),
+            (9, 1000, 100, 90),
+            (10, 1000, 100, 100),
+            (19, 1000, 100, 190),
+            (20, 1000, 100, 200),
+            (1, 400, 40, 10),
+            (50, 10_000, 100, 50),
+        ] {
+            let mut tb = TokenBucket::new(size, 0, refill_ms).unwrap();
+            assert_eq!(tb.reduce(size), BucketReduction::Success);
+            assert_eq!(tb.budget(), 0);
+
+            let mut admitted = 0;
+            for _ in 0..ticks {
+                tb.last_update -= tick;
+                let mut outcome = tb.reduce(1);
+                while outcome == BucketReduction::Success {
+                    admitted += 1;
+                    outcome = tb.reduce(1);
+                }
+                assert_eq!(outcome, BucketReduction::Failure);
+            }
+            assert_eq!(admitted, expected, "size={size} refill_ms={refill_ms}");
+        }
+
+        // Refilling to full capacity must clear any fractional remainder so idle time cannot
+        // bank extra partial tokens beyond `size`.
+        let mut tb = TokenBucket::new(5, 0, 1000).unwrap();
+        assert_eq!(tb.reduce(5), BucketReduction::Success);
+        tb.last_update -= tick;
+        assert_eq!(tb.reduce(1), BucketReduction::Failure);
+        assert!(tb.remainder > 0);
+        tb.last_update -= Duration::from_secs(2);
+        assert_eq!(tb.reduce(0), BucketReduction::Success);
+        assert_eq!(tb.budget(), 5);
+        assert_eq!(tb.remainder, 0);
+        assert_eq!(tb.reduce(5), BucketReduction::Success);
+        tb.last_update -= tick;
+        assert_eq!(tb.reduce(1), BucketReduction::Failure);
+        tb.last_update -= tick;
+        assert_eq!(tb.reduce(1), BucketReduction::Success);
+
+        // Manual replenish reaching capacity must also clear any carried remainder and saturate.
+        let mut tb = TokenBucket::new(5, 0, 1000).unwrap();
+        assert_eq!(tb.reduce(5), BucketReduction::Success);
+        tb.last_update -= tick;
+        assert_eq!(tb.reduce(1), BucketReduction::Failure);
+        assert!(tb.remainder > 0);
+        tb.replenish(u64::MAX);
+        assert_eq!(tb.budget(), 5);
+        assert_eq!(tb.remainder, 0);
+
+        // Extreme configurations must not overflow during fractional refill arithmetic.
+        for (size, refill_ms) in [(1, u64::MAX), (u64::MAX, 1), (u64::MAX, u64::MAX)] {
+            let mut tb = TokenBucket::new(size, 0, refill_ms).unwrap();
+            assert_eq!(tb.reduce(size), BucketReduction::Success);
+            tb.last_update -= Duration::from_secs(1);
+            let _ = tb.reduce(1);
+        }
     }
 
     fn burst_reduce(bucket: &mut TokenBucket, tokens: u64, elapsed_ms: u64) -> BucketReduction {
