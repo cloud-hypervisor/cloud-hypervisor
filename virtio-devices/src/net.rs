@@ -32,7 +32,7 @@ use virtio_bindings::virtio_net::*;
 use virtio_bindings::virtio_ring::VIRTIO_RING_F_EVENT_IDX;
 use virtio_queue::{Queue, QueueT};
 use vm_memory::GuestAddressSpace;
-use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
+use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable};
 use vm_virtio::AccessPlatform;
 use vmm_sys_util::errno;
 use vmm_sys_util::eventfd::EventFd;
@@ -1114,7 +1114,6 @@ impl Snapshottable for Net {
         Snapshot::new_from_state(&self.state())
     }
 }
-impl Transportable for Net {}
 impl Migratable for Net {
     fn notify_started_migration(&mut self) -> result::Result<(), MigratableError> {
         self.announce.invalidate();

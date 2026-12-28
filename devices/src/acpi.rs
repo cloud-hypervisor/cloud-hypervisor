@@ -22,7 +22,7 @@ use vm_memory::GuestAddress;
 use vm_memory::VolatileMemory;
 #[cfg(not(target_arch = "riscv64"))]
 use vm_memory::volatile_memory::Error as VolatileMemoryError;
-use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
+use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable};
 use vmm_sys_util::eventfd::EventFd;
 
 use super::AcpiNotificationFlags;
@@ -174,7 +174,6 @@ impl Snapshottable for AcpiGedDevice {
 }
 
 impl Pausable for AcpiGedDevice {}
-impl Transportable for AcpiGedDevice {}
 impl Migratable for AcpiGedDevice {}
 
 impl Aml for AcpiGedDevice {
@@ -407,7 +406,6 @@ impl Pausable for AcpiPmTimerDevice {
     }
 }
 
-impl Transportable for AcpiPmTimerDevice {}
 impl Migratable for AcpiPmTimerDevice {}
 
 impl BusDevice for AcpiPmTimerDevice {

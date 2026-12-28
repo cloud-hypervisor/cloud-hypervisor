@@ -76,8 +76,7 @@ use vm_memory::GuestMemoryError;
 #[cfg(feature = "guest_debug")]
 use vm_memory::{Bytes, GuestAddressSpace};
 use vm_migration::{
-    Migratable, MigratableError, Pausable, Snapshot, SnapshotData, Snapshottable, Transportable,
-    snapshot_from_id,
+    Migratable, MigratableError, Pausable, Snapshot, SnapshotData, Snapshottable, snapshot_from_id,
 };
 use vmm_sys_util::eventfd::EventFd;
 use vmm_sys_util::signal::{SIGRTMIN, register_signal_handler};
@@ -2978,7 +2977,6 @@ impl Snapshottable for CpuManager {
     }
 }
 
-impl Transportable for CpuManager {}
 impl Migratable for CpuManager {}
 
 #[cfg(feature = "guest_debug")]
@@ -3546,7 +3544,6 @@ impl Snapshottable for AcpiCpuHotplugController {
 }
 
 impl Pausable for AcpiCpuHotplugController {}
-impl Transportable for AcpiCpuHotplugController {}
 impl Migratable for AcpiCpuHotplugController {}
 
 impl BusDevice for AcpiCpuHotplugController {

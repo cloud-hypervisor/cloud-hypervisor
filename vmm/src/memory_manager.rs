@@ -44,8 +44,8 @@ use vm_memory::{
 };
 use vm_migration::protocol::{MemoryRange, MemoryRangeTable};
 use vm_migration::{
-    Migratable, MigratableError, Pausable, Snapshot, SnapshotData, Snapshottable, Transportable,
-    UffdError, state_from_id,
+    Migratable, MigratableError, Pausable, Snapshot, SnapshotData, Snapshottable, UffdError,
+    state_from_id,
 };
 use vmm_sys_util::eventfd::EventFd;
 
@@ -4206,8 +4206,6 @@ impl Snapshottable for MemoryManager {
         self.snapshot_with_mode(SnapshotMode::Full)
     }
 }
-
-impl Transportable for MemoryManager {}
 
 impl MemoryManager {
     /// Writes the guest memory of the snapshot into the directory of the
