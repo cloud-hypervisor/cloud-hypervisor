@@ -160,6 +160,18 @@ pub(crate) fn read_disk_range(
     data
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum IoMode {
+    Buffered,
+    Direct,
+}
+
+impl IoMode {
+    pub(crate) fn is_direct(&self) -> bool {
+        matches!(self, Self::Direct)
+    }
+}
+
 /// Returns whether the filesystem supports O_DIRECT reads.
 pub(crate) fn direct_io_supported() -> bool {
     let Ok(tmp) = TempFile::new() else {

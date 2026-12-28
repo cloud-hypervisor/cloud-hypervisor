@@ -126,7 +126,7 @@ mod tests {
     use crate::factory::{DiskOpenOptions, open_disk};
     use crate::test_util::shared::QemuImgCommand;
     use crate::test_util::{
-        check_direct_io_4k, execute_virtio_blk_request, read_disk_data, require_direct_io,
+        IoMode, check_direct_io_4k, execute_virtio_blk_request, read_disk_data, require_direct_io,
     };
 
     #[test]
@@ -187,7 +187,7 @@ mod tests {
             .run("Expanded VHDX failed its consistency check");
     }
 
-    fn assert_data_round_trip(direct: bool) {
+    fn assert_data_round_trip(io_mode: IoMode) {
         const BLOCK_SIZE: usize = 1 << 20;
         const WRITE_SIZE: usize = 4096;
         const DISK_SIZE: usize = 2 * BLOCK_SIZE;
@@ -209,7 +209,7 @@ mod tests {
         let options = DiskOpenOptions {
             path: image.as_path(),
             readonly: false,
-            direct,
+            direct: io_mode.is_direct(),
             sparse: false,
             backing_files: false,
             disable_io_uring: true,
@@ -286,12 +286,12 @@ mod tests {
 
     #[test]
     fn sync_data_round_trip() {
-        assert_data_round_trip(false);
+        assert_data_round_trip(IoMode::Buffered);
     }
 
     #[test]
     fn sync_direct_io_data_round_trip() {
         require_direct_io!();
-        assert_data_round_trip(true);
+        assert_data_round_trip(IoMode::Direct);
     }
 }

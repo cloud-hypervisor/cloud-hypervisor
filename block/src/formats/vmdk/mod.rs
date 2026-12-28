@@ -120,7 +120,7 @@ mod tests {
     use crate::formats::vmdk::descriptor::ExtentAccess;
     use crate::test_util::shared::QemuImgCommand;
     use crate::test_util::{
-        check_direct_io_4k, execute_virtio_blk_request, read_disk_data, read_disk_range,
+        IoMode, check_direct_io_4k, execute_virtio_blk_request, read_disk_data, read_disk_range,
         require_direct_io,
     };
 
@@ -216,11 +216,11 @@ mod tests {
         desc_path
     }
 
-    fn round_trip_options(path: &Path, direct: bool) -> DiskOpenOptions<'_> {
+    fn round_trip_options(path: &Path, io_mode: IoMode) -> DiskOpenOptions<'_> {
         DiskOpenOptions {
             path,
             readonly: false,
-            direct,
+            direct: io_mode.is_direct(),
             sparse: false,
             backing_files: true,
             disable_io_uring: true,
@@ -256,7 +256,7 @@ mod tests {
         );
     }
 
-    fn assert_data_round_trip(split: bool, direct: bool) {
+    fn assert_data_round_trip(split: bool, io_mode: IoMode) {
         const EXTENT_SIZE: usize = 1024 * 1024;
         const DISK_SIZE: usize = 2 * EXTENT_SIZE;
         const IO_SIZE: usize = 4096;
@@ -293,7 +293,7 @@ mod tests {
             image
         };
 
-        let options = round_trip_options(&image, direct);
+        let options = round_trip_options(&image, io_mode);
         let mem = Arc::new(
             GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), DISK_SIZE + 0x20000)]).unwrap(),
         );
@@ -346,7 +346,7 @@ mod tests {
     #[test]
     fn flat_vmdk_data_round_trip() {
         for split in [false, true] {
-            assert_data_round_trip(split, false);
+            assert_data_round_trip(split, IoMode::Buffered);
         }
     }
 
@@ -354,11 +354,11 @@ mod tests {
     fn flat_vmdk_direct_io_data_round_trip() {
         require_direct_io!();
         for split in [false, true] {
-            assert_data_round_trip(split, true);
+            assert_data_round_trip(split, IoMode::Direct);
         }
     }
 
-    fn assert_two_gib_extent_round_trip(direct: bool) {
+    fn assert_two_gib_extent_round_trip(io_mode: IoMode) {
         const BOUNDARY: u64 = 2 << 30;
         const IO_SIZE: usize = 4096;
         let dir = TempDir::new().unwrap();
@@ -370,7 +370,7 @@ mod tests {
                 ("second-flat.vmdk", "RW", IO_SIZE as u64 / SECTOR),
             ],
         );
-        let options = round_trip_options(&image, direct);
+        let options = round_trip_options(&image, io_mode);
         let disk_size = BOUNDARY + IO_SIZE as u64;
         let offset = BOUNDARY - IO_SIZE as u64;
         let mem =
@@ -411,13 +411,13 @@ mod tests {
 
     #[test]
     fn flat_vmdk_two_gib_extent_round_trip() {
-        assert_two_gib_extent_round_trip(false);
+        assert_two_gib_extent_round_trip(IoMode::Buffered);
     }
 
     #[test]
     fn flat_vmdk_two_gib_extent_direct_io_round_trip() {
         require_direct_io!();
-        assert_two_gib_extent_round_trip(true);
+        assert_two_gib_extent_round_trip(IoMode::Direct);
     }
 
     #[test]
