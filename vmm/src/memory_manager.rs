@@ -2335,10 +2335,6 @@ impl MemoryManager {
         if user_provided_zones {
             let zones = config.zones.clone();
             if zones.is_empty() {
-                error!(
-                    "User defined memory regions must be provided if the \
-                    memory size is 0"
-                );
                 return Err(Error::MissingMemoryZones);
             }
 
@@ -2347,25 +2343,16 @@ impl MemoryManager {
                 total_ram_size += zone.size;
 
                 if zone.shared && zone.file.is_some() && zone.host_numa_node.is_some() {
-                    error!(
-                        "Invalid to set host NUMA policy for a memory zone \
-                        backed by a regular file and mapped as 'shared'"
-                    );
                     return Err(Error::InvalidSharedMemoryZoneWithHostNuma);
                 }
 
                 if zone.hotplug_size.is_some() && config.hotplug_method == HotplugMethod::Acpi {
-                    error!("Invalid to set ACPI hotplug method for memory zones");
                     return Err(Error::InvalidHotplugMethodWithMemoryZones(zone.id.clone()));
                 }
 
                 if let Some(hotplugged_size) = zone.hotplugged_size {
                     if let Some(hotplug_size) = zone.hotplug_size {
                         if hotplugged_size > hotplug_size {
-                            error!(
-                                "'hotplugged_size' {hotplugged_size} can't be bigger than \
-                                'hotplug_size' {hotplug_size}",
-                            );
                             return Err(Error::InvalidMemoryZoneParameters {
                                 zone: zone.id.clone(),
                                 source: MemoryConfigError::HotpluggedSizeExceedsHotplugSize {
@@ -2375,20 +2362,12 @@ impl MemoryManager {
                             });
                         }
                     } else {
-                        error!(
-                            "Invalid to define 'hotplugged_size' when there is \
-                            no 'hotplug_size' for a memory zone"
-                        );
                         return Err(Error::InvalidMemoryZoneParameters {
                             zone: zone.id.clone(),
                             source: MemoryConfigError::HotpluggedSizeWithoutHotplugSize,
                         });
                     }
                     if config.hotplug_method == HotplugMethod::Acpi {
-                        error!(
-                            "Invalid to define 'hotplugged_size' with hotplug \
-                            method 'acpi'"
-                        );
                         return Err(Error::InvalidMemoryZoneParameters {
                             zone: zone.id.clone(),
                             source: MemoryConfigError::HotpluggedSizeWithAcpiHotplug,
@@ -2400,10 +2379,6 @@ impl MemoryManager {
             Ok((total_ram_size, zones, allow_mem_hotplug))
         } else {
             if !config.zones.is_empty() {
-                error!(
-                    "User defined memory regions can't be provided if the \
-                    memory size is not 0"
-                );
                 return Err(Error::InvalidMemoryParameters(
                     MemoryConfigError::ZonesWithNonZeroSize,
                 ));
@@ -2422,10 +2397,6 @@ impl MemoryManager {
             if let Some(hotplugged_size) = config.hotplugged_size {
                 if let Some(hotplug_size) = config.hotplug_size {
                     if hotplugged_size > hotplug_size {
-                        error!(
-                            "'hotplugged_size' {hotplugged_size} can't be bigger than \
-                            'hotplug_size' {hotplug_size}",
-                        );
                         return Err(Error::InvalidMemoryParameters(
                             MemoryConfigError::HotpluggedSizeExceedsHotplugSize {
                                 hotplugged_size,
@@ -2434,19 +2405,11 @@ impl MemoryManager {
                         ));
                     }
                 } else {
-                    error!(
-                        "Invalid to define 'hotplugged_size' when there is \
-                        no 'hotplug_size'"
-                    );
                     return Err(Error::InvalidMemoryParameters(
                         MemoryConfigError::HotpluggedSizeWithoutHotplugSize,
                     ));
                 }
                 if config.hotplug_method == HotplugMethod::Acpi {
-                    error!(
-                        "Invalid to define 'hotplugged_size' with hotplug \
-                        method 'acpi'"
-                    );
                     return Err(Error::InvalidMemoryParameters(
                         MemoryConfigError::HotpluggedSizeWithAcpiHotplug,
                     ));
@@ -2672,7 +2635,6 @@ impl MemoryManager {
                 if let Some(memory_zone) = memory_zones.get_mut(&zone.id) {
                     if let Some(hotplug_size) = zone.hotplug_size {
                         if hotplug_size == 0 {
-                            error!("'hotplug_size' can't be 0");
                             return Err(Error::InvalidHotplugSize(zone.id.clone()));
                         }
 
