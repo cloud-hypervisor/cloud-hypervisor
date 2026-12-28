@@ -2699,7 +2699,6 @@ impl VfioPciDevice {
         inter_ranges: &BTreeMap<u64, u64>,
     ) -> Result<(), VfioPciError> {
         if !is_4k_multiple(region_size) {
-            error!("Region size 0x{region_size:x} must be at least a multiple of 4KiB");
             return Err(VfioPciError::RegionSize(region_size));
         }
 
@@ -2966,13 +2965,10 @@ impl VfioPciDevice {
                         Arc::clone(&self.vm),
                         Arc::clone(&self.memory_slot_allocator),
                     )
-                    .map_err(|e| {
-                        error!("Could not mmap sparse area: {e}");
-                        VfioPciError::MmapArea {
-                            bar: region.index,
-                            offset: area.offset,
-                            source: e,
-                        }
+                    .map_err(|source| VfioPciError::MmapArea {
+                        bar: region.index,
+                        offset: area.offset,
+                        source,
                     })?;
 
                     let bar_memory_region = VfioBarMemoryRegion {
