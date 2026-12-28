@@ -13,7 +13,7 @@ use vm_device::interrupt::{
     LegacyIrqSourceConfig, MsiIrqGroupConfig,
 };
 use vm_memory::address::Address;
-use vm_migration::{Migratable, Pausable, Snapshottable, Transportable};
+use vm_migration::{Migratable, Pausable, Snapshottable};
 use vmm_sys_util::eventfd::EventFd;
 
 use super::interrupt_controller::{Error, InterruptController};
@@ -126,5 +126,4 @@ impl InterruptController for Aia {
 
 impl Snapshottable for Aia {}
 impl Pausable for Aia {}
-impl Transportable for Aia {}
 impl Migratable for Aia {}

@@ -77,7 +77,7 @@ use vm_device::Bus;
 use vm_memory::{Bytes, GuestAddress, GuestAddressSpace, GuestMemoryBackend};
 use vm_migration::protocol::{Command, MemoryRangeTable, Request, Response};
 use vm_migration::{
-    Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable, snapshot_from_id,
+    Migratable, MigratableError, Pausable, Snapshot, Snapshottable, snapshot_from_id,
 };
 use vmm_sys_util::eventfd::EventFd;
 use vmm_sys_util::sock_ctrl_msg::ScmSocket;
@@ -3166,8 +3166,6 @@ impl Snapshottable for Vm {
         self.snapshot_with_config(&VmSnapshotConfig::default())
     }
 }
-
-impl Transportable for Vm {}
 
 impl Migratable for Vm {
     fn start_dirty_log(&mut self) -> result::Result<(), MigratableError> {

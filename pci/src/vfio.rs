@@ -49,7 +49,7 @@ use vm_memory::{
     Address, GuestAddress, GuestAddressSpace, GuestMemoryBackend, GuestMemoryRegion, GuestUsize,
 };
 use vm_migration::protocol::MemoryRangeTable;
-use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable, Transportable};
+use vm_migration::{Migratable, MigratableError, Pausable, Snapshot, Snapshottable};
 use vmm_sys_util::eventfd::EventFd;
 
 use crate::configuration::{
@@ -3212,8 +3212,6 @@ impl Snapshottable for VfioPciDevice {
         Ok(vfio_pci_dev_snapshot)
     }
 }
-
-impl Transportable for VfioPciDevice {}
 
 impl Migratable for VfioPciDevice {
     fn notify_started_migration(&mut self) -> result::Result<(), MigratableError> {
