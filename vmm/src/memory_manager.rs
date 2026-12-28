@@ -1886,12 +1886,9 @@ impl MemoryManager {
         for (index, worker) in workers.into_iter().enumerate() {
             worker.handle.join().ok();
 
-            match worker.result_rx.try_recv() {
-                Ok(Err(e)) => error!("UFFD handler {index} terminated with error: {e}"),
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    warn!("UFFD handler {index} terminated unexpectedly (possible panic)");
-                }
-                _ => {}
+            // The handler thread already logged an error it returned.
+            if let Err(mpsc::TryRecvError::Disconnected) = worker.result_rx.try_recv() {
+                warn!("UFFD handler {index} terminated unexpectedly (possible panic)");
             }
         }
     }
