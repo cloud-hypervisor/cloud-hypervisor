@@ -132,22 +132,22 @@ impl<T: CpuStateManager> InstructionHandler<T> for Cmp_rm8_r8 {
     cmp_rm_r!(u8);
 }
 
-struct Cmp_r64_rm64;
+pub(crate) struct Cmp_r64_rm64;
 impl<T: CpuStateManager> InstructionHandler<T> for Cmp_r64_rm64 {
     cmp_r_rm!(u64);
 }
 
-struct Cmp_r32_rm32;
+pub(crate) struct Cmp_r32_rm32;
 impl<T: CpuStateManager> InstructionHandler<T> for Cmp_r32_rm32 {
     cmp_r_rm!(u32);
 }
 
-struct Cmp_r16_rm16;
+pub(crate) struct Cmp_r16_rm16;
 impl<T: CpuStateManager> InstructionHandler<T> for Cmp_r16_rm16 {
     cmp_r_rm!(u16);
 }
 
-struct Cmp_r8_rm8;
+pub(crate) struct Cmp_r8_rm8;
 impl<T: CpuStateManager> InstructionHandler<T> for Cmp_r8_rm8 {
     cmp_r_rm!(u8);
 }

@@ -559,6 +559,10 @@ impl<T: CpuStateManager> Emulator<'_, T> {
             (cmp, Cmp_rm8_r8),
             (cmp, Cmp_rm32_imm8),
             (cmp, Cmp_rm64_r64),
+            (cmp, Cmp_r8_rm8),
+            (cmp, Cmp_r16_rm16),
+            (cmp, Cmp_r32_rm32),
+            (cmp, Cmp_r64_rm64),
             // MOV
             (mov, Mov_r8_rm8),
             (mov, Mov_r8_imm8),
