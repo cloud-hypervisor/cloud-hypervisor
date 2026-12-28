@@ -144,17 +144,7 @@ fn arch_capabilities_compatible(
         }
     };
 
-    let is_err = !(reserved_eq_check && subset_check && superset_check);
-
-    if is_err {
-        error!(
-            "IA32_ARCH_CAPABILITIES compatibility check failed: {src_id} value={src_val:#x}, {dest_id} value={dest_val:#x}"
-        );
-
-        false
-    } else {
-        true
-    }
+    reserved_eq_check && subset_check && superset_check
 }
 
 /// Check that no bits are only in `a`.

@@ -11,8 +11,6 @@ use std::result;
 use hypervisor::arch::x86::gdt::{gdt_entry, segment_from_gdt};
 use hypervisor::arch::x86::regs::CR0_PE;
 use hypervisor::arch::x86::{FpuState, SpecialRegisters};
-#[cfg(all(feature = "kvm", not(feature = "sev_snp")))]
-use log::error;
 use thiserror::Error;
 use vm_memory::{Address, Bytes, GuestMemoryBackend, GuestMemoryError};
 
@@ -92,11 +90,6 @@ pub fn setup_msrs(vcpu: &dyn hypervisor::Vcpu) -> Result<()> {
     {
         // KVM_SET_MSRS stops at the first MSR it fails to set.
         let msr = setup_entries[num_msrs_set];
-        error!(
-            "Could not set MSR with register address={:#x} and value={:#x}",
-            msr.index, msr.data
-        );
-
         return Err(Error::SetModelSpecificRegistersAll {
             index: msr.index,
             data: msr.data,
