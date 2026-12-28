@@ -2913,6 +2913,83 @@ impl Vm {
     pub fn device_manager(&self) -> &Arc<Mutex<DeviceManager>> {
         &self.device_manager
     }
+
+    /// Writes the snapshot into the directory of the `file://` URL.
+    pub(crate) fn send(
+        &self,
+        snapshot: &Snapshot,
+        destination_url: &str,
+    ) -> result::Result<(), MigratableError> {
+        let mut snapshot_config_path = url_to_path(destination_url)?;
+        snapshot_config_path.push(SNAPSHOT_CONFIG_FILE);
+
+        // Create the snapshot config file
+        let mut snapshot_config_file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&snapshot_config_path)
+            .map_err(|source| MigrationError::CreateConfig {
+                path: snapshot_config_path.clone(),
+                source,
+            })
+            .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+
+        // Serialize and write the snapshot config
+        let vm_config = serde_json::to_string(self.config.lock().unwrap().deref())
+            .map_err(MigrationError::SerializeConfig)
+            .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+
+        snapshot_config_file
+            .write_all(vm_config.as_bytes())
+            .map_err(|source| MigrationError::WriteConfig {
+                path: snapshot_config_path,
+                source,
+            })
+            .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+
+        let mut snapshot_state_path = url_to_path(destination_url)?;
+        snapshot_state_path.push(SNAPSHOT_STATE_FILE);
+
+        // Create the snapshot state file
+        let mut snapshot_state_file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&snapshot_state_path)
+            .map_err(|source| MigrationError::CreateState {
+                path: snapshot_state_path.clone(),
+                source,
+            })
+            .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+
+        // Serialize and write the snapshot state
+        let vm_state = serde_json::to_vec(snapshot)
+            .map_err(MigrationError::SerializeState)
+            .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+
+        snapshot_state_file
+            .write_all(&vm_state)
+            .map_err(|source| MigrationError::WriteState {
+                path: snapshot_state_path,
+                source,
+            })
+            .map_err(|e| MigratableError::MigrateSend(e.into()))?;
+
+        // Tell the memory manager to also send/write its own snapshot.
+        if let Some(memory_manager_snapshot) = snapshot.snapshots.get(MEMORY_MANAGER_SNAPSHOT_ID) {
+            self.memory_manager
+                .lock()
+                .unwrap()
+                .send(&memory_manager_snapshot.clone(), destination_url)?;
+        } else {
+            return Err(MigratableError::Restore(
+                MigrationError::MissingMemoryManagerSnapshot.into(),
+            ));
+        }
+
+        Ok(())
+    }
 }
 
 impl Pausable for Vm {
@@ -3090,83 +3167,7 @@ impl Snapshottable for Vm {
     }
 }
 
-impl Transportable for Vm {
-    fn send(
-        &self,
-        snapshot: &Snapshot,
-        destination_url: &str,
-    ) -> result::Result<(), MigratableError> {
-        let mut snapshot_config_path = url_to_path(destination_url)?;
-        snapshot_config_path.push(SNAPSHOT_CONFIG_FILE);
-
-        // Create the snapshot config file
-        let mut snapshot_config_file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .open(&snapshot_config_path)
-            .map_err(|source| MigrationError::CreateConfig {
-                path: snapshot_config_path.clone(),
-                source,
-            })
-            .map_err(|e| MigratableError::MigrateSend(e.into()))?;
-
-        // Serialize and write the snapshot config
-        let vm_config = serde_json::to_string(self.config.lock().unwrap().deref())
-            .map_err(MigrationError::SerializeConfig)
-            .map_err(|e| MigratableError::MigrateSend(e.into()))?;
-
-        snapshot_config_file
-            .write_all(vm_config.as_bytes())
-            .map_err(|source| MigrationError::WriteConfig {
-                path: snapshot_config_path,
-                source,
-            })
-            .map_err(|e| MigratableError::MigrateSend(e.into()))?;
-
-        let mut snapshot_state_path = url_to_path(destination_url)?;
-        snapshot_state_path.push(SNAPSHOT_STATE_FILE);
-
-        // Create the snapshot state file
-        let mut snapshot_state_file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .open(&snapshot_state_path)
-            .map_err(|source| MigrationError::CreateState {
-                path: snapshot_state_path.clone(),
-                source,
-            })
-            .map_err(|e| MigratableError::MigrateSend(e.into()))?;
-
-        // Serialize and write the snapshot state
-        let vm_state = serde_json::to_vec(snapshot)
-            .map_err(MigrationError::SerializeState)
-            .map_err(|e| MigratableError::MigrateSend(e.into()))?;
-
-        snapshot_state_file
-            .write_all(&vm_state)
-            .map_err(|source| MigrationError::WriteState {
-                path: snapshot_state_path,
-                source,
-            })
-            .map_err(|e| MigratableError::MigrateSend(e.into()))?;
-
-        // Tell the memory manager to also send/write its own snapshot.
-        if let Some(memory_manager_snapshot) = snapshot.snapshots.get(MEMORY_MANAGER_SNAPSHOT_ID) {
-            self.memory_manager
-                .lock()
-                .unwrap()
-                .send(&memory_manager_snapshot.clone(), destination_url)?;
-        } else {
-            return Err(MigratableError::Restore(
-                MigrationError::MissingMemoryManagerSnapshot.into(),
-            ));
-        }
-
-        Ok(())
-    }
-}
+impl Transportable for Vm {}
 
 impl Migratable for Vm {
     fn start_dirty_log(&mut self) -> result::Result<(), MigratableError> {
