@@ -132,6 +132,10 @@ pub enum Error {
     #[error("Error creating vCPU")]
     VcpuCreate(#[source] hypervisor::HypervisorVmError),
 
+    #[cfg(target_arch = "aarch64")]
+    #[error("Error reading the host cache topology")]
+    ReadCacheTopology(#[source] arch::aarch64::cache::Error),
+
     #[error("Error restoring vCPU state")]
     VcpuRestore(#[source] MigratableError),
 
@@ -1105,7 +1109,7 @@ impl CpuManager {
         .map_err(Error::MsrConfigurationUpdate)?;
 
         #[cfg(target_arch = "aarch64")]
-        let cache_topology = read_cache_topology();
+        let cache_topology = read_cache_topology().map_err(Error::ReadCacheTopology)?;
 
         Ok(Arc::new(Mutex::new(CpuManager {
             config: config.clone(),
