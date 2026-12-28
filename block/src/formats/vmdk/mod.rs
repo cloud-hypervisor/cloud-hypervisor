@@ -358,20 +358,25 @@ mod tests {
         }
     }
 
+    fn assert_extent_contents(path: &Path, offset: u64, expected: &[u8]) {
+        let file = File::open(path).unwrap();
+        let mut contents = vec![0; expected.len()];
+        file.read_exact_at(&mut contents, offset).unwrap();
+        assert_eq!(contents, expected);
+    }
+
     fn assert_two_gib_extent_round_trip(io_mode: IoMode) {
         const BOUNDARY: u64 = 2 << 30;
         const IO_SIZE: usize = 4096;
         let dir = TempDir::new().unwrap();
-        let image = write_flat_vmdk(
-            dir.as_path(),
-            "twoGbMaxExtentFlat",
-            &[
-                ("first-flat.vmdk", "RW", BOUNDARY / SECTOR),
-                ("second-flat.vmdk", "RW", IO_SIZE as u64 / SECTOR),
-            ],
-        );
+        let image = dir.as_path().join("disk.vmdk");
+        let image_path = image.to_str().unwrap();
+        QemuImgCommand::new()
+            .create("vmdk", "subformat=twoGbMaxExtentFlat")
+            .args(&[image_path, "3G"])
+            .run("Failed to create split flat VMDK fixture");
         let options = round_trip_options(&image, io_mode);
-        let disk_size = BOUNDARY + IO_SIZE as u64;
+        let disk_size = 3 << 30;
         let offset = BOUNDARY - IO_SIZE as u64;
         let mem =
             Arc::new(GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), 0x20000)]).unwrap());
@@ -379,16 +384,16 @@ mod tests {
         payload[IO_SIZE..].fill(0xb1);
         let disk = open_disk(&options, ImageType::FlatVmdk).unwrap();
         assert_eq!(disk.logical_size().unwrap(), disk_size);
-        let mut io = disk.create_async_io(1).unwrap();
-        write_and_flush(io.as_mut(), &mem, offset, &payload, disk_size);
-        drop(io);
+        let mut backend_io = disk.create_async_io(1).unwrap();
+        write_and_flush(backend_io.as_mut(), &mem, offset, &payload, disk_size);
+        drop(backend_io);
         drop(disk);
 
         let disk = open_disk(&options, ImageType::FlatVmdk).unwrap();
-        let mut io = disk.create_async_io(1).unwrap();
+        let mut backend_io = disk.create_async_io(1).unwrap();
         assert_eq!(
             read_disk_range(
-                io.as_mut(),
+                backend_io.as_mut(),
                 &mem,
                 DATA_ADDRESS,
                 offset,
@@ -397,16 +402,23 @@ mod tests {
             ),
             payload
         );
+        drop(backend_io);
+        drop(disk);
 
-        for (name, file_offset, expected) in [
-            ("first-flat.vmdk", offset, &payload[..IO_SIZE]),
-            ("second-flat.vmdk", 0, &payload[IO_SIZE..]),
-        ] {
-            let file = File::open(dir.as_path().join(name)).unwrap();
-            let mut extent_data = [0; IO_SIZE];
-            file.read_exact_at(&mut extent_data, file_offset).unwrap();
-            assert_eq!(extent_data, expected);
-        }
+        assert_extent_contents(
+            &dir.as_path().join("disk-f001.vmdk"),
+            offset,
+            &payload[..IO_SIZE],
+        );
+        assert_extent_contents(
+            &dir.as_path().join("disk-f002.vmdk"),
+            0,
+            &payload[IO_SIZE..],
+        );
+
+        QemuImgCommand::new()
+            .check(image_path)
+            .run("Split flat VMDK fixture failed its consistency check");
     }
 
     #[test]
