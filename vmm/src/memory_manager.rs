@@ -4179,7 +4179,7 @@ impl MemoryManager {
         }
 
         // Store locally this list of ranges as it will be used through the
-        // Transportable::send() implementation. The point is to avoid the
+        // send() method. The point is to avoid the
         // duplication of code regarding the creation of the path for each
         // region. The 'snapshot' step creates the list of memory regions,
         // including information about the need to copy a memory region or
@@ -4207,8 +4207,12 @@ impl Snapshottable for MemoryManager {
     }
 }
 
-impl Transportable for MemoryManager {
-    fn send(
+impl Transportable for MemoryManager {}
+
+impl MemoryManager {
+    /// Writes the guest memory of the snapshot into the directory of the
+    /// `file://` URL.
+    pub(crate) fn send(
         &self,
         snapshot: &Snapshot,
         destination_url: &str,
