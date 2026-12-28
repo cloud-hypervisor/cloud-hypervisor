@@ -853,6 +853,8 @@ pub struct CpuManager {
     cpuid: Vec<CpuIdEntry>,
     #[cfg(target_arch = "x86_64")]
     msr_config_update: Option<VcpuMsrConfigUpdate>,
+    #[cfg(target_arch = "aarch64")]
+    cache_topology: Option<CacheTopologyInfo>,
     #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
     vm: Arc<dyn hypervisor::Vm>,
     vcpus_kill_signalled: Arc<AtomicBool>,
@@ -1102,6 +1104,9 @@ impl CpuManager {
         )
         .map_err(Error::MsrConfigurationUpdate)?;
 
+        #[cfg(target_arch = "aarch64")]
+        let cache_topology = read_cache_topology();
+
         Ok(Arc::new(Mutex::new(CpuManager {
             config: config.clone(),
             interrupt_controller: None,
@@ -1109,6 +1114,8 @@ impl CpuManager {
             cpuid,
             #[cfg(target_arch = "x86_64")]
             msr_config_update,
+            #[cfg(target_arch = "aarch64")]
+            cache_topology,
             vm,
             vcpus_kill_signalled: Arc::new(AtomicBool::new(false)),
             vcpus_pause_signalled: Arc::new(AtomicBool::new(false)),
@@ -1228,6 +1235,11 @@ impl CpuManager {
     #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
     pub fn nested(&self) -> bool {
         self.config.nested
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    pub fn cache_topology(&self) -> Option<CacheTopologyInfo> {
+        self.cache_topology
     }
 
     #[cfg(target_arch = "x86_64")]
@@ -2106,7 +2118,6 @@ impl CpuManager {
         let cores_per_package = cores_per_die * dies_per_package;
 
         // Add cache info.
-        let cache_info = read_cache_topology();
         let CacheTopologyInfo {
             l1_d_cache_size,
             l1_d_cache_line_size,
@@ -2121,7 +2132,7 @@ impl CpuManager {
             l3_cache_line_size,
             l3_cache_sets,
             ..
-        } = cache_info.unwrap_or_default();
+        } = self.cache_topology.unwrap_or_default();
 
         let mut pptt = PPTT::new(*b"CLOUDH", *b"CHPPTT  ", 1);
 
