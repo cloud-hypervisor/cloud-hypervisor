@@ -14,9 +14,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::collections::HashMap;
 use std::io::{self, Write};
+use std::num::Wrapping;
 use std::ops::{Deref, Range};
 use std::os::unix::io::AsRawFd;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -247,6 +250,44 @@ pub struct VirtioBalloonConfig {
 const CONFIG_ACTUAL_OFFSET: u64 = 4;
 const CONFIG_ACTUAL_SIZE: usize = 4;
 
+#[derive(Default, Clone)]
+struct BalloonCounters {
+    /// Bytes released by balloon inflation.
+    inflate_bytes: Arc<AtomicU64>,
+    /// Release operations from balloon inflation.
+    inflate_ops: Arc<AtomicU64>,
+    /// Release errors from balloon inflation.
+    inflate_release_errors: Arc<AtomicU64>,
+    /// Bytes the guest took back from the balloon.
+    deflate_bytes: Arc<AtomicU64>,
+    /// Bytes released by free page reporting.
+    free_page_reporting_bytes: Arc<AtomicU64>,
+    /// Release operations from free page reporting.
+    free_page_reporting_ops: Arc<AtomicU64>,
+    /// Release errors from free page reporting.
+    free_page_reporting_release_errors: Arc<AtomicU64>,
+}
+
+impl BalloonCounters {
+    fn counters(&self) -> HashMap<&'static str, Wrapping<u64>> {
+        [
+            ("inflate_bytes", &self.inflate_bytes),
+            ("inflate_ops", &self.inflate_ops),
+            ("inflate_release_errors", &self.inflate_release_errors),
+            ("deflate_bytes", &self.deflate_bytes),
+            ("free_page_reporting_bytes", &self.free_page_reporting_bytes),
+            ("free_page_reporting_ops", &self.free_page_reporting_ops),
+            (
+                "free_page_reporting_release_errors",
+                &self.free_page_reporting_release_errors,
+            ),
+        ]
+        .into_iter()
+        .map(|(name, counter)| (name, Wrapping(counter.load(Ordering::Relaxed))))
+        .collect()
+    }
+}
+
 #[derive(Debug)]
 enum BalloonStatsState {
     WaitingForInitialDescriptor,
@@ -276,6 +317,7 @@ struct BalloonEpollHandler {
     kill_evt: EventFd,
     pause_evt: EventFd,
     access_platform: Option<Arc<dyn AccessPlatform>>,
+    counters: BalloonCounters,
 }
 
 impl BalloonEpollHandler {
@@ -311,11 +353,12 @@ impl BalloonEpollHandler {
         Ok(())
     }
 
+    /// Returns the number of bytes released.
     fn release_memory_range<M: GuestMemoryBackend<R = GuestRegion>>(
         memory: &M,
         range_base: GuestAddress,
         range_len: usize,
-    ) -> result::Result<(), Error> {
+    ) -> result::Result<u64, Error> {
         let region = memory.find_region(range_base).ok_or(Error::GuestMemory(
             GuestMemoryError::InvalidGuestAddress(range_base),
         ))?;
@@ -332,7 +375,7 @@ impl BalloonEpollHandler {
             );
         }
         if len == 0 {
-            return Ok(());
+            return Ok(0);
         }
 
         // Only punch holes for MAP_SHARED file-backed memory regions. For
@@ -358,10 +401,11 @@ impl BalloonEpollHandler {
                     source: io::Error::last_os_error(),
                 })
             } else {
-                Ok(())
+                Ok(len)
             }
         } else {
-            Self::advise_memory_range(memory, range_base, len as usize, libc::MADV_DONTNEED)
+            Self::advise_memory_range(memory, range_base, len as usize, libc::MADV_DONTNEED)?;
+            Ok(len)
         }
     }
 
@@ -440,6 +484,7 @@ impl BalloonEpollHandler {
         let mut used_descs = false;
         let page_size = get_page_size();
         let memory = &*self.mem.memory();
+        let counters = &self.counters;
         while let Some(mut desc_chain) = self.queues[queue_index as usize].pop_checked_chain(
             memory,
             self.access_platform.as_deref(),
@@ -448,10 +493,23 @@ impl BalloonEpollHandler {
             let data_chunk_size = size_of::<u32>();
             let mut inflate_addresses = SmallVec::new();
             let mut pending = None;
+            let mut deflated_bytes = 0;
             let release = |range: Range<u64>| {
                 let len = (range.end - range.start) as usize;
-                if let Err(e) = Self::release_memory_range(memory, GuestAddress(range.start), len) {
-                    warn!("Failed to release ballooned memory range: {e}");
+                match Self::release_memory_range(memory, GuestAddress(range.start), len) {
+                    Ok(0) => {}
+                    Ok(released) => {
+                        counters
+                            .inflate_bytes
+                            .fetch_add(released, Ordering::Relaxed);
+                        counters.inflate_ops.fetch_add(1, Ordering::Relaxed);
+                    }
+                    Err(e) => {
+                        counters
+                            .inflate_release_errors
+                            .fetch_add(1, Ordering::Relaxed);
+                        warn!("Failed to release ballooned memory range: {e}");
+                    }
                 }
             };
             while let Some(Ok(desc)) = desc_chain.next() {
@@ -477,6 +535,7 @@ impl BalloonEpollHandler {
                         }
                     };
                     offset += data_chunk_size as u64;
+                    let page = GuestAddress(u64::from(pfn) << VIRTIO_BALLOON_PFN_SHIFT);
 
                     match queue_index {
                         INFLATE_QUEUE => {
@@ -489,10 +548,14 @@ impl BalloonEpollHandler {
                                     release,
                                 );
                             }
-                            inflate_addresses
-                                .push(GuestAddress(u64::from(pfn) << VIRTIO_BALLOON_PFN_SHIFT));
+                            inflate_addresses.push(page);
                         }
-                        DEFLATE_QUEUE => {} // Nothing to do on deflate
+                        // The pages are faulted back in when the guest uses them.
+                        DEFLATE_QUEUE => {
+                            if memory.address_in_range(page) {
+                                deflated_bytes += VIRTIO_BALLOON_PAGE_SIZE as u64;
+                            }
+                        }
                         _ => return Err(Error::InvalidQueueIndex(queue_index)),
                     }
                 }
@@ -509,6 +572,10 @@ impl BalloonEpollHandler {
                 if let Some(range) = pending {
                     release(range);
                 }
+            } else {
+                counters
+                    .deflate_bytes
+                    .fetch_add(deflated_bytes, Ordering::Relaxed);
             }
             self.queues[queue_index as usize]
                 .add_used(memory, desc_chain.head_index(), 0)
@@ -638,12 +705,26 @@ impl BalloonEpollHandler {
                     );
                     continue;
                 }
-                if let Err(e) = Self::release_memory_range(
+                match Self::release_memory_range(
                     desc_chain.memory(),
                     desc.addr(),
                     desc.len() as usize,
                 ) {
-                    warn!("Failed to release reported memory range: {e}");
+                    Ok(0) => {}
+                    Ok(released) => {
+                        self.counters
+                            .free_page_reporting_bytes
+                            .fetch_add(released, Ordering::Relaxed);
+                        self.counters
+                            .free_page_reporting_ops
+                            .fetch_add(1, Ordering::Relaxed);
+                    }
+                    Err(e) => {
+                        self.counters
+                            .free_page_reporting_release_errors
+                            .fetch_add(1, Ordering::Relaxed);
+                        warn!("Failed to release reported memory range: {e}");
+                    }
                 }
             }
 
@@ -782,6 +863,7 @@ pub struct Balloon {
     stats_request_evt: EventFd,
     stats_request_sender: Option<Sender<()>>,
     stats_cache: BalloonStatsCache,
+    counters: BalloonCounters,
 }
 
 impl Balloon {
@@ -855,6 +937,7 @@ impl Balloon {
             stats_request_evt,
             stats_request_sender: None,
             stats_cache: Arc::new(Mutex::new(None)),
+            counters: BalloonCounters::default(),
         })
     }
 
@@ -1062,6 +1145,7 @@ impl VirtioDevice for Balloon {
             kill_evt,
             pause_evt,
             access_platform: self.common.access_platform(),
+            counters: self.counters.clone(),
         };
 
         if let Err(e) = self.common.spawn_worker(
@@ -1094,6 +1178,10 @@ impl VirtioDevice for Balloon {
         self.common.reset();
         *self.stats_cache.lock().unwrap() = None;
         event!("virtio-device", "reset", "id", &self.id);
+    }
+
+    fn counters(&self) -> Option<HashMap<&'static str, Wrapping<u64>>> {
+        Some(self.counters.counters())
     }
 }
 
@@ -1164,7 +1252,43 @@ mod tests {
             kill_evt: EventFd::new(EFD_NONBLOCK).unwrap(),
             pause_evt: EventFd::new(EFD_NONBLOCK).unwrap(),
             access_platform: None,
+            counters: BalloonCounters::default(),
         }
+    }
+
+    fn create_balloon() -> Balloon {
+        Balloon::new(
+            "balloon0".to_string(),
+            0,
+            false,
+            true,
+            false,
+            SeccompAction::Allow,
+            EventFd::new(EFD_NONBLOCK).unwrap(),
+            None,
+        )
+        .unwrap()
+    }
+
+    /// Counters missing from `non_zero` are expected to be zero.
+    fn assert_counters(balloon: &Balloon, non_zero: &[(&'static str, u64)]) {
+        let mut expected: HashMap<_, _> = [
+            "inflate_bytes",
+            "inflate_ops",
+            "inflate_release_errors",
+            "deflate_bytes",
+            "free_page_reporting_bytes",
+            "free_page_reporting_ops",
+            "free_page_reporting_release_errors",
+        ]
+        .map(|name| (name, Wrapping(0)))
+        .into();
+        expected.extend(
+            non_zero
+                .iter()
+                .map(|&(name, value)| (name, Wrapping(value))),
+        );
+        assert_eq!(balloon.counters(), Some(expected));
     }
 
     fn stat(tag: u16, value: u64) -> Vec<u8> {
@@ -1325,6 +1449,8 @@ mod tests {
                 guest_queue.create_queue(),
                 BalloonStatsState::WaitingForInitialDescriptor,
             );
+            let balloon = create_balloon();
+            handler.counters = balloon.counters.clone();
 
             handler.process_queue(INFLATE_QUEUE).unwrap();
 
@@ -1333,7 +1459,41 @@ mod tests {
             memory.read_slice(&mut data, PAGES_ADDRESS).unwrap();
             assert!(data[..balloon_size].iter().all(|byte| *byte == 0));
             assert!(data[balloon_size..].iter().all(|byte| *byte == 0xa5));
+            assert_counters(
+                &balloon,
+                &[("inflate_bytes", balloon_size as u64), ("inflate_ops", 1)],
+            );
         }
+    }
+
+    #[test]
+    fn process_deflate_queue_counts_valid_pages() {
+        const PFNS_ADDRESS: GuestAddress = GuestAddress(0x2_0000);
+
+        let guest_memory = GuestMemory::from_ranges(&[(GuestAddress(0), 0x20_0000)]).unwrap();
+        let memory = guest_memory.memory();
+        // The last PFN is outside guest memory.
+        let pfns = [0x100u32, 0x180, u32::MAX];
+        memory.write_slice(pfns.as_bytes(), PFNS_ADDRESS).unwrap();
+        let guest_queue = VirtQueue::new(GuestAddress(0x1_0000), &*memory, 16);
+        guest_queue.dtable[0].set(PFNS_ADDRESS.0, size_of_val(&pfns) as u32, 0, 0);
+        guest_queue.avail.ring[0].set(0);
+        guest_queue.avail.idx.set(1);
+        let mut handler = create_stats_handler(
+            &guest_memory,
+            guest_queue.create_queue(),
+            BalloonStatsState::WaitingForInitialDescriptor,
+        );
+        handler.queues.push(guest_queue.create_queue());
+        let balloon = create_balloon();
+        handler.counters = balloon.counters.clone();
+
+        handler.process_queue(DEFLATE_QUEUE).unwrap();
+
+        assert_counters(
+            &balloon,
+            &[("deflate_bytes", 2 * VIRTIO_BALLOON_PAGE_SIZE as u64)],
+        );
     }
 
     #[test]
@@ -1407,17 +1567,7 @@ mod tests {
         // Negotiate statistics but only enable the inflate, deflate and
         // reporting queues.
         let page_size = get_page_size() as usize;
-        let mut balloon = Balloon::new(
-            "balloon0".to_string(),
-            0,
-            false,
-            true,
-            false,
-            SeccompAction::Allow,
-            EventFd::new(EFD_NONBLOCK).unwrap(),
-            None,
-        )
-        .unwrap();
+        let mut balloon = create_balloon();
         balloon.common.acked_features =
             1u64 << VIRTIO_BALLOON_F_STATS_VQ | 1u64 << VIRTIO_BALLOON_F_REPORTING;
         let guest_memory = GuestMemory::from_ranges(&[
@@ -1471,6 +1621,13 @@ mod tests {
         balloon.reset();
         assert_eq!(queue_index, 3);
         assert_eq!(reporting_queue.used.idx.get(), 1);
+        assert_counters(
+            &balloon,
+            &[
+                ("free_page_reporting_bytes", page_size as u64),
+                ("free_page_reporting_ops", 1),
+            ],
+        );
     }
 
     #[test]
