@@ -710,10 +710,7 @@ impl BlockEpollHandler {
     fn signal_used_queue(&self) -> result::Result<(), DeviceError> {
         self.interrupt_cb
             .trigger(VirtioInterruptType::Queue(self.queue_index))
-            .map_err(|e| {
-                error!("Failed to signal used queue: {e}");
-                DeviceError::FailedSignalingUsedQueue(e)
-            })
+            .map_err(DeviceError::FailedSignalingUsedQueue)
     }
 
     fn set_queue_thread_affinity(&self) {

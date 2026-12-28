@@ -156,10 +156,7 @@ where
 
         self.interrupt_cb
             .trigger(VirtioInterruptType::Queue(queue_index))
-            .map_err(|e| {
-                error!("Failed to signal used queue: {e}");
-                DeviceError::FailedSignalingUsedQueue(e)
-            })
+            .map_err(DeviceError::FailedSignalingUsedQueue)
     }
 
     /// Walk the driver-provided RX queue buffers and attempt to fill them up with any data that we

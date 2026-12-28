@@ -647,10 +647,9 @@ impl MemEpollHandler {
     }
 
     fn signal(&self, int_type: VirtioInterruptType) -> result::Result<(), DeviceError> {
-        self.interrupt_cb.trigger(int_type).map_err(|e| {
-            error!("Failed to signal used queue: {e}");
-            DeviceError::FailedSignalingUsedQueue(e)
-        })
+        self.interrupt_cb
+            .trigger(int_type)
+            .map_err(DeviceError::FailedSignalingUsedQueue)
     }
 
     fn process_queue(&mut self) -> Result<bool, Error> {

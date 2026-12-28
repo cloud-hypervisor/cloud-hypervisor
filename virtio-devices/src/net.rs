@@ -79,10 +79,7 @@ impl NetCtrlEpollHandler {
     fn signal_used_queue(&self, queue_index: u16) -> result::Result<(), DeviceError> {
         self.interrupt_cb
             .trigger(VirtioInterruptType::Queue(queue_index))
-            .map_err(|e| {
-                error!("Failed to signal used queue: {e}");
-                DeviceError::FailedSignalingUsedQueue(e)
-            })
+            .map_err(DeviceError::FailedSignalingUsedQueue)
     }
 
     pub fn run_ctrl(&mut self, pause_common: &PauseCommon) -> result::Result<(), EpollHelperError> {
@@ -273,10 +270,7 @@ impl NetEpollHandler {
     fn signal_used_queue(&self, queue_index: u16) -> result::Result<(), DeviceError> {
         self.interrupt_cb
             .trigger(VirtioInterruptType::Queue(queue_index))
-            .map_err(|e| {
-                error!("Failed to signal used queue: {e}");
-                DeviceError::FailedSignalingUsedQueue(e)
-            })
+            .map_err(DeviceError::FailedSignalingUsedQueue)
     }
 
     fn handle_rx_event(&mut self) -> result::Result<(), DeviceError> {

@@ -280,10 +280,9 @@ struct BalloonEpollHandler {
 
 impl BalloonEpollHandler {
     fn signal(&self, int_type: VirtioInterruptType) -> result::Result<(), Error> {
-        self.interrupt_cb.trigger(int_type).map_err(|e| {
-            error!("Failed to signal used queue: {e}");
-            Error::FailedSignal(e)
-        })
+        self.interrupt_cb
+            .trigger(int_type)
+            .map_err(Error::FailedSignal)
     }
 
     fn advise_memory_range<M: GuestMemoryBackend>(
