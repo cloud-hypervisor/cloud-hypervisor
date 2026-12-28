@@ -1952,7 +1952,10 @@ impl Vm {
             .as_ref()
             .and_then(|p| p.smbios_config());
 
-        let nested = self.cpu_manager.lock().unwrap().nested();
+        let (nested, cache_topology) = {
+            let cpu_manager = self.cpu_manager.lock().unwrap();
+            (cpu_manager.nested(), cpu_manager.cache_topology())
+        };
 
         arch::configure_system(
             &mem,
@@ -1967,6 +1970,7 @@ impl Vm {
                 .map(|(v, ids)| (*v, ids.as_slice())),
             &vgic,
             &self.numa_nodes,
+            cache_topology,
             pmu_supported,
             nested,
             smbios.as_ref(),
@@ -3560,6 +3564,7 @@ mod tests {
             &None,
             &Vec::new(),
             &BTreeMap::new(),
+            None,
             None,
             true,
             false,

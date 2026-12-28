@@ -25,7 +25,7 @@ use vm_fdt::{FdtWriter, FdtWriterResult};
 use vm_memory::{Address, Bytes, GuestMemoryBackend, GuestMemoryError, GuestMemoryRegion};
 
 use super::super::{DeviceType, InitramfsConfig};
-use super::cache::{CacheTopologyInfo, read_cache_topology};
+use super::cache::CacheTopologyInfo;
 use super::layout::{
     GIC_V2M_COMPATIBLE, GICV2M_SPI_BASE, GICV2M_SPI_NUM, IRQ_BASE, MEM_32BIT_DEVICES_SIZE,
     MEM_32BIT_DEVICES_START, MEM_PCI_IO_SIZE, MEM_PCI_IO_START, PCI_HIGH_BASE,
@@ -105,6 +105,7 @@ pub fn create_fdt<T: DeviceInfoForFdt + Clone + Debug, S: BuildHasher, M: GuestM
     initrd: &Option<InitramfsConfig>,
     pci_space_info: &[PciSpaceInfo],
     numa_nodes: &NumaNodes,
+    cache_topology: Option<CacheTopologyInfo>,
     virtio_iommu_devices: Option<(u32, &[u32])>,
     pmu_supported: bool,
     nested: bool,
@@ -127,7 +128,13 @@ pub fn create_fdt<T: DeviceInfoForFdt + Clone + Debug, S: BuildHasher, M: GuestM
     // This is not mandatory but we use it to point the root node to the node
     // containing description of the interrupt controller for this VM.
     fdt.property_u32("interrupt-parent", GIC_PHANDLE)?;
-    create_cpu_nodes(&mut fdt, vcpu_mpidr, vcpu_topology, numa_nodes)?;
+    create_cpu_nodes(
+        &mut fdt,
+        vcpu_mpidr,
+        vcpu_topology,
+        numa_nodes,
+        cache_topology,
+    )?;
     create_memory_node(&mut fdt, guest_mem, numa_nodes)?;
     create_chosen_node(&mut fdt, cmdline, initrd, uefi_mmap_size)?;
     create_gic_node(&mut fdt, gic_device)?;
@@ -171,6 +178,7 @@ fn create_cpu_nodes(
     vcpu_mpidr: &[u64],
     vcpu_topology: Option<(u16, u16, u16, u16)>,
     numa_nodes: &NumaNodes,
+    cache_topology: Option<CacheTopologyInfo>,
 ) -> FdtWriterResult<()> {
     // See https://github.com/torvalds/linux/blob/master/Documentation/devicetree/bindings/arm/cpus.yaml.
     let cpus_node = fdt.begin_node("cpus")?;
@@ -185,8 +193,7 @@ fn create_cpu_nodes(
         threads_per_core as u32 * cores_per_die as u32 * dies_per_package as u32 * packages as u32;
 
     // Add cache info.
-    let cache_info = read_cache_topology();
-    let cache_exist = cache_info.is_some();
+    let cache_exist = cache_topology.is_some();
     let CacheTopologyInfo {
         l1_d_cache_size,
         l1_d_cache_line_size,
@@ -202,7 +209,7 @@ fn create_cpu_nodes(
         l3_cache_sets,
         l2_cache_shared,
         l3_cache_shared,
-    } = cache_info.unwrap_or_default();
+    } = cache_topology.unwrap_or_default();
 
     // Arm boot protocol requires a minimal Device Tree
     // https://docs.kernel.org/arch/arm64/booting.html
