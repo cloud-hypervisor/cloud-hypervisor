@@ -129,7 +129,7 @@ pub type FeatureResult = result::Result<(), FeatureError>;
 
 #[derive(Error, Debug)]
 pub enum Error {
-    #[error("Failed to single used queue")]
+    #[error("Failed to signal used queue")]
     FailedSignalingUsedQueue(#[source] io::Error),
     #[error("I/O Error")]
     IoError(#[source] io::Error),
