@@ -121,10 +121,14 @@ def _log_err(msg: str) -> None:
         print(msg, file=sys.stderr)
 
 
-def download(url: str, dest: Path, auth_token: str | None = None,
+def download(url: str, dest: Path, expected_checksums: dict[str, str],
+             auth_token: str | None = None,
              retries: int = 5, delay: float = 5.0,
              show_progress: bool = True) -> bool:
-    """Download *url* to *dest* with retries.  Returns True on success."""
+    """Download *url* to *dest* and verify its checksums, with retries.
+
+    Returns True on success.
+    """
     tmp = dest.parent / (dest.name + ".part")
     headers = {}
     host = urllib.parse.urlparse(url).hostname or ""
@@ -162,6 +166,13 @@ def download(url: str, dest: Path, auth_token: str | None = None,
                     with _print_lock:
                         print()
                 _log(f"  {_fmt_size(downloaded)} in {elapsed:.1f}s")
+                # http.client treats a premature EOF as the end of the body.
+                if total is not None and downloaded != total:
+                    raise OSError(f"incomplete download: expected {total} "
+                                  f"bytes, got {downloaded}")
+            mismatches = verify_checksums(tmp, expected_checksums)
+            if mismatches:
+                raise OSError(f"checksum mismatch: {'; '.join(mismatches)}")
         except (urllib.error.URLError, OSError, TimeoutError) as e:
             _log_err(f"  Attempt {attempt} failed: {e}")
             tmp.unlink(missing_ok=True)
@@ -213,14 +224,9 @@ def process_asset(asset: dict, workloads: Path, auth_token: str | None,
         _log(f"MISSING  {filename} (no URL to download from)")
         return False
 
-    if not download(url, dest, auth_token, show_progress=show_progress):
+    if not download(url, dest, expected_checksums, auth_token,
+                    show_progress=show_progress):
         _log(f"FAILED   {filename}")
-        return False
-
-    mismatches = verify_checksums(dest, expected_checksums)
-    if mismatches:
-        _log(f"CORRUPT  {filename}: {'; '.join(mismatches)}")
-        dest.unlink()
         return False
 
     if (asset.get("executable") or "").lower() == "true":
