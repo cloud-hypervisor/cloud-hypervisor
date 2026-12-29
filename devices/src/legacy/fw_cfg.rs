@@ -541,6 +541,20 @@ impl FwCfg {
         let content = self.get_selected_content()?;
         let op_size = self.dma_read_content(content, len, address)?;
         self.data_offset += op_size;
+
+        const ZEROS: [u8; 4096] = [0; 4096];
+        let memory = self.memory.memory();
+        let mut offset = op_size;
+        while offset < len {
+            let chunk = cmp::min(len - offset, ZEROS.len() as u32);
+            memory
+                .write_slice(
+                    &ZEROS[..chunk as usize],
+                    GuestAddress(address + u64::from(offset)),
+                )
+                .map_err(|_| ErrorKind::InvalidInput)?;
+            offset += chunk;
+        }
         Ok(())
     }
 
@@ -1243,6 +1257,11 @@ mod tests {
         );
         assert_eq!(run_dma(&mut fw_cfg, &*mem, read, 3), 0);
         assert_eq!(dma_buffer(&*mem, 3), [1, 2, 3]);
+
+        mem.write_slice(&[0xff; 9], DMA_BUFFER).unwrap();
+        assert_eq!(run_dma(&mut fw_cfg, &*mem, read, 8), 0);
+        assert_eq!(dma_buffer(&*mem, 9), [4, 5, 6, 7, 8, 0, 0, 0, 0xff]);
+        assert_eq!(run_dma(&mut fw_cfg, &*mem, read, u32::MAX), error);
 
         assert_eq!(run_dma(&mut fw_cfg, &*mem, write, 1), error);
         assert_eq!(fw_cfg.dma_address, 0);
