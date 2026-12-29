@@ -124,6 +124,12 @@ pub enum Error {
     DiskResize(#[source] BlockError),
     #[error("Failed to get queue event")]
     ReadQueueEvent(#[source] io::Error),
+    #[error("Failed to pin the thread of queue {queue} to the configured host CPUs")]
+    SetQueueAffinity {
+        queue: u16,
+        #[source]
+        source: io::Error,
+    },
     #[error("Failed to check needs_notification")]
     QueueNeedsNotification(#[source] virtio_queue::Error),
     #[error("Failed to signal used queue")]
@@ -713,18 +719,18 @@ impl BlockEpollHandler {
             .map_err(DeviceError::FailedSignalingUsedQueue)
     }
 
-    fn set_queue_thread_affinity(&self) {
+    fn set_queue_thread_affinity(&self) -> result::Result<(), Error> {
         if let Some(cpuset) = self
             .host_cpus
             .as_ref()
             .and_then(|host_cpus| cpu_set::from_cpus(host_cpus.iter().copied()))
-            && let Err(e) = cpu_set::set_thread_affinity(&cpuset)
         {
-            error!(
-                "Failed scheduling the virtqueue thread {} on the expected CPU set: {}",
-                self.queue_index, e
-            );
+            cpu_set::set_thread_affinity(&cpuset).map_err(|source| Error::SetQueueAffinity {
+                queue: self.queue_index,
+                source,
+            })?;
         }
+        Ok(())
     }
 
     fn run(&mut self, pause_common: &PauseCommon) -> result::Result<(), EpollHelperError> {
@@ -734,7 +740,8 @@ impl BlockEpollHandler {
         if let Some(rate_limiter) = &self.rate_limiter {
             helper.add_event(rate_limiter.as_raw_fd(), RATE_LIMITER_EVENT)?;
         }
-        self.set_queue_thread_affinity();
+        self.set_queue_thread_affinity()
+            .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
         helper.run(pause_common, self)?;
 
         Ok(())
