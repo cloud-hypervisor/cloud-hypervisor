@@ -461,9 +461,8 @@ pub fn start_event_monitor_thread(
             }
             if landlock_enable {
                 Landlock::new()
-                    .map_err(Error::CreateLandlock)?
-                    .restrict_self()
-                    .map_err(Error::ApplyLandlock)
+                    .map_err(Error::CreateLandlock)
+                    .and_then(|landlock| landlock.restrict_self().map_err(Error::ApplyLandlock))
                     .inspect_err(|e| {
                         error!(
                             "Error applying landlock to event monitor thread: {}",
