@@ -1816,7 +1816,7 @@ impl KvmVcpu {
     /// Returns the range size in bytes if guest_memfd slots cover it fully. Returns None if no slot
     /// overlaps the range. Rejects partial overlap.
     fn validate_gpa_range(
-        &self,
+        memory_slots: &Option<Arc<RwLock<HashMap<u32, KvmMemorySlot>>>>,
         gpa: u64,
         num_pages: u64,
     ) -> Result<Option<u64>, GpaRangeValidationError> {
@@ -1832,7 +1832,7 @@ impl KvmVcpu {
         let end = gpa
             .checked_add(size)
             .ok_or(GpaRangeValidationError::RangeEndOverflows { gpa, num_pages })?;
-        if let Some(slots) = &self.memory_slots {
+        if let Some(slots) = memory_slots {
             let slots = slots.read().unwrap();
             // Memory slots do not overlap, so their intersections must cover the range.
             let covered: u64 = slots
@@ -1853,13 +1853,77 @@ impl KvmVcpu {
         }
     }
 
+    fn handle_map_gpa_range(
+        vm_fd: &VmFd,
+        memory_slots: &Option<Arc<RwLock<HashMap<u32, KvmMemorySlot>>>>,
+        memory_conversion_handler: &OnceLock<Arc<dyn vm::MemoryConversionHandler>>,
+        address: u64,
+        num_pages: u64,
+        attributes: u64,
+    ) -> cpu::Result<()> {
+        // The hypercall page count is always in 4 KiB units.
+        let validated = Self::validate_gpa_range(memory_slots, address, num_pages)
+            .map_err(cpu::HypervisorCpuError::HcMapGpaRange)?;
+        // bit 4 = private attribute encoding
+        const PRIVATE_ENCODING_BITMASK: u64 = 0b10000;
+        debug!(
+            "KVM_HC_MAP_GPA_RANGE: address={address:#x}, pages={num_pages}, \
+             attributes={attributes:#x}"
+        );
+        let set_private_attr = if attributes & PRIVATE_ENCODING_BITMASK > 0 {
+            KVM_MEMORY_ATTRIBUTE_PRIVATE as u64
+        } else {
+            // The only attribute available is private, otherwise 0.
+            // https://docs.kernel.org/virt/kvm/api.html#kvm-set-memory-attributes
+            0u64
+        };
+        let Some(size) = validated else {
+            // Converting a shared MMIO region to shared is a no-op, otherwise it is illegal.
+            if set_private_attr != 0 {
+                return Err(cpu::HypervisorCpuError::RunVcpu(
+                    KvmError::ConvertToPrivateWithoutGuestMemfd {
+                        gpa: address,
+                        num_pages,
+                    }
+                    .into(),
+                ));
+            }
+            return Ok(());
+        };
+        let mem_attributes = kvm_memory_attributes {
+            address,
+            size,
+            attributes: set_private_attr,
+            ..Default::default()
+        };
+        vm_fd
+            .set_memory_attributes(mem_attributes)
+            .map_err(|e| cpu::HypervisorCpuError::RunVcpu(e.into()))?;
+
+        if set_private_attr == 0 {
+            Self::punch_holes_in_guest_memfd(memory_slots, address, size);
+        }
+
+        Self::notify_memory_conversion_handler(
+            memory_conversion_handler,
+            address,
+            size,
+            set_private_attr == 0,
+        )?;
+
+        if set_private_attr != 0 {
+            Self::discard_shared_mapping(memory_slots, address, size);
+        }
+        Ok(())
+    }
+
     fn notify_memory_conversion_handler(
-        &self,
+        memory_conversion_handler: &OnceLock<Arc<dyn vm::MemoryConversionHandler>>,
         gpa: u64,
         size: u64,
         to_shared: bool,
     ) -> cpu::Result<()> {
-        if let Some(handler) = self.memory_conversion_handler.get() {
+        if let Some(handler) = memory_conversion_handler.get() {
             handler
                 .handle_conversion(gpa, size, to_shared)
                 .map_err(|e| KvmError::ConvertMemory {
@@ -2542,77 +2606,22 @@ impl cpu::Vcpu for KvmVcpu {
                 VcpuExit::Hyperv => Ok(cpu::VmExit::Hyperv),
                 VcpuExit::Debug(_) => Ok(cpu::VmExit::Debug),
                 #[cfg(feature = "sev_snp")]
-                VcpuExit::Hypercall(hypercall) => {
-                    // 4th bit of attributes argument is encrypted page bit
-                    match hypercall.nr {
-                        KVM_HC_MAP_GPA_RANGE => {
-                            // guest physical address of start page
-                            let address = hypercall.args[0];
-                            // num pages to map from start address
-                            let num_pages = hypercall.args[1];
-                            // bits[0-3]  = page size encoding
-                            // bits[4]   = 1 if private, 0 if shared
-                            // bits[5-63] = zero
-                            let attributes = hypercall.args[2];
-                            // The hypercall page count is always in 4 KiB units.
-                            let validated = self
-                                .validate_gpa_range(address, num_pages)
-                                .map_err(cpu::HypervisorCpuError::HcMapGpaRange)?;
-                            // bit 4 = private attribute encoding
-                            const PRIVATE_ENCODING_BITMASK: u64 = 0b10000;
-                            debug!(
-                                "KVM_HC_MAP_GPA_RANGE: address={address:#x}, pages={num_pages}, attributes={attributes:#x}"
-                            );
-                            let set_private_attr = if attributes & PRIVATE_ENCODING_BITMASK > 0 {
-                                KVM_MEMORY_ATTRIBUTE_PRIVATE as u64
-                            } else {
-                                // the only attribute available is private, o/w 0
-                                // https://docs.kernel.org/virt/kvm/api.html#kvm-set-memory-attributes
-                                0u64
-                            };
-                            let Some(size) = validated else {
-                                // Converting a shared MMIO region to shared is a no-op, otherwise its illegal.
-                                if set_private_attr != 0 {
-                                    return Err(cpu::HypervisorCpuError::RunVcpu(
-                                        KvmError::ConvertToPrivateWithoutGuestMemfd {
-                                            gpa: address,
-                                            num_pages,
-                                        }
-                                        .into(),
-                                    ));
-                                }
-                                return Ok(cpu::VmExit::Ignore);
-                            };
-                            let mem_attributes = kvm_memory_attributes {
-                                address,
-                                size,
-                                attributes: set_private_attr,
-                                ..Default::default()
-                            };
-                            self.vm_fd
-                                .set_memory_attributes(mem_attributes)
-                                .map_err(|e| cpu::HypervisorCpuError::RunVcpu(e.into()))?;
-
-                            if set_private_attr == 0 {
-                                Self::punch_holes_in_guest_memfd(&self.memory_slots, address, size);
-                            }
-
-                            self.notify_memory_conversion_handler(
-                                address,
-                                size,
-                                set_private_attr == 0,
-                            )?;
-
-                            if set_private_attr != 0 {
-                                Self::discard_shared_mapping(&self.memory_slots, address, size);
-                            }
-                            Ok(cpu::VmExit::Ignore)
-                        }
-                        nr => Err(cpu::HypervisorCpuError::RunVcpu(
-                            KvmError::UnexpectedExit(format!("Hypercall({nr:#x})")).into(),
-                        )),
+                VcpuExit::Hypercall(hypercall) => match hypercall.nr {
+                    KVM_HC_MAP_GPA_RANGE => {
+                        Self::handle_map_gpa_range(
+                            &self.vm_fd,
+                            &self.memory_slots,
+                            &self.memory_conversion_handler,
+                            hypercall.args[0],
+                            hypercall.args[1],
+                            hypercall.args[2],
+                        )?;
+                        Ok(cpu::VmExit::Ignore)
                     }
-                }
+                    nr => Err(cpu::HypervisorCpuError::RunVcpu(
+                        KvmError::UnexpectedExit(format!("Hypercall({nr:#x})")).into(),
+                    )),
+                },
 
                 #[cfg(feature = "sev_snp")]
                 VcpuExit::MemoryFault { flags, gpa, size } => {
@@ -2648,7 +2657,12 @@ impl cpu::Vcpu for KvmVcpu {
                         Self::punch_holes_in_guest_memfd(&self.memory_slots, gpa, size);
                     }
 
-                    self.notify_memory_conversion_handler(gpa, size, attributes == 0)?;
+                    Self::notify_memory_conversion_handler(
+                        &self.memory_conversion_handler,
+                        gpa,
+                        size,
+                        attributes == 0,
+                    )?;
 
                     if attributes != 0 {
                         Self::discard_shared_mapping(&self.memory_slots, gpa, size);
@@ -4002,7 +4016,7 @@ mod tests {
     fn test_validate_gpa_range() {
         use super::*;
 
-        let slots = Some(Arc::new(RwLock::new(
+        let mut slots = Some(Arc::new(RwLock::new(
             [
                 (0, 0x1000, 0x2000),
                 (1, 0x3000, 0x1000),
@@ -4023,33 +4037,26 @@ mod tests {
             .collect(),
         )));
 
-        let vm_fd = Arc::new(Kvm::new().unwrap().create_vm().unwrap());
-        let mut vcpu = KvmVcpu {
-            fd: vm_fd.create_vcpu(0).unwrap(),
-            #[cfg(target_arch = "x86_64")]
-            msrs: Vec::new(),
-            #[cfg(target_arch = "x86_64")]
-            feature_msrs: Vec::new(),
-            vm_ops: None,
-            #[cfg(target_arch = "x86_64")]
-            hyperv_synic: AtomicBool::new(false),
-            #[cfg(target_arch = "x86_64")]
-            xsave_size: 0,
-            #[cfg(target_arch = "x86_64")]
-            has_xcrs: false,
-            vm_fd,
-            memory_slots: slots,
-            memory_conversion_handler: Arc::new(OnceLock::new()),
-        };
-
-        assert_eq!(vcpu.validate_gpa_range(0x0, 1).unwrap(), None);
-        assert_eq!(vcpu.validate_gpa_range(0x1000, 1).unwrap(), Some(0x1000));
-        assert_eq!(vcpu.validate_gpa_range(0x1000, 3).unwrap(), Some(0x3000));
-        assert_eq!(vcpu.validate_gpa_range(0x5000, 1).unwrap(), Some(0x1000));
-        assert_eq!(vcpu.validate_gpa_range(0x6000, 1).unwrap(), Some(0x1000));
+        assert_eq!(KvmVcpu::validate_gpa_range(&slots, 0x0, 1).unwrap(), None);
+        assert_eq!(
+            KvmVcpu::validate_gpa_range(&slots, 0x1000, 1).unwrap(),
+            Some(0x1000)
+        );
+        assert_eq!(
+            KvmVcpu::validate_gpa_range(&slots, 0x1000, 3).unwrap(),
+            Some(0x3000)
+        );
+        assert_eq!(
+            KvmVcpu::validate_gpa_range(&slots, 0x5000, 1).unwrap(),
+            Some(0x1000)
+        );
+        assert_eq!(
+            KvmVcpu::validate_gpa_range(&slots, 0x6000, 1).unwrap(),
+            Some(0x1000)
+        );
 
         for (gpa_input, num_pages_input) in [(0x6000, 2), (0x3000, 2), (0x3000, 3)] {
-            let result = vcpu.validate_gpa_range(gpa_input, num_pages_input);
+            let result = KvmVcpu::validate_gpa_range(&slots, gpa_input, num_pages_input);
             assert!(
                 matches!(result, Err(GpaRangeValidationError::MmioAndRamMixed{gpa, num_pages}) if gpa == gpa_input && num_pages == num_pages_input),
                 "Got {result:?}, GPA {gpa_input:x?}, num_pages: {num_pages_input:x?}"
@@ -4057,33 +4064,33 @@ mod tests {
         }
 
         for (gpa_input, num_pages_input) in [(0x1001, 1), (0x1fff, 1)] {
-            let result = vcpu.validate_gpa_range(gpa_input, num_pages_input);
+            let result = KvmVcpu::validate_gpa_range(&slots, gpa_input, num_pages_input);
             assert!(
                 matches!(result, Err(GpaRangeValidationError::GpaNotPageAligned(gpa)) if gpa == gpa_input),
                 "Got {result:?}"
             );
         }
 
-        let result = vcpu.validate_gpa_range(0x1000, 0);
+        let result = KvmVcpu::validate_gpa_range(&slots, 0x1000, 0);
         assert!(
             matches!(result, Err(GpaRangeValidationError::ZeroSizedRange(gpa)) if gpa == 0x1000),
             "Got {result:?}"
         );
 
-        let result = vcpu.validate_gpa_range(0x1000, u64::MAX / PAGE_SIZE_4K + 1);
+        let result = KvmVcpu::validate_gpa_range(&slots, 0x1000, u64::MAX / PAGE_SIZE_4K + 1);
         assert!(
             matches!(result, Err(GpaRangeValidationError::RangeSizeOverflows { gpa, num_pages }) if gpa == 0x1000 && num_pages == u64::MAX / PAGE_SIZE_4K + 1),
             "Got {result:?}"
         );
 
-        let result = vcpu.validate_gpa_range(u64::MAX - PAGE_SIZE_4K + 1, 1);
+        let result = KvmVcpu::validate_gpa_range(&slots, u64::MAX - PAGE_SIZE_4K + 1, 1);
         assert!(
             matches!(result, Err(GpaRangeValidationError::RangeEndOverflows { gpa, num_pages }) if gpa == u64::MAX - PAGE_SIZE_4K + 1 && num_pages == 1),
             "Got {result:?}"
         );
 
-        vcpu.memory_slots = None;
-        let result = vcpu.validate_gpa_range(0x1000, 1);
+        slots = None;
+        let result = KvmVcpu::validate_gpa_range(&slots, 0x1000, 1);
         assert!(
             matches!(
                 result,
