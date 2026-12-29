@@ -397,10 +397,7 @@ impl VirtioDevice for Pmem {
             .as_ref()
             .map(File::try_clone)
             .transpose()
-            .map_err(|e| {
-                error!("failed cloning pmem disk: {e}");
-                ActivateError::BadActivate
-            })?;
+            .map_err(ActivateError::CloneBackingFile)?;
 
         let (_, queue, queue_evt) = queues.remove(0);
 

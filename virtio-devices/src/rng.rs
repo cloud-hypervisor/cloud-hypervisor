@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::{io, result};
 
 use event_monitor::event;
-use log::{error, info, warn};
+use log::{info, warn};
 use seccompiler::SeccompAction;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -247,10 +247,10 @@ impl VirtioDevice for Rng {
         self.common.activate(&queues, Arc::clone(&interrupt_cb))?;
         let (kill_evt, pause_evt) = self.common.dup_eventfds()?;
 
-        let random_file = self.random_file.try_clone().map_err(|e| {
-            error!("failed cloning rng source: {e}");
-            ActivateError::BadActivate
-        })?;
+        let random_file = self
+            .random_file
+            .try_clone()
+            .map_err(ActivateError::CloneBackingFile)?;
 
         let (_, queue, queue_evt) = queues.remove(0);
 

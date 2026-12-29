@@ -310,11 +310,11 @@ impl VirtioDevice for Blk {
             & VhostUserProtocolFeatures::BACKEND_REQ.bits()
             != 0
         {
-            let vu = self
-                .vu_common
-                .vu
-                .as_ref()
-                .ok_or(crate::ActivateError::BadActivate)?;
+            let vu = self.vu_common.vu.as_ref().ok_or_else(|| {
+                crate::ActivateError::MissingVhostUserHandle {
+                    socket_path: self.vu_common.socket_path.clone(),
+                }
+            })?;
             let mut handler = FrontendReqHandler::new(Arc::new(BackendReqHandler {
                 vu: Arc::clone(vu),
                 config: Arc::clone(&self.config),

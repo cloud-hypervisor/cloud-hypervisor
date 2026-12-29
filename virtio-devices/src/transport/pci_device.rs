@@ -1624,7 +1624,7 @@ mod tests {
     #[test]
     fn activate_failure_marks_needs_reset_and_releases_barrier() {
         let (activator, status, device_activated, interrupt, barrier) =
-            make_activator(Err(ActivateError::BadActivate));
+            make_activator(Err(ActivateError::NotActivated));
 
         // Simulate the vCPU thread blocked on the activation
         // barrier after writing DRIVER_OK.
@@ -1632,7 +1632,7 @@ mod tests {
 
         let result = activator.activate();
 
-        assert_matches!(result, Err(ActivateError::BadActivate));
+        assert_matches!(result, Err(ActivateError::NotActivated));
         assert!(!device_activated.load(Ordering::SeqCst));
         assert_ne!(
             status.load(Ordering::SeqCst) & (DEVICE_NEEDS_RESET as u8),

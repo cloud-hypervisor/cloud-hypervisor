@@ -373,8 +373,7 @@ impl VirtioCommon {
         // Scope the borrow of `workers` so it ends before the reset() below.
         let res = {
             let Some(workers) = self.workers.as_mut() else {
-                error!("spawn_worker called before activate()");
-                return Err(ActivateError::BadActivate);
+                return Err(ActivateError::NotActivated);
             };
             spawn_virtio_thread(
                 name,
@@ -411,7 +410,7 @@ impl VirtioCommon {
         let kill_evt = self
             .workers
             .as_ref()
-            .ok_or(ActivateError::BadActivate)?
+            .ok_or(ActivateError::NotActivated)?
             .kill_evt()
             .try_clone()
             .map_err(ActivateError::CloneEventFd)?;

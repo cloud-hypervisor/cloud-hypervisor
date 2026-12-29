@@ -880,7 +880,9 @@ impl VirtioDevice for Net {
         self.device_status = device_status;
         self.common.activate(&queues, Arc::clone(&interrupt_cb))?;
 
-        let num_queues = u16::try_from(queues.len()).map_err(|_| ActivateError::BadActivate)?;
+        let num_queues = u16::try_from(queues.len()).map_err(|_| ActivateError::TooManyQueues {
+            actual: queues.len(),
+        })?;
         let event_idx = self.common.feature_acked(VIRTIO_RING_F_EVENT_IDX.into());
 
         let has_ctrl_queue =
@@ -894,9 +896,11 @@ impl VirtioDevice for Net {
             .curr_queue_pairs
             .load(Ordering::Acquire)
             .min(qp_threads);
-        associate_taps(&self.taps, curr_queue_pairs.into()).map_err(|e| {
-            error!("Error setting the number of tap queues: {e}");
-            ActivateError::BadActivate
+        associate_taps(&self.taps, curr_queue_pairs.into()).map_err(|source| {
+            ActivateError::SetTapQueues {
+                queue_pairs: curr_queue_pairs,
+                source,
+            }
         })?;
         self.curr_queue_pairs
             .store(curr_queue_pairs, Ordering::Release);
@@ -995,10 +999,7 @@ impl VirtioDevice for Net {
             let tap = taps.remove(0);
             #[cfg(not(fuzzing))]
             tap.set_offload(virtio_features_to_tap_offload(self.common.acked_features))
-                .map_err(|e| {
-                    error!("Error programming tap offload: {e}");
-                    ActivateError::BadActivate
-                })?;
+                .map_err(ActivateError::SetTapOffload)?;
 
             let mut handler = NetEpollHandler {
                 net: NetQueuePair {

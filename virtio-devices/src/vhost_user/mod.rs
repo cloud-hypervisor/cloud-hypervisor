@@ -683,11 +683,9 @@ impl VhostUserCommon {
         self.guest_memory = Some(mem.clone());
 
         if self.disconnected.load(Ordering::Relaxed) {
-            warn!(
-                "Not activating disconnected vhost-user device for socket {}",
-                self.socket_path
-            );
-            return Err(ActivateError::BadActivate);
+            return Err(ActivateError::VhostUserDisconnected {
+                socket_path: self.socket_path.clone(),
+            });
         }
 
         let mut inflight: Option<Inflight> =
@@ -707,8 +705,9 @@ impl VhostUserCommon {
             };
 
         let Some(vu) = self.vu.as_ref() else {
-            error!("Missing vhost-user handle for socket {}", self.socket_path);
-            return Err(ActivateError::BadActivate);
+            return Err(ActivateError::MissingVhostUserHandle {
+                socket_path: self.socket_path.clone(),
+            });
         };
         if self.memory_notifier.is_none() {
             let notifier = Arc::new(VhostUserMemoryNotifier {
