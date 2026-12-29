@@ -33,6 +33,8 @@ use crate::arch::x86::{
     CPUID_FLAG_VALID_INDEX, CpuIdEntry, DescriptorTable, FpuState, LapicState, MsrEntry,
     SegmentRegister, SpecialRegisters, XsaveState,
 };
+#[cfg(feature = "sev_snp")]
+use crate::kvm::KVM_HC_MAP_GPA_RANGE_MASK;
 use crate::kvm::{Cap, Kvm, KvmError, KvmResult};
 
 #[cfg(feature = "sev_snp")]
@@ -83,11 +85,19 @@ pub fn check_required_sev_snp_extensions(vm: &VmFd) -> KvmResult<()> {
     if memory_attributes & KVM_MEMORY_ATTRIBUTE_PRIVATE == 0 {
         return Err(KvmError::MemoryAttributePrivateMissing(memory_attributes));
     }
-    if vm.check_extension_int(Cap::ExitHypercall) < 0 {
+    let exit_hypercall = vm.check_extension_int(Cap::ExitHypercall);
+    if exit_hypercall < 0 {
         return Err(KvmError::CheckCapability {
             cap: Cap::ExitHypercall,
             source: io::Error::last_os_error(),
         });
+    }
+    if exit_hypercall == 0 {
+        return Err(KvmError::CapabilityMissing(Cap::ExitHypercall));
+    }
+    let exit_hypercall = exit_hypercall as u32;
+    if exit_hypercall & KVM_HC_MAP_GPA_RANGE_MASK as u32 == 0 {
+        return Err(KvmError::ExitHypercallMapGpaRangeMissing(exit_hypercall));
     }
     Ok(())
 }
