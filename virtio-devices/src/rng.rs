@@ -146,7 +146,7 @@ impl EpollHelperHandler for RngEpollHandler {
 pub struct Rng {
     common: VirtioCommon,
     id: String,
-    random_file: Option<File>,
+    random_file: File,
     seccomp_action: SeccompAction,
     exit_evt: EventFd,
 }
@@ -192,7 +192,7 @@ impl Rng {
                 ..VirtioCommon::new(paused)?
             },
             id,
-            random_file: Some(random_file),
+            random_file,
             seccomp_action,
             exit_evt,
         })
@@ -247,39 +247,36 @@ impl VirtioDevice for Rng {
         self.common.activate(&queues, Arc::clone(&interrupt_cb))?;
         let (kill_evt, pause_evt) = self.common.dup_eventfds()?;
 
-        if let Some(file) = self.random_file.as_ref() {
-            let random_file = file.try_clone().map_err(|e| {
-                error!("failed cloning rng source: {e}");
-                ActivateError::BadActivate
-            })?;
+        let random_file = self.random_file.try_clone().map_err(|e| {
+            error!("failed cloning rng source: {e}");
+            ActivateError::BadActivate
+        })?;
 
-            let (_, queue, queue_evt) = queues.remove(0);
+        let (_, queue, queue_evt) = queues.remove(0);
 
-            let mut handler = RngEpollHandler {
-                mem,
-                queue,
-                random_file,
-                interrupt_cb: Arc::clone(&interrupt_cb),
-                queue_evt,
-                kill_evt,
-                pause_evt,
-                access_platform: self.common.access_platform(),
-            };
+        let mut handler = RngEpollHandler {
+            mem,
+            queue,
+            random_file,
+            interrupt_cb: Arc::clone(&interrupt_cb),
+            queue_evt,
+            kill_evt,
+            pause_evt,
+            access_platform: self.common.access_platform(),
+        };
 
-            self.common.spawn_worker(
-                &self.id,
-                &self.seccomp_action,
-                Thread::VirtioRng,
-                &self.exit_evt,
-                Arc::clone(&device_status),
-                Arc::clone(&interrupt_cb),
-                move |pause_common| handler.run(pause_common),
-            )?;
+        self.common.spawn_worker(
+            &self.id,
+            &self.seccomp_action,
+            Thread::VirtioRng,
+            &self.exit_evt,
+            Arc::clone(&device_status),
+            Arc::clone(&interrupt_cb),
+            move |pause_common| handler.run(pause_common),
+        )?;
 
-            event!("virtio-device", "activated", "id", &self.id);
-            return Ok(());
-        }
-        Err(ActivateError::BadActivate)
+        event!("virtio-device", "activated", "id", &self.id);
+        Ok(())
     }
 
     fn reset(&mut self) {
