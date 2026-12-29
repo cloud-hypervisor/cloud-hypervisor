@@ -148,7 +148,9 @@ smallvec = "1.15.1"
 thiserror = "2.0.18"
 uuid = { version = "1.23.2", default-features = false }
 wait-timeout = "0.2.1"
-zbus = { version = "5.15.0", default-features = false }
+zbus = { version = "6.10.0", default-features = false, features = [
+  "default-rt",
+] }
 zerocopy = { version = "0.8.50", default-features = false }
 
 [workspace.lints.clippy]
