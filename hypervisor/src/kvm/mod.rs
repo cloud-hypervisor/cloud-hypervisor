@@ -209,6 +209,12 @@ use vm_memory::GuestAddress;
 #[cfg(feature = "sev_snp")]
 use x86_64::sev;
 
+// https://docs.kernel.org/virt/kvm/x86/hypercalls.html#kvm-hc-map-gpa-range
+#[cfg(feature = "sev_snp")]
+const KVM_HC_MAP_GPA_RANGE: u64 = 12;
+#[cfg(feature = "sev_snp")]
+const KVM_HC_MAP_GPA_RANGE_MASK: u64 = 1 << KVM_HC_MAP_GPA_RANGE;
+
 // Hardcoded GPA of a bootloader and VMSA page for KVM
 // TODO: Derive these from the IGVM file's PageData/SnpVpContext directives
 // instead of using fixed constants, to support arbitrary bootloader layouts.
@@ -1630,7 +1636,7 @@ impl hypervisor::Hypervisor for KvmHypervisor {
                     }
                     let cap = kvm_bindings::kvm_enable_cap {
                         cap: kvm_bindings::KVM_CAP_EXIT_HYPERCALL,
-                        args: [mask as _, 0, 0, 0],
+                        args: [KVM_HC_MAP_GPA_RANGE_MASK, 0, 0, 0],
                         ..Default::default()
                     };
                     fd.enable_cap(&cap)
@@ -2531,8 +2537,6 @@ impl cpu::Vcpu for KvmVcpu {
                 VcpuExit::Debug(_) => Ok(cpu::VmExit::Debug),
                 #[cfg(feature = "sev_snp")]
                 VcpuExit::Hypercall(hypercall) => {
-                    // https://docs.kernel.org/virt/kvm/x86/hypercalls.html#kvm-hc-map-gpa-range
-                    const KVM_HC_MAP_GPA_RANGE: u64 = 12;
                     // 4th bit of attributes argument is encrypted page bit
                     match hypercall.nr {
                         KVM_HC_MAP_GPA_RANGE => {
