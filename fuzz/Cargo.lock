@@ -823,6 +823,7 @@ dependencies = [
  "libc",
  "log",
  "thiserror",
+ "util",
  "vmm-sys-util",
 ]
 

@@ -12,6 +12,7 @@ use std::{io, panic, result, thread};
 
 use log::{error, info, warn};
 use thiserror::Error;
+use util::flatten_error_chain_to_string;
 use vmm_sys_util::eventfd::EventFd;
 
 use crate::{RateLimiter, TokenBucket, TokenType};
@@ -259,11 +260,13 @@ impl RateLimiterGroup {
                 }));
 
                 match res {
-                    Ok(res) => {
-                        if let Err(e) = res {
-                            error!("Error running rate-limit-group worker: {e}");
-                            exit_evt.write(1).unwrap();
-                        }
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => {
+                        error!(
+                            "Error running rate-limit-group worker: {}",
+                            flatten_error_chain_to_string(&e)
+                        );
+                        exit_evt.write(1).unwrap();
                     }
                     Err(_) => {
                         error!("rate-limit-group worker panicked");
