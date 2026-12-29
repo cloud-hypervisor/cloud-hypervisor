@@ -791,6 +791,9 @@ impl BusDevice for FwCfg {
             (FW_CFG_DMA_HI_OFFSET, 4) => {
                 data.copy_from_slice(&FW_CFG_DMA_SIGNATURE_CONTENT[..4]);
             }
+            (FW_CFG_DMA_HI_OFFSET, 8) => {
+                data.copy_from_slice(&FW_CFG_DMA_SIGNATURE_CONTENT);
+            }
             (FW_CFG_DMA_LO_OFFSET, 4) => {
                 data.copy_from_slice(&FW_CFG_DMA_SIGNATURE_CONTENT[4..]);
             }
@@ -896,6 +899,9 @@ mod tests {
         let mut dma_signature = [0; 8];
         restored.read(0, FW_CFG_DMA_HI_OFFSET, &mut dma_signature[..4]);
         restored.read(0, FW_CFG_DMA_LO_OFFSET, &mut dma_signature[4..]);
+        assert_eq!(&dma_signature, b"QEMU CFG");
+        let mut dma_signature = [0; 8];
+        restored.read(0, FW_CFG_DMA_HI_OFFSET, &mut dma_signature);
         assert_eq!(&dma_signature, b"QEMU CFG");
         select(&mut restored, FW_CFG_SIGNATURE | FW_CFG_WRITE_MODE);
         let mut signature = [0; 4];
