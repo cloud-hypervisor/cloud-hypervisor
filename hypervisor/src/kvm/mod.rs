@@ -1464,9 +1464,6 @@ pub enum KvmError {
     #[error("Unexpected system event with type {event_type:#x}, flags {flags:#x?}")]
     UnexpectedSystemEvent { event_type: u32, flags: Vec<u64> },
     #[cfg(feature = "sev_snp")]
-    #[error("Cannot convert {num_pages} pages at {gpa:#x} without guest_memfd backing to private")]
-    ConvertToPrivateWithoutGuestMemfd { gpa: u64, num_pages: u64 },
-    #[cfg(feature = "sev_snp")]
     #[error("Unknown memory fault exit flags {0:#x}")]
     UnknownMemoryFaultFlags(u64),
     #[error("Unexpected exit reason on vCPU run: {0}")]
@@ -1789,6 +1786,25 @@ pub enum GpaRangeValidationError {
     UnsupportedMemoryBackend,
 }
 
+#[cfg(feature = "sev_snp")]
+#[derive(Error, Debug)]
+enum MapGpaRangeError {
+    #[error(transparent)]
+    InvalidRange(#[from] GpaRangeValidationError),
+    #[error("Cannot convert {num_pages} pages at {gpa:#x} without guest_memfd backing to private")]
+    ConvertToPrivateWithoutGuestMemfd { gpa: u64, num_pages: u64 },
+    #[error("Failed to set memory attributes {attributes:#x} for {size:#x} bytes at {address:#x}")]
+    SetMemoryAttributes {
+        address: u64,
+        size: u64,
+        attributes: u64,
+        #[source]
+        source: kvm_ioctls::Error,
+    },
+    #[error(transparent)]
+    MemoryConversion(#[from] cpu::HypervisorCpuError),
+}
+
 /// Vcpu struct for KVM
 pub struct KvmVcpu {
     fd: VcpuFd,
@@ -1860,10 +1876,9 @@ impl KvmVcpu {
         address: u64,
         num_pages: u64,
         attributes: u64,
-    ) -> cpu::Result<()> {
+    ) -> Result<(), MapGpaRangeError> {
         // The hypercall page count is always in 4 KiB units.
-        let validated = Self::validate_gpa_range(memory_slots, address, num_pages)
-            .map_err(cpu::HypervisorCpuError::HcMapGpaRange)?;
+        let validated = Self::validate_gpa_range(memory_slots, address, num_pages)?;
         // bit 4 = private attribute encoding
         const PRIVATE_ENCODING_BITMASK: u64 = 0b10000;
         debug!(
@@ -1880,13 +1895,10 @@ impl KvmVcpu {
         let Some(size) = validated else {
             // Converting a shared MMIO region to shared is a no-op, otherwise it is illegal.
             if set_private_attr != 0 {
-                return Err(cpu::HypervisorCpuError::RunVcpu(
-                    KvmError::ConvertToPrivateWithoutGuestMemfd {
-                        gpa: address,
-                        num_pages,
-                    }
-                    .into(),
-                ));
+                return Err(MapGpaRangeError::ConvertToPrivateWithoutGuestMemfd {
+                    gpa: address,
+                    num_pages,
+                });
             }
             return Ok(());
         };
@@ -1898,7 +1910,12 @@ impl KvmVcpu {
         };
         vm_fd
             .set_memory_attributes(mem_attributes)
-            .map_err(|e| cpu::HypervisorCpuError::RunVcpu(e.into()))?;
+            .map_err(|source| MapGpaRangeError::SetMemoryAttributes {
+                address,
+                size,
+                attributes: set_private_attr,
+                source,
+            })?;
 
         if set_private_attr == 0 {
             Self::punch_holes_in_guest_memfd(memory_slots, address, size);
@@ -2608,14 +2625,32 @@ impl cpu::Vcpu for KvmVcpu {
                 #[cfg(feature = "sev_snp")]
                 VcpuExit::Hypercall(hypercall) => match hypercall.nr {
                     KVM_HC_MAP_GPA_RANGE => {
-                        Self::handle_map_gpa_range(
+                        *hypercall.ret = match Self::handle_map_gpa_range(
                             &self.vm_fd,
                             &self.memory_slots,
                             &self.memory_conversion_handler,
                             hypercall.args[0],
                             hypercall.args[1],
                             hypercall.args[2],
-                        )?;
+                        ) {
+                            Ok(()) => 0,
+                            Err(MapGpaRangeError::InvalidRange(
+                                err @ GpaRangeValidationError::UnsupportedMemoryBackend,
+                            )) => return Err(cpu::HypervisorCpuError::HcMapGpaRange(err)),
+                            Err(MapGpaRangeError::MemoryConversion(err)) => return Err(err),
+                            Err(
+                                ref err @ MapGpaRangeError::SetMemoryAttributes {
+                                    ref source, ..
+                                },
+                            ) => {
+                                warn!("KVM_HC_MAP_GPA_RANGE: {err}: {source}");
+                                libc::EINVAL as u64
+                            }
+                            Err(err) => {
+                                debug!("KVM_HC_MAP_GPA_RANGE: {err}");
+                                libc::EINVAL as u64
+                            }
+                        };
                         Ok(cpu::VmExit::Ignore)
                     }
                     nr => Err(cpu::HypervisorCpuError::RunVcpu(
