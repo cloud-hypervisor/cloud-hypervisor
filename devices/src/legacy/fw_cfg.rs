@@ -773,14 +773,10 @@ impl BusDevice for FwCfg {
             }
             (FW_CFG_DATA_OFFSET, _) => self.read_data(data),
             (FW_CFG_DMA_HI_OFFSET, 4) => {
-                let addr = self.dma_address;
-                let addr_hi = (addr >> 32) as u32;
-                data.copy_from_slice(&addr_hi.to_be_bytes());
+                data.copy_from_slice(&FW_CFG_DMA_SIGNATURE_CONTENT[..4]);
             }
             (FW_CFG_DMA_LO_OFFSET, 4) => {
-                let addr = self.dma_address;
-                let addr_lo = (addr & 0xffff_ffff) as u32;
-                data.copy_from_slice(&addr_lo.to_be_bytes());
+                data.copy_from_slice(&FW_CFG_DMA_SIGNATURE_CONTENT[4..]);
             }
             _ => {
                 debug!(
@@ -880,9 +876,11 @@ mod tests {
             .unwrap();
         restored.read(0, FW_CFG_DATA_OFFSET, &mut data);
         assert_eq!(&data, b"de");
-        let mut address = [0; 4];
-        restored.read(0, FW_CFG_DMA_HI_OFFSET, &mut address);
-        assert_eq!(u32::from_be_bytes(address), 0x1234);
+        assert_eq!(restored.dma_address, 0x1234 << 32);
+        let mut dma_signature = [0; 8];
+        restored.read(0, FW_CFG_DMA_HI_OFFSET, &mut dma_signature[..4]);
+        restored.read(0, FW_CFG_DMA_LO_OFFSET, &mut dma_signature[4..]);
+        assert_eq!(&dma_signature, b"QEMU CFG");
         select(&mut restored, FW_CFG_SIGNATURE);
         let mut signature = [0; 4];
         restored.read(0, FW_CFG_DATA_OFFSET, &mut signature);
