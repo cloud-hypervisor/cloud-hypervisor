@@ -2602,7 +2602,9 @@ impl cpu::Vcpu for KvmVcpu {
                             }
                             Ok(cpu::VmExit::Ignore)
                         }
-                        _ => Ok(cpu::VmExit::Ignore),
+                        nr => Err(cpu::HypervisorCpuError::RunVcpu(
+                            KvmError::UnexpectedExit(format!("Hypercall({nr:#x})")).into(),
+                        )),
                     }
                 }
 
