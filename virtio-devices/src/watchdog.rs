@@ -52,7 +52,11 @@ const WATCHDOG_TIMER_INTERVAL: i64 = 15;
 const WATCHDOG_TIMEOUT: u64 = WATCHDOG_TIMER_INTERVAL as u64 + 5;
 
 #[derive(Error, Debug)]
-enum Error {
+pub enum Error {
+    #[error("Failed to create the timer fd")]
+    CreateTimerFd(#[source] io::Error),
+    #[error("Failed to set up the common virtio device state")]
+    CreateVirtioCommon(#[source] io::Error),
     #[error("Error programming timer fd")]
     TimerfdSetup(#[source] io::Error),
     #[error("Descriptor chain too short")]
@@ -222,7 +226,7 @@ impl Watchdog {
         seccomp_action: SeccompAction,
         exit_evt: EventFd,
         state: Option<WatchdogState>,
-    ) -> io::Result<Watchdog> {
+    ) -> result::Result<Watchdog, Error> {
         let mut last_ping_time = None;
         let (avail_features, acked_features, paused) = if let Some(state) = state {
             info!("Restoring virtio-watchdog {id}");
@@ -243,10 +247,7 @@ impl Watchdog {
             (avail_features, 0, false)
         };
 
-        let timer_fd = timerfd_create().map_err(|e| {
-            error!("Failed to create timer fd {e}");
-            e
-        })?;
+        let timer_fd = timerfd_create().map_err(Error::CreateTimerFd)?;
         // SAFETY: timer_fd is a valid fd
         let timer = unsafe { File::from_raw_fd(timer_fd) };
 
@@ -257,7 +258,7 @@ impl Watchdog {
                 avail_features,
                 acked_features,
                 min_queues: 1,
-                ..VirtioCommon::new(paused)?
+                ..VirtioCommon::new(paused).map_err(Error::CreateVirtioCommon)?
             },
             id,
             seccomp_action,

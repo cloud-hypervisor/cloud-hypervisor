@@ -314,7 +314,7 @@ pub enum DeviceManagerError {
 
     /// Cannot create virtio-watchdog device
     #[error("Cannot create virtio-watchdog device")]
-    CreateVirtioWatchdog(#[source] io::Error),
+    CreateVirtioWatchdog(#[source] virtio_devices::WatchdogError),
 
     /// Cannot create serial manager
     #[error("Cannot create serial manager")]

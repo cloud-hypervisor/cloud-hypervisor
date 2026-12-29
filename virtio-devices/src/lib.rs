@@ -64,7 +64,7 @@ pub use self::rtc::Rtc;
 pub use self::thread_helper::PauseCommon;
 pub use self::vdpa::{Vdpa, VdpaDmaMapping};
 pub use self::vsock::Vsock;
-pub use self::watchdog::Watchdog;
+pub use self::watchdog::{Error as WatchdogError, Watchdog};
 
 type MmapRegion = vm_memory::MmapRegion<AtomicBitmap>;
 
