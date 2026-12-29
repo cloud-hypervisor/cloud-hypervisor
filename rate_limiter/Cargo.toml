@@ -9,6 +9,7 @@ epoll = { workspace = true }
 libc = { workspace = true }
 log = { workspace = true }
 thiserror = { workspace = true }
+util = { path = "../util" }
 vmm-sys-util = { workspace = true }
 
 [lints]
