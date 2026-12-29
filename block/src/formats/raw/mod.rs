@@ -184,6 +184,7 @@ mod tests {
     use super::*;
     use crate::async_io::AsyncIo;
     use crate::disk_file::{AsyncDiskFile, DiskSize, PhysicalSize, Resizable};
+    use crate::factory::{DiskOpenOptions, open_disk};
     use crate::test_util::{check_direct_io_4k, execute_virtio_blk_request};
     use crate::{ImageType, SECTOR_SIZE};
 
@@ -192,6 +193,44 @@ mod tests {
     #[test]
     fn direct_io_4k_raw() {
         check_direct_io_4k(ImageType::Raw, "raw", "");
+    }
+
+    #[test]
+    fn raw_sparse_off_preallocates_disk() {
+        const SIZE: u64 = 1 << 20;
+        const STAT_BLOCK_BYTES: u64 = 512;
+
+        let tmp = TempFile::new().unwrap();
+        let file = tmp.as_file();
+        file.set_len(SIZE).unwrap();
+        let initial_blocks = file.metadata().unwrap().blocks();
+        assert!(initial_blocks * STAT_BLOCK_BYTES < SIZE);
+
+        let mut options = DiskOpenOptions {
+            path: tmp.as_path(),
+            readonly: false,
+            direct: false,
+            sparse: true,
+            backing_files: false,
+            disable_io_uring: true,
+            disable_aio: true,
+        };
+        drop(open_disk(&options, ImageType::Raw).unwrap());
+        assert_eq!(file.metadata().unwrap().blocks(), initial_blocks);
+
+        options.sparse = false;
+        let disk = open_disk(&options, ImageType::Raw).unwrap();
+        assert_eq!(disk.logical_size().unwrap(), SIZE);
+
+        let metadata = file.metadata().unwrap();
+        assert_eq!(metadata.len(), SIZE);
+        let allocated = metadata.blocks() * STAT_BLOCK_BYTES;
+        let block_size = metadata.blksize();
+        let max_allocated = SIZE.div_ceil(block_size) * block_size + 16 * block_size;
+        assert!(
+            (SIZE..=max_allocated).contains(&allocated),
+            "Expected {SIZE} to {max_allocated} allocated bytes, got {allocated}"
+        );
     }
 
     fn assert_virtio_range_requests(backend: RawBackend) {
