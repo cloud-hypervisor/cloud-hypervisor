@@ -17,7 +17,7 @@ use std::{cmp, env, io, num, process};
 use clap::{ArgAction, ArgGroup, Parser, ValueEnum};
 use event_monitor::event;
 use libc::EFD_NONBLOCK;
-use log::{LevelFilter, error, info, warn};
+use log::{LevelFilter, info, warn};
 use option_parser::OptionParser;
 use seccompiler::SeccompAction;
 use signal_hook::consts::SIGSYS;
@@ -44,8 +44,9 @@ use vmm::vm_config::{
     SerialConfig, TpmConfig, UserDeviceConfig, VdpaConfig, VmConfig, VsockConfig,
 };
 use vmm::{GuestResetAction, GuestShutdownAction, vm_config};
+use vmm_sys_util::errno;
 use vmm_sys_util::eventfd::EventFd;
-use vmm_sys_util::signal::{block_signal, register_signal_handler};
+use vmm_sys_util::signal::{self, block_signal, register_signal_handler};
 
 use crate::logger::Logger;
 
@@ -214,6 +215,10 @@ enum Error {
     CreateLandlock(#[source] LandlockError),
     #[error("Failed to apply Landlock")]
     ApplyLandlock(#[source] LandlockError),
+    #[error("Failed to register the SIGSYS handler")]
+    RegisterSigsysHandler(#[source] errno::Error),
+    #[error("Failed to block signal {signal}: {error}")]
+    BlockSignal { signal: i32, error: signal::Error },
 }
 
 #[derive(Error, Debug)]
@@ -820,9 +825,7 @@ fn start_vmm(
 
     if seccomp_action == SeccompAction::Trap {
         // handle_sigsys only performs async signal safe operations.
-        register_signal_handler(SIGSYS, handle_sigsys)
-            .map_err(|e| error!("Error adding SIGSYS signal handler: {e}"))
-            .ok();
+        register_signal_handler(SIGSYS, handle_sigsys).map_err(Error::RegisterSigsysHandler)?;
     }
 
     // SAFETY: Trivially safe.
@@ -833,15 +836,15 @@ fn start_vmm(
     // Before we start any threads, mask the signals we'll be
     // installing handlers for, to make sure they only ever run on the
     // dedicated signal handling thread we'll start in a bit.
-    for sig in &Vm::HANDLED_SIGNALS {
-        if let Err(e) = block_signal(*sig) {
-            error!("Error blocking signals: {e}");
-        }
-    }
-
-    for sig in &vmm::Vmm::HANDLED_SIGNALS {
-        if let Err(e) = block_signal(*sig) {
-            error!("Error blocking signals: {e}");
+    for sig in Vm::HANDLED_SIGNALS.iter().chain(&vmm::Vmm::HANDLED_SIGNALS) {
+        match block_signal(*sig) {
+            Ok(()) | Err(signal::Error::SignalAlreadyBlocked(_)) => {}
+            Err(error) => {
+                return Err(Error::BlockSignal {
+                    signal: *sig,
+                    error,
+                });
+            }
         }
     }
 
