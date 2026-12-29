@@ -2775,12 +2775,13 @@ impl RequestHandler for Vmm {
                         Ok(())
                     }
                 })
-                .map_err(|e| {
-                    error!("VM Restore failed: {}", flatten_error_chain_to_string(&e));
+                .inspect_err(|_| {
                     if let Err(e) = self.vm_delete() {
-                        return e;
+                        warn!(
+                            "Failed to delete the VM after a failed restore: {}",
+                            flatten_error_chain_to_string(&e)
+                        );
                     }
-                    e
                 })?;
 
                 Ok(())
