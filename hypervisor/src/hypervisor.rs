@@ -54,9 +54,6 @@ pub enum HypervisorError {
     /// Checking extensions failed
     #[error("Host KVM lacks a required capability")]
     CheckExtensions(#[source] Box<dyn StdError + Send + Sync>),
-    /// Failed to check the exit hypercall capability
-    #[error("Failed to check the exit hypercall capability")]
-    CheckExitHypercall(#[source] Box<dyn StdError + Send + Sync>),
     /// KVM cannot save and restore nested vCPU state
     #[cfg(target_arch = "x86_64")]
     #[error("Nested virtualization (--cpus nested=on) requires KVM nested state support")]

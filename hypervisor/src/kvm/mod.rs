@@ -1430,6 +1430,13 @@ pub enum KvmError {
     #[error("{0:?} is not supported")]
     CapabilityMissing(Cap),
     #[cfg(feature = "sev_snp")]
+    #[error("Failed to check capability {cap:?}")]
+    CheckCapability {
+        cap: Cap,
+        #[source]
+        source: io::Error,
+    },
+    #[cfg(feature = "sev_snp")]
     #[error(
         "Memory attributes {0:#b} do not include required private attribute ({KVM_MEMORY_ATTRIBUTE_PRIVATE:#b})"
     )]
@@ -1628,12 +1635,6 @@ impl hypervisor::Hypervisor for KvmHypervisor {
             #[cfg(feature = "sev_snp")]
             let sev_fd = {
                 if let Some(CvmConfig::SevSnp { vmsa_features }) = _config.cvm {
-                    let mask = self.kvm.check_extension_int(Cap::ExitHypercall);
-                    if mask < 0 {
-                        return Err(hypervisor::HypervisorError::CheckExitHypercall(
-                            io::Error::last_os_error().into(),
-                        ));
-                    }
                     let cap = kvm_bindings::kvm_enable_cap {
                         cap: kvm_bindings::KVM_CAP_EXIT_HYPERCALL,
                         args: [KVM_HC_MAP_GPA_RANGE_MASK, 0, 0, 0],
