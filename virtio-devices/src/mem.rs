@@ -997,13 +997,10 @@ impl VirtioDevice for Mem {
         for range in unplugged_memory_ranges.ranges() {
             handler
                 .discard_memory_range(range.gpa, range.length)
-                .map_err(|e| {
-                    error!(
-                        "failed discarding memory range [0x{:x}-0x{:x}]: {e}",
-                        range.gpa,
-                        range.gpa + range.length - 1,
-                    );
-                    ActivateError::BadActivate
+                .map_err(|source| ActivateError::DiscardMemoryRange {
+                    start: range.gpa,
+                    end: range.gpa + range.length - 1,
+                    source,
                 })?;
         }
 

@@ -989,8 +989,7 @@ impl VirtioDevice for Balloon {
             .iter()
             .any(|index| !queues.iter().any(|(i, _, _)| i == index))
         {
-            error!("Inflate and deflate queues must be enabled");
-            return Err(crate::ActivateError::BadActivate);
+            return Err(crate::ActivateError::MissingBalloonQueues);
         }
         self.common.activate(&queues, Arc::clone(&interrupt_cb))?;
         *self.stats_cache.lock().unwrap() = None;

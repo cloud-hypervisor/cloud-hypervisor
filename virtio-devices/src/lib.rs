@@ -14,6 +14,7 @@ use std::error::Error as StdError;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::{fmt, io, result};
 
+use ::block::error::BlockError;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use util::flatten_error_chain_to_string;
@@ -87,8 +88,8 @@ const VIRTIO_F_NOTIFICATION_DATA: u32 = 38;
 
 #[derive(Error, Debug)]
 pub enum ActivateError {
-    #[error("Failed to activate virtio device")]
-    BadActivate,
+    #[error("Device worker setup called before activation")]
+    NotActivated,
     #[error("VIRTIO_F_ACCESS_PLATFORM was not acknowledged")]
     AccessPlatformNotAcknowledged,
     #[error("Enabled {actual} queues but the device requires at least {min}")]
@@ -115,6 +116,37 @@ pub enum ActivateError {
     CreateTimerFd(#[source] ErrnoError),
     #[error("Failed to clone TimerFd")]
     CloneTimerFd(#[source] io::Error),
+    #[error("Failed to clone the backing file")]
+    CloneBackingFile(#[source] io::Error),
+    #[error("Failed to discard memory range [{start:#x}-{end:#x}]")]
+    DiscardMemoryRange {
+        start: u64,
+        end: u64,
+        #[source]
+        source: mem::Error,
+    },
+    #[error("Failed to create the asynchronous I/O for queue {queue}")]
+    CreateAsyncIo {
+        queue: u16,
+        #[source]
+        source: BlockError,
+    },
+    #[error("Inflate and deflate queues must be enabled")]
+    MissingBalloonQueues,
+    #[error("Enabled {actual} queues but the device supports at most {}", u16::MAX)]
+    TooManyQueues { actual: usize },
+    #[error("Failed to enable {queue_pairs} tap queue pairs")]
+    SetTapQueues {
+        queue_pairs: u16,
+        #[source]
+        source: net_util::TapError,
+    },
+    #[error("Failed to set the tap offload flags")]
+    SetTapOffload(#[source] net_util::TapError),
+    #[error("vhost-user backend for socket {socket_path} is disconnected")]
+    VhostUserDisconnected { socket_path: String },
+    #[error("Missing vhost-user handle for socket {socket_path}")]
+    MissingVhostUserHandle { socket_path: String },
 }
 
 pub type ActivateResult = result::Result<(), ActivateError>;

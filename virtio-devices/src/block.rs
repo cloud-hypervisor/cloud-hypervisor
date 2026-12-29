@@ -1262,13 +1262,12 @@ impl VirtioDevice for Block {
                 queue_index: queue_idx,
                 queue,
                 mem: mem.clone(),
-                disk_image: self
-                    .disk_image
-                    .create_async_io(queue_size as u32)
-                    .map_err(|e| {
-                        error!("failed to create new AsyncIo: {e}");
-                        ActivateError::BadActivate
-                    })?,
+                disk_image: self.disk_image.create_async_io(queue_size as u32).map_err(
+                    |source| ActivateError::CreateAsyncIo {
+                        queue: queue_idx,
+                        source,
+                    },
+                )?,
                 disk_nsectors: Arc::clone(&self.disk_nsectors),
                 interrupt_cb: Arc::clone(&interrupt_cb),
                 serial: self.serial.clone(),
