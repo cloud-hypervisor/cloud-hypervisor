@@ -94,13 +94,8 @@ deputy to violate these boundaries, unless the guest allows userspace to
 drive a Cloud Hypervisor-provided device. This includes both in-guest
 privilege escalation and in-guest denial of service.
 
-It is not safe to use a userspace driver for a device provided by Cloud
-Hypervisor *except* on Arm64 with a virtio IOMMU. While a virtio IOMMU
-is provided on x86_64, it does not provide interrupt remapping and so
-does not provide strong isolation. Even then, the userspace driver can
-still cause Cloud Hypervisor (and thus the guest) to crash due to bugs
-in the PCI emulation code. These bugs should still be fixed, but they
-are not considered vulnerabilities at this time.
+The `virtio-iommu` device exists to provide support for nested virtualisation
+with virtio devices: it is not intended to provide any security mechanism.
 
 ## Confidential Computing
 
