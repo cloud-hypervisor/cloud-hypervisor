@@ -235,8 +235,12 @@ pub enum Error {
     ReadStartAnnouncementsEvent(#[source] io::Error),
     #[error("Failed to get retry announcements event")]
     ReadRetryAnnouncementsEvent(#[source] errno::Error),
+    #[error("Failed to get RX queue event")]
+    ReadRxQueueEvent(#[source] io::Error),
     #[error("Error processing RX queue")]
     ProcessRxQueue(#[source] DeviceError),
+    #[error("Failed to get TX queue event")]
+    ReadTxQueueEvent(#[source] io::Error),
     #[error("Error processing TX queue")]
     ProcessTxQueue(#[source] DeviceError),
     #[error("Error processing TX queue (TAP event)")]
@@ -274,11 +278,6 @@ impl NetEpollHandler {
     }
 
     fn handle_rx_event(&mut self) -> result::Result<(), DeviceError> {
-        let queue_evt = &self.queue_evt_pair.0;
-        if let Err(e) = queue_evt.read() {
-            error!("Failed to get rx queue event: {e}");
-        }
-
         self.net.rx_desc_avail = true;
 
         let rate_limit_reached = self
@@ -394,15 +393,21 @@ impl EpollHelperHandler for NetEpollHandler {
         let ev_type = event.data as u16;
         match ev_type {
             RX_QUEUE_EVENT => {
+                self.queue_evt_pair
+                    .0
+                    .read()
+                    .map_err(Error::ReadRxQueueEvent)
+                    .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
                 self.handle_rx_event()
                     .map_err(Error::ProcessRxQueue)
                     .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
             }
             TX_QUEUE_EVENT => {
-                let queue_evt = &self.queue_evt_pair.1;
-                if let Err(e) = queue_evt.read() {
-                    error!("Failed to get tx queue event: {e}");
-                }
+                self.queue_evt_pair
+                    .1
+                    .read()
+                    .map_err(Error::ReadTxQueueEvent)
+                    .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
                 self.handle_tx_event()
                     .map_err(Error::ProcessTxQueue)
                     .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
