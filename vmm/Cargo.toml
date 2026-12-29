@@ -6,7 +6,7 @@ rust-version.workspace = true
 version = "0.1.0"
 
 [features]
-dbus_api = ["async-channel", "blocking", "futures-lite", "zbus"]
+dbus_api = ["async-channel", "blocking", "futures-lite", "zbus", "zruntime"]
 default = []
 dhat-heap = [] # For heap profiling
 fw_cfg = ["devices/fw_cfg"]
@@ -103,8 +103,11 @@ vm-memory = { workspace = true, features = [
 vm-migration = { path = "../vm-migration" }
 vm-virtio = { path = "../vm-virtio" }
 vmm-sys-util = { workspace = true }
-zbus = { workspace = true, features = ["async-io"], optional = true }
+zbus = { workspace = true, features = ["service"], optional = true }
 zerocopy = { workspace = true, features = ["alloc", "derive"] }
+zruntime = { version = "0.3.0", default-features = false, features = [
+  "runtime",
+], optional = true }
 
 [dev-dependencies]
 tempfile = "3"

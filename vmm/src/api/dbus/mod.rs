@@ -16,7 +16,7 @@ use util::flatten_error_chain_to_string;
 use vmm_sys_util::eventfd::EventFd;
 use zbus::connection::Builder;
 use zbus::fdo::{self, Result};
-use zbus::zvariant::Optional;
+use zbus::wire::Optional;
 use zbus::{interface, object_server};
 
 use super::{ApiAction, ApiRequest};
@@ -349,28 +349,27 @@ pub fn start_dbus_thread(
     exit_evt: EventFd,
 ) -> VmmResult<(thread::JoinHandle<VmmResult<()>>, DBusApiShutdownChannels)> {
     let dbus_iface = DBusApi::new(api_notifier, api_sender);
-    let (connection, iface_ref) = future::block_on(async move {
-        let conn_builder = if dbus_options.system_bus {
-            Builder::system()?
-        } else {
-            Builder::session()?
-        };
+    let runtime = zruntime::SharedRuntime::new()
+        .map_err(|e| VmmError::CreateDBusSession(Box::new(e.into())))?;
+    let iface_ref = runtime
+        .block_on(async move {
+            let conn_builder = if dbus_options.system_bus {
+                Builder::system()
+            } else {
+                Builder::session()
+            };
 
-        let conn = conn_builder
-            .internal_executor(false)
-            .name(dbus_options.service_name)?
-            .serve_at(dbus_options.object_path.as_str(), dbus_iface)?
-            .build()
-            .await?;
+            let conn = conn_builder
+                .name(dbus_options.service_name)
+                .serve_at(dbus_options.object_path.as_str(), dbus_iface)
+                .build()
+                .await?;
 
-        let iface_ref = conn
-            .object_server()
-            .interface::<_, DBusApi>(dbus_options.object_path)
-            .await?;
-
-        Ok((conn, iface_ref))
-    })
-    .map_err(VmmError::CreateDBusSession)?;
+            conn.object_server()
+                .interface::<_, DBusApi>(dbus_options.object_path)
+                .await
+        })
+        .map_err(|e| VmmError::CreateDBusSession(e.into()))?;
 
     let (send_shutdown, recv_shutdown) = async_channel::bounded::<()>(1);
     let (send_done, recv_done) = mpsc::channel::<()>();
@@ -396,21 +395,11 @@ pub fn start_dbus_thread(
             }
 
             panic::catch_unwind(AssertUnwindSafe(move || {
-                future::block_on(async move {
+                runtime.block_on(async move {
                     // std channels have no async API, so receive the events
                     // on a blocking thread.
                     let mut events =
                         blocking::Unblock::new(dbus_options.event_monitor_rx.into_iter());
-                    // The connection has no internal executor, so run its
-                    // tasks here. Yield after each task so that a busy
-                    // executor does not starve the shutdown and the events.
-                    let executor = connection.executor();
-                    let run_executor = async {
-                        loop {
-                            executor.tick().await;
-                            future::yield_now().await;
-                        }
-                    };
                     let forward_events = async {
                         while let Some(event) = events.next().await {
                             DBusApi::event(iface_ref.signal_emitter(), event).await.ok();
@@ -423,7 +412,7 @@ pub fn start_dbus_thread(
                         recv_shutdown.recv().await.ok();
                     };
 
-                    future::or(shutdown, future::or(run_executor, forward_events)).await;
+                    future::or(shutdown, forward_events).await;
                     send_done.send(()).ok();
                 });
             }))

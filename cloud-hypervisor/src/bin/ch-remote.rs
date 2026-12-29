@@ -33,7 +33,7 @@ use vmm::vm_config::{
     UserDeviceConfig, VdpaConfig, VsockConfig,
 };
 #[cfg(feature = "dbus_api")]
-use zbus::{blocking::Connection, proxy, zvariant::Optional};
+use zbus::{Connection, block_on, proxy, wire::Optional};
 
 type ApiResult = Result<(), Error>;
 type FdCommand = (String, Vec<Arc<OwnedFd>>);
@@ -82,7 +82,7 @@ enum Error {
 enum TargetApi<'a> {
     HttpApi(UnixStream, PhantomData<&'a ()>),
     #[cfg(feature = "dbus_api")]
-    DBusApi(DBusApi1ProxyBlocking<'a>),
+    DBusApi(DBusApi1Proxy<'a>),
 }
 
 #[cfg(feature = "dbus_api")]
@@ -127,18 +127,21 @@ trait DBusApi1 {
 }
 
 #[cfg(feature = "dbus_api")]
-impl<'a> DBusApi1ProxyBlocking<'a> {
+impl<'a> DBusApi1Proxy<'a> {
     fn new_connection(name: &'a str, path: &'a str, system_bus: bool) -> Result<Self, zbus::Error> {
-        let connection = if system_bus {
-            Connection::system()?
-        } else {
-            Connection::session()?
-        };
+        block_on(async {
+            let connection = if system_bus {
+                Connection::system().await?
+            } else {
+                Connection::session().await?
+            };
 
-        Self::builder(&connection)
-            .destination(name)?
-            .path(path)?
-            .build()
+            Self::builder(&connection)
+                .destination(name)
+                .path(path)
+                .build()
+                .await
+        })
     }
 
     fn print_response(&self, result: zbus::Result<Optional<String>>) -> ApiResult {
@@ -152,149 +155,143 @@ impl<'a> DBusApi1ProxyBlocking<'a> {
     }
 
     fn api_vmm_ping(&self) -> ApiResult {
-        self.vmm_ping()
+        block_on(self.vmm_ping())
             .map(|ping| println!("{ping}"))
             .map_err(Error::DBusApiClient)
     }
 
     fn api_vmm_shutdown(&self) -> ApiResult {
-        self.vmm_shutdown().map_err(Error::DBusApiClient)
+        block_on(self.vmm_shutdown()).map_err(Error::DBusApiClient)
     }
 
     fn api_vm_add_device(&self, device_config: &str) -> ApiResult {
-        self.print_response(self.vm_add_device(device_config))
+        self.print_response(block_on(self.vm_add_device(device_config)))
     }
 
     fn api_vm_add_disk(&self, disk_config: &str) -> ApiResult {
-        self.print_response(self.vm_add_disk(disk_config))
+        self.print_response(block_on(self.vm_add_disk(disk_config)))
     }
 
     fn api_vm_add_fs(&self, fs_config: &str) -> ApiResult {
-        self.print_response(self.vm_add_fs(fs_config))
+        self.print_response(block_on(self.vm_add_fs(fs_config)))
     }
 
     fn api_vm_add_generic_vhost_user(&self, generic_vhost_user_config: &str) -> ApiResult {
-        self.print_response(self.vm_add_generic_vhost_user(generic_vhost_user_config))
+        self.print_response(block_on(
+            self.vm_add_generic_vhost_user(generic_vhost_user_config),
+        ))
     }
 
     fn api_vm_add_net(&self, net_config: &str) -> ApiResult {
-        self.print_response(self.vm_add_net(net_config))
+        self.print_response(block_on(self.vm_add_net(net_config)))
     }
 
     fn api_vm_add_pmem(&self, pmem_config: &str) -> ApiResult {
-        self.print_response(self.vm_add_pmem(pmem_config))
+        self.print_response(block_on(self.vm_add_pmem(pmem_config)))
     }
 
     fn api_vm_add_user_device(&self, vm_add_user_device: &str) -> ApiResult {
-        self.print_response(self.vm_add_user_device(vm_add_user_device))
+        self.print_response(block_on(self.vm_add_user_device(vm_add_user_device)))
     }
 
     fn api_vm_add_vdpa(&self, vdpa_config: &str) -> ApiResult {
-        self.print_response(self.vm_add_vdpa(vdpa_config))
+        self.print_response(block_on(self.vm_add_vdpa(vdpa_config)))
     }
 
     fn api_vm_add_vsock(&self, vsock_config: &str) -> ApiResult {
-        self.print_response(self.vm_add_vsock(vsock_config))
+        self.print_response(block_on(self.vm_add_vsock(vsock_config)))
     }
 
     fn api_vm_balloon_stats(&self) -> ApiResult {
-        self.vm_balloon_stats()
+        block_on(self.vm_balloon_stats())
             .map(|stats| println!("{stats}"))
             .map_err(Error::DBusApiClient)
     }
 
     fn api_vm_boot(&self) -> ApiResult {
-        self.vm_boot().map_err(Error::DBusApiClient)
+        block_on(self.vm_boot()).map_err(Error::DBusApiClient)
     }
 
     fn api_vm_coredump(&self, vm_coredump_data: &str) -> ApiResult {
-        self.vm_coredump(vm_coredump_data)
-            .map_err(Error::DBusApiClient)
+        block_on(self.vm_coredump(vm_coredump_data)).map_err(Error::DBusApiClient)
     }
 
     fn api_vm_counters(&self) -> ApiResult {
-        self.print_response(self.vm_counters())
+        self.print_response(block_on(self.vm_counters()))
     }
 
     fn api_vm_create(&self, vm_config: &str) -> ApiResult {
-        self.vm_create(vm_config).map_err(Error::DBusApiClient)
+        block_on(self.vm_create(vm_config)).map_err(Error::DBusApiClient)
     }
 
     fn api_vm_delete(&self) -> ApiResult {
-        self.vm_delete().map_err(Error::DBusApiClient)
+        block_on(self.vm_delete()).map_err(Error::DBusApiClient)
     }
 
     fn api_vm_info(&self) -> ApiResult {
-        self.vm_info()
+        block_on(self.vm_info())
             .map(|info| println!("{info}"))
             .map_err(Error::DBusApiClient)
     }
 
     fn api_vm_pause(&self) -> ApiResult {
-        self.vm_pause().map_err(Error::DBusApiClient)
+        block_on(self.vm_pause()).map_err(Error::DBusApiClient)
     }
 
     fn api_vm_power_button(&self) -> ApiResult {
-        self.vm_power_button().map_err(Error::DBusApiClient)
+        block_on(self.vm_power_button()).map_err(Error::DBusApiClient)
     }
 
     fn api_vm_reboot(&self) -> ApiResult {
-        self.vm_reboot().map_err(Error::DBusApiClient)
+        block_on(self.vm_reboot()).map_err(Error::DBusApiClient)
     }
 
     fn api_vm_remove_device(&self, vm_remove_device: &str) -> ApiResult {
-        self.vm_remove_device(vm_remove_device)
-            .map_err(Error::DBusApiClient)
+        block_on(self.vm_remove_device(vm_remove_device)).map_err(Error::DBusApiClient)
     }
 
     fn api_vm_nmi(&self) -> ApiResult {
-        self.vm_nmi().map_err(Error::DBusApiClient)
+        block_on(self.vm_nmi()).map_err(Error::DBusApiClient)
     }
 
     fn api_vm_resize(&self, vm_resize: &str) -> ApiResult {
-        self.vm_resize(vm_resize).map_err(Error::DBusApiClient)
+        block_on(self.vm_resize(vm_resize)).map_err(Error::DBusApiClient)
     }
 
     fn api_vm_resize_disk(&self, vm_resize_disk: &str) -> ApiResult {
-        self.vm_resize_disk(vm_resize_disk)
-            .map_err(Error::DBusApiClient)
+        block_on(self.vm_resize_disk(vm_resize_disk)).map_err(Error::DBusApiClient)
     }
 
     fn api_vm_resize_zone(&self, vm_resize_zone: &str) -> ApiResult {
-        self.vm_resize_zone(vm_resize_zone)
-            .map_err(Error::DBusApiClient)
+        block_on(self.vm_resize_zone(vm_resize_zone)).map_err(Error::DBusApiClient)
     }
 
     fn api_vm_restore(&self, restore_config: &str) -> ApiResult {
-        self.vm_restore(restore_config)
-            .map_err(Error::DBusApiClient)
+        block_on(self.vm_restore(restore_config)).map_err(Error::DBusApiClient)
     }
 
     fn api_vm_cancel_migration(&self) -> ApiResult {
-        self.vm_cancel_migration().map_err(Error::DBusApiClient)
+        block_on(self.vm_cancel_migration()).map_err(Error::DBusApiClient)
     }
 
     fn api_vm_receive_migration(&self, receive_migration_data: &str) -> ApiResult {
-        self.vm_receive_migration(receive_migration_data)
-            .map_err(Error::DBusApiClient)
+        block_on(self.vm_receive_migration(receive_migration_data)).map_err(Error::DBusApiClient)
     }
 
     fn api_vm_send_migration(&self, send_migration_data: &str) -> ApiResult {
-        self.vm_send_migration(send_migration_data)
-            .map_err(Error::DBusApiClient)
+        block_on(self.vm_send_migration(send_migration_data)).map_err(Error::DBusApiClient)
     }
 
     fn api_vm_resume(&self) -> ApiResult {
-        self.vm_resume().map_err(Error::DBusApiClient)
+        block_on(self.vm_resume()).map_err(Error::DBusApiClient)
     }
 
     fn api_vm_shutdown(&self) -> ApiResult {
-        self.vm_shutdown().map_err(Error::DBusApiClient)
+        block_on(self.vm_shutdown()).map_err(Error::DBusApiClient)
     }
 
     fn api_vm_snapshot(&self, vm_snapshot_config: &str) -> ApiResult {
-        self.vm_snapshot(vm_snapshot_config)
-            .map_err(Error::DBusApiClient)
+        block_on(self.vm_snapshot(vm_snapshot_config)).map_err(Error::DBusApiClient)
     }
 }
 
@@ -517,7 +514,7 @@ fn rest_api_do_command(
 #[cfg(feature = "dbus_api")]
 fn dbus_api_do_command(
     command: &Command,
-    proxy: &DBusApi1ProxyBlocking<'_>,
+    proxy: &DBusApi1Proxy<'_>,
     fd_command: Option<FdCommand>,
 ) -> ApiResult {
     let (fd_request_body, _fds) = fd_command
@@ -1059,7 +1056,7 @@ fn main() {
         ),
         #[cfg(feature = "dbus_api")]
         (None, Some(dbus_name), Some(dbus_path)) => TargetApi::DBusApi(
-            DBusApi1ProxyBlocking::new_connection(dbus_name, dbus_path, cli.dbus_system_bus)
+            DBusApi1Proxy::new_connection(dbus_name, dbus_path, cli.dbus_system_bus)
                 .map_err(Error::DBusApiClient)
                 .unwrap_or_else(|e| {
                     error!(

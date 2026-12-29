@@ -38,10 +38,7 @@ thiserror = { workspace = true }
 util = { path = "../util" }
 vmm = { path = "../vmm" }
 vmm-sys-util = { workspace = true }
-zbus = { workspace = true, features = [
-  "async-io",
-  "blocking-api",
-], optional = true }
+zbus = { workspace = true, features = ["proxy"], optional = true }
 
 [dev-dependencies]
 block = { path = "../block" }
