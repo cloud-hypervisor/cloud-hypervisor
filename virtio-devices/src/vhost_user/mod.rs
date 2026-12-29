@@ -246,6 +246,10 @@ pub enum Error {
     MissingGuestMemory,
     #[error("Error killing vhost-user thread")]
     KillThread(#[source] io::Error),
+    #[error("Failed to refresh the vhost-user-blk configuration")]
+    RefreshBlkConfig(#[source] Box<Error>),
+    #[error("Failed to signal the configuration change")]
+    SignalConfigChange(#[source] io::Error),
 }
 type Result<T> = result::Result<T, Error>;
 
@@ -515,8 +519,9 @@ impl<S: VhostUserFrontendReqHandler> EpollHelperHandler for VhostUserEpollHandle
                         Ok(_) => Ok(()),
                         Err(VhostUserError::ReqHandlerError(e)) => {
                             warn!(
-                                "Backend request handler returned error for socket {}: {e}",
-                                self.socket_path
+                                "Backend request handler returned error for socket {}: {}",
+                                self.socket_path,
+                                flatten_error_chain_to_string(&e)
                             );
                             Ok(())
                         }
