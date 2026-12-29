@@ -63,17 +63,14 @@ struct BackendReqHandler {
 impl VhostUserFrontendReqHandler for BackendReqHandler {
     fn handle_config_change(&self) -> io::Result<u64> {
         let mut vu = self.vu.lock().unwrap();
-        let config = get_block_config(&mut vu, self.num_queues).map_err(|e| {
-            error!("Failed to refresh vhost-user-blk configuration: {e}");
-            io::Error::other(e)
-        })?;
+        let config = get_block_config(&mut vu, self.num_queues)
+            .map_err(|e| Error::RefreshBlkConfig(Box::new(e)))
+            .map_err(io::Error::other)?;
         *self.config.lock().unwrap() = config;
         self.interrupt_cb
             .trigger(VirtioInterruptType::Config)
-            .map_err(|e| {
-                error!("Failed to signal vhost-user-blk config change: {e}");
-                io::Error::other(e)
-            })?;
+            .map_err(Error::SignalConfigChange)
+            .map_err(io::Error::other)?;
         Ok(0)
     }
 }
