@@ -3395,17 +3395,13 @@ impl cpu::Vcpu for KvmVcpu {
         let num_msrs = self.set_msrs(&state.msrs)?;
         if num_msrs != expected_num_msrs {
             let mut faulty_msr_index = num_msrs;
-            let mut required_feature_msr_not_set = false;
+            let mut failed_feature_msrs = Vec::new();
             loop {
                 let msr_address = state.msrs[faulty_msr_index].index;
                 warn!("Detected faulty MSR {msr_address:#x} while setting MSRs");
 
                 if self.feature_msrs.iter().any(|msr| msr.index == msr_address) {
-                    error!(
-                        "Unable to set feature MSR {msr_address:#x}, MSR value={}",
-                        state.msrs[faulty_msr_index].data
-                    );
-                    required_feature_msr_not_set = true;
+                    failed_feature_msrs.push((msr_address, state.msrs[faulty_msr_index].data));
                 }
 
                 // Skip the first bad MSR
@@ -3421,8 +3417,10 @@ impl cpu::Vcpu for KvmVcpu {
 
                 faulty_msr_index = start_pos + num_msrs;
             }
-            if required_feature_msr_not_set {
-                return Err(cpu::HypervisorCpuError::RestoreFeatureMsr);
+            if !failed_feature_msrs.is_empty() {
+                return Err(cpu::HypervisorCpuError::RestoreFeatureMsr {
+                    msrs: failed_feature_msrs,
+                });
             }
         }
 

@@ -77,8 +77,15 @@ pub enum HypervisorCpuError {
     #[error("Failed to set Msr entries")]
     SetMsrEntries(#[source] Box<dyn StdError + Send + Sync>),
     /// Restoring required feature MSR
-    #[error("Failed to restore required feature MSR")]
-    RestoreFeatureMsr,
+    #[error(
+        "Failed to restore required feature MSRs: {}",
+        .msrs
+            .iter()
+            .map(|(index, value)| format!("{index:#x}={value:#x}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    )]
+    RestoreFeatureMsr { msrs: Vec<(u32, u64)> },
     /// Getting Msr entries error
     #[error("Failed to get Msr entries")]
     GetMsrEntries(#[source] Box<dyn StdError + Send + Sync>),
