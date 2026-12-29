@@ -546,6 +546,7 @@ impl FwCfg {
 
     fn do_dma(&mut self) {
         let dma_address = self.dma_address;
+        self.dma_address = 0;
         let mut access = FwCfgDmaAccess::new_zeroed();
         // TODO although the name indicates, there is no retry internally: https://github.com/rust-vmm/rust-vmm/issues/43
         // For now, we prefer to fail loudly at least.
@@ -1244,6 +1245,7 @@ mod tests {
         assert_eq!(dma_buffer(&*mem, 3), [1, 2, 3]);
 
         assert_eq!(run_dma(&mut fw_cfg, &*mem, write, 1), error);
+        assert_eq!(fw_cfg.dma_address, 0);
     }
 
     #[test]
