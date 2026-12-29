@@ -41,11 +41,12 @@ use std::str::FromStr;
 use std::sync::mpsc::{RecvError, SendError, Sender, channel};
 use std::time::Duration;
 
-use log::{debug, info, warn};
+use log::{debug, error, info, warn};
 use micro_http::Body;
 use option_parser::{OptionParser, OptionParserError, Toggle, Tuple, TupleList};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use util::flatten_error_chain_to_string;
 use vm_migration::tls::{TlsConfigError, TlsEndpoint, validate_tls_dir};
 use vmm_sys_util::eventfd::EventFd;
 
@@ -968,7 +969,10 @@ fn get_response<Action: ApiAction>(
     api_sender.send(request).map_err(ApiError::RequestSend)?;
     api_evt.write(1).map_err(ApiError::EventFdWrite)?;
 
-    response_receiver.recv().map_err(ApiError::ResponseRecv)?
+    response_receiver
+        .recv()
+        .map_err(ApiError::ResponseRecv)?
+        .inspect_err(|e| error!("API request failed: {}", flatten_error_chain_to_string(e)))
 }
 
 fn get_response_body<Action: ApiAction<ResponseBody = Option<Body>>>(
