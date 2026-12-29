@@ -15,7 +15,8 @@ use kvm_bindings::{
     sev_cmd_id_KVM_SEV_SNP_LAUNCH_START, sev_cmd_id_KVM_SEV_SNP_LAUNCH_UPDATE,
 };
 use kvm_ioctls::VmFd;
-use log::{debug, error, info};
+use log::{debug, info};
+use thiserror::Error;
 use vmm_sys_util::errno;
 use zerocopy::{FromZeros, Immutable, IntoBytes};
 
@@ -30,6 +31,7 @@ pub(crate) const GPA_METADATA_SHIFT_OFFSET: u32 = 12;
 const SVM_SEV_FEAT_SNP_ACTIVE: u64 = 1 << 0;
 
 // Firmware status codes from Linux: include/uapi/linux/psp-sev.h.
+#[derive(Debug)]
 struct SevFirmwareError(u32);
 
 impl fmt::Display for SevFirmwareError {
@@ -97,16 +99,25 @@ impl fmt::Display for SevFirmwareError {
     }
 }
 
-fn sev_op(vm: &VmFd, sev_cmd: &mut kvm_sev_cmd, name: &str) -> Result<()> {
-    let ret = vm.encrypt_op_sev(sev_cmd);
-    if ret.is_err() {
-        error!(
-            "{name} op failed: {} ({:#x})",
-            SevFirmwareError(sev_cmd.error),
-            sev_cmd.error
-        );
-    }
-    ret
+#[derive(Debug, Error)]
+#[error("{op} failed: {fw_error} ({:#x})", .fw_error.0)]
+pub(crate) struct SevOpError {
+    op: &'static str,
+    fw_error: SevFirmwareError,
+    #[source]
+    errno: errno::Error,
+}
+
+fn sev_op(
+    vm: &VmFd,
+    sev_cmd: &mut kvm_sev_cmd,
+    op: &'static str,
+) -> result::Result<(), SevOpError> {
+    vm.encrypt_op_sev(sev_cmd).map_err(|errno| SevOpError {
+        op,
+        fw_error: SevFirmwareError(sev_cmd.error),
+        errno,
+    })
 }
 
 #[derive(Debug)]
@@ -260,7 +271,7 @@ impl SevFd {
         })
     }
 
-    pub(crate) fn init2(&self, vm: &VmFd, vmsa_features: u64) -> Result<()> {
+    pub(crate) fn init2(&self, vm: &VmFd, vmsa_features: u64) -> result::Result<(), SevOpError> {
         // Clear the SNP bit, KVM sets it directly
         let vmsa_features = vmsa_features & !SVM_SEV_FEAT_SNP_ACTIVE;
 
@@ -282,7 +293,11 @@ impl SevFd {
         sev_op(vm, &mut sev_cmd, "KVM_SEV_INIT2")
     }
 
-    pub(crate) fn launch_start(&self, vm: &VmFd, guest_policy: SnpPolicy) -> Result<()> {
+    pub(crate) fn launch_start(
+        &self,
+        vm: &VmFd,
+        guest_policy: SnpPolicy,
+    ) -> result::Result<(), SevOpError> {
         let mut start: KvmSevSnpLaunchStart = KvmSevSnpLaunchStart {
             policy: guest_policy.into_bits(),
             ..Default::default()
@@ -305,7 +320,7 @@ impl SevFd {
         // guest frame number
         gfn_start: u64,
         page_type: u32,
-    ) -> Result<()> {
+    ) -> result::Result<(), SevOpError> {
         let mut update = KvmSevSnpLaunchUpdate {
             gfn_start,
             uaddr: hva,
@@ -330,7 +345,7 @@ impl SevFd {
         id_block_en: u8,
         auth_key_en: u8,
         guest_policy: u64,
-    ) -> Result<()> {
+    ) -> result::Result<(), SevOpError> {
         let id_block = build_id_block(snp_id_block, guest_policy);
         let id_auth = build_id_auth(snp_id_block);
 

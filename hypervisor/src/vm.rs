@@ -187,7 +187,7 @@ pub enum HypervisorVmError {
     #[cfg(feature = "sev_snp")]
     /// Error initializing SEV-SNP on the VM
     #[error("Failed to initialize SEV-SNP")]
-    InitializeSevSnp(#[source] io::Error),
+    InitializeSevSnp(#[source] Box<dyn StdError + Send + Sync>),
 
     /// Create Vgic error
     #[error("Failed to create Vgic")]
