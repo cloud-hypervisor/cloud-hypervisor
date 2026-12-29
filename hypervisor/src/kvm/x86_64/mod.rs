@@ -9,6 +9,9 @@
 //
 
 #[cfg(feature = "sev_snp")]
+use std::io;
+
+#[cfg(feature = "sev_snp")]
 use kvm_bindings::KVM_MEMORY_ATTRIBUTE_PRIVATE;
 use kvm_bindings::nested::KvmNestedStateBuffer;
 #[cfg(feature = "sev_snp")]
@@ -79,6 +82,12 @@ pub fn check_required_sev_snp_extensions(vm: &VmFd) -> KvmResult<()> {
     let memory_attributes = check_result as u32;
     if memory_attributes & KVM_MEMORY_ATTRIBUTE_PRIVATE == 0 {
         return Err(KvmError::MemoryAttributePrivateMissing(memory_attributes));
+    }
+    if vm.check_extension_int(Cap::ExitHypercall) < 0 {
+        return Err(KvmError::CheckCapability {
+            cap: Cap::ExitHypercall,
+            source: io::Error::last_os_error(),
+        });
     }
     Ok(())
 }
