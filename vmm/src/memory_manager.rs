@@ -682,8 +682,8 @@ pub enum Error {
     },
 
     /// Memory zone identifier is not unique.
-    #[error("Memory zone identifier is not unique")]
-    DuplicateZoneId,
+    #[error("Memory zone identifier {0} is not unique")]
+    DuplicateZoneId(String),
 
     /// No virtio-mem resizing handler found.
     #[error("Memory zone {0} cannot be resized without hotplug_size")]
@@ -1178,12 +1178,7 @@ impl MemoryManager {
                     // an error as we need unique identifiers. Otherwise, add
                     // the new zone id to the list of memory zones.
                     if memory_zones.contains_key(&zone.id) {
-                        error!(
-                            "Memory zone identifier '{}' found more than once. \
-                            It must be unique",
-                            zone.id,
-                        );
-                        return Err(Error::DuplicateZoneId);
+                        return Err(Error::DuplicateZoneId(zone.id.clone()));
                     }
                     memory_zones.insert(
                         zone.id.clone(),
