@@ -922,28 +922,20 @@ impl Vmm {
                         return;
                     }
 
-                    if landlock_enable {
-                        match Landlock::new() {
-                            Ok(landlock) => {
-                                let _ = landlock
-                                    .restrict_self()
-                                    .map_err(Error::ApplyLandlock)
-                                    .map_err(|e| {
-                                        error!(
-                                            "Error applying Landlock to signal handler thread: {}",
-                                            flatten_error_chain_to_string(&e)
-                                        );
-                                        exit_evt.write(1).ok();
-                                    });
-                            }
-                            Err(e) => {
-                                error!(
-                                    "Error creating Landlock object: {}",
-                                    flatten_error_chain_to_string(&e)
-                                );
-                                exit_evt.write(1).ok();
-                            }
-                        }
+                    if landlock_enable
+                        && let Err(e) =
+                            Landlock::new()
+                                .map_err(Error::CreateLandlock)
+                                .and_then(|landlock| {
+                                    landlock.restrict_self().map_err(Error::ApplyLandlock)
+                                })
+                    {
+                        error!(
+                            "Error applying Landlock to signal handler thread: {}",
+                            flatten_error_chain_to_string(&e)
+                        );
+                        exit_evt.write(1).ok();
+                        return;
                     }
 
                     panic::catch_unwind(AssertUnwindSafe(|| {
