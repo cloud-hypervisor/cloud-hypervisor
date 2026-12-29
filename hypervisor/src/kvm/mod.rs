@@ -1441,6 +1441,11 @@ pub enum KvmError {
         "Memory attributes {0:#b} do not include required private attribute ({KVM_MEMORY_ATTRIBUTE_PRIVATE:#b})"
     )]
     MemoryAttributePrivateMissing(u32),
+    #[cfg(feature = "sev_snp")]
+    #[error(
+        "Exit hypercall mask {0:#x} lacks KVM_HC_MAP_GPA_RANGE ({KVM_HC_MAP_GPA_RANGE_MASK:#x})"
+    )]
+    ExitHypercallMapGpaRangeMissing(u32),
     #[error("Failed to open /dev/kvm")]
     OpenKvm(#[source] kvm_ioctls::Error),
     #[cfg(target_arch = "riscv64")]
