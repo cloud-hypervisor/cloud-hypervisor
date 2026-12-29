@@ -28,10 +28,10 @@ use igvm_defs::{
     IGVM_VHS_PARAMETER, IGVM_VHS_PARAMETER_INSERT, IgvmPageDataType, IgvmPlatformType,
 };
 use log::debug;
-#[cfg(all(feature = "kvm", feature = "sev_snp"))]
-use log::error;
 #[cfg(feature = "sev_snp")]
 use log::info;
+#[cfg(all(feature = "kvm", feature = "sev_snp"))]
+use log::warn;
 #[cfg(feature = "mshv")]
 use mshv_bindings::*;
 use thiserror::Error;
@@ -869,7 +869,7 @@ pub(crate) fn load_igvm(
                 let _ = guest_memory.read(updated_cp.as_mut_bytes(), GuestAddress(group[0].gpa));
                 for (set, got) in iter::zip(new_cp.entries.iter(), updated_cp.entries.iter()) {
                     if set != got {
-                        error!("Set cpuid fn: {set:#x?}, but firmware expects: {got:#x?}");
+                        warn!("Set cpuid fn: {set:#x?}, but firmware expects: {got:#x?}");
                     }
                 }
                 memory_manager
