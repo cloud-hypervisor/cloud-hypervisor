@@ -147,6 +147,8 @@ pub enum ActivateError {
     VhostUserDisconnected { socket_path: String },
     #[error("Missing vhost-user handle for socket {socket_path}")]
     MissingVhostUserHandle { socket_path: String },
+    #[error("Failed to signal the configuration change")]
+    SignalConfigChange(#[source] io::Error),
 }
 
 pub type ActivateResult = result::Result<(), ActivateError>;

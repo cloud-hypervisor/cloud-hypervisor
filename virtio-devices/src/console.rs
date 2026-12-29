@@ -14,7 +14,7 @@ use std::{cmp, io, result};
 
 use event_monitor::event;
 use libc::{EFD_NONBLOCK, TIOCGWINSZ};
-use log::{error, info, warn};
+use log::{info, warn};
 use seccompiler::SeccompAction;
 use serde::{Deserialize, Serialize};
 use serial_buffer::{SerialBuffer, SocketConsole, TeeWriter};
@@ -28,9 +28,9 @@ use vmm_sys_util::eventfd::EventFd;
 use zerocopy::{FromBytes, Immutable, IntoBytes};
 
 use super::{
-    ActivateResult, EPOLL_HELPER_EVENT_LAST, EpollHelper, EpollHelperError, EpollHelperHandler,
-    Error as DeviceError, FeatureResult, VIRTIO_F_ACCESS_PLATFORM, VIRTIO_F_VERSION_1,
-    VirtioCommon, VirtioDevice, VirtioDeviceType, VirtioInterruptType,
+    ActivateError, ActivateResult, EPOLL_HELPER_EVENT_LAST, EpollHelper, EpollHelperError,
+    EpollHelperHandler, Error as DeviceError, FeatureResult, VIRTIO_F_ACCESS_PLATFORM,
+    VIRTIO_F_VERSION_1, VirtioCommon, VirtioDevice, VirtioDeviceType, VirtioInterruptType,
 };
 use crate::device::ActivationContext;
 use crate::seccomp_filters::Thread;
@@ -881,10 +881,10 @@ impl VirtioDevice for Console {
             .acked_features
             .store(self.common.acked_features, Ordering::Relaxed);
 
-        if self.common.feature_acked(VIRTIO_CONSOLE_F_SIZE)
-            && let Err(e) = interrupt_cb.trigger(VirtioInterruptType::Config)
-        {
-            error!("Failed to signal console driver: {e}");
+        if self.common.feature_acked(VIRTIO_CONSOLE_F_SIZE) {
+            interrupt_cb
+                .trigger(VirtioInterruptType::Config)
+                .map_err(ActivateError::SignalConfigChange)?;
         }
 
         let (kill_evt, pause_evt) = self.common.dup_eventfds()?;
