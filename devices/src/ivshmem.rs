@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Barrier};
 use std::{io, result};
 
-use log::{debug, error};
+use log::debug;
 use pci::{
     PCI_CONFIGURATION_ID, PciBarConfiguration, PciBarPrefetchable, PciBarRegion, PciBarRegionType,
     PciBdf, PciClassCode, PciConfiguration, PciDevice, PciDeviceError, PciSubclass,
@@ -168,13 +168,9 @@ impl PciDevice for IvshmemDevice {
                         IVSHMEM_DATA_BAR_IDX => {
                             data_bar_address = Some(base);
                         }
-                        _ => {
-                            error!("Unexpected pci bar index {index}");
-                        }
+                        _ => return Err(PciDeviceError::InvalidResource(resource)),
                     },
-                    _ => {
-                        error!("Unexpected resource {resource:?}");
-                    }
+                    _ => return Err(PciDeviceError::InvalidResource(resource)),
                 }
             }
             if bar0_address.is_none() {
