@@ -1545,13 +1545,25 @@ mod tests {
     }
 
     #[test]
-    fn advertises_logical_block_size() {
+    fn advertises_block_geometry() {
         let dir = TempDir::new_with_prefix("/dev/shm/ch-block-size").unwrap();
-        let path = dir.as_path().join("disk.raw");
-        fs::write(&path, [0u8; 4096]).unwrap();
+        let raw_path = dir.as_path().join("disk.raw");
+        fs::write(&raw_path, [0u8; 4096]).unwrap();
+        let qcow_path = dir.as_path().join("disk.qcow2");
+        let output = Command::new("qemu-img")
+            .args(["create", "-f", "qcow2"])
+            .arg(&qcow_path)
+            .arg("64M")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
 
-        for (guest_block_size, expected) in [(None, 512), (Some(4096), 4096)] {
-            let block = make_block(&path, ImageType::Raw, true, None, 1, guest_block_size);
+        for (path, image_type, guest_block_size, expected) in [
+            (&raw_path, ImageType::Raw, None, 512),
+            (&raw_path, ImageType::Raw, Some(4096), 4096),
+            (&qcow_path, ImageType::Qcow2, Some(4096), 4096),
+        ] {
+            let block = make_block(path, image_type, true, None, 1, guest_block_size);
             assert!(has_feature(block.features(), VIRTIO_BLK_F_BLK_SIZE.into()));
             let mut size = [0; 4];
             block.read_config(
@@ -1559,6 +1571,23 @@ mod tests {
                 &mut size,
             );
             assert_eq!(u32::from_le_bytes(size), expected);
+
+            if guest_block_size.is_some() {
+                assert!(has_feature(block.features(), VIRTIO_BLK_F_TOPOLOGY.into()));
+                let mut physical_block_exp = [u8::MAX];
+                block.read_config(
+                    std::mem::offset_of!(VirtioBlockConfig, physical_block_exp) as u64,
+                    &mut physical_block_exp,
+                );
+                assert_eq!(physical_block_exp, [0]);
+
+                let mut min_io_size = [0; 2];
+                block.read_config(
+                    std::mem::offset_of!(VirtioBlockConfig, min_io_size) as u64,
+                    &mut min_io_size,
+                );
+                assert_eq!(u16::from_le_bytes(min_io_size), 1);
+            }
         }
     }
 
