@@ -403,8 +403,8 @@ mod tests {
     use crate::factory::{DiskOpenOptions, open_disk};
     use crate::test_util::shared::QemuImgCommand;
     use crate::test_util::{
-        check_direct_io_4k, execute_virtio_blk_request, read_disk_data, run_test_subprocess,
-        test_subprocess_arg,
+        IoMode, check_aligned_io_4k, check_direct_io_4k, execute_virtio_blk_request,
+        read_disk_data, run_test_subprocess, test_subprocess_arg,
     };
 
     const TEST_SIZE: u64 = 0x5566_7788;
@@ -414,6 +414,11 @@ mod tests {
     #[test]
     fn direct_io_4k_qcow2() {
         check_direct_io_4k(DiskImageType::Qcow2, "qcow2", "");
+    }
+
+    #[test]
+    fn buffered_io_4k_qcow2() {
+        check_aligned_io_4k(DiskImageType::Qcow2, "qcow2", "", IoMode::Buffered);
     }
 
     fn assert_compression_round_trip(compression: &str) {
