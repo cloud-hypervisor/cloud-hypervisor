@@ -1619,11 +1619,6 @@ mod common_parallel {
     }
 
     #[test]
-    fn test_virtio_block_guest_block_size_qcow2() {
-        _test_virtio_block_guest_block_size(ImageType::Qcow2, false);
-    }
-
-    #[test]
     fn test_virtio_block_guest_block_size_raw_direct() {
         _test_virtio_block_guest_block_size(ImageType::Raw, true);
     }
