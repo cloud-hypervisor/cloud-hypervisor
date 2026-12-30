@@ -3,16 +3,18 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 
-use hypervisor::arch::x86::{MsrEntry, VcpuMsrConfigUpdate};
-use log::{debug, error};
+use hypervisor::arch::x86::MsrEntry;
+use hypervisor::arch::x86::VcpuMsrConfigUpdate;
+use log::debug;
+use log::error;
 
 use crate::x86_64::Error;
 
 /// The register address of the IA32_ARCH_CAPABILITIES MSR
 const IA32_ARCH_CAPABILITIES: u32 = 0x10a;
 
-/// Check that the MSR updates required by the CPU profile are compatible with the
-/// host's feature MSRs.
+/// Check that the MSR updates required by the CPU profile are compatible with
+/// the host's feature MSRs.
 pub(crate) fn valid_required_arch_capabilities_update(
     required_updates: &VcpuMsrConfigUpdate,
     host_feature_msrs: &[MsrEntry],
@@ -30,8 +32,12 @@ pub(crate) fn valid_required_arch_capabilities_update(
         return Ok(());
     };
 
-    let Some(host_arch_capabilities) = find_arch_capabilities(host_feature_msrs) else {
-        error!("Unable to find MSR IA32_ARCH_CAPABILITIES, but it is required by the CPU profile");
+    let Some(host_arch_capabilities) =
+        find_arch_capabilities(host_feature_msrs)
+    else {
+        error!(
+            "Unable to find MSR IA32_ARCH_CAPABILITIES, but it is required by the CPU profile"
+        );
         return Err(Error::CpuProfileMissingMsr);
     };
 
@@ -51,16 +57,19 @@ pub(crate) fn valid_required_arch_capabilities_update(
     }
 }
 
-/// If `src_val` and `dest_val` are two different possible values of IA32_ARCH_CAPABILITIES, then
-/// this returns `true` when `src_val` is considered compatible with `dest_val`.
+/// If `src_val` and `dest_val` are two different possible values of
+/// IA32_ARCH_CAPABILITIES, then this returns `true` when `src_val` is
+/// considered compatible with `dest_val`.
 ///
-/// If this check fails then programs that work when the value is `src_val`, may possibly
-/// no longer work if the value is `dest_val`.
+/// If this check fails then programs that work when the value is `src_val`, may
+/// possibly no longer work if the value is `dest_val`.
 ///
-/// `dest_has_rtm` tells whether RTM (TSX) is available where `dest_val` comes from.
+/// `dest_has_rtm` tells whether RTM (TSX) is available where `dest_val` comes
+/// from.
 ///
-/// The `src_id` and `dest_id` parameters are used to identify where `src_val` and `dest_val`
-/// originate from (e.g. CPU profile, Host) when logging the detected incompatibility.
+/// The `src_id` and `dest_id` parameters are used to identify where `src_val`
+/// and `dest_val` originate from (e.g. CPU profile, Host) when logging the
+/// detected incompatibility.
 fn arch_capabilities_compatible(
     src_val: u64,
     dest_val: u64,
@@ -70,10 +79,12 @@ fn arch_capabilities_compatible(
 ) -> bool {
     const RSBA_MASK: u64 = 1 << 2;
     const RRSBA_MASK: u64 = 1 << 19;
-    // We consider it unsafe to migrate from a machine without RSBA or RRSBA to one that advertises this behavior.
-    // We consider the converse safe: Return stack buffer underflow mitigations can still be applied even if they
-    // may no longer be necessary after migrating. This of course assumes that the destination is capable of applying
-    // said mitigations, but that should be ensured by other CPUID and/or MSR value checks.
+    // We consider it unsafe to migrate from a machine without RSBA or RRSBA to
+    // one that advertises this behavior. We consider the converse safe:
+    // Return stack buffer underflow mitigations can still be applied even if
+    // they may no longer be necessary after migrating. This of course
+    // assumes that the destination is capable of applying said mitigations,
+    // but that should be ensured by other CPUID and/or MSR value checks.
     const SUPERSET_MASK: u64 = RSBA_MASK | RRSBA_MASK;
 
     // Bits 31 and 33..=61 are (currently) reserved
@@ -94,7 +105,8 @@ fn arch_capabilities_compatible(
     // KVM clears TAA_NO when the host has no RTM, e.g. with tsx=off, because
     // TAA needs TSX. Such a host is not affected by TAA either way.
     let tolerate_missing_fb_clear_mask = {
-        let mask = MDS_NO_MASK | SBDR_SSDP_NO_MASK | FBSDP_NO_MASK | PSDP_NO_MASK;
+        let mask =
+            MDS_NO_MASK | SBDR_SSDP_NO_MASK | FBSDP_NO_MASK | PSDP_NO_MASK;
         if dest_has_rtm {
             mask | TAA_NO_MASK
         } else {
@@ -102,7 +114,8 @@ fn arch_capabilities_compatible(
         }
     };
 
-    // For safety reasons we will require equality on the reserved bits for now: If/when they become unreserved then we can adjust the checks
+    // For safety reasons we will require equality on the reserved bits for now:
+    // If/when they become unreserved then we can adjust the checks
     // accordingly.
     let reserved_eq_check = {
         let src_reserved = src_val & RESERVED_MASK;
@@ -119,15 +132,19 @@ fn arch_capabilities_compatible(
     };
 
     let mut subset_check = true;
-    if let Err(only_in_src) = check_subset(src_val & SUBSET_MASK, dest_val & SUBSET_MASK) {
-        // If the only bit that is only in source is 17 (FB_CLEAR) and dest_val has
-        // certain mitigation bits set, then src_val is actually compatible with
-        // dest_val. QEMU does in fact always artificially set bit 17 in that case: See
-        // https://github.com/qemu/qemu/blob/v11.0.1/target/i386/kvm/kvm.c#L679-L685
+    if let Err(only_in_src) =
+        check_subset(src_val & SUBSET_MASK, dest_val & SUBSET_MASK)
+    {
+        // If the only bit that is only in source is 17 (FB_CLEAR) and dest_val
+        // has certain mitigation bits set, then src_val is actually
+        // compatible with dest_val. QEMU does in fact always
+        // artificially set bit 17 in that case: See https://github.com/qemu/qemu/blob/v11.0.1/target/i386/kvm/kvm.c#L679-L685
         //
-        // TODO: Perhaps we should also rather make Hypervisor::get_msr_based_features() adjust bit
-        // 17? With CPU profiles this doesn't seem necessary though.
-        if !(((dest_val & tolerate_missing_fb_clear_mask) == tolerate_missing_fb_clear_mask)
+        // TODO: Perhaps we should also rather make
+        // Hypervisor::get_msr_based_features() adjust bit 17? With CPU
+        // profiles this doesn't seem necessary though.
+        if !(((dest_val & tolerate_missing_fb_clear_mask)
+            == tolerate_missing_fb_clear_mask)
             && (only_in_src == FB_CLEAR_MASK))
         {
             subset_check = false;
@@ -136,7 +153,9 @@ fn arch_capabilities_compatible(
     }
 
     let superset_check = {
-        if let Err(only_in_dest) = check_subset(dest_val & SUPERSET_MASK, src_val & SUPERSET_MASK) {
+        if let Err(only_in_dest) =
+            check_subset(dest_val & SUPERSET_MASK, src_val & SUPERSET_MASK)
+        {
             debug_log_features_only_in(only_in_dest, dest_id);
             false
         } else {
@@ -178,16 +197,20 @@ mod tests {
 
     #[test]
     fn check_arch_compatibilities_cascade_lake_sapphire_rapids() {
-        // Value of IA32_ARCH_CAPABILITIES on Intel Cascade Lake obtained from KVM (kernel version 6.12.60)
+        // Value of IA32_ARCH_CAPABILITIES on Intel Cascade Lake obtained from
+        // KVM (kernel version 6.12.60)
         let cascade_lake_msr_value: u64 = 0xc0aa0eb;
 
-        // Value of IA32_ARCH_CAPABILITIES on Sapphire Rapids obtained from KVM (kernel version 6.18.33)
+        // Value of IA32_ARCH_CAPABILITIES on Sapphire Rapids obtained from KVM
+        // (kernel version 6.18.33)
         let sapphire_rapids_msr_value: u64 = 0x400000000c08e1eb;
 
-        // Live migration from Intel Cascade Lake to Sapphire Rapids should work as far as IA32_ARCH_CAPABILITIES
-        // is concerned.
-        // NOTE: The Cascade Lake has the FB_CLEAR bit set (bit 17), but this is not the case for Sapphire Rapids.
-        // This means that the code path for the fallback compatibility check must necessarily get exercised.
+        // Live migration from Intel Cascade Lake to Sapphire Rapids should work
+        // as far as IA32_ARCH_CAPABILITIES is concerned.
+        // NOTE: The Cascade Lake has the FB_CLEAR bit set (bit 17), but this is
+        // not the case for Sapphire Rapids. This means that the code
+        // path for the fallback compatibility check must necessarily get
+        // exercised.
         assert!(arch_capabilities_compatible(
             cascade_lake_msr_value,
             sapphire_rapids_msr_value,
@@ -225,14 +248,17 @@ mod tests {
 
     #[test]
     fn check_arch_capabilities_sapphire_rapids_granite_rapids() {
-        // Value of IA32_ARCH_CAPABILITIES on Sapphire Rapids (obtained from KVM with kernel version 6.18.33)
+        // Value of IA32_ARCH_CAPABILITIES on Sapphire Rapids (obtained from KVM
+        // with kernel version 6.18.33)
         let sapphire_rapids_msr_value: u64 = 0x400000000c08e1eb;
-        // Value of IA32_ARCH_CAPABILITIES on Granite Rapids (obtained from KVM with kernel version 6.12.91)
-        // TODO: Consider extracting the values from KVM with the same Linux Kernel versions, but we do not
+        // Value of IA32_ARCH_CAPABILITIES on Granite Rapids (obtained from KVM
+        // with kernel version 6.12.91) TODO: Consider extracting the
+        // values from KVM with the same Linux Kernel versions, but we do not
         // expect this to change the values of this MSR though.
         let granite_rapids_msr_value: u64 = 0x400000000d08e1eb;
 
-        // Migration from sapphire rapids to granite rapids without a CPU profile should work
+        // Migration from sapphire rapids to granite rapids without a CPU
+        // profile should work
         assert!(arch_capabilities_compatible(
             sapphire_rapids_msr_value,
             granite_rapids_msr_value,
@@ -294,7 +320,8 @@ mod tests {
         const RESERVED_TWO: u64 = 1 << 42;
         const RESERVED_THREE: u64 = 1 << 61;
         let sapphire_rapids_msr_value: u64 = 0x400000000c08e1eb;
-        let with_reserved_bits = sapphire_rapids_msr_value | RESERVED_ONE | RESERVED_THREE;
+        let with_reserved_bits =
+            sapphire_rapids_msr_value | RESERVED_ONE | RESERVED_THREE;
         let with_other_reserved_bits = sapphire_rapids_msr_value | RESERVED_TWO;
 
         assert!(!arch_capabilities_compatible(

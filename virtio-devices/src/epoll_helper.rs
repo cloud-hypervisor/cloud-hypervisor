@@ -10,8 +10,11 @@
 
 use std::error::Error as StdError;
 use std::fs::File;
-use std::os::unix::io::{AsRawFd, FromRawFd, RawFd};
-use std::{io, result};
+use std::io;
+use std::os::unix::io::AsRawFd;
+use std::os::unix::io::FromRawFd;
+use std::os::unix::io::RawFd;
+use std::result;
 
 use log::debug;
 use thiserror::Error;
@@ -66,7 +69,10 @@ pub trait EpollHelperHandler {
     // triggered, this function will be called to let the implementation decide
     // how to interpret such situation. By default, it provides a no-op
     // implementation.
-    fn handle_timeout(&mut self, _helper: &mut EpollHelper) -> Result<(), EpollHelperError> {
+    fn handle_timeout(
+        &mut self,
+        _helper: &mut EpollHelper,
+    ) -> Result<(), EpollHelperError> {
         Ok(())
     }
 
@@ -86,9 +92,13 @@ pub trait EpollHelperHandler {
 }
 
 impl EpollHelper {
-    pub fn new(kill_evt: &EventFd, pause_evt: &EventFd) -> result::Result<Self, EpollHelperError> {
+    pub fn new(
+        kill_evt: &EventFd,
+        pause_evt: &EventFd,
+    ) -> result::Result<Self, EpollHelperError> {
         // Create the epoll file descriptor
-        let epoll_fd = epoll::create(true).map_err(EpollHelperError::CreateFd)?;
+        let epoll_fd =
+            epoll::create(true).map_err(EpollHelperError::CreateFd)?;
         // Use 'File' to enforce closing on 'epoll_fd'
         // SAFETY: epoll_fd is a valid fd
         let epoll_file = unsafe { File::from_raw_fd(epoll_fd) };
@@ -100,7 +110,11 @@ impl EpollHelper {
         Ok(helper)
     }
 
-    pub fn add_event(&mut self, fd: RawFd, id: u16) -> result::Result<(), EpollHelperError> {
+    pub fn add_event(
+        &mut self,
+        fd: RawFd,
+        id: u16,
+    ) -> result::Result<(), EpollHelperError> {
         self.add_event_custom(fd, id, epoll::Events::EPOLLIN)
     }
 
@@ -166,28 +180,34 @@ impl EpollHelper {
         enable_event_list: bool,
     ) -> result::Result<(), EpollHelperError> {
         const EPOLL_EVENTS_LEN: usize = 100;
-        let mut events = vec![epoll::Event::new(epoll::Events::empty(), 0); EPOLL_EVENTS_LEN];
+        let mut events = vec![
+            epoll::Event::new(epoll::Events::empty(), 0);
+            EPOLL_EVENTS_LEN
+        ];
 
         pause_common.wait_if_paused();
 
         loop {
-            let num_events =
-                match epoll::wait(self.epoll_file.as_raw_fd(), timeout, &mut events[..]) {
-                    Ok(res) => res,
-                    Err(e) => {
-                        if e.kind() == io::ErrorKind::Interrupted {
-                            // It's well defined from the epoll_wait() syscall
-                            // documentation that the epoll loop can be interrupted
-                            // before any of the requested events occurred or the
-                            // timeout expired. In both those cases, epoll_wait()
-                            // returns an error of type EINTR, but this should not
-                            // be considered as a regular error. Instead it is more
-                            // appropriate to retry, by calling into epoll_wait().
-                            continue;
-                        }
-                        return Err(EpollHelperError::Wait(e));
+            let num_events = match epoll::wait(
+                self.epoll_file.as_raw_fd(),
+                timeout,
+                &mut events[..],
+            ) {
+                Ok(res) => res,
+                Err(e) => {
+                    if e.kind() == io::ErrorKind::Interrupted {
+                        // It's well defined from the epoll_wait() syscall
+                        // documentation that the epoll loop can be interrupted
+                        // before any of the requested events occurred or the
+                        // timeout expired. In both those cases, epoll_wait()
+                        // returns an error of type EINTR, but this should not
+                        // be considered as a regular error. Instead it is more
+                        // appropriate to retry, by calling into epoll_wait().
+                        continue;
                     }
-                };
+                    return Err(EpollHelperError::Wait(e));
+                }
+            };
 
             if num_events == 0 {
                 // This case happens when the timeout is reached before any of
@@ -232,10 +252,17 @@ impl EpollHelper {
         _enable_event_list: bool,
     ) -> result::Result<(), EpollHelperError> {
         const EPOLL_EVENTS_LEN: usize = 100;
-        let mut events = vec![epoll::Event::new(epoll::Events::empty(), 0); EPOLL_EVENTS_LEN];
+        let mut events = vec![
+            epoll::Event::new(epoll::Events::empty(), 0);
+            EPOLL_EVENTS_LEN
+        ];
 
         loop {
-            let num_events = match epoll::wait(self.epoll_file.as_raw_fd(), 0, &mut events[..]) {
+            let num_events = match epoll::wait(
+                self.epoll_file.as_raw_fd(),
+                0,
+                &mut events[..],
+            ) {
                 Ok(res) => res,
                 Err(e) => {
                     if e.kind() == io::ErrorKind::Interrupted {

@@ -23,8 +23,8 @@
 //! 2. The thread sends an ApiRequest to the Sender endpoint. The ApiRequest
 //!    encapsulates the response channel Sender, for the VMM API server to be
 //!    able to send the response back.
-//! 3. The thread writes to the API event file descriptor to notify the VMM
-//!    API server about a pending command.
+//! 3. The thread writes to the API event file descriptor to notify the VMM API
+//!    server about a pending command.
 //! 4. The thread reads the response back from the VMM API server, from the
 //!    response channel Receiver.
 //! 5. The thread handles the response and forwards potential errors.
@@ -34,42 +34,72 @@ pub mod dbus;
 pub mod http;
 
 use std::io;
-use std::num::{NonZeroU32, NonZeroU64};
+use std::num::NonZeroU32;
+use std::num::NonZeroU64;
 use std::os::fd::RawFd;
 use std::path::PathBuf;
 use std::str::FromStr;
-use std::sync::mpsc::{RecvError, SendError, Sender, channel};
+use std::sync::mpsc::RecvError;
+use std::sync::mpsc::SendError;
+use std::sync::mpsc::Sender;
+use std::sync::mpsc::channel;
 use std::time::Duration;
 
-use log::{debug, error, info, warn};
+use log::debug;
+use log::error;
+use log::info;
+use log::warn;
 use micro_http::Body;
-use option_parser::{OptionParser, OptionParserError, Toggle, Tuple, TupleList};
-use serde::{Deserialize, Serialize};
+use option_parser::OptionParser;
+use option_parser::OptionParserError;
+use option_parser::Toggle;
+use option_parser::Tuple;
+use option_parser::TupleList;
+use serde::Deserialize;
+use serde::Serialize;
 use thiserror::Error;
 use util::flatten_error_chain_to_string;
-use vm_migration::tls::{TlsConfigError, TlsEndpoint, validate_tls_dir};
+use vm_migration::tls::TlsConfigError;
+use vm_migration::tls::TlsEndpoint;
+use vm_migration::tls::validate_tls_dir;
 use vmm_sys_util::eventfd::EventFd;
 
 #[cfg(feature = "dbus_api")]
 pub use self::dbus::start_dbus_thread;
-pub use self::http::{start_http_fd_thread, start_http_path_thread};
+pub use self::http::start_http_fd_thread;
+pub use self::http::start_http_path_thread;
 use crate::Error as VmmError;
-use crate::config::{
-    Error as ConfigError, RestoreConfig, RestoredVfioConfig, Result as ConfigResult,
-    ValidationError, VmMemoryZoneUpdateData, VmSnapshotConfig, take_inherited_fd,
-    validate_inherited_fds, validate_zone_updates,
-};
+use crate::config::Error as ConfigError;
+use crate::config::RestoreConfig;
+use crate::config::RestoredVfioConfig;
+use crate::config::Result as ConfigResult;
+use crate::config::ValidationError;
+use crate::config::VmMemoryZoneUpdateData;
+use crate::config::VmSnapshotConfig;
+use crate::config::take_inherited_fd;
+use crate::config::validate_inherited_fds;
+use crate::config::validate_zone_updates;
 use crate::device_tree::DeviceTree;
-use crate::external_fds::{ExternalFds, Target};
+use crate::external_fds::ExternalFds;
+use crate::external_fds::Target;
 use crate::migration::MigrationError;
-use crate::migration::transport::{
-    MAX_MIGRATION_CONNECTIONS, TcpAddressParseError, tcp_address_to_server_name,
-};
-use crate::vm::{Error as VmError, VmState};
-use crate::vm_config::{
-    ConsoleOutput, DeviceConfig, DiskConfig, ExternalFd, FsConfig, GenericVhostUserConfig,
-    NetConfig, PmemConfig, UserDeviceConfig, VdpaConfig, VmConfig, VsockConfig,
-};
+use crate::migration::transport::MAX_MIGRATION_CONNECTIONS;
+use crate::migration::transport::TcpAddressParseError;
+use crate::migration::transport::tcp_address_to_server_name;
+use crate::vm::Error as VmError;
+use crate::vm::VmState;
+use crate::vm_config::ConsoleOutput;
+use crate::vm_config::DeviceConfig;
+use crate::vm_config::DiskConfig;
+use crate::vm_config::ExternalFd;
+use crate::vm_config::FsConfig;
+use crate::vm_config::GenericVhostUserConfig;
+use crate::vm_config::NetConfig;
+use crate::vm_config::PmemConfig;
+use crate::vm_config::UserDeviceConfig;
+use crate::vm_config::VdpaConfig;
+use crate::vm_config::VmConfig;
+use crate::vm_config::VsockConfig;
 
 /// API errors are sent back from the VMM API server through the ApiResponse.
 #[derive(Error, Debug)]
@@ -276,7 +306,9 @@ pub struct VmCoredumpData {
 }
 
 /// Memory transfer mode for a migration.
-#[derive(Copy, Clone, Default, Deserialize, Serialize, Debug, PartialEq, Eq)]
+#[derive(
+    Copy, Clone, Default, Deserialize, Serialize, Debug, PartialEq, Eq,
+)]
 pub enum MigrationMode {
     /// Transfer memory as memory FDs.
     ///
@@ -323,7 +355,8 @@ pub struct VmReceiveMigrationData {
     /// Optional VFIO device id to cdev FD pairs, used to substitute each
     /// device's saved path or stale FD in the received VmConfig.
     /// Deprecated: use `external_fds` with VFIO targets instead.
-    // Optional on purpose: unlike a missing list, an empty one reserves the iommufd slot.
+    // Optional on purpose: unlike a missing list, an empty one reserves the
+    // iommufd slot.
     #[serde(default)]
     pub vfio_fds: Option<Box<[RestoredVfioConfig]>>,
     /// Deprecated: use `external_fds` with an IOMMU target instead.
@@ -361,7 +394,9 @@ pub enum VmReceiveMigrationConfigError {
     #[error("Error parsing receive migration parameters")]
     ParseError(#[source] OptionParserError),
     /// Variant returned of validation of `receiver_url` failed.
-    #[error("Expected receiver_url in the form of either `tcp:<host>:<port>` or `unix:<path>`")]
+    #[error(
+        "Expected receiver_url in the form of either `tcp:<host>:<port>` or `unix:<path>`"
+    )]
     MalformedReceiverUrl(#[source] TcpAddressParseError),
     /// TLS encryption cannot be used for UNIX sockets. It is therefore
     /// forbidden to use TLS encryption with UNIX sockets.
@@ -369,7 +404,9 @@ pub enum VmReceiveMigrationConfigError {
     TlsEncryptionUsedForUnixSocket,
     /// The `receiver_url` does not contain one of the supported
     /// prefixes. Supported prefixes are "tcp" and "unix".
-    #[error("Invalid receiver_url {0:?}, expected `tcp:<host>:<port>` or `unix:<path>`")]
+    #[error(
+        "Invalid receiver_url {0:?}, expected `tcp:<host>:<port>` or `unix:<path>`"
+    )]
     InvalidSocketPrefix(String),
     /// The TLS configuration is invalid.
     #[error("Invalid TLS configuration for receive-migration")]
@@ -397,7 +434,9 @@ impl VmReceiveMigrationData {
     /// # Safety
     /// Live FDs named in the input must be exclusively owned by the caller.
     /// Referenced descriptors may be consumed even if parsing fails.
-    pub unsafe fn parse(migration: &str) -> Result<Self, VmReceiveMigrationConfigError> {
+    pub unsafe fn parse(
+        migration: &str,
+    ) -> Result<Self, VmReceiveMigrationConfigError> {
         validate_inherited_fds([migration])?;
         let mut parser = OptionParser::new();
         parser
@@ -416,14 +455,18 @@ impl VmReceiveMigrationData {
 
         for field in ["vfio_fds", "iommufd_fd"] {
             if parser.get(field).is_some() {
-                warn!("The '{field}' option is deprecated; use 'external_fds' instead");
+                warn!(
+                    "The '{field}' option is deprecated; use 'external_fds' instead"
+                );
             }
         }
 
         let receiver_url = parser.get("receiver_url").ok_or_else(|| {
-            VmReceiveMigrationConfigError::ParseError(OptionParserError::InvalidSyntax(
-                "receiver_url is required".to_string(),
-            ))
+            VmReceiveMigrationConfigError::ParseError(
+                OptionParserError::InvalidSyntax(
+                    "receiver_url is required".to_string(),
+                ),
+            )
         })?;
         let tls_dir = parser
             .convert::<String>("tls_dir")
@@ -437,7 +480,8 @@ impl VmReceiveMigrationData {
                     .map(|Tuple(id, fd)| {
                         Ok(RestoredVfioConfig {
                             id,
-                            // SAFETY: The caller transfers the inherited descriptor.
+                            // SAFETY: The caller transfers the inherited
+                            // descriptor.
                             fd: unsafe { take_inherited_fd(fd) }?,
                         })
                     })
@@ -447,7 +491,8 @@ impl VmReceiveMigrationData {
         let mut iommufd_fd = parser
             .convert::<RawFd>("iommufd_fd")
             .map_err(VmReceiveMigrationConfigError::ParseError)?
-            // SAFETY: The caller transfers ownership of the inherited CLI descriptors.
+            // SAFETY: The caller transfers ownership of the inherited CLI
+            // descriptors.
             .map(|fd| unsafe { take_inherited_fd(fd) })
             .transpose()?
             .unwrap_or_default();
@@ -457,20 +502,27 @@ impl VmReceiveMigrationData {
             .map_err(VmReceiveMigrationConfigError::ParseError)?
             .map_or(Box::default(), |v| {
                 v.0.into_iter()
-                    .map(|Tuple(id, host_numa_node)| VmMemoryZoneUpdateData { id, host_numa_node })
+                    .map(|Tuple(id, host_numa_node)| VmMemoryZoneUpdateData {
+                        id,
+                        host_numa_node,
+                    })
                     .collect()
             });
         let mut external_fds: ExternalFds = parser
             .convert::<TupleList<Target, Box<[u64]>>>("external_fds")
             .map_err(VmReceiveMigrationConfigError::ParseError)?
             .map(|v| {
-                // SAFETY: The caller transfers ownership of the inherited CLI descriptors.
+                // SAFETY: The caller transfers ownership of the inherited CLI
+                // descriptors.
                 unsafe { ExternalFds::from_cli(v) }
             })
             .transpose()?
             .unwrap_or_default();
-        // TODO(fd): Remove after `vfio_fds` and `iommufd_fd` are deprecated and removed.
-        if !external_fds.is_empty() && (vfio_fds.is_some() || iommufd_fd.is_some()) {
+        // TODO(fd): Remove after `vfio_fds` and `iommufd_fd` are deprecated and
+        // removed.
+        if !external_fds.is_empty()
+            && (vfio_fds.is_some() || iommufd_fd.is_some())
+        {
             return Err(VmReceiveMigrationConfigError::MixedFdFormats);
         }
         external_fds.import_restored_iommufd_fd(&mut iommufd_fd, false);
@@ -526,8 +578,9 @@ impl VmReceiveMigrationData {
         }
 
         if let Some(tls_dir) = &self.tls_dir {
-            validate_tls_dir(tls_dir, TlsEndpoint::Server)
-                .map_err(VmReceiveMigrationConfigError::InvalidTlsConfiguration)?;
+            validate_tls_dir(tls_dir, TlsEndpoint::Server).map_err(
+                VmReceiveMigrationConfigError::InvalidTlsConfiguration,
+            )?;
         }
 
         validate_zone_updates(&self.zone_updates)
@@ -535,7 +588,9 @@ impl VmReceiveMigrationData {
     }
 }
 
-#[derive(Copy, Clone, Default, Deserialize, Serialize, Debug, PartialEq, Eq)]
+#[derive(
+    Copy, Clone, Default, Deserialize, Serialize, Debug, PartialEq, Eq,
+)]
 /// The migration timeout strategy.
 ///
 /// This strategy describes the behavior of the migration when the target
@@ -581,10 +636,13 @@ pub enum VmSendMigrationConfigError {
 #[derive(Clone, Deserialize, Serialize, Debug)]
 #[cfg_attr(test, derive(PartialEq))]
 pub struct VmSendMigrationData {
-    /// Migration destination, e.g. `tcp:<host>:<port>` or `unix:/path/to/socket`.
+    /// Migration destination, e.g. `tcp:<host>:<port>` or
+    /// `unix:/path/to/socket`.
     pub destination_url: String,
     /// Send memory as memory FDs across socket without copying.
-    #[deprecated(note = "set `memory_mode` to `MigrationMode::MemFDs` instead")]
+    #[deprecated(
+        note = "set `memory_mode` to `MigrationMode::MemFDs` instead"
+    )]
     #[serde(default)]
     pub local: bool,
     /// Keep the source VM alive in a paused state once the migration is
@@ -663,16 +721,21 @@ impl VmSendMigrationData {
             .parse(migration)
             .map_err(VmSendMigrationConfigError::ParseError)?;
 
-        let destination_url = parser.get("destination_url").ok_or_else(|| {
-            VmSendMigrationConfigError::ParseError(OptionParserError::InvalidSyntax(
-                "destination_url is required".to_string(),
-            ))
-        })?;
+        let destination_url =
+            parser.get("destination_url").ok_or_else(|| {
+                VmSendMigrationConfigError::ParseError(
+                    OptionParserError::InvalidSyntax(
+                        "destination_url is required".to_string(),
+                    ),
+                )
+            })?;
         let local = parser
             .convert::<Toggle>("local")
             .map_err(VmSendMigrationConfigError::ParseError)?
             .is_some_and(|Toggle(v)| {
-                warn!("'local' is deprecated: use 'memory_mode=memfds' instead");
+                warn!(
+                    "'local' is deprecated: use 'memory_mode=memfds' instead"
+                );
                 v
             });
         let preserve_source = parser
@@ -685,9 +748,11 @@ impl VmSendMigrationData {
             .map_err(VmSendMigrationConfigError::ParseError)?
         {
             Some(v) => NonZeroU64::new(v).ok_or_else(|| {
-                VmSendMigrationConfigError::ParseError(OptionParserError::InvalidValue(
-                    "downtime_ms must be non-zero".to_string(),
-                ))
+                VmSendMigrationConfigError::ParseError(
+                    OptionParserError::InvalidValue(
+                        "downtime_ms must be non-zero".to_string(),
+                    ),
+                )
             })?,
             None => Self::default_downtime_ms(),
         };
@@ -696,9 +761,11 @@ impl VmSendMigrationData {
             .map_err(VmSendMigrationConfigError::ParseError)?
         {
             Some(v) => NonZeroU64::new(v).ok_or_else(|| {
-                VmSendMigrationConfigError::ParseError(OptionParserError::InvalidValue(
-                    "timeout_s must be non-zero".to_string(),
-                ))
+                VmSendMigrationConfigError::ParseError(
+                    OptionParserError::InvalidValue(
+                        "timeout_s must be non-zero".to_string(),
+                    ),
+                )
             })?,
             None => Self::default_timeout_s(),
         };
@@ -711,9 +778,11 @@ impl VmSendMigrationData {
             .map_err(VmSendMigrationConfigError::ParseError)?
         {
             Some(v) => NonZeroU32::new(v).ok_or_else(|| {
-                VmSendMigrationConfigError::ParseError(OptionParserError::InvalidValue(
-                    "connections must be non-zero".to_string(),
-                ))
+                VmSendMigrationConfigError::ParseError(
+                    OptionParserError::InvalidValue(
+                        "connections must be non-zero".to_string(),
+                    ),
+                )
             })?,
             None => Self::default_connections(),
         };
@@ -784,7 +853,8 @@ impl VmSendMigrationData {
             }
         } else {
             return Err(VmSendMigrationConfigError::ValidationError(
-                "destination_url must use tcp:<host>:<port> or unix:<path>.".to_string(),
+                "destination_url must use tcp:<host>:<port> or unix:<path>."
+                    .to_string(),
             ));
         }
 
@@ -797,7 +867,8 @@ impl VmSendMigrationData {
         if self.effective_memory_mode() == MigrationMode::MemFDs {
             if !self.destination_url.starts_with("unix:") {
                 return Err(VmSendMigrationConfigError::ValidationError(
-                    "Memory FD migration is only supported with UNIX sockets.".to_string(),
+                    "Memory FD migration is only supported with UNIX sockets."
+                        .to_string(),
                 ));
             }
 
@@ -809,7 +880,9 @@ impl VmSendMigrationData {
             }
         }
 
-        if self.preserve_source && self.effective_memory_mode() != MigrationMode::MemFDs {
+        if self.preserve_source
+            && self.effective_memory_mode() != MigrationMode::MemFDs
+        {
             return Err(VmSendMigrationConfigError::ValidationError(
                 "preserve_source option is only supported with memory_mode=memfds.".to_string(),
             ));
@@ -861,9 +934,11 @@ pub trait RequestHandler {
 
     fn vm_resume(&mut self) -> Result<(), VmError>;
 
-    fn vm_snapshot(&mut self, config: &VmSnapshotConfig) -> Result<(), VmError>;
+    fn vm_snapshot(&mut self, config: &VmSnapshotConfig)
+    -> Result<(), VmError>;
 
-    fn vm_restore(&mut self, restore_cfg: RestoreConfig) -> Result<(), VmError>;
+    fn vm_restore(&mut self, restore_cfg: RestoreConfig)
+    -> Result<(), VmError>;
 
     #[cfg(all(target_arch = "x86_64", feature = "guest_debug"))]
     fn vm_coredump(&mut self, destination_url: &str) -> Result<(), VmError>;
@@ -889,11 +964,22 @@ pub trait RequestHandler {
         desired_balloon: Option<u64>,
     ) -> Result<(), VmError>;
 
-    fn vm_resize_zone(&mut self, id: String, desired_ram: u64) -> Result<(), VmError>;
+    fn vm_resize_zone(
+        &mut self,
+        id: String,
+        desired_ram: u64,
+    ) -> Result<(), VmError>;
 
-    fn vm_resize_disk(&mut self, id: String, desired_size: u64) -> Result<(), VmError>;
+    fn vm_resize_disk(
+        &mut self,
+        id: String,
+        desired_size: u64,
+    ) -> Result<(), VmError>;
 
-    fn vm_add_device(&mut self, device_cfg: DeviceConfig) -> Result<Option<Vec<u8>>, VmError>;
+    fn vm_add_device(
+        &mut self,
+        device_cfg: DeviceConfig,
+    ) -> Result<Option<Vec<u8>>, VmError>;
 
     fn vm_add_user_device(
         &mut self,
@@ -902,22 +988,40 @@ pub trait RequestHandler {
 
     fn vm_remove_device(&mut self, id: String) -> Result<(), VmError>;
 
-    fn vm_add_disk(&mut self, disk_cfg: DiskConfig) -> Result<Option<Vec<u8>>, VmError>;
+    fn vm_add_disk(
+        &mut self,
+        disk_cfg: DiskConfig,
+    ) -> Result<Option<Vec<u8>>, VmError>;
 
-    fn vm_add_fs(&mut self, fs_cfg: FsConfig) -> Result<Option<Vec<u8>>, VmError>;
+    fn vm_add_fs(
+        &mut self,
+        fs_cfg: FsConfig,
+    ) -> Result<Option<Vec<u8>>, VmError>;
 
     fn vm_add_generic_vhost_user(
         &mut self,
         generic_vhost_user_cfg: GenericVhostUserConfig,
     ) -> Result<Option<Vec<u8>>, VmError>;
 
-    fn vm_add_pmem(&mut self, pmem_cfg: PmemConfig) -> Result<Option<Vec<u8>>, VmError>;
+    fn vm_add_pmem(
+        &mut self,
+        pmem_cfg: PmemConfig,
+    ) -> Result<Option<Vec<u8>>, VmError>;
 
-    fn vm_add_net(&mut self, net_cfg: NetConfig) -> Result<Option<Vec<u8>>, VmError>;
+    fn vm_add_net(
+        &mut self,
+        net_cfg: NetConfig,
+    ) -> Result<Option<Vec<u8>>, VmError>;
 
-    fn vm_add_vdpa(&mut self, vdpa_cfg: VdpaConfig) -> Result<Option<Vec<u8>>, VmError>;
+    fn vm_add_vdpa(
+        &mut self,
+        vdpa_cfg: VdpaConfig,
+    ) -> Result<Option<Vec<u8>>, VmError>;
 
-    fn vm_add_vsock(&mut self, vsock_cfg: VsockConfig) -> Result<Option<Vec<u8>>, VmError>;
+    fn vm_add_vsock(
+        &mut self,
+        vsock_cfg: VsockConfig,
+    ) -> Result<Option<Vec<u8>>, VmError>;
 
     fn vm_counters(&mut self) -> Result<Option<Vec<u8>>, VmError>;
 
@@ -951,8 +1055,11 @@ pub trait RequestHandler {
 /// Unfortunately, it's not possible to use such a type in a trait object,
 /// so as a workaround, we instead encapsulate that data in a closure, and have
 /// the event loop call that closure to process a request.
-pub type ApiRequest =
-    Box<dyn FnOnce(&mut dyn RequestHandler) -> Result<bool, VmmError> + Send + 'static>;
+pub type ApiRequest = Box<
+    dyn FnOnce(&mut dyn RequestHandler) -> Result<bool, VmmError>
+        + Send
+        + 'static,
+>;
 
 #[expect(clippy::needless_pass_by_value)]
 fn get_response<Action: ApiAction>(
@@ -972,7 +1079,9 @@ fn get_response<Action: ApiAction>(
     response_receiver
         .recv()
         .map_err(ApiError::ResponseRecv)?
-        .inspect_err(|e| error!("API request failed: {}", flatten_error_chain_to_string(e)))
+        .inspect_err(|e| {
+            error!("API request failed: {}", flatten_error_chain_to_string(e))
+        })
 }
 
 fn get_response_body<Action: ApiAction<ResponseBody = Option<Body>>>(
@@ -994,7 +1103,11 @@ pub trait ApiAction: Send + Sync {
     type RequestBody: Send + Sync + Sized;
     type ResponseBody: Send + Sized;
 
-    fn request(&self, body: Self::RequestBody, response_sender: Sender<ApiResponse>) -> ApiRequest;
+    fn request(
+        &self,
+        body: Self::RequestBody,
+        response_sender: Sender<ApiResponse>,
+    ) -> ApiRequest;
 
     fn send(
         &self,
@@ -1343,7 +1456,11 @@ impl ApiAction for VmBoot {
     type RequestBody = ();
     type ResponseBody = Option<Body>;
 
-    fn request(&self, _: Self::RequestBody, response_sender: Sender<ApiResponse>) -> ApiRequest {
+    fn request(
+        &self,
+        _: Self::RequestBody,
+        response_sender: Sender<ApiResponse>,
+    ) -> ApiRequest {
         Box::new(move |vmm| {
             info!("API request event: VmBoot");
 
@@ -1415,7 +1532,11 @@ impl ApiAction for VmCounters {
     type RequestBody = ();
     type ResponseBody = Option<Body>;
 
-    fn request(&self, _: Self::RequestBody, response_sender: Sender<ApiResponse>) -> ApiRequest {
+    fn request(
+        &self,
+        _: Self::RequestBody,
+        response_sender: Sender<ApiResponse>,
+    ) -> ApiRequest {
         Box::new(move |vmm| {
             debug!("API request event: VmCounters");
 
@@ -1448,7 +1569,11 @@ impl ApiAction for VmBalloonStats {
     type RequestBody = ();
     type ResponseBody = BalloonStatsResponse;
 
-    fn request(&self, _: Self::RequestBody, response_sender: Sender<ApiResponse>) -> ApiRequest {
+    fn request(
+        &self,
+        _: Self::RequestBody,
+        response_sender: Sender<ApiResponse>,
+    ) -> ApiRequest {
         Box::new(move |vmm| {
             debug!("API request event: VmBalloonStats");
 
@@ -1524,7 +1649,11 @@ impl ApiAction for VmDelete {
     type RequestBody = ();
     type ResponseBody = Option<Body>;
 
-    fn request(&self, _: Self::RequestBody, response_sender: Sender<ApiResponse>) -> ApiRequest {
+    fn request(
+        &self,
+        _: Self::RequestBody,
+        response_sender: Sender<ApiResponse>,
+    ) -> ApiRequest {
         Box::new(move |vmm| {
             info!("API request event: VmDelete");
 
@@ -1557,7 +1686,11 @@ impl ApiAction for VmInfo {
     type RequestBody = ();
     type ResponseBody = VmInfoResponse;
 
-    fn request(&self, _: Self::RequestBody, response_sender: Sender<ApiResponse>) -> ApiRequest {
+    fn request(
+        &self,
+        _: Self::RequestBody,
+        response_sender: Sender<ApiResponse>,
+    ) -> ApiRequest {
         Box::new(move |vmm| {
             debug!("API request event: VmInfo");
 
@@ -1595,7 +1728,11 @@ impl ApiAction for VmPause {
     type RequestBody = ();
     type ResponseBody = Option<Body>;
 
-    fn request(&self, _: Self::RequestBody, response_sender: Sender<ApiResponse>) -> ApiRequest {
+    fn request(
+        &self,
+        _: Self::RequestBody,
+        response_sender: Sender<ApiResponse>,
+    ) -> ApiRequest {
         Box::new(move |vmm| {
             info!("API request event: VmPause");
 
@@ -1628,7 +1765,11 @@ impl ApiAction for VmPowerButton {
     type RequestBody = ();
     type ResponseBody = Option<Body>;
 
-    fn request(&self, _: Self::RequestBody, response_sender: Sender<ApiResponse>) -> ApiRequest {
+    fn request(
+        &self,
+        _: Self::RequestBody,
+        response_sender: Sender<ApiResponse>,
+    ) -> ApiRequest {
         Box::new(move |vmm| {
             info!("API request event: VmPowerButton");
 
@@ -1661,7 +1802,11 @@ impl ApiAction for VmReboot {
     type RequestBody = ();
     type ResponseBody = Option<Body>;
 
-    fn request(&self, _: Self::RequestBody, response_sender: Sender<ApiResponse>) -> ApiRequest {
+    fn request(
+        &self,
+        _: Self::RequestBody,
+        response_sender: Sender<ApiResponse>,
+    ) -> ApiRequest {
         Box::new(move |vmm| {
             info!("API request event: VmReboot");
 
@@ -1694,7 +1839,11 @@ impl ApiAction for VmReceiveMigration {
     type RequestBody = VmReceiveMigrationData;
     type ResponseBody = Option<Body>;
 
-    fn request(&self, data: Self::RequestBody, response_sender: Sender<ApiResponse>) -> ApiRequest {
+    fn request(
+        &self,
+        data: Self::RequestBody,
+        response_sender: Sender<ApiResponse>,
+    ) -> ApiRequest {
         Box::new(move |vmm| {
             info!("API request event: VmReceiveMigration {data:?}");
 
@@ -1727,7 +1876,11 @@ impl ApiAction for VmCancelMigration {
     type RequestBody = ();
     type ResponseBody = Option<Body>;
 
-    fn request(&self, data: Self::RequestBody, response_sender: Sender<ApiResponse>) -> ApiRequest {
+    fn request(
+        &self,
+        data: Self::RequestBody,
+        response_sender: Sender<ApiResponse>,
+    ) -> ApiRequest {
         Box::new(move |vmm| {
             info!("API request event: VmCancelMigration {data:?}");
 
@@ -1845,7 +1998,10 @@ impl ApiAction for VmResizeDisk {
     ) -> ApiRequest {
         Box::new(move |vmm| {
             let response = vmm
-                .vm_resize_disk(resize_disk_data.id, resize_disk_data.desired_size)
+                .vm_resize_disk(
+                    resize_disk_data.id,
+                    resize_disk_data.desired_size,
+                )
                 .map_err(ApiError::VmResizeDisk)
                 .map(|_| ApiResponsePayload::Empty);
 
@@ -1882,7 +2038,10 @@ impl ApiAction for VmResizeZone {
             info!("API request event: VmResizeZone {resize_zone_data:?}");
 
             let response = vmm
-                .vm_resize_zone(resize_zone_data.id, resize_zone_data.desired_ram)
+                .vm_resize_zone(
+                    resize_zone_data.id,
+                    resize_zone_data.desired_ram,
+                )
                 .map_err(ApiError::VmResizeZone)
                 .map(|_| ApiResponsePayload::Empty);
 
@@ -1947,7 +2106,11 @@ impl ApiAction for VmResume {
     type RequestBody = ();
     type ResponseBody = Option<Body>;
 
-    fn request(&self, _: Self::RequestBody, response_sender: Sender<ApiResponse>) -> ApiRequest {
+    fn request(
+        &self,
+        _: Self::RequestBody,
+        response_sender: Sender<ApiResponse>,
+    ) -> ApiRequest {
         Box::new(move |vmm| {
             info!("API request event: VmResume");
 
@@ -1980,7 +2143,11 @@ impl ApiAction for VmSendMigration {
     type RequestBody = VmSendMigrationData;
     type ResponseBody = Option<Body>;
 
-    fn request(&self, data: Self::RequestBody, response_sender: Sender<ApiResponse>) -> ApiRequest {
+    fn request(
+        &self,
+        data: Self::RequestBody,
+        response_sender: Sender<ApiResponse>,
+    ) -> ApiRequest {
         Box::new(move |vmm| {
             info!("API request event: VmSendMigration {data:?}");
 
@@ -2087,7 +2254,11 @@ impl ApiAction for VmmPing {
     type RequestBody = ();
     type ResponseBody = VmmPingResponse;
 
-    fn request(&self, _: Self::RequestBody, response_sender: Sender<ApiResponse>) -> ApiRequest {
+    fn request(
+        &self,
+        _: Self::RequestBody,
+        response_sender: Sender<ApiResponse>,
+    ) -> ApiRequest {
         Box::new(move |vmm| {
             debug!("API request event: VmmPing");
 
@@ -2122,7 +2293,11 @@ impl ApiAction for VmmShutdown {
     type RequestBody = ();
     type ResponseBody = ();
 
-    fn request(&self, _: Self::RequestBody, response_sender: Sender<ApiResponse>) -> ApiRequest {
+    fn request(
+        &self,
+        _: Self::RequestBody,
+        response_sender: Sender<ApiResponse>,
+    ) -> ApiRequest {
         Box::new(move |vmm| {
             info!("API request event: VmmShutdown");
 
@@ -2141,7 +2316,12 @@ impl ApiAction for VmmShutdown {
         })
     }
 
-    fn send(&self, api_evt: EventFd, api_sender: Sender<ApiRequest>, data: ()) -> ApiResult<()> {
+    fn send(
+        &self,
+        api_evt: EventFd,
+        api_sender: Sender<ApiRequest>,
+        data: (),
+    ) -> ApiResult<()> {
         get_response(self, api_evt, api_sender, data)?;
 
         Ok(())
@@ -2154,7 +2334,11 @@ impl ApiAction for VmNmi {
     type RequestBody = ();
     type ResponseBody = Option<Body>;
 
-    fn request(&self, _: Self::RequestBody, response_sender: Sender<ApiResponse>) -> ApiRequest {
+    fn request(
+        &self,
+        _: Self::RequestBody,
+        response_sender: Sender<ApiResponse>,
+    ) -> ApiRequest {
         Box::new(move |vmm| {
             info!("API request event: VmNmi");
 
@@ -2183,9 +2367,13 @@ impl ApiAction for VmNmi {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+    use std::env;
+    use std::fs;
     use std::path::PathBuf;
-    use std::time::{SystemTime, UNIX_EPOCH};
-    use std::{assert_matches, env, fs, process};
+    use std::process;
+    use std::time::SystemTime;
+    use std::time::UNIX_EPOCH;
 
     use super::*;
     use crate::external_fds::tests::vfio_target;
@@ -2254,19 +2442,26 @@ mod tests {
     #[test]
     fn test_vm_receive_migration_data_background_fetch_pages() {
         // SAFETY: This test input contains no inherited descriptors.
-        let data = unsafe { VmReceiveMigrationData::parse("receiver_url=unix:/tmp/sock") }.unwrap();
+        let data = unsafe {
+            VmReceiveMigrationData::parse("receiver_url=unix:/tmp/sock")
+        }
+        .unwrap();
         assert!(data.background_fetch_pages);
 
         // SAFETY: This test input contains no inherited descriptors.
         let data = unsafe {
-            VmReceiveMigrationData::parse("receiver_url=unix:/tmp/sock,background_fetch_pages=off")
+            VmReceiveMigrationData::parse(
+                "receiver_url=unix:/tmp/sock,background_fetch_pages=off",
+            )
         }
         .unwrap();
         assert!(!data.background_fetch_pages);
 
         // SAFETY: This test input contains no inherited descriptors.
         let data = unsafe {
-            VmReceiveMigrationData::parse("receiver_url=unix:/tmp/sock,background_fetch_pages=on")
+            VmReceiveMigrationData::parse(
+                "receiver_url=unix:/tmp/sock,background_fetch_pages=on",
+            )
         }
         .unwrap();
         assert!(data.background_fetch_pages);
@@ -2280,7 +2475,8 @@ mod tests {
         .unwrap_err();
 
         let data: VmReceiveMigrationData =
-            serde_json::from_str(r#"{"receiver_url":"unix:/tmp/sock"}"#).unwrap();
+            serde_json::from_str(r#"{"receiver_url":"unix:/tmp/sock"}"#)
+                .unwrap();
         assert!(data.background_fetch_pages);
     }
 
@@ -2292,7 +2488,9 @@ mod tests {
         ] {
             // SAFETY: This test input contains no inherited descriptors.
             let result = unsafe {
-                VmReceiveMigrationData::parse(&format!("receiver_url=tcp:127.0.0.1:1234,{options}"))
+                VmReceiveMigrationData::parse(&format!(
+                    "receiver_url=tcp:127.0.0.1:1234,{options}"
+                ))
             };
             assert_matches!(
                 result,
@@ -2323,8 +2521,10 @@ mod tests {
         );
 
         // SAFETY: This test input contains no inherited descriptors.
-        let data = unsafe { VmReceiveMigrationData::parse("receiver_url=tcp:[2001:db8::1]:8080") }
-            .unwrap();
+        let data = unsafe {
+            VmReceiveMigrationData::parse("receiver_url=tcp:[2001:db8::1]:8080")
+        }
+        .unwrap();
         assert_eq!(data.receiver_url, "tcp:[2001:db8::1]:8080");
 
         let data =
@@ -2417,8 +2617,10 @@ mod tests {
         .unwrap_err();
 
         // SAFETY: This test input contains no inherited descriptors.
-        let e = unsafe { VmReceiveMigrationData::parse("receiver_url=file:///tmp/migration") }
-            .unwrap_err();
+        let e = unsafe {
+            VmReceiveMigrationData::parse("receiver_url=file:///tmp/migration")
+        }
+        .unwrap_err();
         assert_matches!(
             e,
             VmReceiveMigrationConfigError::InvalidSocketPrefix(url)
@@ -2429,9 +2631,13 @@ mod tests {
             unsafe { VmReceiveMigrationData::parse("receiver_url=tcp:192.168.1.1") }.unwrap_err();
         assert_matches!(
             e,
-            VmReceiveMigrationConfigError::MalformedReceiverUrl(TcpAddressParseError::MissingPort),
+            VmReceiveMigrationConfigError::MalformedReceiverUrl(
+                TcpAddressParseError::MissingPort
+            ),
             "Expected \"{:?}\"; got \"{e:?}\"",
-            VmReceiveMigrationConfigError::MalformedReceiverUrl(TcpAddressParseError::MissingPort)
+            VmReceiveMigrationConfigError::MalformedReceiverUrl(
+                TcpAddressParseError::MissingPort
+            )
         );
         let e =
             // SAFETY: This test input contains no inherited descriptors.
@@ -2459,20 +2665,24 @@ mod tests {
 
         // SAFETY: This test input contains no inherited descriptors.
         unsafe {
-            VmReceiveMigrationData::parse("receiver_url=unix:/tmp/sock,memory_mode=postcopy")
+            VmReceiveMigrationData::parse(
+                "receiver_url=unix:/tmp/sock,memory_mode=postcopy",
+            )
         }
         .unwrap_err();
 
         // Missing receiver_url in keyed form must fail.
         // SAFETY: This test input contains no inherited descriptors.
-        let e = unsafe { VmReceiveMigrationData::parse("tls_dir=/tmp/certs") }.unwrap_err();
+        let e = unsafe { VmReceiveMigrationData::parse("tls_dir=/tmp/certs") }
+            .unwrap_err();
         assert_matches!(
             e,
             VmReceiveMigrationConfigError::ParseError(_),
             "Expected \"ParseError\"; got \"{e:?}\""
         );
 
-        use std::os::fd::{AsRawFd, IntoRawFd};
+        use std::os::fd::AsRawFd;
+        use std::os::fd::IntoRawFd;
         let cdev = test_fd();
         let fd = cdev.into_raw_fd();
         // SAFETY: The file transferred exclusive ownership to us.
@@ -2492,7 +2702,8 @@ mod tests {
             cdev1.into_raw_fd(),
             iommu.into_raw_fd(),
         ];
-        // SAFETY: Owned config fields receive exclusively transferred descriptors.
+        // SAFETY: Owned config fields receive exclusively transferred
+        // descriptors.
         let data = unsafe {
             VmReceiveMigrationData::parse(&format!(
                 "receiver_url=tcp:127.0.0.1:1234,vfio_fds=[vfio0@{},vfio1@{}],iommufd_fd={}",
@@ -2535,7 +2746,9 @@ mod tests {
         );
         // SAFETY: This test input contains no inherited descriptors.
         let e = unsafe {
-            VmReceiveMigrationData::parse("receiver_url=unix:/tmp/sock,zone_updates=[zone1 3]")
+            VmReceiveMigrationData::parse(
+                "receiver_url=unix:/tmp/sock,zone_updates=[zone1 3]",
+            )
         }
         .unwrap_err();
         assert_matches!(
@@ -2557,9 +2770,10 @@ mod tests {
             ) if id == "zone1",
             "{e:?}"
         );
-        //Mind the space before the second zone. If the whitespace isn't trimmed, we end up with two
-        //different ID and the error does not trigger
-        // SAFETY: This test input contains no inherited descriptors.
+        //Mind the space before the second zone. If the whitespace isn't
+        // trimmed, we end up with two different ID and the error does
+        // not trigger SAFETY: This test input contains no inherited
+        // descriptors.
         let e = unsafe {
             VmReceiveMigrationData::parse(
                 "receiver_url=unix:/tmp/sock,zone_updates=[zone1@1, zone1@2]",
@@ -2592,50 +2806,70 @@ mod tests {
         assert_eq!(data.connections.get(), 1);
 
         // Defaults applied when optional fields are omitted
-        let data = VmSendMigrationData::parse("destination_url=tcp:192.168.1.1:8080")
-            .expect("minimal migration string should parse");
+        let data =
+            VmSendMigrationData::parse("destination_url=tcp:192.168.1.1:8080")
+                .expect("minimal migration string should parse");
         assert_eq!(data.destination_url, "tcp:192.168.1.1:8080");
         assert_eq!(data.effective_memory_mode(), MigrationMode::Precopy);
-        assert_eq!(data.downtime_ms, VmSendMigrationData::default_downtime_ms());
+        assert_eq!(
+            data.downtime_ms,
+            VmSendMigrationData::default_downtime_ms()
+        );
         assert_eq!(data.timeout_s, VmSendMigrationData::default_timeout_s());
         assert_eq!(data.timeout_strategy, TimeoutStrategy::default());
-        assert_eq!(data.connections, VmSendMigrationData::default_connections());
+        assert_eq!(
+            data.connections,
+            VmSendMigrationData::default_connections()
+        );
 
-        let data = VmSendMigrationData::parse("destination_url=tcp:[2001:db8::1]:8080")
-            .expect("IPv6 migration string should parse");
+        let data = VmSendMigrationData::parse(
+            "destination_url=tcp:[2001:db8::1]:8080",
+        )
+        .expect("IPv6 migration string should parse");
         assert_eq!(data.destination_url, "tcp:[2001:db8::1]:8080");
 
-        let data = VmSendMigrationData::parse("destination_url=tcp:destination.example:8080")
-            .expect("hostname migration string should parse");
+        let data = VmSendMigrationData::parse(
+            "destination_url=tcp:destination.example:8080",
+        )
+        .expect("hostname migration string should parse");
         assert_eq!(data.destination_url, "tcp:destination.example:8080");
 
         // Missing destination_url is an error
         VmSendMigrationData::parse("local=on,downtime_ms=200").unwrap_err();
 
         // Zero downtime_ms is rejected
-        let _data =
-            VmSendMigrationData::parse("destination_url=tcp:192.168.1.1:8080,downtime_ms=0")
-                .expect_err("zero downtime_ms should be rejected");
+        let _data = VmSendMigrationData::parse(
+            "destination_url=tcp:192.168.1.1:8080,downtime_ms=0",
+        )
+        .expect_err("zero downtime_ms should be rejected");
 
         // Zero timeout_s is rejected
-        let _data = VmSendMigrationData::parse("destination_url=unix:/tmp/sock,timeout_s=0")
-            .expect_err("zero timeout_s should be rejected");
+        let _data = VmSendMigrationData::parse(
+            "destination_url=unix:/tmp/sock,timeout_s=0",
+        )
+        .expect_err("zero timeout_s should be rejected");
 
         // Zero connections is rejected
-        let _data =
-            VmSendMigrationData::parse("destination_url=tcp:192.168.1.1:8080,connections=0")
-                .expect_err("zero connections should be rejected");
+        let _data = VmSendMigrationData::parse(
+            "destination_url=tcp:192.168.1.1:8080,connections=0",
+        )
+        .expect_err("zero connections should be rejected");
 
         // Excessive numbers of parallel connections are rejected
-        let _data =
-            VmSendMigrationData::parse("destination_url=tcp:192.168.1.1:8080,connections=129")
-                .expect_err("too many connections should be rejected");
+        let _data = VmSendMigrationData::parse(
+            "destination_url=tcp:192.168.1.1:8080,connections=129",
+        )
+        .expect_err("too many connections should be rejected");
 
         // Unknown option is an error
-        VmSendMigrationData::parse("destination_url=unix:/tmp/sock,unknown_field=foo").unwrap_err();
+        VmSendMigrationData::parse(
+            "destination_url=unix:/tmp/sock,unknown_field=foo",
+        )
+        .unwrap_err();
 
         // Invalid toggle value is an error
-        VmSendMigrationData::parse("destination_url=unix:/tmp/sock,local=yes").unwrap_err();
+        VmSendMigrationData::parse("destination_url=unix:/tmp/sock,local=yes")
+            .unwrap_err();
 
         // Timeout strategy
         let _data = VmSendMigrationData::parse(
@@ -2644,29 +2878,40 @@ mod tests {
         .expect_err("invalid timeout strategy should be rejected");
 
         // Invalid destination URL scheme is rejected
-        VmSendMigrationData::parse("destination_url=file:///tmp/migration").unwrap_err();
+        VmSendMigrationData::parse("destination_url=file:///tmp/migration")
+            .unwrap_err();
         assert_matches!(
-            VmSendMigrationData::parse("destination_url=tcp:192.168.1.1").unwrap_err(),
-            VmSendMigrationConfigError::InvalidDestinationUrl(TcpAddressParseError::MissingPort)
+            VmSendMigrationData::parse("destination_url=tcp:192.168.1.1")
+                .unwrap_err(),
+            VmSendMigrationConfigError::InvalidDestinationUrl(
+                TcpAddressParseError::MissingPort
+            )
         );
         assert_matches!(
-            VmSendMigrationData::parse("destination_url=tcp:[2001:db8::1]").unwrap_err(),
+            VmSendMigrationData::parse("destination_url=tcp:[2001:db8::1]")
+                .unwrap_err(),
             VmSendMigrationConfigError::InvalidDestinationUrl(
                 TcpAddressParseError::MissingPortSeparatorAfterBracketedHost
             )
         );
 
         // Local migration requires a UNIX socket destination
-        VmSendMigrationData::parse("destination_url=tcp:192.168.1.1:8080,local=yes").unwrap_err();
+        VmSendMigrationData::parse(
+            "destination_url=tcp:192.168.1.1:8080,local=yes",
+        )
+        .unwrap_err();
 
         // Local migration cannot use multiple connections
-        VmSendMigrationData::parse("destination_url=unix:/tmp/sock,local=yes,connections=2")
-            .unwrap_err();
+        VmSendMigrationData::parse(
+            "destination_url=unix:/tmp/sock,local=yes,connections=2",
+        )
+        .unwrap_err();
 
         // Happy path with some defaults
-        let data =
-            VmSendMigrationData::parse("destination_url=tcp:192.168.1.1:8080,downtime_ms=150")
-                .unwrap();
+        let data = VmSendMigrationData::parse(
+            "destination_url=tcp:192.168.1.1:8080,downtime_ms=150",
+        )
+        .unwrap();
         assert_eq!(
             data,
             VmSendMigrationData {
@@ -2705,14 +2950,17 @@ mod tests {
         );
 
         // Postcopy happy path (TCP only).
-        let data =
-            VmSendMigrationData::parse("destination_url=tcp:192.168.1.1:8080,memory_mode=postcopy")
-                .unwrap();
+        let data = VmSendMigrationData::parse(
+            "destination_url=tcp:192.168.1.1:8080,memory_mode=postcopy",
+        )
+        .unwrap();
         assert_eq!(data.memory_mode, MigrationMode::Postcopy);
 
         // memory_mode=postcopy + local must be rejected.
-        VmSendMigrationData::parse("destination_url=unix:/tmp/sock,local=on,memory_mode=postcopy")
-            .unwrap_err();
+        VmSendMigrationData::parse(
+            "destination_url=unix:/tmp/sock,local=on,memory_mode=postcopy",
+        )
+        .unwrap_err();
 
         // memory_mode=postcopy + multi-connection is accepted.
         VmSendMigrationData::parse(
@@ -2729,25 +2977,35 @@ mod tests {
         assert_eq!(data.effective_memory_mode(), MigrationMode::MemFDs);
 
         // preserve_source defaults to false when unspecified.
-        let data = VmSendMigrationData::parse("destination_url=unix:/tmp/sock,local=on").unwrap();
+        let data = VmSendMigrationData::parse(
+            "destination_url=unix:/tmp/sock,local=on",
+        )
+        .unwrap();
         assert!(!data.preserve_source);
 
         // preserve_source without local must be rejected.
-        VmSendMigrationData::parse("destination_url=tcp:192.168.1.1:8080,preserve_source=on")
-            .unwrap_err();
-        VmSendMigrationData::parse("destination_url=unix:/tmp/sock,preserve_source=on")
-            .unwrap_err();
+        VmSendMigrationData::parse(
+            "destination_url=tcp:192.168.1.1:8080,preserve_source=on",
+        )
+        .unwrap_err();
+        VmSendMigrationData::parse(
+            "destination_url=unix:/tmp/sock,preserve_source=on",
+        )
+        .unwrap_err();
     }
 
     #[test]
     fn test_vm_send_migration_data_memory_mode_memfds() {
-        let data = VmSendMigrationData::parse("destination_url=unix:/tmp/sock,memory_mode=memfds")
-            .unwrap();
+        let data = VmSendMigrationData::parse(
+            "destination_url=unix:/tmp/sock,memory_mode=memfds",
+        )
+        .unwrap();
         assert_eq!(data.memory_mode, MigrationMode::MemFDs);
         assert_eq!(data.effective_memory_mode(), MigrationMode::MemFDs);
 
         // Without either setting, the migration is not local.
-        let data = VmSendMigrationData::parse("destination_url=unix:/tmp/sock").unwrap();
+        let data = VmSendMigrationData::parse("destination_url=unix:/tmp/sock")
+            .unwrap();
         assert_eq!(data.effective_memory_mode(), MigrationMode::Precopy);
 
         // The deprecated flag and the new mode may be combined.
@@ -2758,8 +3016,10 @@ mod tests {
         assert_eq!(data.effective_memory_mode(), MigrationMode::MemFDs);
 
         // Local migration requires a UNIX socket destination.
-        VmSendMigrationData::parse("destination_url=tcp:192.168.1.1:8080,memory_mode=memfds")
-            .unwrap_err();
+        VmSendMigrationData::parse(
+            "destination_url=tcp:192.168.1.1:8080,memory_mode=memfds",
+        )
+        .unwrap_err();
 
         // Local migration cannot use multiple connections.
         VmSendMigrationData::parse(
@@ -2780,15 +3040,17 @@ mod tests {
     fn test_vm_send_migration_data_local_flag_json_compatibility() {
         // Old clients set the deprecated flag through the HTTP API; the
         // compatibility layer must translate it without going through parse().
-        let data: VmSendMigrationData =
-            serde_json::from_str(r#"{"destination_url": "unix:/tmp/sock", "local": true}"#)
-                .unwrap();
+        let data: VmSendMigrationData = serde_json::from_str(
+            r#"{"destination_url": "unix:/tmp/sock", "local": true}"#,
+        )
+        .unwrap();
         assert_eq!(data.memory_mode, MigrationMode::Precopy);
         assert_eq!(data.effective_memory_mode(), MigrationMode::MemFDs);
         data.validate().unwrap();
 
         let data: VmSendMigrationData =
-            serde_json::from_str(r#"{"destination_url": "unix:/tmp/sock"}"#).unwrap();
+            serde_json::from_str(r#"{"destination_url": "unix:/tmp/sock"}"#)
+                .unwrap();
         assert_eq!(data.effective_memory_mode(), MigrationMode::Precopy);
 
         let data: VmSendMigrationData = serde_json::from_str(

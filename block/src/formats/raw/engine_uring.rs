@@ -9,15 +9,24 @@ use std::os::unix::io::AsRawFd;
 
 use vmm_sys_util::eventfd::EventFd;
 
-use crate::async_io::{
-    AsyncIo, AsyncIoCompletion, AsyncIoError, AsyncIoOperation, AsyncIoResult, UringDataIo,
-};
-use crate::error::{BlockError, BlockErrorKind, BlockResult};
-use crate::sparse::{punch_hole, write_zeroes};
-use crate::{SECTOR_SIZE, is_block_device, probe_direct_alignment};
+use crate::SECTOR_SIZE;
+use crate::async_io::AsyncIo;
+use crate::async_io::AsyncIoCompletion;
+use crate::async_io::AsyncIoError;
+use crate::async_io::AsyncIoOperation;
+use crate::async_io::AsyncIoResult;
+use crate::async_io::UringDataIo;
+use crate::error::BlockError;
+use crate::error::BlockErrorKind;
+use crate::error::BlockResult;
+use crate::is_block_device;
+use crate::probe_direct_alignment;
+use crate::sparse::punch_hole;
+use crate::sparse::write_zeroes;
 
 pub(crate) struct RawAsync {
-    // Drop before raw_file so pending SQEs can be submitted while its fd is valid.
+    // Drop before raw_file so pending SQEs can be submitted while its fd is
+    // valid.
     data_io: UringDataIo,
     raw_file: File,
     alignment: Option<u64>,
@@ -25,9 +34,13 @@ pub(crate) struct RawAsync {
 }
 
 impl RawAsync {
-    pub(crate) fn new(raw_file: File, direct: bool, ring_depth: u32) -> BlockResult<Self> {
-        let data_io =
-            UringDataIo::new(ring_depth).map_err(|e| BlockError::new(BlockErrorKind::Io, e))?;
+    pub(crate) fn new(
+        raw_file: File,
+        direct: bool,
+        ring_depth: u32,
+    ) -> BlockResult<Self> {
+        let data_io = UringDataIo::new(ring_depth)
+            .map_err(|e| BlockError::new(BlockErrorKind::Io, e))?;
         let is_block_device = is_block_device(&raw_file);
         let alignment = if direct {
             Some(probe_direct_alignment(&raw_file).unwrap_or(SECTOR_SIZE))
@@ -53,7 +66,10 @@ impl AsyncIo for RawAsync {
         self.alignment
     }
 
-    fn submit_data_operation(&mut self, op: AsyncIoOperation) -> AsyncIoResult<()> {
+    fn submit_data_operation(
+        &mut self,
+        op: AsyncIoOperation,
+    ) -> AsyncIoResult<()> {
         let is_read = op.is_read();
 
         let fd = self.raw_file.as_raw_fd();
@@ -87,13 +103,21 @@ impl AsyncIo for RawAsync {
         true
     }
 
-    fn submit_batch_requests(&mut self, batch_request: Vec<AsyncIoOperation>) -> AsyncIoResult<()> {
+    fn submit_batch_requests(
+        &mut self,
+        batch_request: Vec<AsyncIoOperation>,
+    ) -> AsyncIoResult<()> {
         self.data_io
             .submit_batch(self.raw_file.as_raw_fd(), batch_request)
             .map_err(AsyncIoError::SubmitBatchRequests)
     }
 
-    fn punch_hole(&mut self, offset: u64, length: u64, user_data: u64) -> AsyncIoResult<()> {
+    fn punch_hole(
+        &mut self,
+        offset: u64,
+        length: u64,
+        user_data: u64,
+    ) -> AsyncIoResult<()> {
         // Run synchronously rather than submitting a fallocate request through
         // the ring. This avoids reaping ENOTSUPP in the completion routine and
         // reissuing the request, and lets the sparse helper handle the ioctl
@@ -109,7 +133,12 @@ impl AsyncIo for RawAsync {
             .map_err(AsyncIoError::PunchHole)
     }
 
-    fn write_zeroes(&mut self, offset: u64, length: u64, user_data: u64) -> AsyncIoResult<()> {
+    fn write_zeroes(
+        &mut self,
+        offset: u64,
+        length: u64,
+        user_data: u64,
+    ) -> AsyncIoResult<()> {
         // Same rationale as punch_hole().
         write_zeroes(&mut self.raw_file, self.is_block_device, offset, length)
             .map_err(AsyncIoError::WriteZeroes)?;

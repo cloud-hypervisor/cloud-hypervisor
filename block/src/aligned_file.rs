@@ -2,22 +2,33 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use std::fs::{File, Metadata};
-use std::os::fd::{AsFd, BorrowedFd};
+use std::fs::File;
+use std::fs::Metadata;
+use std::io;
+use std::os::fd::AsFd;
+use std::os::fd::BorrowedFd;
 use std::os::unix::fs::FileExt;
-use std::os::unix::io::{AsRawFd, RawFd};
-use std::{io, ptr};
+use std::os::unix::io::AsRawFd;
+use std::os::unix::io::RawFd;
+use std::ptr;
 
 use vmm_sys_util::file_traits::FileSync;
 use vmm_sys_util::seek_hole::SeekHole;
-use vmm_sys_util::write_zeroes::{PunchHole, WriteZeroesAt};
+use vmm_sys_util::write_zeroes::PunchHole;
+use vmm_sys_util::write_zeroes::WriteZeroesAt;
 
+use crate::SECTOR_SIZE;
 use crate::aligned_buffer::AlignedBuffer;
-use crate::{SECTOR_SIZE, probe_direct_alignment};
+use crate::probe_direct_alignment;
 
 /// True when `buf_ptr`/`len`/`offset` already satisfy `alignment`
 /// (`None` means no O_DIRECT, so everything is "aligned").
-fn is_aligned(alignment: Option<usize>, buf_ptr: usize, len: usize, offset: u64) -> bool {
+fn is_aligned(
+    alignment: Option<usize>,
+    buf_ptr: usize,
+    len: usize,
+    offset: u64,
+) -> bool {
     alignment.is_none_or(|alignment| {
         buf_ptr.is_multiple_of(alignment)
             && len.is_multiple_of(alignment)
@@ -27,7 +38,11 @@ fn is_aligned(alignment: Option<usize>, buf_ptr: usize, len: usize, offset: u64)
 
 /// True when `offset` and every iovec base/length satisfy `alignment`
 /// (`None` means no O_DIRECT, so everything is "aligned").
-fn iovecs_are_aligned(alignment: Option<usize>, iovecs: &[libc::iovec], offset: u64) -> bool {
+fn iovecs_are_aligned(
+    alignment: Option<usize>,
+    iovecs: &[libc::iovec],
+    offset: u64,
+) -> bool {
     alignment.is_none_or(|alignment| {
         offset.is_multiple_of(alignment as u64)
             && iovecs.iter().all(|iov| {
@@ -99,8 +114,10 @@ impl AlignedFile {
     }
 
     pub fn is_writable(&self) -> bool {
-        // SAFETY: fcntl with F_GETFL is safe and doesn't modify the file descriptor
-        let flags = unsafe { libc::fcntl(self.file.as_raw_fd(), libc::F_GETFL) };
+        // SAFETY: fcntl with F_GETFL is safe and doesn't modify the file
+        // descriptor
+        let flags =
+            unsafe { libc::fcntl(self.file.as_raw_fd(), libc::F_GETFL) };
         if flags < 0 {
             return false;
         }
@@ -122,9 +139,9 @@ impl AlignedFile {
         len: usize,
         scatter: impl FnOnce(&[u8]) -> io::Result<()>,
     ) -> io::Result<usize> {
-        let alignment = self
-            .alignment
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Missing I/O alignment"))?;
+        let alignment = self.alignment.ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "Missing I/O alignment")
+        })?;
         let mut abuf = AlignedBuffer::new(offset, len, alignment)?;
         let n = abuf.read_from(&self.file)?;
         scatter(&abuf.as_slice()[..n])?;
@@ -138,9 +155,9 @@ impl AlignedFile {
         len: usize,
         gather: impl FnOnce(&mut [u8]) -> io::Result<()>,
     ) -> io::Result<usize> {
-        let alignment = self
-            .alignment
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Missing I/O alignment"))?;
+        let alignment = self.alignment.ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "Missing I/O alignment")
+        })?;
         let mut abuf = AlignedBuffer::new(offset, len, alignment)?;
         abuf.read_from(&self.file)?; // RMW: preserve head/tail padding
         gather(abuf.as_mut_slice())?;
@@ -184,7 +201,13 @@ impl AlignedFile {
                 let n = data.len().min(iov.iov_len);
                 // SAFETY: the iovec is valid per this fn contract and distinct
                 // from the bounce buffer.
-                unsafe { ptr::copy_nonoverlapping(data.as_ptr(), iov.iov_base as *mut u8, n) };
+                unsafe {
+                    ptr::copy_nonoverlapping(
+                        data.as_ptr(),
+                        iov.iov_base as *mut u8,
+                        n,
+                    )
+                };
                 data = &data[n..];
             }
             Ok(())
@@ -227,7 +250,13 @@ impl AlignedFile {
                 let n = dst.len().min(iov.iov_len);
                 // SAFETY: the iovec is valid per this fn contract and distinct
                 // from the bounce buffer.
-                unsafe { ptr::copy_nonoverlapping(iov.iov_base as *const u8, dst.as_mut_ptr(), n) };
+                unsafe {
+                    ptr::copy_nonoverlapping(
+                        iov.iov_base as *const u8,
+                        dst.as_mut_ptr(),
+                        n,
+                    )
+                };
                 dst = &mut dst[n..];
             }
             Ok(())
@@ -240,7 +269,8 @@ impl FileExt for AlignedFile {
         if buf.is_empty() {
             return Ok(0);
         }
-        if is_aligned(self.alignment, buf.as_ptr() as usize, buf.len(), offset) {
+        if is_aligned(self.alignment, buf.as_ptr() as usize, buf.len(), offset)
+        {
             return self.file.read_at(buf, offset);
         }
         self.read_unaligned(offset, buf.len(), |data| {
@@ -253,7 +283,8 @@ impl FileExt for AlignedFile {
         if buf.is_empty() {
             return Ok(0);
         }
-        if is_aligned(self.alignment, buf.as_ptr() as usize, buf.len(), offset) {
+        if is_aligned(self.alignment, buf.as_ptr() as usize, buf.len(), offset)
+        {
             return self.file.write_at(buf, offset);
         }
         self.write_unaligned(offset, buf.len(), |dst| {
@@ -264,7 +295,11 @@ impl FileExt for AlignedFile {
 }
 
 impl WriteZeroesAt for AlignedFile {
-    fn write_zeroes_at(&mut self, offset: u64, length: usize) -> io::Result<usize> {
+    fn write_zeroes_at(
+        &mut self,
+        offset: u64,
+        length: usize,
+    ) -> io::Result<usize> {
         self.file.write_zeroes_at(offset, length)
     }
 }
@@ -414,7 +449,8 @@ mod tests {
 
         let mut readback = vec![0u8; file_size + data.len()];
         tf.as_file().read_exact_at(&mut readback, 0).unwrap();
-        let expected_prefix: Vec<u8> = (0..file_size).map(|i| (i % 251) as u8).collect();
+        let expected_prefix: Vec<u8> =
+            (0..file_size).map(|i| (i % 251) as u8).collect();
         assert_eq!(&readback[..file_size], &expected_prefix[..]);
         assert_eq!(&readback[file_size..], data);
     }
@@ -431,7 +467,8 @@ mod tests {
     #[test]
     fn read_unaligned_closure_short_at_eof() {
         let file = pattern_file(100);
-        let aligned_file = forced(file.as_file().try_clone().unwrap(), Some(512));
+        let aligned_file =
+            forced(file.as_file().try_clone().unwrap(), Some(512));
         let mut seen = 0usize;
         let n = aligned_file
             .read_unaligned(10, 200, |data| {
@@ -446,7 +483,8 @@ mod tests {
     #[test]
     fn read_unaligned_propagates_closure_error() {
         let file = pattern_file(8192);
-        let aligned_file = forced(file.as_file().try_clone().unwrap(), Some(512));
+        let aligned_file =
+            forced(file.as_file().try_clone().unwrap(), Some(512));
         let err = aligned_file
             .read_unaligned(100, 200, |_| {
                 Err(io::Error::new(io::ErrorKind::InvalidInput, "boom"))
@@ -458,7 +496,8 @@ mod tests {
     #[test]
     fn write_unaligned_propagates_closure_error() {
         let file = pattern_file(8192);
-        let aligned_file = forced(file.as_file().try_clone().unwrap(), Some(512));
+        let aligned_file =
+            forced(file.as_file().try_clone().unwrap(), Some(512));
         let err = aligned_file
             .write_unaligned(100, 200, |_| {
                 Err(io::Error::new(io::ErrorKind::InvalidInput, "boom"))
@@ -517,15 +556,21 @@ mod tests {
 
         // Gather three iovecs into an unaligned read-modify-write.
         let mut w0: Vec<u8> = (0..50).map(|i| ((i + 1) % 239) as u8).collect();
-        let mut w1: Vec<u8> = (0..100).map(|i| ((i + 51) % 239) as u8).collect();
-        let mut w2: Vec<u8> = (0..50).map(|i| ((i + 151) % 239) as u8).collect();
+        let mut w1: Vec<u8> =
+            (0..100).map(|i| ((i + 51) % 239) as u8).collect();
+        let mut w2: Vec<u8> =
+            (0..50).map(|i| ((i + 151) % 239) as u8).collect();
         let wiovecs = [iovec_of(&mut w0), iovec_of(&mut w1), iovec_of(&mut w2)];
         // SAFETY: the iovecs describe the live w0/w1/w2 buffers.
-        assert_eq!(unsafe { af.write_vectored_at(&wiovecs, 100) }.unwrap(), 200);
+        assert_eq!(
+            unsafe { af.write_vectored_at(&wiovecs, 100) }.unwrap(),
+            200
+        );
         let data = [w0.as_slice(), &w1, &w2].concat();
 
         // Independently confirm the region and the untouched neighbors.
-        let mut expected: Vec<u8> = (0..8192).map(|i| (i % 251) as u8).collect();
+        let mut expected: Vec<u8> =
+            (0..8192).map(|i| (i % 251) as u8).collect();
         expected[100..300].copy_from_slice(&data);
         let mut whole = vec![0u8; 8192];
         tf.as_file().read_exact_at(&mut whole, 0).unwrap();

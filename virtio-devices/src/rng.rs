@@ -5,31 +5,51 @@
 // SPDX-License-Identifier: Apache-2.0 AND BSD-3-Clause
 
 use std::fs::File;
+use std::io;
 use std::os::unix::io::AsRawFd;
+use std::result;
 use std::sync::Arc;
-use std::{io, result};
 
 use event_monitor::event;
-use log::{info, warn};
+use log::info;
+use log::warn;
 use seccompiler::SeccompAction;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
+use serde::Serialize;
 use thiserror::Error;
-use virtio_queue::{Queue, QueueT};
-use vm_memory::{Bytes, GuestAddressSpace};
-use vm_migration::{ComponentError, Migratable, Pausable, Snapshot, Snapshottable};
+use virtio_queue::Queue;
+use virtio_queue::QueueT;
+use vm_memory::Bytes;
+use vm_memory::GuestAddressSpace;
+use vm_migration::ComponentError;
+use vm_migration::Migratable;
+use vm_migration::Pausable;
+use vm_migration::Snapshot;
+use vm_migration::Snapshottable;
+use vm_virtio::AccessPlatform;
+use vm_virtio::AccessType;
 use vm_virtio::checked_descriptor::QueueExt;
-use vm_virtio::{AccessPlatform, AccessType};
 use vmm_sys_util::eventfd::EventFd;
 
-use super::{
-    ActivateError, ActivateResult, EPOLL_HELPER_EVENT_LAST, EpollHelper, EpollHelperError,
-    EpollHelperHandler, Error as DeviceError, FeatureResult, VIRTIO_F_ACCESS_PLATFORM,
-    VIRTIO_F_VERSION_1, VirtioCommon, VirtioDevice, VirtioDeviceType,
-};
+use super::ActivateError;
+use super::ActivateResult;
+use super::EPOLL_HELPER_EVENT_LAST;
+use super::EpollHelper;
+use super::EpollHelperError;
+use super::EpollHelperHandler;
+use super::Error as DeviceError;
+use super::FeatureResult;
+use super::VIRTIO_F_ACCESS_PLATFORM;
+use super::VIRTIO_F_VERSION_1;
+use super::VirtioCommon;
+use super::VirtioDevice;
+use super::VirtioDeviceType;
+use crate::GuestMemory;
+use crate::VirtioInterrupt;
+use crate::VirtioInterruptType;
 use crate::device::ActivationContext;
 use crate::seccomp_filters::Thread;
 use crate::thread_helper::PauseCommon;
-use crate::{GuestMemory, VirtioInterrupt, VirtioInterruptType};
 
 const QUEUE_SIZE: u16 = 256;
 const QUEUE_SIZES: &[u16] = &[QUEUE_SIZE];
@@ -103,7 +123,10 @@ impl RngEpollHandler {
             .map_err(DeviceError::FailedSignalingUsedQueue)
     }
 
-    fn run(&mut self, pause_common: &PauseCommon) -> result::Result<(), EpollHelperError> {
+    fn run(
+        &mut self,
+        pause_common: &PauseCommon,
+    ) -> result::Result<(), EpollHelperError> {
         let mut helper = EpollHelper::new(&self.kill_evt, &self.pause_evt)?;
         helper.add_event(self.queue_evt.as_raw_fd(), QUEUE_AVAIL_EVENT)?;
         helper.run(pause_common, self)?;
@@ -169,18 +192,19 @@ impl Rng {
     ) -> io::Result<Rng> {
         let random_file = File::open(path)?;
 
-        let (avail_features, acked_features, paused) = if let Some(state) = state {
-            info!("Restoring virtio-rng {id}");
-            (state.avail_features, state.acked_features, true)
-        } else {
-            let mut avail_features = 1u64 << VIRTIO_F_VERSION_1;
+        let (avail_features, acked_features, paused) =
+            if let Some(state) = state {
+                info!("Restoring virtio-rng {id}");
+                (state.avail_features, state.acked_features, true)
+            } else {
+                let mut avail_features = 1u64 << VIRTIO_F_VERSION_1;
 
-            if access_platform_enabled {
-                avail_features |= 1u64 << VIRTIO_F_ACCESS_PLATFORM;
-            }
+                if access_platform_enabled {
+                    avail_features |= 1u64 << VIRTIO_F_ACCESS_PLATFORM;
+                }
 
-            (avail_features, 0, false)
-        };
+                (avail_features, 0, false)
+            };
 
         Ok(Rng {
             common: VirtioCommon {
@@ -284,7 +308,10 @@ impl VirtioDevice for Rng {
         event!("virtio-device", "reset", "id", &self.id);
     }
 
-    fn set_access_platform(&mut self, access_platform: Arc<dyn AccessPlatform>) {
+    fn set_access_platform(
+        &mut self,
+        access_platform: Arc<dyn AccessPlatform>,
+    ) {
         self.common.set_access_platform(access_platform);
     }
 

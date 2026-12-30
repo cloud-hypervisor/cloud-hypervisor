@@ -11,32 +11,51 @@ mod open_tap;
 mod queue_pair;
 mod tap;
 
+use std::io;
 use std::io::Error as IoError;
+use std::net;
 use std::net::IpAddr;
 use std::os::raw::c_uint;
-use std::os::unix::io::{FromRawFd, RawFd};
+use std::os::unix::io::FromRawFd;
+use std::os::unix::io::RawFd;
 use std::os::unix::net::UnixDatagram;
-use std::{io, net, result};
+use std::result;
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
+use serde::Serialize;
 use thiserror::Error;
-use virtio_bindings::virtio_net::{
-    VIRTIO_NET_CTRL_MQ_VQ_PAIRS_MAX, VIRTIO_NET_CTRL_MQ_VQ_PAIRS_MIN, VIRTIO_NET_F_GUEST_CSUM,
-    VIRTIO_NET_F_GUEST_ECN, VIRTIO_NET_F_GUEST_TSO4, VIRTIO_NET_F_GUEST_TSO6,
-    VIRTIO_NET_F_GUEST_UFO, virtio_net_hdr_v1,
-};
+use virtio_bindings::virtio_net::VIRTIO_NET_CTRL_MQ_VQ_PAIRS_MAX;
+use virtio_bindings::virtio_net::VIRTIO_NET_CTRL_MQ_VQ_PAIRS_MIN;
+use virtio_bindings::virtio_net::VIRTIO_NET_F_GUEST_CSUM;
+use virtio_bindings::virtio_net::VIRTIO_NET_F_GUEST_ECN;
+use virtio_bindings::virtio_net::VIRTIO_NET_F_GUEST_TSO4;
+use virtio_bindings::virtio_net::VIRTIO_NET_F_GUEST_TSO6;
+use virtio_bindings::virtio_net::VIRTIO_NET_F_GUEST_UFO;
+use virtio_bindings::virtio_net::virtio_net_hdr_v1;
 #[cfg(test)]
 use vm_memory::bitmap::AtomicBitmap;
-use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
+use zerocopy::FromBytes;
+use zerocopy::Immutable;
+use zerocopy::IntoBytes;
+use zerocopy::KnownLayout;
 
 #[cfg(test)]
 type GuestMemoryMmap = vm_memory::GuestMemoryMmap<AtomicBitmap>;
 
-pub use ctrl_queue::{CtrlQueue, Error as CtrlQueueError};
-pub use mac::{MAC_ADDR_LEN, MacAddr};
-pub use open_tap::{Error as OpenTapError, open_tap};
-pub use queue_pair::{NetCounters, NetQueuePair, NetQueuePairError, RxVirtio, TxVirtio};
-pub use tap::{Error as TapError, Tap, associate_taps};
+pub use ctrl_queue::CtrlQueue;
+pub use ctrl_queue::Error as CtrlQueueError;
+pub use mac::MAC_ADDR_LEN;
+pub use mac::MacAddr;
+pub use open_tap::Error as OpenTapError;
+pub use open_tap::open_tap;
+pub use queue_pair::NetCounters;
+pub use queue_pair::NetQueuePair;
+pub use queue_pair::NetQueuePairError;
+pub use queue_pair::RxVirtio;
+pub use queue_pair::TxVirtio;
+pub use tap::Error as TapError;
+pub use tap::Tap;
+pub use tap::associate_taps;
 
 #[derive(Error, Debug)]
 pub enum Error {
@@ -69,7 +88,12 @@ pub struct VirtioNetConfig {
 }
 
 impl VirtioNetConfig {
-    pub fn populate(&mut self, mac: Option<MacAddr>, num_queues: u16, mtu: Option<u16>) {
+    pub fn populate(
+        &mut self,
+        mac: Option<MacAddr>,
+        num_queues: u16,
+        mtu: Option<u16>,
+    ) {
         if let Some(mac) = mac {
             self.mac.copy_from_slice(mac.get_bytes());
         }
@@ -193,7 +217,8 @@ mod tests {
         assert_eq!(data[0], 0);
         assert_eq!(data[1], 0);
 
-        // The next four bytes should represent the actual IPv4 address, in network order.
+        // The next four bytes should represent the actual IPv4 address, in
+        // network order.
         assert_eq!(data[2], 10);
         assert_eq!(data[3], 0);
         assert_eq!(data[4], 0);

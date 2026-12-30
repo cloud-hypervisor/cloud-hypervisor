@@ -3,87 +3,158 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 
-use std::collections::{HashMap, HashSet};
+use std::any;
+use std::collections::HashMap;
+use std::collections::HashSet;
 use std::env::consts::ARCH;
 use std::fs::File;
-use std::io::{Read, Write, stdout};
+use std::io;
+use std::io::Read;
+use std::io::Write;
+use std::io::stdout;
+use std::mem;
 use std::net::TcpListener;
 use std::num::NonZeroU32;
-use std::os::unix::io::{AsRawFd, FromRawFd, RawFd};
+use std::os::unix::io::AsRawFd;
+use std::os::unix::io::FromRawFd;
+use std::os::unix::io::RawFd;
 #[cfg(feature = "guest_debug")]
 use std::os::unix::net::UnixListener;
+use std::panic;
 use std::panic::AssertUnwindSafe;
+use std::path;
 #[cfg(feature = "guest_debug")]
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::process;
+use std::result;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::Weak;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 #[cfg(feature = "guest_debug")]
 use std::sync::mpsc;
-use std::sync::mpsc::{Receiver, RecvError, SendError, Sender, channel};
-use std::sync::{Arc, Mutex, Weak};
-use std::time::{Duration, Instant};
-use std::{any, io, mem, panic, path, process, result, thread};
+use std::sync::mpsc::Receiver;
+use std::sync::mpsc::RecvError;
+use std::sync::mpsc::SendError;
+use std::sync::mpsc::Sender;
+use std::sync::mpsc::channel;
+use std::thread;
+use std::time::Duration;
+use std::time::Instant;
 
 #[cfg(feature = "dbus_api")]
-use api::dbus::{DBusApiOptions, DBusApiShutdownChannels};
+use api::dbus::DBusApiOptions;
+#[cfg(feature = "dbus_api")]
+use api::dbus::DBusApiShutdownChannels;
 use api::http::HttpApiHandle;
-use console_devices::{ConsoleInfo, pre_create_console_devices};
+use console_devices::ConsoleInfo;
+use console_devices::pre_create_console_devices;
 use event_monitor::event;
 #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
 use hypervisor::arch::x86;
 use landlock::LandlockError;
-use libc::{EFD_NONBLOCK, SIGINT, SIGTERM, TCSANOW, tcsetattr, termios};
-use log::{debug, error, info, warn};
+use libc::EFD_NONBLOCK;
+use libc::SIGINT;
+use libc::SIGTERM;
+use libc::TCSANOW;
+use libc::tcsetattr;
+use libc::termios;
+use log::debug;
+use log::error;
+use log::info;
+use log::warn;
 use memory_manager::MemoryManagerSnapshotData;
 use pci::PciBdf;
-use seccompiler::{BpfProgram, SeccompAction, apply_filter};
-use serde::ser::{SerializeStruct, Serializer};
-use serde::{Deserialize, Serialize};
-use signal_hook::iterator::{Handle, Signals};
+use seccompiler::BpfProgram;
+use seccompiler::SeccompAction;
+use seccompiler::apply_filter;
+use serde::Deserialize;
+use serde::Serialize;
+use serde::ser::SerializeStruct;
+use serde::ser::Serializer;
+use signal_hook::iterator::Handle;
+use signal_hook::iterator::Signals;
 use thiserror::Error;
 use tracer::trace_scoped;
 use util::flatten_error_chain_to_string;
-use vm_allocator::{GuestMemory, GuestRegion};
-use vm_memory::{Bytes, GuestAddress, GuestAddressSpace};
+use vm_allocator::GuestMemory;
+use vm_allocator::GuestRegion;
+use vm_memory::Bytes;
+use vm_memory::GuestAddress;
+use vm_memory::GuestAddressSpace;
+use vm_migration::MemoryMigrationContext;
+use vm_migration::Migratable;
+use vm_migration::OngoingMigrationContext;
+use vm_migration::Pausable;
+use vm_migration::Snapshot;
+use vm_migration::Snapshottable;
 use vm_migration::protocol::*;
-use vm_migration::{
-    MemoryMigrationContext, Migratable, OngoingMigrationContext, Pausable, Snapshot, Snapshottable,
-};
 use vmm_sys_util::eventfd::EventFd;
 use vmm_sys_util::signal::unblock_signal;
 use vmm_sys_util::sock_ctrl_msg::ScmSocket;
 
-use crate::api::{
-    ApiRequest, ApiResponse, BalloonStatsResponse, MigrationMode, RequestHandler, TimeoutStrategy,
-    VmInfoResponse, VmReceiveMigrationData, VmSendMigrationData, VmmPingResponse,
-};
-use crate::config::{
-    MemoryRestoreMode, RestoreConfig, ValidationError, VmMemoryZoneUpdateData, VmSnapshotConfig,
-};
+use crate::api::ApiRequest;
+use crate::api::ApiResponse;
+use crate::api::BalloonStatsResponse;
+use crate::api::MigrationMode;
+use crate::api::RequestHandler;
+use crate::api::TimeoutStrategy;
+use crate::api::VmInfoResponse;
+use crate::api::VmReceiveMigrationData;
+use crate::api::VmSendMigrationData;
+use crate::api::VmmPingResponse;
+use crate::config::MemoryRestoreMode;
+use crate::config::RestoreConfig;
+use crate::config::ValidationError;
+use crate::config::VmMemoryZoneUpdateData;
+use crate::config::VmSnapshotConfig;
 #[cfg(all(target_arch = "x86_64", feature = "guest_debug"))]
 use crate::coredump::GuestDebuggable;
 use crate::device_manager::DeviceManager;
 use crate::landlock::Landlock;
 use crate::locked_unix_listener::LockedUnixListener;
-use crate::memory_manager::{MemoryManager, MemoryRangePolicy};
-use crate::migration::error::{
-    MigrationConflictError, MigrationReceiveError, MigrationSendError, PostcopyError, VmSetupError,
-};
-use crate::migration::transport::{
-    self, CONNECTION_SETUP_TIMEOUT, ReceiveAdditionalConnections, ReceiveListener,
-    SendAdditionalConnections, SocketStream,
-};
-use crate::migration::worker::{
-    MigrationSeccompFilters, MigrationWorker, MigrationWorkerHandle, MigrationWorkerResult,
-};
-use crate::migration::{
-    MigrationError, check_vm_state_origin, get_vm_snapshot, recv_vm_config, recv_vm_state,
-};
-use crate::seccomp_filters::{Thread, get_seccomp_filter};
-use crate::vm::{Error as VmError, SnapshotCompat, SnapshotInfo, SnapshotMetadata, Vm, VmState};
-use crate::vm_config::{
-    DeviceConfig, DiskConfig, FsConfig, GenericVhostUserConfig, HotplugMethod, NetConfig,
-    PmemConfig, UserDeviceConfig, VdpaConfig, VmConfig, VsockConfig,
-};
+use crate::memory_manager::MemoryManager;
+use crate::memory_manager::MemoryRangePolicy;
+use crate::migration::MigrationError;
+use crate::migration::check_vm_state_origin;
+use crate::migration::error::MigrationConflictError;
+use crate::migration::error::MigrationReceiveError;
+use crate::migration::error::MigrationSendError;
+use crate::migration::error::PostcopyError;
+use crate::migration::error::VmSetupError;
+use crate::migration::get_vm_snapshot;
+use crate::migration::recv_vm_config;
+use crate::migration::recv_vm_state;
+use crate::migration::transport::CONNECTION_SETUP_TIMEOUT;
+use crate::migration::transport::ReceiveAdditionalConnections;
+use crate::migration::transport::ReceiveListener;
+use crate::migration::transport::SendAdditionalConnections;
+use crate::migration::transport::SocketStream;
+use crate::migration::transport::{self};
+use crate::migration::worker::MigrationSeccompFilters;
+use crate::migration::worker::MigrationWorker;
+use crate::migration::worker::MigrationWorkerHandle;
+use crate::migration::worker::MigrationWorkerResult;
+use crate::seccomp_filters::Thread;
+use crate::seccomp_filters::get_seccomp_filter;
+use crate::vm::Error as VmError;
+use crate::vm::SnapshotCompat;
+use crate::vm::SnapshotInfo;
+use crate::vm::SnapshotMetadata;
+use crate::vm::Vm;
+use crate::vm::VmState;
+use crate::vm_config::DeviceConfig;
+use crate::vm_config::DiskConfig;
+use crate::vm_config::FsConfig;
+use crate::vm_config::GenericVhostUserConfig;
+use crate::vm_config::HotplugMethod;
+use crate::vm_config::NetConfig;
+use crate::vm_config::PmemConfig;
+use crate::vm_config::UserDeviceConfig;
+use crate::vm_config::VdpaConfig;
+use crate::vm_config::VmConfig;
+use crate::vm_config::VsockConfig;
 
 mod acpi;
 pub mod api;
@@ -255,20 +326,24 @@ pub enum Error {
 /// Errors associated with updating memory zones
 #[derive(Debug, Error)]
 pub enum MemoryZoneUpdateError {
-    /// Cannot apply update as the original configuration didn't specify any memory zones
+    /// Cannot apply update as the original configuration didn't specify any
+    /// memory zones
     #[error("No zones specified in original config")]
     NoZones,
-    /// The memory zone is backed by a shared file and thus cannot be bound to a NUMA node.
+    /// The memory zone is backed by a shared file and thus cannot be bound to a
+    /// NUMA node.
     #[error(
         "Zone with ID \"{0}\" is a shared zone backed by a regular file and thus cannot be bound to a node"
     )]
     SharedZoneBackedByFile(String),
     /// The original [`VmConfig`] did not contain the memory zone with the given
-    /// ID, thus the memory zone update is not compatible with the original configuration.
+    /// ID, thus the memory zone update is not compatible with the original
+    /// configuration.
     #[error("Zone ID \"{0}\" wasn't contained in original config")]
     ZoneNotFound(String),
-    /// The update list contains multiple updates for the same memory zone ID. Any update is
-    /// rejected because no assumptions can be made about which update is the correct one.
+    /// The update list contains multiple updates for the same memory zone ID.
+    /// Any update is rejected because no assumptions can be made about
+    /// which update is the correct one.
     #[error("Multiple updates were specified for memory zone with ID \"{0}\"")]
     MultipleUpdates(String),
 }
@@ -333,13 +408,18 @@ impl EpollContext {
     pub fn new() -> result::Result<EpollContext, io::Error> {
         let epoll_fd = epoll::create(true)?;
         // Use 'File' to enforce closing on 'epoll_fd'
-        // SAFETY: the epoll_fd returned by epoll::create is valid and owned by us.
+        // SAFETY: the epoll_fd returned by epoll::create is valid and owned by
+        // us.
         let epoll_file = unsafe { File::from_raw_fd(epoll_fd) };
 
         Ok(EpollContext { epoll_file })
     }
 
-    pub fn add_event<T>(&mut self, fd: &T, token: EpollDispatch) -> result::Result<(), io::Error>
+    pub fn add_event<T>(
+        &mut self,
+        fd: &T,
+        token: EpollDispatch,
+    ) -> result::Result<(), io::Error>
     where
         T: AsRawFd,
     {
@@ -450,8 +530,9 @@ pub fn start_event_monitor_thread(
     exit_event: EventFd,
 ) -> Result<EventMonitorThread> {
     // Retrieve seccomp filter
-    let seccomp_filter = get_seccomp_filter(seccomp_action, Thread::EventMonitor, None)
-        .map_err(Error::CreateSeccompFilter)?;
+    let seccomp_filter =
+        get_seccomp_filter(seccomp_action, Thread::EventMonitor, None)
+            .map_err(Error::CreateSeccompFilter)?;
 
     let tx = monitor.tx;
     let thread = thread::Builder::new()
@@ -536,16 +617,19 @@ pub fn start_vmm_thread(
     #[cfg(feature = "guest_debug")]
     let (gdb_sender, gdb_receiver) = mpsc::channel();
     #[cfg(feature = "guest_debug")]
-    let gdb_debug_event = debug_event.try_clone().map_err(Error::EventFdClone)?;
+    let gdb_debug_event =
+        debug_event.try_clone().map_err(Error::EventFdClone)?;
     #[cfg(feature = "guest_debug")]
-    let gdb_vm_debug_event = vm_debug_event.try_clone().map_err(Error::EventFdClone)?;
+    let gdb_vm_debug_event =
+        vm_debug_event.try_clone().map_err(Error::EventFdClone)?;
 
     let api_event_clone = api_event.try_clone().map_err(Error::EventFdClone)?;
     let hypervisor_type = hypervisor.hypervisor_type();
 
     // Retrieve seccomp filter
-    let vmm_seccomp_filter = get_seccomp_filter(seccomp_action, Thread::Vmm, Some(hypervisor_type))
-        .map_err(Error::CreateSeccompFilter)?;
+    let vmm_seccomp_filter =
+        get_seccomp_filter(seccomp_action, Thread::Vmm, Some(hypervisor_type))
+            .map_err(Error::CreateSeccompFilter)?;
 
     let vmm_seccomp_action = seccomp_action.clone();
     let thread = {
@@ -555,7 +639,8 @@ pub fn start_vmm_thread(
             .spawn(move || {
                 // Apply seccomp filter for VMM thread.
                 if !vmm_seccomp_filter.is_empty() {
-                    apply_filter(&vmm_seccomp_filter).map_err(Error::ApplySeccompFilter)?;
+                    apply_filter(&vmm_seccomp_filter)
+                        .map_err(Error::ApplySeccompFilter)?;
                 }
 
                 let mut vmm = Vmm::new(
@@ -624,9 +709,11 @@ pub fn start_vmm_thread(
 
     #[cfg(feature = "guest_debug")]
     if let Some(debug_path) = debug_path {
-        let listener = UnixListener::bind(&debug_path).map_err(|e| Error::GdbSocketBind {
-            path: debug_path,
-            source: e,
+        let listener = UnixListener::bind(&debug_path).map_err(|e| {
+            Error::GdbSocketBind {
+                path: debug_path,
+                source: e,
+            }
         })?;
         let target = gdb::GdbStub::new(
             gdb_sender,
@@ -748,7 +835,10 @@ impl VmOwnership {
     }
 
     /// Takes the inner VM if it is currently owned.
-    fn take_owned_or(&mut self, none_error: VmError) -> result::Result<Vm, VmError> {
+    fn take_owned_or(
+        &mut self,
+        none_error: VmError,
+    ) -> result::Result<Vm, VmError> {
         match mem::replace(self, VmOwnership::None) {
             VmOwnership::Owned(vm) => Ok(vm),
             old @ VmOwnership::Migration { .. } => {
@@ -840,15 +930,17 @@ enum ReceiveMigrationState {
     /// We received the start command.
     Started,
 
-    /// We received file descriptors for memory. This can only happen on UNIX domain sockets.
+    /// We received file descriptors for memory. This can only happen on UNIX
+    /// domain sockets.
     MemoryFdsReceived(Vec<(u32, File)>),
 
-    /// We received the VM configuration. We keep a direct reference to the guest memory
-    /// around to populate it without having to acquire a lock (which we would have to do
-    /// when accessing the memory through the memory manager).
+    /// We received the VM configuration. We keep a direct reference to the
+    /// guest memory around to populate it without having to acquire a lock
+    /// (which we would have to do when accessing the memory through the
+    /// memory manager).
     ///
-    /// We keep the memory manager around to pass it into the next state. From this point
-    /// on, the sender can start sending memory updates.
+    /// We keep the memory manager around to pass it into the next state. From
+    /// this point on, the sender can start sending memory updates.
     Configured(ReceiveMigrationConfiguredData),
 
     /// Memory is populated and we received the state. The VM is ready to go.
@@ -891,12 +983,17 @@ impl Vmm {
                 #[expect(clippy::collapsible_match)]
                 SIGTERM | SIGINT => {
                     if exit_evt.write(1).is_err() {
-                        // Resetting the terminal is usually done as the VMM exits
+                        // Resetting the terminal is usually done as the VMM
+                        // exits
                         if let Ok(lock) = original_termios_opt.lock() {
                             if let Some(termios) = *lock {
                                 // SAFETY: FFI call
                                 let _ = unsafe {
-                                    tcsetattr(stdout().lock().as_raw_fd(), TCSANOW, &termios)
+                                    tcsetattr(
+                                        stdout().lock().as_raw_fd(),
+                                        TCSANOW,
+                                        &termios,
+                                    )
                                 };
                             }
                         } else {
@@ -912,14 +1009,19 @@ impl Vmm {
     }
 
     fn setup_signal_handler(&mut self, landlock_enable: bool) -> Result<()> {
-        let signals = Signals::new(Self::HANDLED_SIGNALS).map_err(Error::SignalHandlerCreate)?;
+        let signals = Signals::new(Self::HANDLED_SIGNALS)
+            .map_err(Error::SignalHandlerCreate)?;
         self.signals = Some(signals.handle());
-        let exit_evt = self.exit_evt.try_clone().map_err(Error::EventFdClone)?;
+        let exit_evt =
+            self.exit_evt.try_clone().map_err(Error::EventFdClone)?;
         let original_termios_opt = Arc::clone(&self.original_termios_opt);
 
-        let signal_handler_seccomp_filter =
-            get_seccomp_filter(&self.seccomp_action, Thread::SignalHandler, None)
-                .map_err(Error::CreateSeccompFilter)?;
+        let signal_handler_seccomp_filter = get_seccomp_filter(
+            &self.seccomp_action,
+            Thread::SignalHandler,
+            None,
+        )
+        .map_err(Error::CreateSeccompFilter)?;
         self.threads.push(
             thread::Builder::new()
                 .name("vmm_signal_handler".to_string())
@@ -979,10 +1081,14 @@ impl Vmm {
         reset_action: GuestResetAction,
     ) -> Result<Self> {
         let mut epoll = EpollContext::new().map_err(Error::Epoll)?;
-        let reset_evt = EventFd::new(EFD_NONBLOCK).map_err(Error::EventFdCreate)?;
-        let guest_exit_evt = EventFd::new(EFD_NONBLOCK).map_err(Error::EventFdCreate)?;
-        let activate_evt = EventFd::new(EFD_NONBLOCK).map_err(Error::EventFdCreate)?;
-        let check_migration_evt = EventFd::new(EFD_NONBLOCK).map_err(Error::EventFdCreate)?;
+        let reset_evt =
+            EventFd::new(EFD_NONBLOCK).map_err(Error::EventFdCreate)?;
+        let guest_exit_evt =
+            EventFd::new(EFD_NONBLOCK).map_err(Error::EventFdCreate)?;
+        let activate_evt =
+            EventFd::new(EFD_NONBLOCK).map_err(Error::EventFdCreate)?;
+        let check_migration_evt =
+            EventFd::new(EFD_NONBLOCK).map_err(Error::EventFdCreate)?;
 
         epoll
             .add_event(&exit_evt, EpollDispatch::Exit)
@@ -1056,7 +1162,8 @@ impl Vmm {
         })
     }
 
-    /// Try to receive a file descriptor from a socket. Returns the slot number and the file descriptor.
+    /// Try to receive a file descriptor from a socket. Returns the slot number
+    /// and the file descriptor.
     fn vm_receive_memory_fd(
         socket: &mut SocketStream,
     ) -> result::Result<(u32, File), MigrationError> {
@@ -1082,8 +1189,8 @@ impl Vmm {
 
     /// Handle a migration command and advance the protocol state machine.
     ///
-    /// **Note**: This function is responsible for consuming any payloads! It also must
-    /// _not_ write any response to the socket.
+    /// **Note**: This function is responsible for consuming any payloads! It
+    /// also must _not_ write any response to the socket.
     fn vm_receive_migration_step(
         &mut self,
         socket: &mut SocketStream,
@@ -1100,48 +1207,59 @@ impl Vmm {
             ))
         };
 
-        let mut configure_vm =
-            |socket: &mut SocketStream,
-             memory_files: HashMap<u32, File>|
-             -> result::Result<ReceiveMigrationConfiguredData, MigrationError> {
-                let shared_backing = !memory_files.is_empty();
-                let (memory_manager, memory_mode, postcopy_connections) =
-                    self.vm_receive_config(req, socket, memory_files, receive_data_migration)?;
-                let guest_memory = memory_manager.lock().unwrap().guest_memory();
-                // Create the additional-connection receiver even in the single-connection case.
-                // At this point the receiver does not know whether the sender will use extra TCP
-                // connections. If it does not, no worker connections are accepted and memory
-                // requests continue to arrive on the main connection.
-                // The accept thread hands the page fault connection back via this channel.
-                let (fault_tx, fault_rx) = channel();
-                let connections = listener.try_clone().and_then(|l| {
-                    ReceiveAdditionalConnections::new(
-                        l,
-                        guest_memory.clone(),
-                        fault_tx,
-                        &self.seccomp_action,
-                    )
-                })?;
-                Ok(ReceiveMigrationConfiguredData {
-                    memory_manager,
-                    guest_memory,
-                    connections,
-                    shared_backing,
-                    fault_rx,
-                    memory_mode,
-                    background_fetch_pages: receive_data_migration.background_fetch_pages,
-                    postcopy_connections,
-                })
-            };
-
-        let recv_memory_fd = |socket: &mut SocketStream,
-                              mut memory_files: Vec<(u32, File)>|
-         -> result::Result<Vec<(u32, File)>, MigrationError> {
-            let (slot, file) = Self::vm_receive_memory_fd(socket)?;
-
-            memory_files.push((slot, file));
-            Ok(memory_files)
+        let mut configure_vm = |socket: &mut SocketStream,
+                                memory_files: HashMap<u32, File>|
+         -> result::Result<
+            ReceiveMigrationConfiguredData,
+            MigrationError,
+        > {
+            let shared_backing = !memory_files.is_empty();
+            let (memory_manager, memory_mode, postcopy_connections) = self
+                .vm_receive_config(
+                    req,
+                    socket,
+                    memory_files,
+                    receive_data_migration,
+                )?;
+            let guest_memory = memory_manager.lock().unwrap().guest_memory();
+            // Create the additional-connection receiver even in the
+            // single-connection case. At this point the receiver
+            // does not know whether the sender will use extra TCP
+            // connections. If it does not, no worker connections are accepted
+            // and memory requests continue to arrive on the main
+            // connection. The accept thread hands the page fault
+            // connection back via this channel.
+            let (fault_tx, fault_rx) = channel();
+            let connections = listener.try_clone().and_then(|l| {
+                ReceiveAdditionalConnections::new(
+                    l,
+                    guest_memory.clone(),
+                    fault_tx,
+                    &self.seccomp_action,
+                )
+            })?;
+            Ok(ReceiveMigrationConfiguredData {
+                memory_manager,
+                guest_memory,
+                connections,
+                shared_backing,
+                fault_rx,
+                memory_mode,
+                background_fetch_pages: receive_data_migration
+                    .background_fetch_pages,
+                postcopy_connections,
+            })
         };
+
+        let recv_memory_fd =
+            |socket: &mut SocketStream,
+             mut memory_files: Vec<(u32, File)>|
+             -> result::Result<Vec<(u32, File)>, MigrationError> {
+                let (slot, file) = Self::vm_receive_memory_fd(socket)?;
+
+                memory_files.push((slot, file));
+                Ok(memory_files)
+            };
 
         let state_name = state.variant_name();
         match state {
@@ -1150,27 +1268,38 @@ impl Vmm {
                     let migration_protocol_version = req
                         .sender_protocol_version()
                         .map_err(MigrationError::Protocol)?;
-                    debug!("Using migration protocol {migration_protocol_version}");
+                    debug!(
+                        "Using migration protocol {migration_protocol_version}"
+                    );
                     Ok(Started)
                 }
                 c => invalid_command(state_name, c),
             },
             Started => match req.command() {
-                Command::MemoryFd => recv_memory_fd(socket, Vec::new()).map(MemoryFdsReceived),
-                Command::Config => configure_vm(socket, Default::default()).map(Configured),
+                Command::MemoryFd => {
+                    recv_memory_fd(socket, Vec::new()).map(MemoryFdsReceived)
+                }
+                Command::Config => {
+                    configure_vm(socket, Default::default()).map(Configured)
+                }
                 c => invalid_command(state_name, c),
             },
             MemoryFdsReceived(memory_files) => match req.command() {
-                Command::MemoryFd => recv_memory_fd(socket, memory_files).map(MemoryFdsReceived),
+                Command::MemoryFd => {
+                    recv_memory_fd(socket, memory_files).map(MemoryFdsReceived)
+                }
                 Command::Config => {
-                    configure_vm(socket, HashMap::from_iter(memory_files)).map(Configured)
+                    configure_vm(socket, HashMap::from_iter(memory_files))
+                        .map(Configured)
                 }
                 c => invalid_command(state_name, c),
             },
             Configured(mut config_data) => match req.command() {
-                // Memory commands use the main connection only in the single-connection case.
-                // When multiple TCP connections are configured, the worker connections carry
-                // all memory commands and the main connection is used only for control traffic.
+                // Memory commands use the main connection only in the
+                // single-connection case. When multiple TCP
+                // connections are configured, the worker connections carry
+                // all memory commands and the main connection is used only for
+                // control traffic.
                 Command::Memory => {
                     transport::receive_memory_ranges(&config_data.guest_memory, req, socket)
                     .inspect_err(|_| {
@@ -1198,7 +1327,9 @@ impl Vmm {
                 state_receive_begin,
             } => match req.command() {
                 Command::CompletePaused => {
-                    debug!("Migration (incoming): Receiving final state of a paused VM");
+                    debug!(
+                        "Migration (incoming): Receiving final state of a paused VM"
+                    );
                     Ok(Completed)
                 }
                 Command::Complete => {
@@ -1206,8 +1337,8 @@ impl Vmm {
                         .vm
                         .as_mut()
                         .expect("VM should have been created by now");
-                    let (_, resume_duration) =
-                        measure_ok(|| vm.resume()).map_err(MigrationError::Component)?;
+                    let (_, resume_duration) = measure_ok(|| vm.resume())
+                        .map_err(MigrationError::Component)?;
                     debug!(
                         "Migration (incoming): resume:{}ms",
                         resume_duration.as_millis()
@@ -1285,7 +1416,9 @@ impl Vmm {
                     receive_data_migration,
                 )
                 .inspect_err(|_| {
-                    if let Err(response_err) = Response::error().write_to(&mut socket) {
+                    if let Err(response_err) =
+                        Response::error().write_to(&mut socket)
+                    {
                         warn!(
                             "Failed to send migration error response: {}",
                             flatten_error_chain_to_string(&response_err)
@@ -1327,7 +1460,8 @@ impl Vmm {
     ) -> result::Result<ReceiveMigrationState, MigrationError> {
         let state_receive_begin = Instant::now();
 
-        // Serve faults before restore so accesses during restore resolve on demand.
+        // Serve faults before restore so accesses during restore resolve on
+        // demand.
         if matches!(config_data.memory_mode, MigrationMode::Postcopy) {
             let shared_backing = config_data.shared_backing;
             let deadline = Instant::now() + FAULT_CONNECTION_ACCEPT_TIMEOUT;
@@ -1335,10 +1469,14 @@ impl Vmm {
             for _ in 0..config_data.postcopy_connections.get() {
                 let fault_stream = config_data
                     .fault_rx
-                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    .recv_timeout(
+                        deadline.saturating_duration_since(Instant::now()),
+                    )
                     .map_err(|e| {
                         config_data.connections.cleanup().ok();
-                        MigrationError::Postcopy(PostcopyError::WaitForFaultConnection(e))
+                        MigrationError::Postcopy(
+                            PostcopyError::WaitForFaultConnection(e),
+                        )
                     })?;
                 fault_streams.push(fault_stream);
             }
@@ -1361,8 +1499,12 @@ impl Vmm {
         // The fault connection is in hand, so stop the accept thread.
         config_data.connections.cleanup()?;
 
-        let (recv_state_dur, restore_vm_dur) =
-            self.vm_receive_state(req, socket, config_data.memory_manager, clock_restore_mode)?;
+        let (recv_state_dur, restore_vm_dur) = self.vm_receive_state(
+            req,
+            socket,
+            config_data.memory_manager,
+            clock_restore_mode,
+        )?;
         debug!(
             "Migration (incoming): recv_snapshot:{}ms restore:{}ms",
             recv_state_dur.as_millis(),
@@ -1380,7 +1522,10 @@ impl Vmm {
         socket: &mut T,
         existing_memory_files: HashMap<u32, File>,
         receive_data_migration: &mut VmReceiveMigrationData,
-    ) -> result::Result<(Arc<Mutex<MemoryManager>>, MigrationMode, NonZeroU32), MigrationError>
+    ) -> result::Result<
+        (Arc<Mutex<MemoryManager>>, MigrationMode, NonZeroU32),
+        MigrationError,
+    >
     where
         T: Read,
     {
@@ -1393,9 +1538,10 @@ impl Vmm {
             .read_exact(&mut data)
             .map_err(MigrationError::Socket)?;
 
-        let vm_migration_config: VmMigrationConfig = serde_json::from_slice(&data)
-            .map_err(MigrationReceiveError::DeserializeConfig)
-            .map_err(MigrationError::Receive)?;
+        let vm_migration_config: VmMigrationConfig =
+            serde_json::from_slice(&data)
+                .map_err(MigrationReceiveError::DeserializeConfig)
+                .map_err(MigrationError::Receive)?;
 
         {
             let mut vm_config = vm_migration_config.vm_config.lock().unwrap();
@@ -1415,7 +1561,9 @@ impl Vmm {
         let postcopy_connections = vm_migration_config.postcopy_connections;
         if postcopy_connections.get() > transport::MAX_MIGRATION_CONNECTIONS {
             return Err(MigrationError::Postcopy(
-                PostcopyError::TooManyFaultConnections(transport::MAX_MIGRATION_CONNECTIONS),
+                PostcopyError::TooManyFaultConnections(
+                    transport::MAX_MIGRATION_CONNECTIONS,
+                ),
             ));
         }
 
@@ -1429,7 +1577,8 @@ impl Vmm {
                 .map_err(PostcopyError::IncompatibleConfig)
                 .map_err(MigrationError::Postcopy)?;
             let memory = &vm_config.memory;
-            let prefault_enabled = memory.prefault || memory.zones.iter().any(|zone| zone.prefault);
+            let prefault_enabled = memory.prefault
+                || memory.zones.iter().any(|zone| zone.prefault);
             if prefault_enabled {
                 return Err(MigrationError::Postcopy(
                     PostcopyError::IncompatibleWithPrefault,
@@ -1478,15 +1627,23 @@ impl Vmm {
                 .map_err(MigrationError::VmSetup)?;
         }
 
-        let vm = Vm::create_hypervisor_vm(self.hypervisor.as_ref(), (&*vm_config).into())
-            .map_err(|e| MigrationError::VmSetup(VmSetupError::CreateHypervisorVm(e)))?;
+        let vm = Vm::create_hypervisor_vm(
+            self.hypervisor.as_ref(),
+            (&*vm_config).into(),
+        )
+        .map_err(|e| {
+            MigrationError::VmSetup(VmSetupError::CreateHypervisorVm(e))
+        })?;
 
         #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
         if vm_config.max_apic_id() > arch::x86_64::MAX_SUPPORTED_CPUS_LEGACY {
             vm.enable_x2apic_api().unwrap();
         }
 
-        let phys_bits = vm::physical_bits(self.hypervisor.as_ref(), vm_config.cpus.max_phys_bits);
+        let phys_bits = vm::physical_bits(
+            self.hypervisor.as_ref(),
+            vm_config.cpus.max_phys_bits,
+        );
 
         let memory_manager = MemoryManager::new(
             vm,
@@ -1524,24 +1681,30 @@ impl Vmm {
     where
         T: Read,
     {
-        let (snapshot, receive_duration): (Snapshot, Duration) = measure_ok(|| {
-            let mut data: Vec<u8> = Vec::new();
-            data.resize_with(req.length() as usize, Default::default);
-            socket
-                .read_exact(&mut data)
-                .map_err(MigrationError::Socket)?;
-            serde_json::from_slice(&data)
-                .map_err(MigrationReceiveError::DeserializeSnapshot)
-                .map_err(MigrationError::Receive)
-        })?;
+        let (snapshot, receive_duration): (Snapshot, Duration) =
+            measure_ok(|| {
+                let mut data: Vec<u8> = Vec::new();
+                data.resize_with(req.length() as usize, Default::default);
+                socket
+                    .read_exact(&mut data)
+                    .map_err(MigrationError::Socket)?;
+                serde_json::from_slice(&data)
+                    .map_err(MigrationReceiveError::DeserializeSnapshot)
+                    .map_err(MigrationError::Receive)
+            })?;
         let vm_snapshot = get_vm_snapshot(&snapshot)
             .map_err(MigrationReceiveError::InvalidState)
             .map_err(MigrationError::Receive)?;
-        check_vm_state_origin(vm_snapshot.metadata.as_ref(), &self.snapshot_metadata)
-            .map_err(MigrationReceiveError::IncompatibleState)
-            .map_err(MigrationError::Receive)?;
+        check_vm_state_origin(
+            vm_snapshot.metadata.as_ref(),
+            &self.snapshot_metadata,
+        )
+        .map_err(MigrationReceiveError::IncompatibleState)
+        .map_err(MigrationError::Receive)?;
 
-        if let Some(memory_snapshot) = snapshot.snapshots.get(MEMORY_MANAGER_SNAPSHOT_ID) {
+        if let Some(memory_snapshot) =
+            snapshot.snapshots.get(MEMORY_MANAGER_SNAPSHOT_ID)
+        {
             mm.lock()
                 .unwrap()
                 .restore_state(memory_snapshot)
@@ -1628,7 +1791,9 @@ impl Vmm {
         vm: &mut Vm,
         socket: &mut SocketStream,
         ctx: &mut MemoryMigrationContext,
-        is_converged: impl Fn(&MemoryMigrationContext) -> result::Result<bool, MigrationError>,
+        is_converged: impl Fn(
+            &MemoryMigrationContext,
+        ) -> result::Result<bool, MigrationError>,
         mem_send: &mut SendAdditionalConnections,
         cancel_migration: &AtomicBool,
     ) -> result::Result<MemoryRangeTable /* remaining */, MigrationError> {
@@ -1642,7 +1807,10 @@ impl Vmm {
                 vm.dirty_log().map_err(MigrationError::Component)?
             };
 
-            ctx.update_metrics_before_transfer(iteration_begin, &iteration_table);
+            ctx.update_metrics_before_transfer(
+                iteration_begin,
+                &iteration_table,
+            );
             if is_converged(ctx)? {
                 debug!("Precopy converged: {ctx}");
                 break Ok(iteration_table);
@@ -1652,12 +1820,16 @@ impl Vmm {
             let transfer_begin = Instant::now();
             mem_send.send_memory(iteration_table, socket, cancel_migration)?;
             let transfer_duration = transfer_begin.elapsed();
-            ctx.update_metrics_after_transfer(transfer_begin, transfer_duration);
+            ctx.update_metrics_after_transfer(
+                transfer_begin,
+                transfer_duration,
+            );
 
             // Log progress of the current iteration
             debug!("Precopy: {ctx}");
 
-            // Enables management software (e.g., libvirt) to easily track forward progress.
+            // Enables management software (e.g., libvirt) to easily track
+            // forward progress.
             event!(
                 "vm",
                 "migration-memory-iteration",
@@ -1698,8 +1870,8 @@ impl Vmm {
     ///   iterations.
     /// * `Ok(false)` – not yet converged; the caller should run another
     ///   dirty-page iteration.
-    /// * `Err(_)` – the timeout was reached and [`TimeoutStrategy::Cancel`]
-    ///   is in effect.
+    /// * `Err(_)` – the timeout was reached and [`TimeoutStrategy::Cancel`] is
+    ///   in effect.
     fn is_precopy_converged(
         ctx: &MemoryMigrationContext,
         send_data_migration: &VmSendMigrationData,
@@ -1732,12 +1904,15 @@ impl Vmm {
             return Ok(true);
         }
 
-        // We check the beginning of the precopy migration and not the overall migration, and
-        // this is fine: precopy takes the longest and the earlier steps are negligible.
+        // We check the beginning of the precopy migration and not the overall
+        // migration, and this is fine: precopy takes the longest and
+        // the earlier steps are negligible.
         if ctx.migration_begin.elapsed() >= send_data_migration.timeout() {
             return match send_data_migration.timeout_strategy {
                 TimeoutStrategy::Cancel => Err(MigrationError::Send(
-                    MigrationSendError::PrecopyTimeout(send_data_migration.timeout()),
+                    MigrationSendError::PrecopyTimeout(
+                        send_data_migration.timeout(),
+                    ),
                 )),
                 TimeoutStrategy::Ignore => {
                     info!(
@@ -1796,14 +1971,19 @@ impl Vmm {
         {
             let iteration_begin = Instant::now();
 
-            let final_dirty_log = vm.dirty_log().map_err(MigrationError::Component)?;
+            let final_dirty_log =
+                vm.dirty_log().map_err(MigrationError::Component)?;
             let final_table = remaining.merge(final_dirty_log);
 
-            mem_ctx.update_metrics_before_transfer(iteration_begin, &final_table);
+            mem_ctx
+                .update_metrics_before_transfer(iteration_begin, &final_table);
             let transfer_begin = Instant::now();
             mem_send.send_memory(final_table, socket, cancel_migration)?;
             let transfer_duration = transfer_begin.elapsed();
-            mem_ctx.update_metrics_after_transfer(transfer_begin, transfer_duration);
+            mem_ctx.update_metrics_after_transfer(
+                transfer_begin,
+                transfer_duration,
+            );
             mem_ctx.iteration += 1;
         }
         mem_ctx.finalize();
@@ -1864,11 +2044,12 @@ impl Vmm {
             (_, _) => (),
         }
 
-        let postcopy_connections = if matches!(memory_mode, MigrationMode::Postcopy) {
-            send_data_migration.connections
-        } else {
-            VmMigrationConfig::default_postcopy_connections()
-        };
+        let postcopy_connections =
+            if matches!(memory_mode, MigrationMode::Postcopy) {
+                send_data_migration.connections
+            } else {
+                VmMigrationConfig::default_postcopy_connections()
+            };
         let vm_migration_config = VmMigrationConfig {
             vm_config,
             #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
@@ -1888,8 +2069,11 @@ impl Vmm {
 
         // For postcopy, serve faults before sending State so the destination
         // can fault pages in during restore.
-        let postcopy_handles = if matches!(memory_mode, MigrationMode::Postcopy) {
-            let mut handles = Vec::with_capacity(send_data_migration.connections.get() as usize);
+        let postcopy_handles = if matches!(memory_mode, MigrationMode::Postcopy)
+        {
+            let mut handles = Vec::with_capacity(
+                send_data_migration.connections.get() as usize,
+            );
             for _ in 0..send_data_migration.connections.get() {
                 let fault_stream = transport::open_fault_connection(
                     &send_data_migration.destination_url,
@@ -1920,7 +2104,9 @@ impl Vmm {
         match (memory_mode, &mut socket) {
             (
                 MigrationMode::Precopy,
-                SocketStream::Unix(_) | SocketStream::Tcp(_) | SocketStream::Tls(_),
+                SocketStream::Unix(_)
+                | SocketStream::Tcp(_)
+                | SocketStream::Tls(_),
             ) => {
                 let mut mem_send = SendAdditionalConnections::new(
                     &send_data_migration.destination_url,
@@ -1949,7 +2135,8 @@ impl Vmm {
                 mem_send.cleanup_workers()?;
             }
             // No need for precopy: just pause VM
-            (MigrationMode::MemFDs, SocketStream::Unix(_)) | (MigrationMode::Postcopy, _) => {
+            (MigrationMode::MemFDs, SocketStream::Unix(_))
+            | (MigrationMode::Postcopy, _) => {
                 let downtime_begin = Instant::now();
                 if vm.get_state() != VmState::Paused {
                     vm.pause().map_err(MigrationError::Component)?;
@@ -1978,8 +2165,8 @@ impl Vmm {
             return Err(MigrationError::Cancelled);
         }
 
-        // We release the locks early to enable locking them on the destination host.
-        // The VM is already stopped.
+        // We release the locks early to enable locking them on the destination
+        // host. The VM is already stopped.
         // Keep the locks held if the source VM must be preserved.
         if !send_data_migration.preserve_source {
             vm.release_disk_locks()
@@ -1988,12 +2175,14 @@ impl Vmm {
         }
 
         let (vm_snapshot, snapshot_duration) = measure_ok(|| {
-            // Capture snapshot. This may have side effects, e.g. vhost-user backend inflight drain
+            // Capture snapshot. This may have side effects, e.g. vhost-user
+            // backend inflight drain
             let snapshot = vm.snapshot().map_err(MigrationError::Component)?;
 
             // One final memory iteration to handle side effects from snapshot.
             if matches!(memory_mode, MigrationMode::Precopy) {
-                let memory_ranges = vm.dirty_log().map_err(MigrationError::Component)?;
+                let memory_ranges =
+                    vm.dirty_log().map_err(MigrationError::Component)?;
                 transport::send_memory_ranges(
                     &vm.guest_memory(),
                     &memory_ranges,
@@ -2053,7 +2242,9 @@ impl Vmm {
             for handle in handles {
                 let thread_result = match handle.join() {
                     Ok(thread_result) => thread_result,
-                    Err(_) => Err(MigrationError::Postcopy(PostcopyError::ServeThreadPanicked)),
+                    Err(_) => Err(MigrationError::Postcopy(
+                        PostcopyError::ServeThreadPanicked,
+                    )),
                 };
                 if result.is_ok() {
                     result = thread_result;
@@ -2103,10 +2294,13 @@ impl Vmm {
                 Err(ProtocolError::Socket(e))
                     if matches!(
                         e.kind(),
-                        io::ErrorKind::UnexpectedEof | io::ErrorKind::BrokenPipe
+                        io::ErrorKind::UnexpectedEof
+                            | io::ErrorKind::BrokenPipe
                     ) =>
                 {
-                    info!("Postcopy: destination closed the fault connection — drain complete");
+                    info!(
+                        "Postcopy: destination closed the fault connection — drain complete"
+                    );
                     return Ok(());
                 }
                 Err(e) => return Err(MigrationError::Protocol(e)),
@@ -2114,14 +2308,14 @@ impl Vmm {
 
             match req.command() {
                 Command::PageFault => {
-                    let range =
-                        MemoryRange::read_from(&mut socket).map_err(MigrationError::Protocol)?;
+                    let range = MemoryRange::read_from(&mut socket)
+                        .map_err(MigrationError::Protocol)?;
                     let len = range.length as usize;
                     const MAX_PAGE: usize = 1 << 30; // 1 GiB
                     if len == 0 || len > MAX_PAGE {
-                        return Err(MigrationError::Postcopy(PostcopyError::InvalidPageLength(
-                            len,
-                        )));
+                        return Err(MigrationError::Postcopy(
+                            PostcopyError::InvalidPageLength(len),
+                        ));
                     }
                     buf.resize(len, 0);
                     let mem = guest_memory.memory();
@@ -2140,9 +2334,9 @@ impl Vmm {
                         .map_err(MigrationError::Socket)?;
                 }
                 c => {
-                    return Err(MigrationError::Postcopy(PostcopyError::UnexpectedCommand(
-                        c,
-                    )));
+                    return Err(MigrationError::Postcopy(
+                        PostcopyError::UnexpectedCommand(c),
+                    ));
                 }
             }
         }
@@ -2154,22 +2348,25 @@ impl Vmm {
         src_vm_config: &Arc<Mutex<VmConfig>>,
         src_vm_cpuid: &[x86::CpuIdEntry],
     ) -> result::Result<(), VmSetupError> {
-        // We check the `CPUID` compatibility of between the source vm and destination, which is
-        // mostly about feature compatibility.
+        // We check the `CPUID` compatibility of between the source vm and
+        // destination, which is mostly about feature compatibility.
         let (dest_cpuid, nested) = {
             let vm_config = &src_vm_config.lock().unwrap();
             let nested = vm_config.cpus.nested;
 
             if vm_config.cpus.features.amx {
-                // Need to enable AMX tile state components before generating common cpuid
-                // as this affects what Hypervisor::get_supported_cpuid returns.
+                // Need to enable AMX tile state components before generating
+                // common cpuid as this affects what
+                // Hypervisor::get_supported_cpuid returns.
                 self.hypervisor
                     .enable_amx_state_components()
                     .map_err(VmSetupError::EnableAmxStateComponents)?;
             }
 
-            let phys_bits =
-                vm::physical_bits(self.hypervisor.as_ref(), vm_config.cpus.max_phys_bits);
+            let phys_bits = vm::physical_bits(
+                self.hypervisor.as_ref(),
+                vm_config.cpus.max_phys_bits,
+            );
 
             (
                 arch::generate_common_cpuid(
@@ -2188,8 +2385,12 @@ impl Vmm {
                 nested,
             )
         };
-        arch::CpuidFeatureEntry::check_cpuid_compatibility(src_vm_cpuid, &dest_cpuid, nested)
-            .map_err(VmSetupError::CheckCpuidCompatibility)
+        arch::CpuidFeatureEntry::check_cpuid_compatibility(
+            src_vm_cpuid,
+            &dest_cpuid,
+            nested,
+        )
+        .map_err(VmSetupError::CheckCpuidCompatibility)
     }
 
     fn vm_restore(
@@ -2205,23 +2406,38 @@ impl Vmm {
             VmOwnership::Owned(_) => Err(VmError::VmAlreadyCreated),
             VmOwnership::Migration { .. } => Err(VmError::VmMigrating),
             VmOwnership::None => {
-                let snapshot = recv_vm_state(source_url).map_err(VmError::SnapshotRead)?;
-                let vm_snapshot = get_vm_snapshot(&snapshot).map_err(VmError::SnapshotRead)?;
-                check_vm_state_origin(vm_snapshot.metadata.as_ref(), &self.snapshot_metadata)
+                let snapshot =
+                    recv_vm_state(source_url).map_err(VmError::SnapshotRead)?;
+                let vm_snapshot = get_vm_snapshot(&snapshot)
                     .map_err(VmError::SnapshotRead)?;
+                check_vm_state_origin(
+                    vm_snapshot.metadata.as_ref(),
+                    &self.snapshot_metadata,
+                )
+                .map_err(VmError::SnapshotRead)?;
 
                 #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
-                self.vm_check_cpuid_compatibility(&vm_config, &vm_snapshot.common_cpuid)
-                    .map_err(|e| VmError::CpuidCompatibility(Box::new(e)))?;
+                self.vm_check_cpuid_compatibility(
+                    &vm_config,
+                    &vm_snapshot.common_cpuid,
+                )
+                .map_err(|e| VmError::CpuidCompatibility(Box::new(e)))?;
 
                 self.vm_config = Some(Arc::clone(&vm_config));
 
-                // Always re-populate the 'console_info' based on the new 'vm_config'
-                self.console_info =
-                    Some(pre_create_console_devices(self).map_err(VmError::CreateConsoleDevices)?);
+                // Always re-populate the 'console_info' based on the new
+                // 'vm_config'
+                self.console_info = Some(
+                    pre_create_console_devices(self)
+                        .map_err(VmError::CreateConsoleDevices)?,
+                );
 
-                let exit_evt = self.exit_evt.try_clone().map_err(VmError::EventFdClone)?;
-                let reset_evt = self.reset_evt.try_clone().map_err(VmError::EventFdClone)?;
+                let exit_evt =
+                    self.exit_evt.try_clone().map_err(VmError::EventFdClone)?;
+                let reset_evt = self
+                    .reset_evt
+                    .try_clone()
+                    .map_err(VmError::EventFdClone)?;
                 let guest_exit_evt = self
                     .guest_exit_evt
                     .try_clone()
@@ -2258,9 +2474,11 @@ impl Vmm {
                 )?;
 
                 {
-                    let mut config = self.vm_config.as_ref().unwrap().lock().unwrap();
+                    let mut config =
+                        self.vm_config.as_ref().unwrap().lock().unwrap();
                     if config.landlock_enable {
-                        apply_landlock(&mut config).map_err(VmError::ApplyLandlock)?;
+                        apply_landlock(&mut config)
+                            .map_err(VmError::ApplyLandlock)?;
                     }
                 }
 
@@ -2300,7 +2518,9 @@ impl Vmm {
             }
 
             // A late failure may leave the VM paused.
-            if initial_vm_state == VmState::Running && vm.get_state() == VmState::Paused {
+            if initial_vm_state == VmState::Running
+                && vm.get_state() == VmState::Paused
+            {
                 match vm.resume() {
                     Ok(_) => {
                         info!("Resumed VM successfully after failed migration");
@@ -2348,9 +2568,13 @@ impl Vmm {
                 try_resume_vm_after_failed_migration(vm);
             }
             Err(e) => {
-                error!("Migration failed: {}", flatten_error_chain_to_string(&e));
+                error!(
+                    "Migration failed: {}",
+                    flatten_error_chain_to_string(&e)
+                );
 
-                if matches!(config.memory_mode, MigrationMode::Postcopy) && vm_moved_to_destination
+                if matches!(config.memory_mode, MigrationMode::Postcopy)
+                    && vm_moved_to_destination
                 {
                     warn!(
                         "Postcopy migration failed after the VM was already moved to the new location: recovery impossible"
@@ -2368,11 +2592,16 @@ impl Vmm {
     fn control_loop(
         &mut self,
         api_receiver: &Receiver<ApiRequest>,
-        #[cfg(feature = "guest_debug")] gdb_receiver: &Receiver<gdb::GdbRequest>,
+        #[cfg(feature = "guest_debug")] gdb_receiver: &Receiver<
+            gdb::GdbRequest,
+        >,
     ) -> Result<()> {
         const EPOLL_EVENTS_LEN: usize = 100;
 
-        let mut events = vec![epoll::Event::new(epoll::Events::empty(), 0); EPOLL_EVENTS_LEN];
+        let mut events = vec![
+            epoll::Event::new(epoll::Events::empty(), 0);
+            EPOLL_EVENTS_LEN
+        ];
         let epoll_fd = self.epoll.as_raw_fd();
 
         'outer: loop {
@@ -2404,7 +2633,8 @@ impl Vmm {
                         info!("VMM exit event");
                         // Consume the event.
                         self.exit_evt.read().map_err(Error::EventFdRead)?;
-                        // TODO: Future follow-up must resolve lifecycle handling while migrating.
+                        // TODO: Future follow-up must resolve lifecycle
+                        // handling while migrating.
                         self.vmm_shutdown().map_err(Error::VmmShutdown)?;
 
                         break 'outer;
@@ -2413,50 +2643,66 @@ impl Vmm {
                         info!("VM reset event");
                         // Consume the event.
                         self.reset_evt.read().map_err(Error::EventFdRead)?;
-                        // TODO: Future follow-up must resolve lifecycle handling while migrating.
+                        // TODO: Future follow-up must resolve lifecycle
+                        // handling while migrating.
                         match self.reset_action {
                             GuestResetAction::ResetVm => {
                                 self.vm_reboot().map_err(Error::VmReboot)?;
                             }
                             GuestResetAction::ExitVmm => {
-                                self.vmm_shutdown().map_err(Error::VmmShutdown)?;
+                                self.vmm_shutdown()
+                                    .map_err(Error::VmmShutdown)?;
                                 break 'outer;
                             }
                             GuestResetAction::ShutdownVm => {
-                                self.vm_shutdown().map_err(Error::VmShutdown)?;
+                                self.vm_shutdown()
+                                    .map_err(Error::VmShutdown)?;
                             }
                         }
                     }
                     EpollDispatch::GuestExit => {
                         info!("VM guest exit event");
-                        self.guest_exit_evt.read().map_err(Error::EventFdRead)?;
-                        // TODO: Future follow-up must resolve lifecycle handling while migrating.
+                        self.guest_exit_evt
+                            .read()
+                            .map_err(Error::EventFdRead)?;
+                        // TODO: Future follow-up must resolve lifecycle
+                        // handling while migrating.
                         match self.shutdown_action {
                             GuestShutdownAction::ExitVmm => {
-                                self.vmm_shutdown().map_err(Error::VmmShutdown)?;
+                                self.vmm_shutdown()
+                                    .map_err(Error::VmmShutdown)?;
                                 break 'outer;
                             }
                             GuestShutdownAction::ShutdownVm => {
-                                self.vm_shutdown().map_err(Error::VmShutdown)?;
+                                self.vm_shutdown()
+                                    .map_err(Error::VmShutdown)?;
                             }
                         }
                     }
                     EpollDispatch::ActivateVirtioDevices => {
-                        let count = self.activate_evt.read().map_err(Error::EventFdRead)?;
-                        info!("Trying to activate pending virtio devices: count = {count}");
+                        let count = self
+                            .activate_evt
+                            .read()
+                            .map_err(Error::EventFdRead)?;
+                        info!(
+                            "Trying to activate pending virtio devices: count = {count}"
+                        );
                         match &self.vm {
                             VmOwnership::Owned(vm) => {
                                 vm.activate_virtio_devices()
                                     .map_err(Error::ActivateVirtioDevices)?;
                             }
-                            VmOwnership::Migration { device_manager, .. } => {
+                            VmOwnership::Migration {
+                                device_manager, ..
+                            } => {
                                 // If the VM (and thus the device manager) were
                                 // dropped at this point, we'd have a serious
                                 // programming bug.
                                 let device_manager = device_manager
                                     .upgrade()
                                     .expect("DeviceManager should remain alive during a migration");
-                                let device_manager = device_manager.lock().unwrap();
+                                let device_manager =
+                                    device_manager.lock().unwrap();
                                 device_manager
                                     .activate_virtio_devices()
                                     .map_err(VmError::ActivateVirtioDevices)
@@ -2467,9 +2713,15 @@ impl Vmm {
                     }
                     EpollDispatch::Api => {
                         // Consume the events.
-                        for _ in 0..self.api_evt.read().map_err(Error::EventFdRead)? {
+                        for _ in 0..self
+                            .api_evt
+                            .read()
+                            .map_err(Error::EventFdRead)?
+                        {
                             // Read from the API receiver channel
-                            let api_request = api_receiver.recv().map_err(Error::ApiRequestRecv)?;
+                            let api_request = api_receiver
+                                .recv()
+                                .map_err(Error::ApiRequestRecv)?;
 
                             if api_request(self)? {
                                 break 'outer;
@@ -2479,15 +2731,25 @@ impl Vmm {
                     #[cfg(feature = "guest_debug")]
                     EpollDispatch::Debug => {
                         // Consume the events.
-                        for _ in 0..self.debug_evt.read().map_err(Error::EventFdRead)? {
+                        for _ in 0..self
+                            .debug_evt
+                            .read()
+                            .map_err(Error::EventFdRead)?
+                        {
                             // Read from the API receiver channel
-                            let gdb_request = gdb_receiver.recv().map_err(Error::GdbRequestRecv)?;
+                            let gdb_request = gdb_receiver
+                                .recv()
+                                .map_err(Error::GdbRequestRecv)?;
 
                             let response = match self.vm {
-                                VmOwnership::Owned(ref mut vm) => {
-                                    vm.debug_request(&gdb_request.payload, gdb_request.cpu_id)
+                                VmOwnership::Owned(ref mut vm) => vm
+                                    .debug_request(
+                                        &gdb_request.payload,
+                                        gdb_request.cpu_id,
+                                    ),
+                                VmOwnership::Migration { .. } => {
+                                    Err(VmError::VmMigrating)
                                 }
-                                VmOwnership::Migration { .. } => Err(VmError::VmMigrating),
                                 VmOwnership::None => Err(VmError::VmNotRunning),
                             }
                             .map_err(gdb::Error::Vm);
@@ -2526,7 +2788,9 @@ impl Vmm {
     }
 }
 
-fn apply_landlock(vm_config: &mut VmConfig) -> result::Result<(), LandlockError> {
+fn apply_landlock(
+    vm_config: &mut VmConfig,
+) -> result::Result<(), LandlockError> {
     vm_config.apply_landlock()?;
     Ok(())
 }
@@ -2537,8 +2801,8 @@ fn update_memory_zones(
 ) -> result::Result<(), MemoryZoneUpdateError> {
     if !zone_updates.is_empty() {
         let mut vm_config = vm_config.lock().unwrap();
-        // Clone zones so we can abort if we encounter an error without leaving the VmConfig in a
-        // inconsistent state.
+        // Clone zones so we can abort if we encounter an error without leaving
+        // the VmConfig in a inconsistent state.
         if vm_config.memory.zones.is_empty() {
             return Err(MemoryZoneUpdateError::NoZones);
         }
@@ -2546,7 +2810,8 @@ fn update_memory_zones(
 
         let mut seen_zone_ids = HashSet::new();
         for zone_update in zone_updates {
-            // We currently only support to move MemoryZones to different host nodes.
+            // We currently only support to move MemoryZones to different host
+            // nodes.
             if !seen_zone_ids.insert(zone_update.id.clone()) {
                 return Err(MemoryZoneUpdateError::MultipleUpdates(
                     zone_update.id.clone(),
@@ -2555,7 +2820,9 @@ fn update_memory_zones(
             let matched_zone = config_zones
                 .iter_mut()
                 .find(|z| z.id == zone_update.id)
-                .ok_or_else(|| MemoryZoneUpdateError::ZoneNotFound(zone_update.id.clone()))?;
+                .ok_or_else(|| {
+                    MemoryZoneUpdateError::ZoneNotFound(zone_update.id.clone())
+                })?;
 
             if matched_zone.shared && matched_zone.file.is_some() {
                 return Err(MemoryZoneUpdateError::SharedZoneBackedByFile(
@@ -2572,7 +2839,10 @@ fn update_memory_zones(
 }
 
 impl RequestHandler for Vmm {
-    fn vm_create(&mut self, mut config: Box<VmConfig>) -> result::Result<(), VmError> {
+    fn vm_create(
+        &mut self,
+        mut config: Box<VmConfig>,
+    ) -> result::Result<(), VmError> {
         match &self.vm {
             VmOwnership::Migration { .. } => return Err(VmError::VmMigrating),
             VmOwnership::Owned(_) | VmOwnership::None => {}
@@ -2587,8 +2857,10 @@ impl RequestHandler for Vmm {
         config.validate().map_err(VmError::ConfigValidation)?;
 
         self.vm_config = Some(Arc::new(Mutex::new(*config)));
-        self.console_info =
-            Some(pre_create_console_devices(self).map_err(VmError::CreateConsoleDevices)?);
+        self.console_info = Some(
+            pre_create_console_devices(self)
+                .map_err(VmError::CreateConsoleDevices)?,
+        );
 
         if self
             .vm_config
@@ -2617,7 +2889,8 @@ impl RequestHandler for Vmm {
                         return Err(VmError::VmMissingConfig);
                     }
 
-                    // console_info is set to None in vm_shutdown. re-populate here if empty
+                    // console_info is set to None in vm_shutdown. re-populate
+                    // here if empty
                     if self.console_info.is_none() {
                         self.console_info = Some(
                             pre_create_console_devices(self)
@@ -2626,8 +2899,14 @@ impl RequestHandler for Vmm {
                     }
 
                     // Create a new VM if we don't have one yet.
-                    let exit_evt = self.exit_evt.try_clone().map_err(VmError::EventFdClone)?;
-                    let reset_evt = self.reset_evt.try_clone().map_err(VmError::EventFdClone)?;
+                    let exit_evt = self
+                        .exit_evt
+                        .try_clone()
+                        .map_err(VmError::EventFdClone)?;
+                    let reset_evt = self
+                        .reset_evt
+                        .try_clone()
+                        .map_err(VmError::EventFdClone)?;
                     let guest_exit_evt = self
                         .guest_exit_evt
                         .try_clone()
@@ -2683,7 +2962,9 @@ impl RequestHandler for Vmm {
 
     fn vm_pause(&mut self) -> result::Result<(), VmError> {
         match self.vm {
-            VmOwnership::Owned(ref mut vm) => vm.pause().map_err(VmError::Pause),
+            VmOwnership::Owned(ref mut vm) => {
+                vm.pause().map_err(VmError::Pause)
+            }
             VmOwnership::Migration { .. } => Err(VmError::VmMigrating),
             VmOwnership::None => {
                 if self.vm_config.is_none() {
@@ -2697,7 +2978,9 @@ impl RequestHandler for Vmm {
 
     fn vm_resume(&mut self) -> result::Result<(), VmError> {
         match self.vm {
-            VmOwnership::Owned(ref mut vm) => vm.resume().map_err(VmError::Resume),
+            VmOwnership::Owned(ref mut vm) => {
+                vm.resume().map_err(VmError::Resume)
+            }
             VmOwnership::Migration { .. } => Err(VmError::VmMigrating),
             VmOwnership::None => {
                 if self.vm_config.is_none() {
@@ -2709,7 +2992,10 @@ impl RequestHandler for Vmm {
         }
     }
 
-    fn vm_snapshot(&mut self, config: &VmSnapshotConfig) -> result::Result<(), VmError> {
+    fn vm_snapshot(
+        &mut self,
+        config: &VmSnapshotConfig,
+    ) -> result::Result<(), VmError> {
         match self.vm {
             VmOwnership::Owned(ref mut vm) => {
                 if vm.restoring() {
@@ -2719,14 +3005,19 @@ impl RequestHandler for Vmm {
                 let _ = self.console_info.take();
                 vm.snapshot_with_config(config)
                     .map_err(VmError::Snapshot)
-                    .and_then(|snapshot| vm.send(&snapshot, &config.destination_url))
+                    .and_then(|snapshot| {
+                        vm.send(&snapshot, &config.destination_url)
+                    })
             }
             VmOwnership::Migration { .. } => Err(VmError::VmMigrating),
             VmOwnership::None => Err(VmError::VmNotRunning),
         }
     }
 
-    fn vm_restore(&mut self, mut restore_cfg: RestoreConfig) -> result::Result<(), VmError> {
+    fn vm_restore(
+        &mut self,
+        mut restore_cfg: RestoreConfig,
+    ) -> result::Result<(), VmError> {
         match &self.vm {
             VmOwnership::Owned(_) => Err(VmError::VmAlreadyCreated),
             VmOwnership::Migration { .. } => Err(VmError::VmMigrating),
@@ -2735,12 +3026,15 @@ impl RequestHandler for Vmm {
                     return Err(VmError::VmAlreadyCreated);
                 }
 
-                let Some(source_url) = restore_cfg.source_url.as_path().to_str() else {
+                let Some(source_url) =
+                    restore_cfg.source_url.as_path().to_str()
+                else {
                     return Err(VmError::InvalidRestoreSourceUrl);
                 };
 
                 let vm_config = Arc::new(Mutex::new(
-                    recv_vm_config(source_url).map_err(VmError::SnapshotRead)?,
+                    recv_vm_config(source_url)
+                        .map_err(VmError::SnapshotRead)?,
                 ));
                 restore_cfg
                     .validate(&vm_config.lock().unwrap().clone())
@@ -2755,16 +3049,21 @@ impl RequestHandler for Vmm {
                     )
                     .map_err(VmError::ConfigValidation)?;
 
-                // Update VM's configurations with new fds received for restore operation.
+                // Update VM's configurations with new fds received for restore
+                // operation.
                 if !restore_cfg.external_fds.is_empty() {
                     let external_fds = mem::take(&mut restore_cfg.external_fds);
                     vm_config.lock().unwrap().update_fds(external_fds)?;
                 }
 
-                update_memory_zones(&restore_cfg.zone_updates, &vm_config).map_err(|e| {
-                    error!("VM Restore failed: {}", flatten_error_chain_to_string(&e));
-                    VmError::ApplyMemoryZoneUpdate(e)
-                })?;
+                update_memory_zones(&restore_cfg.zone_updates, &vm_config)
+                    .map_err(|e| {
+                        error!(
+                            "VM Restore failed: {}",
+                            flatten_error_chain_to_string(&e)
+                        );
+                        VmError::ApplyMemoryZoneUpdate(e)
+                    })?;
 
                 self.vm_restore(
                     source_url,
@@ -2796,7 +3095,10 @@ impl RequestHandler for Vmm {
     }
 
     #[cfg(all(target_arch = "x86_64", feature = "guest_debug"))]
-    fn vm_coredump(&mut self, destination_url: &str) -> result::Result<(), VmError> {
+    fn vm_coredump(
+        &mut self,
+        destination_url: &str,
+    ) -> result::Result<(), VmError> {
         match self.vm {
             VmOwnership::Owned(ref mut vm) => {
                 vm.coredump(destination_url).map_err(VmError::Coredump)
@@ -2831,12 +3133,14 @@ impl RequestHandler for Vmm {
             config
         };
 
-        // vm.shutdown() closes all the console devices, so set console_info to None
-        // so that the closed FD #s are not reused.
+        // vm.shutdown() closes all the console devices, so set console_info to
+        // None so that the closed FD #s are not reused.
         let _ = self.console_info.take();
 
-        let exit_evt = self.exit_evt.try_clone().map_err(VmError::EventFdClone)?;
-        let reset_evt = self.reset_evt.try_clone().map_err(VmError::EventFdClone)?;
+        let exit_evt =
+            self.exit_evt.try_clone().map_err(VmError::EventFdClone)?;
+        let reset_evt =
+            self.reset_evt.try_clone().map_err(VmError::EventFdClone)?;
         let guest_exit_evt = self
             .guest_exit_evt
             .try_clone()
@@ -2851,8 +3155,10 @@ impl RequestHandler for Vmm {
             .try_clone()
             .map_err(VmError::EventFdClone)?;
 
-        self.console_info =
-            Some(pre_create_console_devices(self).map_err(VmError::CreateConsoleDevices)?);
+        self.console_info = Some(
+            pre_create_console_devices(self)
+                .map_err(VmError::CreateConsoleDevices)?,
+        );
 
         // Then we create the new VM
         let mut vm = Vm::new(
@@ -2902,7 +3208,9 @@ impl RequestHandler for Vmm {
         let state = match &self.vm {
             VmOwnership::Owned(vm) => vm.get_state(),
             VmOwnership::None => VmState::Created,
-            VmOwnership::Migration { .. } => unreachable!("migration path is handled above"),
+            VmOwnership::Migration { .. } => {
+                unreachable!("migration path is handled above")
+            }
         };
 
         let base_memory_actual_size =
@@ -2914,7 +3222,9 @@ impl RequestHandler for Vmm {
                 Some(vm.device_tree().lock().unwrap().clone()),
             ),
             VmOwnership::None => (base_memory_actual_size, None),
-            VmOwnership::Migration { .. } => unreachable!("migration path is handled above"),
+            VmOwnership::Migration { .. } => {
+                unreachable!("migration path is handled above")
+            }
         };
 
         Ok(VmInfoResponse {
@@ -2925,7 +3235,9 @@ impl RequestHandler for Vmm {
         })
     }
 
-    fn vm_balloon_stats(&self) -> result::Result<BalloonStatsResponse, VmError> {
+    fn vm_balloon_stats(
+        &self,
+    ) -> result::Result<BalloonStatsResponse, VmError> {
         match &self.vm {
             VmOwnership::Owned(vm) if vm.get_state() == VmState::Running => {
                 let snapshot = vm.balloon_stats()?;
@@ -2935,7 +3247,9 @@ impl RequestHandler for Vmm {
                     stats: snapshot.stats,
                 })
             }
-            VmOwnership::Owned(_) | VmOwnership::None => Err(VmError::VmNotRunning),
+            VmOwnership::Owned(_) | VmOwnership::None => {
+                Err(VmError::VmNotRunning)
+            }
             VmOwnership::Migration { .. } => Err(VmError::VmMigrating),
         }
     }
@@ -2995,16 +3309,19 @@ impl RequestHandler for Vmm {
 
         {
             // Validate the configuration change in a cloned configuration
-            let mut config = self.vm_config.as_ref().unwrap().lock().unwrap().clone();
+            let mut config =
+                self.vm_config.as_ref().unwrap().lock().unwrap().clone();
             if let Some(desired_vcpus) = desired_vcpus {
                 config.cpus.boot_vcpus = desired_vcpus;
             }
             if let Some(desired_ram) = desired_ram {
-                // A running VM stores the hotplugged virtio-mem memory separately
+                // A running VM stores the hotplugged virtio-mem memory
+                // separately
                 if matches!(self.vm, VmOwnership::Owned(_))
                     && config.memory.hotplug_method == HotplugMethod::VirtioMem
                 {
-                    config.memory.hotplugged_size = desired_ram.checked_sub(config.memory.size);
+                    config.memory.hotplugged_size =
+                        desired_ram.checked_sub(config.memory.size);
                 } else {
                     config.memory.size = desired_ram;
                 }
@@ -3023,7 +3340,8 @@ impl RequestHandler for Vmm {
             }
             VmOwnership::Migration { .. } => Err(VmError::VmMigrating),
             VmOwnership::None => {
-                let mut config = self.vm_config.as_ref().unwrap().lock().unwrap();
+                let mut config =
+                    self.vm_config.as_ref().unwrap().lock().unwrap();
                 if let Some(desired_vcpus) = desired_vcpus {
                     config.cpus.boot_vcpus = desired_vcpus;
                 }
@@ -3041,7 +3359,11 @@ impl RequestHandler for Vmm {
         }
     }
 
-    fn vm_resize_disk(&mut self, id: String, desired_size: u64) -> result::Result<(), VmError> {
+    fn vm_resize_disk(
+        &mut self,
+        id: String,
+        desired_size: u64,
+    ) -> result::Result<(), VmError> {
         self.vm_config.as_ref().ok_or(VmError::VmNotCreated)?;
 
         match self.vm {
@@ -3051,13 +3373,20 @@ impl RequestHandler for Vmm {
         }
     }
 
-    fn vm_resize_zone(&mut self, id: String, desired_ram: u64) -> result::Result<(), VmError> {
+    fn vm_resize_zone(
+        &mut self,
+        id: String,
+        desired_ram: u64,
+    ) -> result::Result<(), VmError> {
         self.vm_config.as_ref().ok_or(VmError::VmNotCreated)?;
 
         {
             // Validate the configuration change in a cloned configuration
-            let mut config = self.vm_config.as_ref().unwrap().lock().unwrap().clone();
-            if let Some(zone) = config.memory.zones.iter_mut().find(|zone| zone.id == id) {
+            let mut config =
+                self.vm_config.as_ref().unwrap().lock().unwrap().clone();
+            if let Some(zone) =
+                config.memory.zones.iter_mut().find(|zone| zone.id == id)
+            {
                 // A running VM stores the hotplugged zone memory separately
                 if matches!(self.vm, VmOwnership::Owned(_)) {
                     zone.hotplugged_size = desired_ram.checked_sub(zone.size);
@@ -3076,7 +3405,13 @@ impl RequestHandler for Vmm {
             VmOwnership::Migration { .. } => Err(VmError::VmMigrating),
             VmOwnership::None => {
                 // Update VmConfig by setting the new desired ram.
-                let memory_config = &mut self.vm_config.as_ref().unwrap().lock().unwrap().memory;
+                let memory_config = &mut self
+                    .vm_config
+                    .as_ref()
+                    .unwrap()
+                    .lock()
+                    .unwrap()
+                    .memory;
 
                 for zone in memory_config.zones.iter_mut() {
                     if zone.id == id {
@@ -3098,7 +3433,8 @@ impl RequestHandler for Vmm {
 
         {
             // Validate the configuration change in a cloned configuration
-            let mut config = self.vm_config.as_ref().unwrap().lock().unwrap().clone();
+            let mut config =
+                self.vm_config.as_ref().unwrap().lock().unwrap().clone();
             config.devices.push(device_cfg.clone());
             config.validate().map_err(VmError::ConfigValidation)?;
         }
@@ -3113,7 +3449,8 @@ impl RequestHandler for Vmm {
             VmOwnership::Migration { .. } => Err(VmError::VmMigrating),
             VmOwnership::None => {
                 // Update VmConfig by adding the new device.
-                let mut config = self.vm_config.as_ref().unwrap().lock().unwrap();
+                let mut config =
+                    self.vm_config.as_ref().unwrap().lock().unwrap();
                 config.devices.push(device_cfg);
                 Ok(None)
             }
@@ -3128,7 +3465,8 @@ impl RequestHandler for Vmm {
 
         {
             // Validate the configuration change in a cloned configuration
-            let mut config = self.vm_config.as_ref().unwrap().lock().unwrap().clone();
+            let mut config =
+                self.vm_config.as_ref().unwrap().lock().unwrap().clone();
             config.user_devices.push(device_cfg.clone());
             config.validate().map_err(VmError::ConfigValidation)?;
         }
@@ -3143,7 +3481,8 @@ impl RequestHandler for Vmm {
             VmOwnership::Migration { .. } => Err(VmError::VmMigrating),
             VmOwnership::None => {
                 // Update VmConfig by adding the new device.
-                let mut config = self.vm_config.as_ref().unwrap().lock().unwrap();
+                let mut config =
+                    self.vm_config.as_ref().unwrap().lock().unwrap();
                 config.user_devices.push(device_cfg);
                 Ok(None)
             }
@@ -3172,12 +3511,16 @@ impl RequestHandler for Vmm {
         }
     }
 
-    fn vm_add_disk(&mut self, disk_cfg: DiskConfig) -> result::Result<Option<Vec<u8>>, VmError> {
+    fn vm_add_disk(
+        &mut self,
+        disk_cfg: DiskConfig,
+    ) -> result::Result<Option<Vec<u8>>, VmError> {
         self.vm_config.as_ref().ok_or(VmError::VmNotCreated)?;
 
         {
             // Validate the configuration change in a cloned configuration
-            let mut config = self.vm_config.as_ref().unwrap().lock().unwrap().clone();
+            let mut config =
+                self.vm_config.as_ref().unwrap().lock().unwrap().clone();
             config.disks.push(disk_cfg.clone());
             config.validate().map_err(VmError::ConfigValidation)?;
         }
@@ -3192,19 +3535,24 @@ impl RequestHandler for Vmm {
             VmOwnership::Migration { .. } => Err(VmError::VmMigrating),
             VmOwnership::None => {
                 // Update VmConfig by adding the new device.
-                let mut config = self.vm_config.as_ref().unwrap().lock().unwrap();
+                let mut config =
+                    self.vm_config.as_ref().unwrap().lock().unwrap();
                 config.disks.push(disk_cfg);
                 Ok(None)
             }
         }
     }
 
-    fn vm_add_fs(&mut self, fs_cfg: FsConfig) -> result::Result<Option<Vec<u8>>, VmError> {
+    fn vm_add_fs(
+        &mut self,
+        fs_cfg: FsConfig,
+    ) -> result::Result<Option<Vec<u8>>, VmError> {
         self.vm_config.as_ref().ok_or(VmError::VmNotCreated)?;
 
         {
             // Validate the configuration change in a cloned configuration
-            let mut config = self.vm_config.as_ref().unwrap().lock().unwrap().clone();
+            let mut config =
+                self.vm_config.as_ref().unwrap().lock().unwrap().clone();
             config.fs.push(fs_cfg.clone());
             config.validate().map_err(VmError::ConfigValidation)?;
         }
@@ -3219,7 +3567,8 @@ impl RequestHandler for Vmm {
             VmOwnership::Migration { .. } => Err(VmError::VmMigrating),
             VmOwnership::None => {
                 // Update VmConfig by adding the new device.
-                let mut config = self.vm_config.as_ref().unwrap().lock().unwrap();
+                let mut config =
+                    self.vm_config.as_ref().unwrap().lock().unwrap();
                 config.fs.push(fs_cfg);
                 Ok(None)
             }
@@ -3234,7 +3583,8 @@ impl RequestHandler for Vmm {
 
         {
             // Validate the configuration change in a cloned configuration
-            let mut config = self.vm_config.as_ref().unwrap().lock().unwrap().clone();
+            let mut config =
+                self.vm_config.as_ref().unwrap().lock().unwrap().clone();
             config
                 .generic_vhost_user
                 .push(generic_vhost_user_cfg.clone());
@@ -3251,19 +3601,24 @@ impl RequestHandler for Vmm {
             VmOwnership::Migration { .. } => Err(VmError::VmMigrating),
             VmOwnership::None => {
                 // Update VmConfig by adding the new device.
-                let mut config = self.vm_config.as_ref().unwrap().lock().unwrap();
+                let mut config =
+                    self.vm_config.as_ref().unwrap().lock().unwrap();
                 config.generic_vhost_user.push(generic_vhost_user_cfg);
                 Ok(None)
             }
         }
     }
 
-    fn vm_add_pmem(&mut self, pmem_cfg: PmemConfig) -> result::Result<Option<Vec<u8>>, VmError> {
+    fn vm_add_pmem(
+        &mut self,
+        pmem_cfg: PmemConfig,
+    ) -> result::Result<Option<Vec<u8>>, VmError> {
         self.vm_config.as_ref().ok_or(VmError::VmNotCreated)?;
 
         {
             // Validate the configuration change in a cloned configuration
-            let mut config = self.vm_config.as_ref().unwrap().lock().unwrap().clone();
+            let mut config =
+                self.vm_config.as_ref().unwrap().lock().unwrap().clone();
             config.pmem.push(pmem_cfg.clone());
             config.validate().map_err(VmError::ConfigValidation)?;
         }
@@ -3278,19 +3633,24 @@ impl RequestHandler for Vmm {
             VmOwnership::Migration { .. } => Err(VmError::VmMigrating),
             VmOwnership::None => {
                 // Update VmConfig by adding the new device.
-                let mut config = self.vm_config.as_ref().unwrap().lock().unwrap();
+                let mut config =
+                    self.vm_config.as_ref().unwrap().lock().unwrap();
                 config.pmem.push(pmem_cfg);
                 Ok(None)
             }
         }
     }
 
-    fn vm_add_net(&mut self, net_cfg: NetConfig) -> result::Result<Option<Vec<u8>>, VmError> {
+    fn vm_add_net(
+        &mut self,
+        net_cfg: NetConfig,
+    ) -> result::Result<Option<Vec<u8>>, VmError> {
         self.vm_config.as_ref().ok_or(VmError::VmNotCreated)?;
 
         {
             // Validate the configuration change in a cloned configuration
-            let mut config = self.vm_config.as_ref().unwrap().lock().unwrap().clone();
+            let mut config =
+                self.vm_config.as_ref().unwrap().lock().unwrap().clone();
             config.net.push(net_cfg.clone());
             config.validate().map_err(VmError::ConfigValidation)?;
         }
@@ -3305,19 +3665,24 @@ impl RequestHandler for Vmm {
             VmOwnership::Migration { .. } => Err(VmError::VmMigrating),
             VmOwnership::None => {
                 // Update VmConfig by adding the new device.
-                let mut config = self.vm_config.as_ref().unwrap().lock().unwrap();
+                let mut config =
+                    self.vm_config.as_ref().unwrap().lock().unwrap();
                 config.net.push(net_cfg);
                 Ok(None)
             }
         }
     }
 
-    fn vm_add_vdpa(&mut self, vdpa_cfg: VdpaConfig) -> result::Result<Option<Vec<u8>>, VmError> {
+    fn vm_add_vdpa(
+        &mut self,
+        vdpa_cfg: VdpaConfig,
+    ) -> result::Result<Option<Vec<u8>>, VmError> {
         self.vm_config.as_ref().ok_or(VmError::VmNotCreated)?;
 
         {
             // Validate the configuration change in a cloned configuration
-            let mut config = self.vm_config.as_ref().unwrap().lock().unwrap().clone();
+            let mut config =
+                self.vm_config.as_ref().unwrap().lock().unwrap().clone();
             config.vdpa.push(vdpa_cfg.clone());
             config.validate().map_err(VmError::ConfigValidation)?;
         }
@@ -3332,19 +3697,24 @@ impl RequestHandler for Vmm {
             VmOwnership::Migration { .. } => Err(VmError::VmMigrating),
             VmOwnership::None => {
                 // Update VmConfig by adding the new device.
-                let mut config = self.vm_config.as_ref().unwrap().lock().unwrap();
+                let mut config =
+                    self.vm_config.as_ref().unwrap().lock().unwrap();
                 config.vdpa.push(vdpa_cfg);
                 Ok(None)
             }
         }
     }
 
-    fn vm_add_vsock(&mut self, vsock_cfg: VsockConfig) -> result::Result<Option<Vec<u8>>, VmError> {
+    fn vm_add_vsock(
+        &mut self,
+        vsock_cfg: VsockConfig,
+    ) -> result::Result<Option<Vec<u8>>, VmError> {
         self.vm_config.as_ref().ok_or(VmError::VmNotCreated)?;
 
         {
             // Validate the configuration change in a cloned configuration
-            let mut config = self.vm_config.as_ref().unwrap().lock().unwrap().clone();
+            let mut config =
+                self.vm_config.as_ref().unwrap().lock().unwrap().clone();
 
             if config.vsock.is_some() {
                 return Err(VmError::TooManyVsockDevices);
@@ -3364,7 +3734,8 @@ impl RequestHandler for Vmm {
             VmOwnership::Migration { .. } => Err(VmError::VmMigrating),
             VmOwnership::None => {
                 // Update VmConfig by adding the new device.
-                let mut config = self.vm_config.as_ref().unwrap().lock().unwrap();
+                let mut config =
+                    self.vm_config.as_ref().unwrap().lock().unwrap();
                 config.vsock = Some(vsock_cfg);
                 Ok(None)
             }
@@ -3453,23 +3824,26 @@ impl RequestHandler for Vmm {
             warn!("The existing VM config will be overwritten");
         }
 
-        self.vm_receive_migration_protocol(listener, &mut receive_data_migration)
-            .inspect(|_| {
-                // Serving and resume already happened in the protocol loop.
-                event!("vm", "migration-receive-finished");
-            })
-            .inspect_err(|e| {
-                error!(
-                    "Receiving migration failed: {}",
-                    flatten_error_chain_to_string(e)
-                );
-                event!("vm", "migration-receive-failed");
-                let vm = self.vm.take_owned_or(VmError::VmNotCreated);
-                if let Ok(mut vm) = vm {
-                    vm.shutdown();
-                }
-                self.vm_config = None;
-            })
+        self.vm_receive_migration_protocol(
+            listener,
+            &mut receive_data_migration,
+        )
+        .inspect(|_| {
+            // Serving and resume already happened in the protocol loop.
+            event!("vm", "migration-receive-finished");
+        })
+        .inspect_err(|e| {
+            error!(
+                "Receiving migration failed: {}",
+                flatten_error_chain_to_string(e)
+            );
+            event!("vm", "migration-receive-failed");
+            let vm = self.vm.take_owned_or(VmError::VmNotCreated);
+            if let Ok(mut vm) = vm {
+                vm.shutdown();
+            }
+            self.vm_config = None;
+        })
     }
 
     /// Dispatches a migration.
@@ -3495,7 +3869,9 @@ impl RequestHandler for Vmm {
                 ));
             }
             VmOwnership::None => {
-                return Err(MigrationError::Send(MigrationSendError::VmNotRunning));
+                return Err(MigrationError::Send(
+                    MigrationSendError::VmNotRunning,
+                ));
             }
         }
 
@@ -3531,13 +3907,16 @@ impl RequestHandler for Vmm {
                 ));
             }
             if !vm_config.backed_by_shared_memory()
-                && send_data_migration.effective_memory_mode() == MigrationMode::MemFDs
+                && send_data_migration.effective_memory_mode()
+                    == MigrationMode::MemFDs
             {
                 return Err(MigrationError::Send(
                     MigrationSendError::MemoryFdsWithoutSharedMemory,
                 ));
             }
-            if send_data_migration.effective_memory_mode() == MigrationMode::Postcopy {
+            if send_data_migration.effective_memory_mode()
+                == MigrationMode::Postcopy
+            {
                 vm_config
                     .check_postcopy_incompatible_device()
                     .map_err(PostcopyError::IncompatibleConfig)
@@ -3545,13 +3924,14 @@ impl RequestHandler for Vmm {
             }
         }
 
-        let vm = self
-            .vm
-            .as_mut()
-            .ok_or_else(|| MigrationError::Send(MigrationSendError::VmNotRunning))?;
+        let vm = self.vm.as_mut().ok_or_else(|| {
+            MigrationError::Send(MigrationSendError::VmNotRunning)
+        })?;
 
         let initial_vm_state = vm.get_state();
-        if initial_vm_state != VmState::Running && initial_vm_state != VmState::Paused {
+        if initial_vm_state != VmState::Running
+            && initial_vm_state != VmState::Paused
+        {
             return Err(MigrationError::Send(
                 MigrationSendError::VmNotRunningOrPaused(initial_vm_state),
             ));
@@ -3572,21 +3952,32 @@ impl RequestHandler for Vmm {
         // - this simplifies the code (especially error propagation)
         // - the overhead is negligible
         let seccomp_filters = {
-            let worker = get_seccomp_filter(&self.seccomp_action, Thread::MigrationWorker, None)
-                .map_err(MigrationSendError::CreateWorkerSeccompFilter)
-                .map_err(MigrationError::Send)?;
+            let worker = get_seccomp_filter(
+                &self.seccomp_action,
+                Thread::MigrationWorker,
+                None,
+            )
+            .map_err(MigrationSendError::CreateWorkerSeccompFilter)
+            .map_err(MigrationError::Send)?;
 
-            let tcp_worker =
-                get_seccomp_filter(&self.seccomp_action, Thread::MigrationTcpWorker, None)
-                    .map_err(MigrationSendError::CreateTcpWorkerSeccompFilter)
-                    .map_err(MigrationError::Send)?;
+            let tcp_worker = get_seccomp_filter(
+                &self.seccomp_action,
+                Thread::MigrationTcpWorker,
+                None,
+            )
+            .map_err(MigrationSendError::CreateTcpWorkerSeccompFilter)
+            .map_err(MigrationError::Send)?;
 
-            // Build the seccomp filter on the parent thread so any failure aborts
-            // the migration before the serve threads are spawned.
-            let postcopy_server =
-                get_seccomp_filter(&self.seccomp_action, Thread::MigrateSendPostcopy, None)
-                    .map_err(PostcopyError::CreateSeccompFilter)
-                    .map_err(MigrationError::Postcopy)?;
+            // Build the seccomp filter on the parent thread so any failure
+            // aborts the migration before the serve threads are
+            // spawned.
+            let postcopy_server = get_seccomp_filter(
+                &self.seccomp_action,
+                Thread::MigrateSendPostcopy,
+                None,
+            )
+            .map_err(PostcopyError::CreateSeccompFilter)
+            .map_err(MigrationError::Postcopy)?;
 
             MigrationSeccompFilters {
                 worker,
@@ -3661,13 +4052,21 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::config::ValidationError;
+    use crate::vm_config::BalloonConfig;
+    use crate::vm_config::ConsoleConfig;
+    use crate::vm_config::ConsoleOutput;
+    use crate::vm_config::CoreScheduling;
+    use crate::vm_config::CpuFeatures;
+    use crate::vm_config::CpusConfig;
     #[cfg(target_arch = "x86_64")]
     use crate::vm_config::DebugConsoleConfig;
-    use crate::vm_config::{
-        BalloonConfig, ConsoleConfig, ConsoleOutput, CoreScheduling, CpuFeatures, CpusConfig,
-        DeviceConfig, MemoryConfig, MemoryZoneConfig, PayloadConfig, PciDeviceCommonConfig,
-        RngConfig, SerialConfig,
-    };
+    use crate::vm_config::DeviceConfig;
+    use crate::vm_config::MemoryConfig;
+    use crate::vm_config::MemoryZoneConfig;
+    use crate::vm_config::PayloadConfig;
+    use crate::vm_config::PciDeviceCommonConfig;
+    use crate::vm_config::RngConfig;
+    use crate::vm_config::SerialConfig;
 
     fn create_dummy_vmm() -> Vmm {
         Vmm::new(
@@ -3801,7 +4200,10 @@ pub(crate) mod tests {
         assert_eq!(config.console.output, file("/tmp/console-new"));
 
         config
-            .update_console_outputs(Some(&file("/tmp/s")), Some(&file("/tmp/c")))
+            .update_console_outputs(
+                Some(&file("/tmp/s")),
+                Some(&file("/tmp/c")),
+            )
             .expect("should update both consoles");
         assert_eq!(config.serial.output, file("/tmp/s"));
         assert_eq!(config.console.output, file("/tmp/c"));
@@ -3863,7 +4265,8 @@ pub(crate) mod tests {
     fn test_vmm_vm_cold_add_device() {
         let mut vmm = create_dummy_vmm();
         // SAFETY: This test input contains no inherited descriptors.
-        let device_config = unsafe { DeviceConfig::parse("path=/path/to/device") }.unwrap();
+        let device_config =
+            unsafe { DeviceConfig::parse("path=/path/to/device") }.unwrap();
 
         assert_matches!(
             vmm.vm_add_device(device_config.clone()),
@@ -3901,7 +4304,8 @@ pub(crate) mod tests {
     #[test]
     fn test_vmm_vm_cold_add_user_device() {
         let mut vmm = create_dummy_vmm();
-        let user_device_config = UserDeviceConfig::parse("socket=/path/to/socket,id=8").unwrap();
+        let user_device_config =
+            UserDeviceConfig::parse("socket=/path/to/socket,id=8").unwrap();
 
         assert_matches!(
             vmm.vm_add_user_device(user_device_config.clone()),
@@ -3946,8 +4350,10 @@ pub(crate) mod tests {
         let mut config = create_dummy_vm_config();
         config.cpus.boot_vcpus = 2;
         config.cpus.max_vcpus = 4;
-        config.disks =
-            vec![DiskConfig::parse("path=/path/to_file,image_type=raw,num_queues=2").unwrap()];
+        config.disks = vec![
+            DiskConfig::parse("path=/path/to_file,image_type=raw,num_queues=2")
+                .unwrap(),
+        ];
         config.balloon = Some(BalloonConfig::parse("size=128M").unwrap());
         let _ = vmm.vm_create(config);
         let config = vmm.vm_config.clone().unwrap();
@@ -3983,7 +4389,8 @@ pub(crate) mod tests {
     fn test_vmm_vm_cold_resize_zone_validates_config() {
         let mut vmm = create_dummy_vmm();
         let mut config = create_dummy_vm_config();
-        config.memory = MemoryConfig::parse("size=0", vec!["id=mem0,size=512M"]).unwrap();
+        config.memory =
+            MemoryConfig::parse("size=0", vec!["id=mem0,size=512M"]).unwrap();
         config.balloon = Some(BalloonConfig::parse("size=256M").unwrap());
         let _ = vmm.vm_create(config);
         let config = vmm.vm_config.clone().unwrap();
@@ -4003,7 +4410,8 @@ pub(crate) mod tests {
     #[test]
     fn test_vmm_vm_cold_add_disk() {
         let mut vmm = create_dummy_vmm();
-        let disk_config = DiskConfig::parse("path=/path/to_file,image_type=raw").unwrap();
+        let disk_config =
+            DiskConfig::parse("path=/path/to_file,image_type=raw").unwrap();
 
         assert_matches!(
             vmm.vm_add_disk(disk_config.clone()),
@@ -4037,7 +4445,10 @@ pub(crate) mod tests {
         let mut vmm = create_dummy_vmm();
         let fs_config = FsConfig::parse("tag=mytag,socket=/tmp/sock").unwrap();
 
-        assert_matches!(vmm.vm_add_fs(fs_config.clone()), Err(VmError::VmNotCreated));
+        assert_matches!(
+            vmm.vm_add_fs(fs_config.clone()),
+            Err(VmError::VmNotCreated)
+        );
 
         let _ = vmm.vm_create(create_dummy_vm_config());
         assert!(
@@ -4061,9 +4472,10 @@ pub(crate) mod tests {
     #[test]
     fn test_vmm_vm_cold_add_generic_vhost_user() {
         let mut vmm = create_dummy_vmm();
-        let generic_vhost_user_config =
-            GenericVhostUserConfig::parse("device_type=26,socket=/tmp/sock,queue_sizes=[1024]")
-                .unwrap();
+        let generic_vhost_user_config = GenericVhostUserConfig::parse(
+            "device_type=26,socket=/tmp/sock,queue_sizes=[1024]",
+        )
+        .unwrap();
 
         assert_matches!(
             vmm.vm_add_generic_vhost_user(generic_vhost_user_config.clone()),
@@ -4110,7 +4522,8 @@ pub(crate) mod tests {
     #[test]
     fn test_vmm_vm_cold_add_pmem() {
         let mut vmm = create_dummy_vmm();
-        let pmem_config = PmemConfig::parse("file=/tmp/pmem,size=128M").unwrap();
+        let pmem_config =
+            PmemConfig::parse("file=/tmp/pmem,size=128M").unwrap();
 
         assert_matches!(
             vmm.vm_add_pmem(pmem_config.clone()),
@@ -4167,7 +4580,10 @@ pub(crate) mod tests {
         );
 
         assert!(vmm.vm_add_net(net_config.clone()).unwrap().is_none());
-        assert_eq!(vmm.vm_config.as_ref().unwrap().lock().unwrap().net.len(), 1);
+        assert_eq!(
+            vmm.vm_config.as_ref().unwrap().lock().unwrap().net.len(),
+            1
+        );
         assert_eq!(
             vmm.vm_config.as_ref().unwrap().lock().unwrap().net[0],
             net_config
@@ -4177,7 +4593,8 @@ pub(crate) mod tests {
     #[test]
     fn test_vmm_vm_cold_add_vdpa() {
         let mut vmm = create_dummy_vmm();
-        let vdpa_config = VdpaConfig::parse("path=/dev/vhost-vdpa,num_queues=2").unwrap();
+        let vdpa_config =
+            VdpaConfig::parse("path=/dev/vhost-vdpa,num_queues=2").unwrap();
 
         assert_matches!(
             vmm.vm_add_vdpa(vdpa_config.clone()),
@@ -4209,7 +4626,8 @@ pub(crate) mod tests {
     #[test]
     fn test_vmm_vm_cold_add_vsock() {
         let mut vmm = create_dummy_vmm();
-        let vsock_config = VsockConfig::parse("socket=/tmp/sock,cid=3,iommu=on").unwrap();
+        let vsock_config =
+            VsockConfig::parse("socket=/tmp/sock,cid=3,iommu=on").unwrap();
 
         assert_matches!(
             vmm.vm_add_vsock(vsock_config.clone()),
@@ -4343,7 +4761,8 @@ pub(crate) mod tests {
             "Expected `Err(MemoryZoneUpdateError::MultipleUpdates(\"zone1\"))` but got {result:?}"
         );
 
-        // The update works. Result is okay and the update is written to the config
+        // The update works. Result is okay and the update is written to the
+        // config
         dummy_config.memory.zones = Box::new([
             MemoryZoneConfig {
                 host_numa_node: Some(0),

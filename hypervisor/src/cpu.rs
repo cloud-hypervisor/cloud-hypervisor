@@ -19,20 +19,40 @@ use thiserror::Error;
 #[cfg(not(target_arch = "riscv64"))]
 use vm_memory::GuestAddress;
 
+use crate::CpuState;
+use crate::HypervisorType;
+use crate::MpState;
 #[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
 use crate::RegList;
+use crate::StandardRegisters;
 #[cfg(target_arch = "aarch64")]
 use crate::VcpuInit;
 #[cfg(target_arch = "aarch64")]
 use crate::arch::aarch64::ExtendedReg;
 #[cfg(target_arch = "x86_64")]
-use crate::arch::x86::{CpuIdEntry, FpuState, LapicState, MsrEntry, SpecialRegisters};
+use crate::arch::x86::CpuIdEntry;
+#[cfg(target_arch = "x86_64")]
+use crate::arch::x86::FpuState;
+#[cfg(target_arch = "x86_64")]
+use crate::arch::x86::LapicState;
+#[cfg(target_arch = "x86_64")]
+use crate::arch::x86::MsrEntry;
+#[cfg(target_arch = "x86_64")]
+use crate::arch::x86::SpecialRegisters;
 #[cfg(all(feature = "kvm", feature = "sev_snp"))]
 use crate::kvm::GpaRangeValidationError;
-use crate::{CpuState, HypervisorType, MpState, StandardRegisters};
 
 #[cfg(target_arch = "x86_64")]
-#[derive(Copy, Clone, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[derive(
+    Copy,
+    Clone,
+    Debug,
+    Default,
+    Eq,
+    PartialEq,
+    serde::Deserialize,
+    serde::Serialize,
+)]
 pub enum CpuVendor {
     #[default]
     Unknown,
@@ -246,7 +266,8 @@ pub enum HypervisorCpuError {
     GetNestedState(#[source] Box<dyn StdError + Send + Sync>),
     #[error("Failed to set nested guest state")]
     SetNestedState(#[source] Box<dyn StdError + Send + Sync>),
-    /// Error returned if validating the guest GPA range when serving KVM_HC_MAP_GPA_RANGE fails.
+    /// Error returned if validating the guest GPA range when serving
+    /// KVM_HC_MAP_GPA_RANGE fails.
     #[cfg(all(feature = "kvm", feature = "sev_snp"))]
     #[error("Failed to validate the guest address range")]
     HcMapGpaRange(#[source] GpaRangeValidationError),
@@ -298,10 +319,12 @@ pub trait Vcpu: Send + Sync {
     /// X86 specific call to retrieve the CPUID registers.
     fn get_cpuid2(&self, num_entries: usize) -> Result<Vec<CpuIdEntry>>;
     #[cfg(target_arch = "x86_64")]
-    /// Returns the state of the LAPIC (Local Advanced Programmable Interrupt Controller).
+    /// Returns the state of the LAPIC (Local Advanced Programmable Interrupt
+    /// Controller).
     fn get_lapic(&self) -> Result<LapicState>;
     #[cfg(target_arch = "x86_64")]
-    /// Sets the state of the LAPIC (Local Advanced Programmable Interrupt Controller).
+    /// Sets the state of the LAPIC (Local Advanced Programmable Interrupt
+    /// Controller).
     fn set_lapic(&self, lapic: &LapicState) -> Result<()>;
     #[cfg(target_arch = "x86_64")]
     /// Returns the model-specific registers (MSR) for this vCPU.
@@ -319,9 +342,14 @@ pub trait Vcpu: Send + Sync {
     fn notify_guest_clock_paused(&self) -> Result<()> {
         Ok(())
     }
-    /// Sets debug registers to set hardware breakpoints and/or enable single step.
+    /// Sets debug registers to set hardware breakpoints and/or enable single
+    /// step.
     #[cfg(not(target_arch = "riscv64"))]
-    fn set_guest_debug(&self, _addrs: &[GuestAddress], _singlestep: bool) -> Result<()> {
+    fn set_guest_debug(
+        &self,
+        _addrs: &[GuestAddress],
+        _singlestep: bool,
+    ) -> Result<()> {
         Err(HypervisorCpuError::SetDebugRegsUnimplemented)
     }
     /// Sets the type of CPU to be exposed to the guest and optional features.
@@ -358,7 +386,8 @@ pub trait Vcpu: Send + Sync {
     /// Gets the value of a system register
     #[cfg(target_arch = "aarch64")]
     fn get_sys_reg(&self, sys_reg: u32) -> Result<u64>;
-    /// Gets the guest virtual counter (`CNTVCT_EL0`) via `KVM_REG_ARM_TIMER_CNT`.
+    /// Gets the guest virtual counter (`CNTVCT_EL0`) via
+    /// `KVM_REG_ARM_TIMER_CNT`.
     #[cfg(all(target_arch = "aarch64", feature = "kvm"))]
     fn get_cntvct(&self) -> Result<u64>;
     /// Sets the guest virtual counter (`CNTVCT_EL0`).
@@ -391,7 +420,8 @@ pub trait Vcpu: Send + Sync {
     /// Set the vCPU state.
     /// This function is required when restoring the VM
     fn set_state(&self, state: &CpuState) -> Result<()>;
-    /// Triggers the running of the current virtual CPU returning an exit reason.
+    /// Triggers the running of the current virtual CPU returning an exit
+    /// reason.
     fn run(&mut self) -> result::Result<VmExit, HypervisorCpuError>;
     #[cfg(target_arch = "x86_64")]
     /// Translate guest virtual address to guest physical address

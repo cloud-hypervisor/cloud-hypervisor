@@ -20,25 +20,37 @@
 
 use std::cmp::min;
 use std::collections::BTreeMap;
+use std::io;
+use std::mem;
 use std::os::unix::fs::FileExt;
-use std::sync::{Arc, RwLock};
-use std::{io, mem};
+use std::sync::Arc;
+use std::sync::RwLock;
 
-use libc::{EINVAL, EIO};
+use libc::EINVAL;
+use libc::EIO;
 use vmm_sys_util::write_zeroes::WriteZeroesAt;
 
+use super::QcowHeader;
 use super::decoder::Decoder;
-use super::header::{MAX_QCOW_FILE_SIZE, MAX_RAM_POINTER_TABLE_SIZE};
+use super::header::MAX_QCOW_FILE_SIZE;
+use super::header::MAX_RAM_POINTER_TABLE_SIZE;
 use super::qcow_raw_file::QcowRawFile;
+use super::refcount;
 use super::refcount::RefCount;
-use super::util::{
-    cluster_addr_is_valid, compressed_cluster_range_is_valid, l1_entry_make,
-    l2_entry_compressed_cluster_layout, l2_entry_is_compressed, l2_entry_is_empty,
-    l2_entry_is_zero, l2_entry_make_std, l2_entry_make_zero, l2_entry_make_zero_plain,
-    l2_entry_std_cluster_addr,
-};
-use super::vec_cache::{CacheMap, Cacheable, VecCache};
-use super::{QcowHeader, refcount};
+use super::util::cluster_addr_is_valid;
+use super::util::compressed_cluster_range_is_valid;
+use super::util::l1_entry_make;
+use super::util::l2_entry_compressed_cluster_layout;
+use super::util::l2_entry_is_compressed;
+use super::util::l2_entry_is_empty;
+use super::util::l2_entry_is_zero;
+use super::util::l2_entry_make_std;
+use super::util::l2_entry_make_zero;
+use super::util::l2_entry_make_zero_plain;
+use super::util::l2_entry_std_cluster_addr;
+use super::vec_cache::CacheMap;
+use super::vec_cache::Cacheable;
+use super::vec_cache::VecCache;
 
 /// Counts references to metadata clusters, including duplicate pointers.
 /// Ordered offsets keep overlap checks independent of the table length.
@@ -59,7 +71,8 @@ impl ClusterOffsets {
             return;
         }
         if old != 0 {
-            let count = self.0.get_mut(&old).expect("Metadata offset is indexed");
+            let count =
+                self.0.get_mut(&old).expect("Metadata offset is indexed");
             *count -= 1;
             if *count == 0 {
                 self.0.remove(&old);
@@ -101,13 +114,22 @@ pub(super) struct MetadataLayout<'a> {
 }
 
 impl<'a> MetadataLayout<'a> {
-    pub(super) fn new(header: &'a QcowHeader, l2_offsets: &'a ClusterOffsets) -> Self {
+    pub(super) fn new(
+        header: &'a QcowHeader,
+        l2_offsets: &'a ClusterOffsets,
+    ) -> Self {
         Self { header, l2_offsets }
     }
 
-    pub(super) fn overlaps(&self, addr: u64, size: u64, exclude_l2: Option<u64>) -> bool {
+    pub(super) fn overlaps(
+        &self,
+        addr: u64,
+        size: u64,
+        exclude_l2: Option<u64>,
+    ) -> bool {
         let cluster_size = 1u64 << self.header.cluster_bits;
-        let l1_clusters = (u64::from(self.header.l1_size) * 8).div_ceil(cluster_size);
+        let l1_clusters =
+            (u64::from(self.header.l1_size) * 8).div_ceil(cluster_size);
         addr < cluster_size
             || ranges_overlap(
                 addr,
@@ -133,14 +155,17 @@ impl<'a> MetadataLayout<'a> {
         exclude_l2: Option<u64>,
         refcounts: &RefCount,
     ) -> bool {
-        self.overlaps(addr, size, exclude_l2) || refcounts.overlaps_blocks(addr, size)
+        self.overlaps(addr, size, exclude_l2)
+            || refcounts.overlaps_blocks(addr, size)
     }
 }
 
 pub(super) fn metadata_tables_are_disjoint(header: &QcowHeader) -> bool {
     let cluster_size = 1u64 << header.cluster_bits;
-    let l1_size = (u64::from(header.l1_size) * 8).div_ceil(cluster_size) * cluster_size;
-    let refcount_size = u64::from(header.refcount_table_clusters) * cluster_size;
+    let l1_size =
+        (u64::from(header.l1_size) * 8).div_ceil(cluster_size) * cluster_size;
+    let refcount_size =
+        u64::from(header.refcount_table_clusters) * cluster_size;
     (l1_size == 0 || header.l1_table_offset >= cluster_size)
         && header.refcount_table_offset >= cluster_size
         && header.l1_table_offset.checked_add(l1_size).is_some()
@@ -347,7 +372,8 @@ impl QcowMetadata {
         // Fast path, try all chunks under read lock
         while mapped < total_length {
             let curr_addr = address + mapped as u64;
-            let offset_in_cluster = inner.raw_file.cluster_offset(curr_addr) as usize;
+            let offset_in_cluster =
+                inner.raw_file.cluster_offset(curr_addr) as usize;
             let count = min(
                 total_length - mapped,
                 cluster_size as usize - offset_in_cluster,
@@ -367,7 +393,8 @@ impl QcowMetadata {
             return Ok(mappings);
         }
 
-        // Slow path, drop read lock, take write lock, redo from where we stopped
+        // Slow path, drop read lock, take write lock, redo from where we
+        // stopped
         drop(inner);
         let mut inner = self.inner.write().unwrap();
 
@@ -378,13 +405,18 @@ impl QcowMetadata {
 
         while mapped < total_length {
             let curr_addr = address + mapped as u64;
-            let offset_in_cluster = inner.raw_file.cluster_offset(curr_addr) as usize;
+            let offset_in_cluster =
+                inner.raw_file.cluster_offset(curr_addr) as usize;
             let count = min(
                 total_length - mapped,
                 cluster_size as usize - offset_in_cluster,
             );
 
-            mappings.push(inner.map_read_with_populate(curr_addr, count, has_backing_file)?);
+            mappings.push(inner.map_read_with_populate(
+                curr_addr,
+                count,
+                has_backing_file,
+            )?);
             mapped += count;
         }
 
@@ -411,13 +443,15 @@ impl QcowMetadata {
             let (cluster_begin, cluster_size) = {
                 let mut inner = self.inner.write().unwrap();
                 let lookup = inner.lookup_write(address)?;
-                // Only the mapping of an unallocated cluster takes backing data.
+                // Only the mapping of an unallocated cluster takes backing
+                // data.
                 if !l2_entry_is_empty(lookup.l2_entry) {
                     let ClusterWriteMapping::Allocated { offset } =
                         inner.map_write_entry(address, lookup, None)?;
                     return inner.raw_file.file().write_all_at(data, offset);
                 }
-                let cluster_begin = address - inner.raw_file.cluster_offset(address);
+                let cluster_begin =
+                    address - inner.raw_file.cluster_offset(address);
                 (cluster_begin, inner.raw_file.cluster_size() as usize)
             };
             let mut cluster = vec![0u8; cluster_size];
@@ -425,7 +459,8 @@ impl QcowMetadata {
             backing_data = Some(cluster);
         }
         let mut inner = self.inner.write().unwrap();
-        let ClusterWriteMapping::Allocated { offset } = inner.map_write(address, backing_data)?;
+        let ClusterWriteMapping::Allocated { offset } =
+            inner.map_write(address, backing_data)?;
         inner.raw_file.file().write_all_at(data, offset)
     }
 
@@ -499,7 +534,8 @@ impl QcowMetadata {
         let mut nwritten = 0usize;
         while nwritten < write_count {
             let curr_addr = address + nwritten as u64;
-            let offset_in_cluster = inner.raw_file.cluster_offset(curr_addr) as usize;
+            let offset_in_cluster =
+                inner.raw_file.cluster_offset(curr_addr) as usize;
             let count = min(
                 write_count - nwritten,
                 cluster_size as usize - offset_in_cluster,
@@ -525,7 +561,8 @@ impl QcowMetadata {
                 if inner.header.version == 2
                     && backing_file.is_none()
                     && matches!(
-                        inner.map_read_with_populate(curr_addr, count, false)?,
+                        inner
+                            .map_read_with_populate(curr_addr, count, false)?,
                         ClusterReadMapping::Zero { .. }
                     )
                 {
@@ -641,7 +678,10 @@ impl QcowState {
         // the metadata lock.
         if l2_entry_is_compressed(l2_entry) {
             let (host_offset, compressed_size) =
-                l2_entry_compressed_cluster_layout(l2_entry, self.header.cluster_bits);
+                l2_entry_compressed_cluster_layout(
+                    l2_entry,
+                    self.header.cluster_bits,
+                );
             if !self.is_valid_compressed_range(host_offset, compressed_size) {
                 // Fall through to write lock path which sets the corrupt bit
                 return Ok(None);
@@ -697,7 +737,11 @@ impl QcowState {
         };
 
         if l2_addr_disk == 0 {
-            return Ok(self.unallocated_read_mapping(address, count, has_backing_file));
+            return Ok(self.unallocated_read_mapping(
+                address,
+                count,
+                has_backing_file,
+            ));
         }
 
         // Populate cache if needed as this does I/O via the metadata raw file
@@ -779,7 +823,8 @@ impl QcowState {
             l2_entry,
         } = lookup;
         let cluster_addr = if l2_entry_is_compressed(l2_entry) {
-            // Compressed cluster: decompress into a new cluster, then free the old data
+            // Compressed cluster: decompress into a new cluster, then free the
+            // old data
 
             let decompressed_cluster = self.decompress_l2_cluster(l2_entry)?;
             let cluster_addr = self.append_data_cluster(None)?;
@@ -802,7 +847,9 @@ impl QcowState {
             self.update_cluster_addr(l1_index, l2_index, cluster_addr)?;
             self.deallocate_compressed_cluster(l2_entry)?;
             cluster_addr
-        } else if l2_entry_is_zero(l2_entry) && l2_entry_std_cluster_addr(l2_entry) != 0 {
+        } else if l2_entry_is_zero(l2_entry)
+            && l2_entry_std_cluster_addr(l2_entry) != 0
+        {
             // Preallocated zero cluster: zero and reuse it if this entry is its
             // only reference, otherwise write into a new cluster
 
@@ -821,7 +868,10 @@ impl QcowState {
                     let cluster_addr = self.append_zeroed_data_cluster()?;
                     self.update_cluster_addr(l1_index, l2_index, cluster_addr)?;
                     if refcount > 1 {
-                        self.set_cluster_refcount_track_freed(old_addr, refcount - 1)?;
+                        self.set_cluster_refcount_track_freed(
+                            old_addr,
+                            refcount - 1,
+                        )?;
                     }
                     cluster_addr
                 }
@@ -882,12 +932,13 @@ impl QcowState {
             cluster_addr,
             self.raw_file.cluster_size(),
             self.refcounts.max_valid_cluster_offset(),
-        ) && !MetadataLayout::new(&self.header, &self.l2_offsets).overlaps_metadata(
-            cluster_addr,
-            self.raw_file.cluster_size(),
-            None,
-            &self.refcounts,
-        )
+        ) && !MetadataLayout::new(&self.header, &self.l2_offsets)
+            .overlaps_metadata(
+                cluster_addr,
+                self.raw_file.cluster_size(),
+                None,
+                &self.refcounts,
+            )
     }
 
     fn is_valid_compressed_range(&self, addr: u64, size: usize) -> bool {
@@ -896,15 +947,15 @@ impl QcowState {
             size,
             self.raw_file.cluster_size(),
             self.refcounts.max_valid_cluster_offset(),
-        ) && !MetadataLayout::new(&self.header, &self.l2_offsets).overlaps_metadata(
-            addr,
-            size as u64,
-            None,
-            &self.refcounts,
-        )
+        ) && !MetadataLayout::new(&self.header, &self.l2_offsets)
+            .overlaps_metadata(addr, size as u64, None, &self.refcounts)
     }
 
-    fn reject_invalid_compressed_range(&mut self, addr: u64, size: usize) -> io::Result<()> {
+    fn reject_invalid_compressed_range(
+        &mut self,
+        addr: u64,
+        size: usize,
+    ) -> io::Result<()> {
         if self.is_valid_compressed_range(addr, size) {
             Ok(())
         } else {
@@ -913,7 +964,10 @@ impl QcowState {
         }
     }
 
-    fn reject_invalid_data_cluster_offset(&mut self, cluster_addr: u64) -> io::Result<()> {
+    fn reject_invalid_data_cluster_offset(
+        &mut self,
+        cluster_addr: u64,
+    ) -> io::Result<()> {
         if self.is_valid_data_cluster_offset(cluster_addr) {
             Ok(())
         } else {
@@ -951,28 +1005,42 @@ impl QcowState {
     }
 
     /// Populates the L2 cache for read operations without allocation.
-    fn cache_l2_cluster(&mut self, l1_index: usize, l2_addr_disk: u64) -> io::Result<()> {
+    fn cache_l2_cluster(
+        &mut self,
+        l1_index: usize,
+        l2_addr_disk: u64,
+    ) -> io::Result<()> {
         if !self.l2_cache.contains_key(l1_index) {
             self.reject_invalid_l2_table_offset(l2_addr_disk)?;
-            let l2_table =
-                VecCache::from_vec(self.raw_file.read_pointer_cluster(l2_addr_disk, None)?);
+            let l2_table = VecCache::from_vec(
+                self.raw_file.read_pointer_cluster(l2_addr_disk, None)?,
+            );
             self.insert_l2_table(l1_index, l2_table)?;
         }
         Ok(())
     }
 
     /// Populates the L2 cache for write operations and may allocate a new
-    /// L2 table, establishing its refcount ownership before L1 can reference it.
-    fn cache_l2_cluster_alloc(&mut self, l1_index: usize, l2_addr_disk: u64) -> io::Result<()> {
+    /// L2 table, establishing its refcount ownership before L1 can reference
+    /// it.
+    fn cache_l2_cluster_alloc(
+        &mut self,
+        l1_index: usize,
+        l2_addr_disk: u64,
+    ) -> io::Result<()> {
         if !self.l2_cache.contains_key(l1_index) {
             let (l2_table, new_addr) = if l2_addr_disk == 0 {
-                // Set the new L2 table's refcount to 1 before the L1 entry points at it.
+                // Set the new L2 table's refcount to 1 before the L1 entry
+                // points at it.
                 let new_addr = self.append_data_cluster(None)?;
                 (VecCache::new(self.l2_entries as usize), Some(new_addr))
             } else {
                 self.reject_invalid_l2_table_offset(l2_addr_disk)?;
                 (
-                    VecCache::from_vec(self.raw_file.read_pointer_cluster(l2_addr_disk, None)?),
+                    VecCache::from_vec(
+                        self.raw_file
+                            .read_pointer_cluster(l2_addr_disk, None)?,
+                    ),
                     None,
                 )
             };
@@ -989,7 +1057,11 @@ impl QcowState {
         Ok(())
     }
 
-    fn insert_l2_table(&mut self, index: usize, table: VecCache<u64>) -> io::Result<()> {
+    fn insert_l2_table(
+        &mut self,
+        index: usize,
+        table: VecCache<u64>,
+    ) -> io::Result<()> {
         let Self {
             raw_file,
             header,
@@ -1012,7 +1084,10 @@ impl QcowState {
     }
 
     /// Allocates a new cluster from the free list or by extending the file.
-    fn get_new_cluster(&mut self, initial_data: Option<Vec<u8>>) -> io::Result<u64> {
+    fn get_new_cluster(
+        &mut self,
+        initial_data: Option<Vec<u8>>,
+    ) -> io::Result<u64> {
         if let Some(free_cluster) = self.avail_clusters.pop() {
             self.reject_invalid_data_cluster_offset(free_cluster)?;
             if let Some(initial_data) = initial_data {
@@ -1053,7 +1128,10 @@ impl QcowState {
 
     /// Allocates a cluster and sets its refcount to 1. A cluster this fails
     /// to claim goes back to the allocator.
-    fn append_data_cluster(&mut self, initial_data: Option<Vec<u8>>) -> io::Result<u64> {
+    fn append_data_cluster(
+        &mut self,
+        initial_data: Option<Vec<u8>>,
+    ) -> io::Result<u64> {
         let new_addr = self.get_new_cluster(initial_data)?;
         if let Err(e) = self.set_cluster_refcount_track_freed(new_addr, 1) {
             self.release_unreferenced_cluster(new_addr);
@@ -1062,7 +1140,8 @@ impl QcowState {
         Ok(new_addr)
     }
 
-    /// Allocates a data cluster and zeroes it without building a cluster-sized buffer.
+    /// Allocates a data cluster and zeroes it without building a cluster-sized
+    /// buffer.
     fn append_zeroed_data_cluster(&mut self) -> io::Result<u64> {
         let new_addr = self.get_new_cluster(None)?;
         let cluster_size = self.raw_file.cluster_size() as usize;
@@ -1111,7 +1190,8 @@ impl QcowState {
         // Prepare the replacement L2 contents before switching L1. If the
         // old-table refcount drop then fails, sync_caches() can still write a
         // complete replacement table rather than publishing an empty cluster.
-        self.l2_cache.get_mut(l1_index).unwrap()[l2_index] = l2_entry_make_std(cluster_addr);
+        self.l2_cache.get_mut(l1_index).unwrap()[l2_index] =
+            l2_entry_make_std(cluster_addr);
 
         if let Some((old_l2, new_addr)) = relocation {
             self.set_l2_table_addr(l1_index, new_addr);
@@ -1134,7 +1214,9 @@ impl QcowState {
         }
 
         if new_size < current_size {
-            return Err(io::Error::other("shrinking QCOW2 images is not supported"));
+            return Err(io::Error::other(
+                "shrinking QCOW2 images is not supported",
+            ));
         }
 
         if new_size > MAX_QCOW_FILE_SIZE {
@@ -1156,7 +1238,10 @@ impl QcowState {
         }
         let needed_l1_entries = needed_l1_entries as u32;
         self.header
-            .validate_table_geometry(new_size, self.header.l1_size.max(needed_l1_entries))
+            .validate_table_geometry(
+                new_size,
+                self.header.l1_size.max(needed_l1_entries),
+            )
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
 
         if needed_l1_entries > self.header.l1_size {
@@ -1165,16 +1250,19 @@ impl QcowState {
 
         self.header.size = new_size;
 
-        self.header
-            .update(self.raw_file.file_mut())
-            .map_err(|e| io::Error::other(format!("failed to write header during resize: {e}")))?;
+        self.header.update(self.raw_file.file_mut()).map_err(|e| {
+            io::Error::other(format!(
+                "failed to write header during resize: {e}"
+            ))
+        })?;
 
         self.raw_file.file_mut().sync_all()?;
 
         Ok(())
     }
 
-    /// Grows the L1 table to accommodate at least the requested number of entries.
+    /// Grows the L1 table to accommodate at least the requested number of
+    /// entries.
     fn grow_l1_table(&mut self, new_l1_size: u32) -> io::Result<()> {
         // Make relocated L2 tables durable before the new L1 points at them.
         self.sync_caches()?;
@@ -1194,26 +1282,33 @@ impl QcowState {
                 .ok_or_else(|| io::Error::from_raw_os_error(EINVAL))?,
         );
         let new_l1_size_bytes = new_l1_clusters * cluster_size;
-        if MetadataLayout::new(&self.header, &self.l2_offsets).overlaps_metadata(
-            new_l1_offset,
-            new_l1_size_bytes,
-            None,
-            &self.refcounts,
-        ) {
+        if MetadataLayout::new(&self.header, &self.l2_offsets)
+            .overlaps_metadata(
+                new_l1_offset,
+                new_l1_size_bytes,
+                None,
+                &self.refcounts,
+            )
+        {
             self.set_corrupt_bit_best_effort();
             return Err(io::Error::from_raw_os_error(EIO));
         }
         let new_file_end = new_l1_offset
             .checked_add(new_l1_size_bytes)
             .ok_or_else(|| io::Error::from_raw_os_error(EINVAL))?;
-        if new_file_end - cluster_size > self.refcounts.max_valid_cluster_offset() {
+        if new_file_end - cluster_size
+            > self.refcounts.max_valid_cluster_offset()
+        {
             return Err(io::Error::from_raw_os_error(libc::ENOSPC));
         }
         self.raw_file.file_mut().set_len(new_file_end)?;
 
         // Set refcounts for the contiguous range
         for i in 0..new_l1_clusters {
-            self.set_cluster_refcount_track_freed(new_l1_offset + i * cluster_size, 1)?;
+            self.set_cluster_refcount_track_freed(
+                new_l1_offset + i * cluster_size,
+                1,
+            )?;
         }
 
         let mut new_l1_data = vec![0u64; new_l1_size as usize];
@@ -1230,7 +1325,9 @@ impl QcowState {
                         MetadataLayout::new(&self.header, &self.l2_offsets),
                     )
                     .map_err(|e| {
-                        io::Error::other(format!("failed to get refcount during resize: {e}"))
+                        io::Error::other(format!(
+                            "failed to get refcount during resize: {e}"
+                        ))
                     })?;
                 *l2_addr = l1_entry_make(*l2_addr, refcount == 1);
             }
@@ -1245,9 +1342,11 @@ impl QcowState {
         self.header.l1_size = new_l1_size;
         self.header.l1_table_offset = new_l1_offset;
 
-        self.header
-            .update(self.raw_file.file_mut())
-            .map_err(|e| io::Error::other(format!("failed to write header during resize: {e}")))?;
+        self.header.update(self.raw_file.file_mut()).map_err(|e| {
+            io::Error::other(format!(
+                "failed to write header during resize: {e}"
+            ))
+        })?;
 
         self.raw_file.file_mut().sync_all()?;
 
@@ -1302,7 +1401,8 @@ impl QcowState {
         if l2_addr_disk == 0 {
             if zero_marker {
                 self.cache_l2_cluster_alloc(l1_index, l2_addr_disk)?;
-                self.l2_cache.get_mut(l1_index).unwrap()[l2_index] = dealloc_entry;
+                self.l2_cache.get_mut(l1_index).unwrap()[l2_index] =
+                    dealloc_entry;
             }
             return Ok(None);
         }
@@ -1312,7 +1412,8 @@ impl QcowState {
         let l2_entry = self.l2_cache.get(l1_index).unwrap()[l2_index];
         if l2_entry_is_empty(l2_entry) {
             if zero_marker {
-                self.l2_cache.get_mut(l1_index).unwrap()[l2_index] = dealloc_entry;
+                self.l2_cache.get_mut(l1_index).unwrap()[l2_index] =
+                    dealloc_entry;
             }
             return Ok(None);
         }
@@ -1346,7 +1447,8 @@ impl QcowState {
                 return Ok(Some(cluster_addr));
             }
         } else if refcount == 1 {
-            self.l2_cache.get_mut(l1_index).unwrap()[l2_index] = l2_entry_make_zero(cluster_addr);
+            self.l2_cache.get_mut(l1_index).unwrap()[l2_index] =
+                l2_entry_make_zero(cluster_addr);
         } else {
             self.set_cluster_refcount_track_freed(cluster_addr, refcount - 1)?;
             self.l2_cache.get_mut(l1_index).unwrap()[l2_index] = dealloc_entry;
@@ -1377,14 +1479,22 @@ impl QcowState {
     }
 
     /// Sets refcount for a cluster, tracking any newly freed clusters.
-    fn set_cluster_refcount_track_freed(&mut self, address: u64, refcount: u64) -> io::Result<()> {
+    fn set_cluster_refcount_track_freed(
+        &mut self,
+        address: u64,
+        refcount: u64,
+    ) -> io::Result<()> {
         let mut newly_unref = self.set_cluster_refcount(address, refcount)?;
         self.unref_clusters.append(&mut newly_unref);
         Ok(())
     }
 
     /// Sets the refcount for a cluster. Returns freed cluster addresses.
-    fn set_cluster_refcount(&mut self, address: u64, refcount: u64) -> io::Result<Vec<u64>> {
+    fn set_cluster_refcount(
+        &mut self,
+        address: u64,
+        refcount: u64,
+    ) -> io::Result<Vec<u64>> {
         let mut unref_clusters = Vec::new();
         // A refcount block that moves needs two more updates, one for the
         // cluster it leaves and one for the cluster it moves to. Those can
@@ -1422,7 +1532,9 @@ impl QcowState {
                     Err(refcount::Error::NeedCluster(addr)) => {
                         new_cluster = Some((
                             addr,
-                            VecCache::from_vec(self.raw_file.read_refcount_block(addr)?),
+                            VecCache::from_vec(
+                                self.raw_file.read_refcount_block(addr)?,
+                            ),
                         ));
                     }
                     Err(refcount::Error::NeedNewCluster) => {
@@ -1430,7 +1542,9 @@ impl QcowState {
                         pending.push((addr, 1));
                         new_cluster = Some((
                             addr,
-                            VecCache::new(self.refcounts.refcounts_per_block() as usize),
+                            VecCache::new(
+                                self.refcounts.refcounts_per_block() as usize
+                            ),
                         ));
                     }
                     Err(refcount::Error::ReadingRefCounts(e)) => {
@@ -1454,7 +1568,9 @@ impl QcowState {
 
     /// Flushes all dirty metadata to disk.
     fn sync_caches(&mut self) -> io::Result<()> {
-        for (l1_index, l2_table) in self.l2_cache.iter_mut().filter(|(_k, v)| v.dirty()) {
+        for (l1_index, l2_table) in
+            self.l2_cache.iter_mut().filter(|(_k, v)| v.dirty())
+        {
             write_l2_table(
                 &mut self.raw_file,
                 &mut self.header,
@@ -1483,7 +1599,11 @@ impl QcowState {
                     } else {
                         let refcount = refcounts
                             .get_cluster_refcount(raw_file, l2_addr, layout)
-                            .map_err(|e| io::Error::other(super::Error::GettingRefcount(e)))?;
+                            .map_err(|e| {
+                                io::Error::other(super::Error::GettingRefcount(
+                                    e,
+                                ))
+                            })?;
                         Ok(l1_entry_make(l2_addr, refcount == 1))
                     }
                 },
@@ -1504,7 +1624,10 @@ impl QcowState {
     /// Decompresses a compressed cluster, returning the raw decompressed bytes.
     fn decompress_l2_cluster(&mut self, l2_entry: u64) -> io::Result<Vec<u8>> {
         let (compressed_addr, compressed_size) =
-            l2_entry_compressed_cluster_layout(l2_entry, self.header.cluster_bits);
+            l2_entry_compressed_cluster_layout(
+                l2_entry,
+                self.header.cluster_bits,
+            );
         self.reject_invalid_compressed_range(compressed_addr, compressed_size)?;
         let mut compressed = vec![0u8; compressed_size];
         self.raw_file
@@ -1527,9 +1650,15 @@ impl QcowState {
     }
 
     /// Deallocates the clusters spanned by a compressed L2 entry.
-    fn deallocate_compressed_cluster(&mut self, l2_entry: u64) -> io::Result<()> {
+    fn deallocate_compressed_cluster(
+        &mut self,
+        l2_entry: u64,
+    ) -> io::Result<()> {
         let (compressed_addr, compressed_size) =
-            l2_entry_compressed_cluster_layout(l2_entry, self.header.cluster_bits);
+            l2_entry_compressed_cluster_layout(
+                l2_entry,
+                self.header.cluster_bits,
+            );
         self.reject_invalid_compressed_range(compressed_addr, compressed_size)?;
         let cluster_size = self.raw_file.cluster_size();
 
@@ -1565,10 +1694,15 @@ impl QcowState {
 mod tests {
     use std::assert_matches;
 
-    use super::super::test_util::{
-        TestImage, WritebackPath, compressed_l2_entry, dirty_table_cache, header_field, read_u64_at,
-    };
-    use super::{Cacheable, ClusterOffsets, MetadataLayout};
+    use super::super::test_util::TestImage;
+    use super::super::test_util::WritebackPath;
+    use super::super::test_util::compressed_l2_entry;
+    use super::super::test_util::dirty_table_cache;
+    use super::super::test_util::header_field;
+    use super::super::test_util::read_u64_at;
+    use super::Cacheable;
+    use super::ClusterOffsets;
+    use super::MetadataLayout;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum MetadataTarget {
@@ -1634,7 +1768,10 @@ mod tests {
     }
 
     // Restrict allocation without changing the free lists or flushing caches.
-    fn limit_growth(state: &mut super::QcowState, additional_clusters: u64) -> u64 {
+    fn limit_growth(
+        state: &mut super::QcowState,
+        additional_clusters: u64,
+    ) -> u64 {
         let cluster_size = state.raw_file.cluster_size();
         let file_clusters = state
             .raw_file
@@ -1655,8 +1792,10 @@ mod tests {
 
     #[test]
     fn metadata_layout_checks_partial_cluster_overlap() {
-        let header =
-            super::QcowHeader::create_for_size_path_and_cluster_bits(3, 512, None, 9).unwrap();
+        let header = super::QcowHeader::create_for_size_path_and_cluster_bits(
+            3, 512, None, 9,
+        )
+        .unwrap();
         let offsets = ClusterOffsets::new(&[2048]);
         let layout = MetadataLayout::new(&header, &offsets);
         assert!(!layout.overlaps(2047, 1, None));
@@ -1690,13 +1829,15 @@ mod tests {
             mut state,
         } = MetadataFixture::with_flushed_cluster(64 << 16);
         let cluster_size = state.raw_file.cluster_size();
-        let data_addr = super::l2_entry_std_cluster_addr(state.l2_cache.get(0).unwrap()[0]);
+        let data_addr =
+            super::l2_entry_std_cluster_addr(state.l2_cache.get(0).unwrap()[0]);
         temp.as_file()
             .write_all_at(&[0xa5; 512], data_addr)
             .unwrap();
         state.sync_caches().unwrap();
 
-        // Relocate L2 in memory, then grow L1 before that relocation is flushed.
+        // Relocate L2 in memory, then grow L1 before that relocation is
+        // flushed.
         let old_l2 = state.l1_table[0];
         state.map_write(cluster_size, None).unwrap();
         assert_ne!(state.l1_table[0], old_l2);
@@ -1728,7 +1869,9 @@ mod tests {
         for new_size in [
             super::MAX_QCOW_FILE_SIZE + 512,
             1 << 47, // Requires 2^32 L1 entries with 512-byte clusters.
-            (super::MAX_RAM_POINTER_TABLE_SIZE + 1) * cluster_size * (cluster_size / 8),
+            (super::MAX_RAM_POINTER_TABLE_SIZE + 1)
+                * cluster_size
+                * (cluster_size / 8),
         ] {
             assert_eq!(
                 state.resize(new_size).unwrap_err().kind(),
@@ -1747,8 +1890,13 @@ mod tests {
 
         let cluster_size = 512;
         let mut header =
-            super::QcowHeader::create_for_size_path_and_cluster_bits(3, 8 * cluster_size, None, 9)
-                .unwrap();
+            super::QcowHeader::create_for_size_path_and_cluster_bits(
+                3,
+                8 * cluster_size,
+                None,
+                9,
+            )
+            .unwrap();
         header.refcount_order = 6;
         let image = TestImage::from_header(&header);
         write_u64_at(
@@ -1765,7 +1913,8 @@ mod tests {
         let mut state = open_state(&image);
         let before = image.snapshot();
 
-        // L1 alone fits, but 64-bit refcounts push the combined tables over the limit.
+        // L1 alone fits, but 64-bit refcounts push the combined tables over the
+        // limit.
         let err = state.resize(1_126_400_000_000).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::InvalidInput);
         assert_matches!(
@@ -1792,7 +1941,8 @@ mod tests {
         let raw = temp.aligned_file();
         let header = super::QcowHeader::new(&raw).unwrap();
         assert_ne!(
-            header.incompatible_features & super::super::IncompatFeatures::DIRTY.bits(),
+            header.incompatible_features
+                & super::super::IncompatFeatures::DIRTY.bits(),
             0
         );
     }
@@ -1802,8 +1952,12 @@ mod tests {
         let cluster_size = 1 << 16;
         for cached_l2 in [false, true] {
             for length in [512, cluster_size as usize] {
-                let header =
-                    super::QcowHeader::create_for_size_and_path(2, 2 * cluster_size, None).unwrap();
+                let header = super::QcowHeader::create_for_size_and_path(
+                    2,
+                    2 * cluster_size,
+                    None,
+                )
+                .unwrap();
                 let image = TestImage::from_header(&header);
                 let mut state = open_state(&image);
                 if cached_l2 {
@@ -1829,15 +1983,23 @@ mod tests {
         struct UnreadableBacking;
 
         impl super::BackingRead for UnreadableBacking {
-            fn read_at(&self, _address: u64, _buf: &mut [u8]) -> io::Result<()> {
+            fn read_at(
+                &self,
+                _address: u64,
+                _buf: &mut [u8],
+            ) -> io::Result<()> {
                 Err(io::Error::other("Unexpected backing read"))
             }
         }
 
         let cluster_size = 1 << 16;
         for sparse in [false, true] {
-            let header =
-                super::QcowHeader::create_for_size_and_path(2, cluster_size, None).unwrap();
+            let header = super::QcowHeader::create_for_size_and_path(
+                2,
+                cluster_size,
+                None,
+            )
+            .unwrap();
             let image = TestImage::from_header(&header);
             let metadata = super::QcowMetadata::new(open_state(&image));
             let actions = metadata
@@ -1869,7 +2031,8 @@ mod tests {
             mut state,
         } = MetadataFixture::with_flushed_cluster(64 << 16);
         let cluster_size = state.raw_file.cluster_size();
-        let data_addr = super::l2_entry_std_cluster_addr(state.l2_cache.get(0).unwrap()[0]);
+        let data_addr =
+            super::l2_entry_std_cluster_addr(state.l2_cache.get(0).unwrap()[0]);
         // Two active L2 entries share a data cluster without any snapshots.
         state.l2_cache.get_mut(0).unwrap()[0] = data_addr;
         state.l2_cache.get_mut(0).unwrap()[1] = data_addr;
@@ -1901,7 +2064,8 @@ mod tests {
             image: _image,
             mut state,
         } = MetadataFixture::with_flushed_cluster(64 << 16);
-        let data_addr = super::l2_entry_std_cluster_addr(state.l2_cache.get(0).unwrap()[0]);
+        let data_addr =
+            super::l2_entry_std_cluster_addr(state.l2_cache.get(0).unwrap()[0]);
         // Leave the L2 entry pointing at a cluster with no reference count.
         state.set_cluster_refcount(data_addr, 0).unwrap();
 
@@ -1921,8 +2085,12 @@ mod tests {
         for shared_index in [1usize, 2] {
             for writable in [false, true] {
                 let temp = TestImage::new(2 * l2_coverage);
-                // Include an alias beyond virtual coverage in the declared L1 table.
-                temp.write_header_u32(header_field::L1_SIZE, (shared_index + 1) as u32);
+                // Include an alias beyond virtual coverage in the declared L1
+                // table.
+                temp.write_header_u32(
+                    header_field::L1_SIZE,
+                    (shared_index + 1) as u32,
+                );
                 let mut state = open_state(&temp);
                 let super::ClusterWriteMapping::Allocated { offset: data_addr } =
                     state.map_write(0, None).unwrap();
@@ -1950,7 +2118,8 @@ mod tests {
                     .open(temp.as_path())
                     .unwrap();
                 let raw = crate::AlignedFile::new(file, false);
-                let (mut state, _, _) = super::super::parser::parse_qcow(raw, 0, true).unwrap();
+                let (mut state, _, _) =
+                    super::super::parser::parse_qcow(raw, 0, true).unwrap();
                 state.l2_cache = super::super::vec_cache::CacheMap::new(1);
                 let before = temp.snapshot();
                 for address in [0, l2_coverage * shared_index as u64] {
@@ -1958,7 +2127,9 @@ mod tests {
                         continue;
                     }
                     let super::ClusterReadMapping::Allocated { offset, .. } =
-                        state.map_read_with_populate(address, 512, false).unwrap()
+                        state
+                            .map_read_with_populate(address, 512, false)
+                            .unwrap()
                     else {
                         panic!("Shared L2 table did not map the data cluster");
                     };
@@ -1970,10 +2141,16 @@ mod tests {
                         state.map_write(address, None).unwrap_err().kind(),
                         ErrorKind::Unsupported
                     );
-                    for (sparse, zero_marker) in [(false, false), (true, false), (true, true)] {
+                    for (sparse, zero_marker) in
+                        [(false, false), (true, false), (true, true)]
+                    {
                         assert_eq!(
                             state
-                                .deallocate_cluster(address, sparse, zero_marker)
+                                .deallocate_cluster(
+                                    address,
+                                    sparse,
+                                    zero_marker
+                                )
                                 .unwrap_err()
                                 .kind(),
                             ErrorKind::Unsupported,
@@ -2014,7 +2191,11 @@ mod tests {
             } else {
                 1
             };
-            let entry = compressed_l2_entry(addr, compressed_len, inner.header.cluster_bits);
+            let entry = compressed_l2_entry(
+                addr,
+                compressed_len,
+                inner.header.cluster_bits,
+            );
             inner.l2_cache.get_mut(0).unwrap()[0] = entry;
 
             assert!(inner.try_map_read(0, 1, false).unwrap().is_none());
@@ -2069,18 +2250,28 @@ mod tests {
 
                 let addr = target.offset(&inner);
                 // A single dirty entry makes eviction deterministic.
-                inner.l2_cache = dirty_table_cache(0, inner.l2_entries as usize);
+                inner.l2_cache =
+                    dirty_table_cache(0, inner.l2_entries as usize);
                 inner.set_l2_table_addr(0, addr);
-                let before =
-                    temp.snapshot_range(0..u64::from(super::super::header::V2_BARE_HEADER_SIZE));
+                let before = temp.snapshot_range(
+                    0..u64::from(super::super::header::V2_BARE_HEADER_SIZE),
+                );
 
                 let err = match path {
                     WritebackPath::Flush => inner.sync_caches(),
-                    WritebackPath::ReadEviction => inner.cache_l2_cluster(1, l2_addr),
-                    WritebackPath::WriteEviction => inner.cache_l2_cluster_alloc(1, l2_addr),
+                    WritebackPath::ReadEviction => {
+                        inner.cache_l2_cluster(1, l2_addr)
+                    }
+                    WritebackPath::WriteEviction => {
+                        inner.cache_l2_cluster_alloc(1, l2_addr)
+                    }
                 }
                 .unwrap_err();
-                assert_eq!(err.raw_os_error(), Some(libc::EIO), "{target:?}, {path:?}");
+                assert_eq!(
+                    err.raw_os_error(),
+                    Some(libc::EIO),
+                    "{target:?}, {path:?}"
+                );
                 assert!(inner.header.is_corrupt());
                 before.assert_unchanged(&temp);
             }
@@ -2137,7 +2328,8 @@ mod tests {
         } = MetadataFixture::with_flushed_cluster(64 << 16);
         let file_len = state.raw_file.physical_size().unwrap();
         let cluster_size = state.raw_file.cluster_size();
-        state.header.refcount_table_clusters = (file_len / cluster_size + 1) as u32;
+        state.header.refcount_table_clusters =
+            (file_len / cluster_size + 1) as u32;
         let err = state.grow_l1_table(state.header.l1_size + 1).unwrap_err();
         assert_eq!(err.raw_os_error(), Some(libc::EIO));
         assert_eq!(state.raw_file.physical_size().unwrap(), file_len);
@@ -2147,7 +2339,9 @@ mod tests {
     fn l1_growth_respects_refcount_coverage() {
         let cluster_size = 1 << 16;
         let entries_per_cluster = cluster_size / 8;
-        for (extra_clusters, l1_entries) in [(0, 2), (1, entries_per_cluster + 1)] {
+        for (extra_clusters, l1_entries) in
+            [(0, 2), (1, entries_per_cluster + 1)]
+        {
             let MetadataFixture { image, mut state } =
                 MetadataFixture::with_flushed_cluster(64 * cluster_size);
             limit_growth(&mut state, extra_clusters);
@@ -2230,7 +2424,8 @@ mod tests {
             "L1 must still reference the old table after the failed write"
         );
         assert!(
-            !inner.unref_clusters.contains(&live_l2) && !inner.avail_clusters.contains(&live_l2),
+            !inner.unref_clusters.contains(&live_l2)
+                && !inner.avail_clusters.contains(&live_l2),
             "a still-referenced L2 table must never enter the free lists"
         );
     }
@@ -2267,9 +2462,11 @@ mod tests {
             .expect_err("the write must fail with the allocator exhausted");
         assert_eq!(err.raw_os_error(), Some(libc::ENOSPC));
 
-        // Without this the loop below can pass on the first write's entry alone,
-        // never reaching the slot the failed write had to allocate.
-        let target_l1 = (l2_span / (cluster_size * (cluster_size / 8))) as usize;
+        // Without this the loop below can pass on the first write's entry
+        // alone, never reaching the slot the failed write had to
+        // allocate.
+        let target_l1 =
+            (l2_span / (cluster_size * (cluster_size / 8))) as usize;
         assert_ne!(
             inner.l1_table[target_l1], 0,
             "the failed write must have published its L2 table in L1[{target_l1}]"
@@ -2311,9 +2508,9 @@ mod tests {
         // add_cluster_end() appends at the aligned end of the file.
         let data_cluster = file_clusters * cluster_size;
 
-        let err = inner
-            .map_write(cluster_size, None)
-            .expect_err("the L2 relocation must fail with the allocator exhausted");
+        let err = inner.map_write(cluster_size, None).expect_err(
+            "the L2 relocation must fail with the allocator exhausted",
+        );
         assert_eq!(err.raw_os_error(), Some(libc::ENOSPC));
 
         let refcount = inner.cluster_refcount(data_cluster).unwrap();
@@ -2379,9 +2576,9 @@ mod tests {
         inner.avail_clusters.push(free[0]);
         inner.avail_clusters.push(free[1]);
 
-        let err = inner
-            .map_write(0, None)
-            .expect_err("the L2 relocation must fail with the allocator exhausted");
+        let err = inner.map_write(0, None).expect_err(
+            "the L2 relocation must fail with the allocator exhausted",
+        );
         assert_eq!(err.raw_os_error(), Some(libc::ENOSPC));
 
         assert_eq!(
@@ -2389,7 +2586,8 @@ mod tests {
             "L1 must still reference the old table after the failed write"
         );
         assert!(
-            !inner.unref_clusters.contains(&live_l2) && !inner.avail_clusters.contains(&live_l2),
+            !inner.unref_clusters.contains(&live_l2)
+                && !inner.avail_clusters.contains(&live_l2),
             "a still-referenced L2 table must never enter the free lists"
         );
     }
@@ -2433,11 +2631,13 @@ mod tests {
             let mut inner = open_state(&temp);
             assert_eq!(inner.l1_table[0], 0);
 
-            // Add exactly two addressable clusters and cap file growth there. On
-            // baseline the fresh L2 consumes the higher cluster, the data/refcount
-            // path consumes the lower one, and ENOSPC drops the deferred L2 owner.
-            // With ownership-before-publication the lower cluster can instead be
-            // consumed by refcount-block relocation before data allocation fails.
+            // Add exactly two addressable clusters and cap file growth there.
+            // On baseline the fresh L2 consumes the higher cluster,
+            // the data/refcount path consumes the lower one, and
+            // ENOSPC drops the deferred L2 owner.
+            // With ownership-before-publication the lower cluster can instead
+            // be consumed by refcount-block relocation before data
+            // allocation fails.
             let file_size = inner.raw_file.file_mut().metadata().unwrap().len();
             assert_eq!(file_size % cluster_size, 0);
             inner
@@ -2457,7 +2657,10 @@ mod tests {
             assert_eq!(err.raw_os_error(), Some(libc::ENOSPC));
 
             let live_l2 = inner.l1_table[0];
-            assert_ne!(live_l2, 0, "the failed write must have wired a fresh L2");
+            assert_ne!(
+                live_l2, 0,
+                "the failed write must have wired a fresh L2"
+            );
 
             let _metadata = super::QcowMetadata::new(inner);
             live_l2
@@ -2549,9 +2752,9 @@ mod tests {
         } = MetadataFixture::new(4 * cluster_size);
         assert_eq!(inner.l1_table[0], 0);
 
-        inner
-            .deallocate_cluster(0, true, true)
-            .expect("zero-marker deallocation must allocate its metadata table");
+        inner.deallocate_cluster(0, true, true).expect(
+            "zero-marker deallocation must allocate its metadata table",
+        );
         let live_l2 = inner.l1_table[0];
         assert_ne!(live_l2, 0);
         let refcount = inner.cluster_refcount(live_l2).unwrap();
@@ -2566,8 +2769,11 @@ mod tests {
         use std::os::unix::fs::FileExt;
 
         let cluster_size: u64 = 1 << 16;
-        // (refcount of the old cluster, reused in place, its refcount after the write)
-        for (refcount, reused, old_refcount) in [(0, false, 0), (1, true, 1), (2, false, 1)] {
+        // (refcount of the old cluster, reused in place, its refcount after the
+        // write)
+        for (refcount, reused, old_refcount) in
+            [(0, false, 0), (1, true, 1), (2, false, 1)]
+        {
             // Boring setup: a zero entry that keeps its old host cluster, which
             // gets the refcount under test.
             let MetadataFixture {
@@ -2660,13 +2866,15 @@ mod tests {
 
         let cluster_size: u64 = 512;
         let size: u64 = 64 << 20;
-        let mut header = super::QcowHeader::create_for_size_and_path(3, size, None).unwrap();
+        let mut header =
+            super::QcowHeader::create_for_size_and_path(3, size, None).unwrap();
         header.cluster_bits = 9;
         header.l1_size = size.div_ceil(cluster_size * cluster_size / 8) as u32;
         header.refcount_table_offset = cluster_size;
         header.refcount_table_clusters = 1;
         header.l1_table_offset = 2 * cluster_size;
-        let l1_clusters = (u64::from(header.l1_size) * 8).div_ceil(cluster_size);
+        let l1_clusters =
+            (u64::from(header.l1_size) * 8).div_ceil(cluster_size);
 
         let temp = TestImage::from_header(&header);
         let file = temp.as_file();
@@ -2718,7 +2926,8 @@ mod tests {
         // One free cluster in the range of each refcount block that does not
         // exist yet. The block created for a cluster takes the next free
         // cluster, which needs a block of its own, down to the first range.
-        state.avail_clusters = (1..=blocks).map(|block| block * block_size).collect();
+        state.avail_clusters =
+            (1..=blocks).map(|block| block * block_size).collect();
 
         // One stack frame per nested update would overflow this stack.
         thread::Builder::new()
@@ -2729,7 +2938,10 @@ mod tests {
                     .unwrap();
                 assert!(state.avail_clusters.is_empty());
                 for block in 1..=blocks + 1 {
-                    assert_eq!(state.cluster_refcount(block * block_size).unwrap(), 1);
+                    assert_eq!(
+                        state.cluster_refcount(block * block_size).unwrap(),
+                        1
+                    );
                 }
             })
             .unwrap()

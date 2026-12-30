@@ -1,38 +1,69 @@
 // Copyright 2019 Intel Corporation. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+use std::io;
 use std::mem::offset_of;
-use std::sync::{Arc, Mutex};
-use std::{io, result};
+use std::result;
+use std::sync::Arc;
+use std::sync::Mutex;
 
 use block::VirtioBlockConfig;
-use log::{error, info};
+use log::error;
+use log::info;
 use seccompiler::SeccompAction;
-use vhost::vhost_user::message::{VhostUserConfigFlags, VhostUserProtocolFeatures};
-use vhost::vhost_user::{FrontendReqHandler, VhostUserFrontend, VhostUserFrontendReqHandler};
-use virtio_bindings::virtio_blk::{
-    VIRTIO_BLK_F_BLK_SIZE, VIRTIO_BLK_F_CONFIG_WCE, VIRTIO_BLK_F_DISCARD, VIRTIO_BLK_F_FLUSH,
-    VIRTIO_BLK_F_GEOMETRY, VIRTIO_BLK_F_MQ, VIRTIO_BLK_F_RO, VIRTIO_BLK_F_SEG_MAX,
-    VIRTIO_BLK_F_SIZE_MAX, VIRTIO_BLK_F_TOPOLOGY, VIRTIO_BLK_F_WRITE_ZEROES,
-};
+use vhost::vhost_user::FrontendReqHandler;
+use vhost::vhost_user::VhostUserFrontend;
+use vhost::vhost_user::VhostUserFrontendReqHandler;
+use vhost::vhost_user::message::VhostUserConfigFlags;
+use vhost::vhost_user::message::VhostUserProtocolFeatures;
+use virtio_bindings::virtio_blk::VIRTIO_BLK_F_BLK_SIZE;
+use virtio_bindings::virtio_blk::VIRTIO_BLK_F_CONFIG_WCE;
+use virtio_bindings::virtio_blk::VIRTIO_BLK_F_DISCARD;
+use virtio_bindings::virtio_blk::VIRTIO_BLK_F_FLUSH;
+use virtio_bindings::virtio_blk::VIRTIO_BLK_F_GEOMETRY;
+use virtio_bindings::virtio_blk::VIRTIO_BLK_F_MQ;
+use virtio_bindings::virtio_blk::VIRTIO_BLK_F_RO;
+use virtio_bindings::virtio_blk::VIRTIO_BLK_F_SEG_MAX;
+use virtio_bindings::virtio_blk::VIRTIO_BLK_F_SIZE_MAX;
+use virtio_bindings::virtio_blk::VIRTIO_BLK_F_TOPOLOGY;
+use virtio_bindings::virtio_blk::VIRTIO_BLK_F_WRITE_ZEROES;
+use vm_migration::ComponentError;
+use vm_migration::Migratable;
+use vm_migration::Pausable;
+use vm_migration::Snapshot;
+use vm_migration::Snapshottable;
 use vm_migration::protocol::MemoryRangeTable;
-use vm_migration::{ComponentError, Migratable, Pausable, Snapshot, Snapshottable};
 use vmm_sys_util::eventfd::EventFd;
-use zerocopy::{FromBytes, IntoBytes};
+use zerocopy::FromBytes;
+use zerocopy::IntoBytes;
 
-use super::super::{ActivateResult, FeatureResult, VirtioCommon, VirtioDevice, VirtioDeviceType};
-use super::vu_common_ctrl::{VhostUserConfig, VhostUserHandle};
-use super::{DEFAULT_VIRTIO_FEATURES, Error, Result};
+use super::super::ActivateResult;
+use super::super::FeatureResult;
+use super::super::VirtioCommon;
+use super::super::VirtioDevice;
+use super::super::VirtioDeviceType;
+use super::DEFAULT_VIRTIO_FEATURES;
+use super::Error;
+use super::Result;
+use super::vu_common_ctrl::VhostUserConfig;
+use super::vu_common_ctrl::VhostUserHandle;
+use crate::VIRTIO_F_ACCESS_PLATFORM;
+use crate::VirtioInterrupt;
+use crate::VirtioInterruptType;
 use crate::device::ActivationContext;
 use crate::seccomp_filters::Thread;
-use crate::vhost_user::{PostcopyHandler, VhostUserCommon, VhostUserState};
-use crate::{VIRTIO_F_ACCESS_PLATFORM, VirtioInterrupt, VirtioInterruptType};
+use crate::vhost_user::PostcopyHandler;
+use crate::vhost_user::VhostUserCommon;
+use crate::vhost_user::VhostUserState;
 
 const DEFAULT_QUEUE_NUMBER: u16 = 1;
 
 pub type State = VhostUserState<VirtioBlockConfig>;
 
-fn get_block_config(vu: &mut VhostUserHandle, num_queues: u16) -> Result<VirtioBlockConfig> {
+fn get_block_config(
+    vu: &mut VhostUserHandle,
+    num_queues: u16,
+) -> Result<VirtioBlockConfig> {
     let config_len = size_of::<VirtioBlockConfig>();
     let config_space = vec![0u8; config_len];
     let (_, config_space) = vu
@@ -45,7 +76,9 @@ fn get_block_config(vu: &mut VhostUserHandle, num_queues: u16) -> Result<VirtioB
         )
         .map_err(Error::VhostUserGetConfig)?;
     let mut config = VirtioBlockConfig::default();
-    if let Ok(backend_config) = VirtioBlockConfig::ref_from_bytes(config_space.as_slice()) {
+    if let Ok(backend_config) =
+        VirtioBlockConfig::ref_from_bytes(config_space.as_slice())
+    {
         config = *backend_config;
         config.num_queues = num_queues;
     }
@@ -96,10 +129,14 @@ impl Blk {
     ) -> Result<Blk> {
         let num_queues = vu_cfg.num_queues;
 
-        let mut vu =
-            VhostUserHandle::connect(false, &vu_cfg.socket, num_queues, false, &exit_evt, |_| {
-                Ok(())
-            })?;
+        let mut vu = VhostUserHandle::connect(
+            false,
+            &vu_cfg.socket,
+            num_queues,
+            false,
+            &exit_evt,
+            |_| Ok(()),
+        )?;
 
         let (
             avail_features,
@@ -112,7 +149,10 @@ impl Blk {
         ) = if let Some(state) = state {
             info!("Restoring vhost-user-block {id}");
 
-            vu.set_protocol_features(state.acked_protocol_features, postcopy_handler.is_some())?;
+            vu.set_protocol_features(
+                state.acked_protocol_features,
+                postcopy_handler.is_some(),
+            )?;
 
             vu.restore_state(&state)?;
 
@@ -152,20 +192,23 @@ impl Blk {
                 | VhostUserProtocolFeatures::DEVICE_STATE
                 | VhostUserProtocolFeatures::BACKEND_REQ;
 
-            let (acked_features, acked_protocol_features) = vu.negotiate_features(
-                avail_features,
-                avail_protocol_features,
-                postcopy_handler.is_some(),
-            )?;
+            let (acked_features, acked_protocol_features) = vu
+                .negotiate_features(
+                    avail_features,
+                    avail_protocol_features,
+                    postcopy_handler.is_some(),
+                )?;
 
-            let backend_num_queues =
-                if acked_protocol_features & VhostUserProtocolFeatures::MQ.bits() != 0 {
-                    vu.socket_handle()
-                        .get_queue_num()
-                        .map_err(Error::VhostUserGetQueueMaxNum)?
-                } else {
-                    DEFAULT_QUEUE_NUMBER as u64
-                };
+            let backend_num_queues = if acked_protocol_features
+                & VhostUserProtocolFeatures::MQ.bits()
+                != 0
+            {
+                vu.socket_handle()
+                    .get_queue_num()
+                    .map_err(Error::VhostUserGetQueueMaxNum)?
+            } else {
+                DEFAULT_QUEUE_NUMBER as u64
+            };
 
             if num_queues as u64 > backend_num_queues {
                 return Err(Error::TooManyQueues {
@@ -256,7 +299,11 @@ impl VirtioDevice for Blk {
     }
 
     fn read_config(&self, offset: u64, data: &mut [u8]) {
-        self.read_config_from_slice(self.config.lock().unwrap().as_bytes(), offset, data);
+        self.read_config_from_slice(
+            self.config.lock().unwrap().as_bytes(),
+            offset,
+            data,
+        );
     }
 
     fn write_config(&mut self, offset: u64, data: &[u8]) {
@@ -312,18 +359,26 @@ impl VirtioDevice for Blk {
                     socket_path: self.vu_common.socket_path.clone(),
                 }
             })?;
-            let mut handler = FrontendReqHandler::new(Arc::new(BackendReqHandler {
-                vu: Arc::clone(vu),
-                config: Arc::clone(&self.config),
-                num_queues: u16::try_from(self.vu_common.virtio_common.queue_sizes.len())
-                    .map_err(|_| crate::ActivateError::VhostUserSetup(Error::BadQueueNum))?,
-                interrupt_cb: Arc::clone(&interrupt_cb),
-            }))
-            .map_err(|e| {
-                crate::ActivateError::VhostUserSetup(Error::FrontendReqHandlerCreation(e))
-            })?;
+            let mut handler =
+                FrontendReqHandler::new(Arc::new(BackendReqHandler {
+                    vu: Arc::clone(vu),
+                    config: Arc::clone(&self.config),
+                    num_queues: u16::try_from(
+                        self.vu_common.virtio_common.queue_sizes.len(),
+                    )
+                    .map_err(|_| {
+                        crate::ActivateError::VhostUserSetup(Error::BadQueueNum)
+                    })?,
+                    interrupt_cb: Arc::clone(&interrupt_cb),
+                }))
+                .map_err(|e| {
+                    crate::ActivateError::VhostUserSetup(
+                        Error::FrontendReqHandlerCreation(e),
+                    )
+                })?;
 
-            if self.vu_common.acked_protocol_features & VhostUserProtocolFeatures::REPLY_ACK.bits()
+            if self.vu_common.acked_protocol_features
+                & VhostUserProtocolFeatures::REPLY_ACK.bits()
                 != 0
             {
                 handler.set_reply_ack_flag(true);
@@ -336,7 +391,8 @@ impl VirtioDevice for Blk {
 
         // Run a dedicated thread for handling potential reconnections with
         // the backend.
-        let (kill_evt, pause_evt) = self.vu_common.virtio_common.dup_eventfds()?;
+        let (kill_evt, pause_evt) =
+            self.vu_common.virtio_common.dup_eventfds()?;
 
         let mut handler = self.vu_common.activate(
             mem,
@@ -405,19 +461,27 @@ impl Migratable for Blk {
         self.vu_common.stop_dirty_log()
     }
 
-    fn dirty_log(&mut self) -> result::Result<MemoryRangeTable, ComponentError> {
+    fn dirty_log(
+        &mut self,
+    ) -> result::Result<MemoryRangeTable, ComponentError> {
         self.vu_common.dirty_log()
     }
 
-    fn notify_started_migration(&mut self) -> result::Result<(), ComponentError> {
+    fn notify_started_migration(
+        &mut self,
+    ) -> result::Result<(), ComponentError> {
         self.vu_common.notify_started_migration()
     }
 
-    fn notify_failed_migration(&mut self) -> result::Result<(), ComponentError> {
+    fn notify_failed_migration(
+        &mut self,
+    ) -> result::Result<(), ComponentError> {
         self.vu_common.notify_failed_migration()
     }
 
-    fn notify_completed_migration(&mut self) -> result::Result<(), ComponentError> {
+    fn notify_completed_migration(
+        &mut self,
+    ) -> result::Result<(), ComponentError> {
         self.vu_common.notify_completed_migration()
     }
 }

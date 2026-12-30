@@ -16,21 +16,32 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use smallvec::SmallVec;
-use virtio_bindings::virtio_blk::{
-    VIRTIO_BLK_T_DISCARD, VIRTIO_BLK_T_WRITE_ZEROES, VIRTIO_BLK_WRITE_ZEROES_FLAG_UNMAP,
-    virtio_blk_discard_write_zeroes, virtio_blk_outhdr,
-};
+use virtio_bindings::virtio_blk::VIRTIO_BLK_T_DISCARD;
+use virtio_bindings::virtio_blk::VIRTIO_BLK_T_WRITE_ZEROES;
+use virtio_bindings::virtio_blk::VIRTIO_BLK_WRITE_ZEROES_FLAG_UNMAP;
+use virtio_bindings::virtio_blk::virtio_blk_discard_write_zeroes;
+use virtio_bindings::virtio_blk::virtio_blk_outhdr;
 use virtio_queue::DescriptorChain;
+use vm_memory::Address as _;
+use vm_memory::Bytes as _;
+use vm_memory::GuestAddress;
+use vm_memory::GuestMemoryBackend;
+use vm_memory::GuestMemoryLoadGuard;
 use vm_memory::bitmap::Bitmap;
-use vm_memory::{Address as _, Bytes as _, GuestAddress, GuestMemoryBackend, GuestMemoryLoadGuard};
+use vm_virtio::AccessPlatform;
+use vm_virtio::AccessType;
 use vm_virtio::checked_descriptor::CheckedDescriptor;
-use vm_virtio::{AccessPlatform, AccessType};
 use vmm_sys_util::file_traits::FileSync;
 
-use crate::async_io::{
-    AsyncIo, AsyncIoCompletion, AsyncIoOperation, GuestMemoryTarget, OwnedIoBuffer,
-};
-use crate::{Error, ExecuteError, request_type, sector};
+use crate::Error;
+use crate::ExecuteError;
+use crate::async_io::AsyncIo;
+use crate::async_io::AsyncIoCompletion;
+use crate::async_io::AsyncIoOperation;
+use crate::async_io::GuestMemoryTarget;
+use crate::async_io::OwnedIoBuffer;
+use crate::request_type;
+use crate::sector;
 
 const SECTOR_SHIFT: u8 = 9;
 pub const SECTOR_SIZE: u64 = 0x01 << SECTOR_SHIFT;
@@ -38,13 +49,16 @@ pub const SECTOR_SIZE: u64 = 0x01 << SECTOR_SHIFT;
 /// Maximum number of segments per DISCARD or WRITE_ZEROES request.
 pub const MAX_DISCARD_WRITE_ZEROES_SEG: u32 = 1;
 /// Size and field offsets within `struct virtio_blk_discard_write_zeroes`.
-const DISCARD_WZ_SEG_SIZE: u32 = size_of::<virtio_blk_discard_write_zeroes>() as u32;
-const DISCARD_WZ_MAX_PAYLOAD: u32 = DISCARD_WZ_SEG_SIZE * MAX_DISCARD_WRITE_ZEROES_SEG;
+const DISCARD_WZ_SEG_SIZE: u32 =
+    size_of::<virtio_blk_discard_write_zeroes>() as u32;
+const DISCARD_WZ_MAX_PAYLOAD: u32 =
+    DISCARD_WZ_SEG_SIZE * MAX_DISCARD_WRITE_ZEROES_SEG;
 const DISCARD_WZ_SECTOR_OFFSET: u64 =
     mem::offset_of!(virtio_blk_discard_write_zeroes, sector) as u64;
 const DISCARD_WZ_NUM_SECTORS_OFFSET: u64 =
     mem::offset_of!(virtio_blk_discard_write_zeroes, num_sectors) as u64;
-const DISCARD_WZ_FLAGS_OFFSET: u64 = mem::offset_of!(virtio_blk_discard_write_zeroes, flags) as u64;
+const DISCARD_WZ_FLAGS_OFFSET: u64 =
+    mem::offset_of!(virtio_blk_discard_write_zeroes, flags) as u64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RequestType {
@@ -70,7 +84,8 @@ pub struct ExecuteAsync {
 pub struct Request {
     request_type: RequestType,
     sector: u64,
-    data_descriptors: SmallVec<[(GuestAddress, u32); DEFAULT_DESCRIPTOR_VEC_SIZE]>,
+    data_descriptors:
+        SmallVec<[(GuestAddress, u32); DEFAULT_DESCRIPTOR_VEC_SIZE]>,
     pub writeback: bool,
     pub may_unmap: bool,
     start: Instant,
@@ -84,7 +99,8 @@ impl Request {
         let mut status_addr = None;
 
         let result = (|| -> Result<Request, Error> {
-            let hdr_desc = desc_chain.next().ok_or(Error::DescriptorChainTooShort)?;
+            let hdr_desc =
+                desc_chain.next().ok_or(Error::DescriptorChainTooShort)?;
             let hdr_desc = CheckedDescriptor::new(
                 hdr_desc,
                 desc_chain.memory(),
@@ -102,20 +118,25 @@ impl Request {
             let mut req = Request {
                 request_type: request_type(desc_chain.memory(), hdr_desc_addr)?,
                 sector: sector(desc_chain.memory(), hdr_desc_addr)?,
-                data_descriptors: SmallVec::with_capacity(DEFAULT_DESCRIPTOR_VEC_SIZE),
+                data_descriptors: SmallVec::with_capacity(
+                    DEFAULT_DESCRIPTOR_VEC_SIZE,
+                ),
                 writeback: true,
                 may_unmap: false,
                 start: Instant::now(),
             };
 
-            let mut desc = desc_chain.next().ok_or(Error::DescriptorChainTooShort)?;
+            let mut desc =
+                desc_chain.next().ok_or(Error::DescriptorChainTooShort)?;
 
             if desc.has_next() {
                 let access_type = match req.request_type {
-                    RequestType::Out | RequestType::Discard | RequestType::WriteZeroes => {
-                        Some(AccessType::Read)
+                    RequestType::Out
+                    | RequestType::Discard
+                    | RequestType::WriteZeroes => Some(AccessType::Read),
+                    RequestType::In | RequestType::GetDeviceId => {
+                        Some(AccessType::Write)
                     }
-                    RequestType::In | RequestType::GetDeviceId => Some(AccessType::Write),
                     RequestType::Flush | RequestType::Unsupported(_) => None,
                 };
                 if access_type.is_some() {
@@ -130,13 +151,17 @@ impl Request {
                             access_type,
                         )
                         .map_err(Error::InvalidDescriptor)?;
-                        req.data_descriptors.push((checked.addr(), checked.len()));
+                        req.data_descriptors
+                            .push((checked.addr(), checked.len()));
                     }
-                    desc = desc_chain.next().ok_or(Error::DescriptorChainTooShort)?;
+                    desc = desc_chain
+                        .next()
+                        .ok_or(Error::DescriptorChainTooShort)?;
                 }
             }
 
-            // Record the status address first so a missing data error can be reported.
+            // Record the status address first so a missing data error can be
+            // reported.
             let status_desc = CheckedDescriptor::new(
                 desc,
                 desc_chain.memory(),
@@ -158,8 +183,8 @@ impl Request {
             Ok(req)
         })();
 
-        let status_addr =
-            status_addr.or_else(|| Self::find_status_addr(desc_chain, access_platform));
+        let status_addr = status_addr
+            .or_else(|| Self::find_status_addr(desc_chain, access_platform));
 
         (result, status_addr)
     }
@@ -197,7 +222,9 @@ impl Request {
                 disk.fsync().map_err(ExecuteError::Flush)?;
                 return Ok(0);
             }
-            RequestType::Unsupported(t) => return Err(ExecuteError::Unsupported(t)),
+            RequestType::Unsupported(t) => {
+                return Err(ExecuteError::Unsupported(t));
+            }
             _ => {}
         }
 
@@ -220,8 +247,12 @@ impl Request {
                 }
                 RequestType::Out => {
                     let mut buf: Vec<u8> = Vec::new();
-                    mem.write_all_volatile_to(*data_addr, &mut buf, *data_len as usize)
-                        .map_err(ExecuteError::Write)?;
+                    mem.write_all_volatile_to(
+                        *data_addr,
+                        &mut buf,
+                        *data_len as usize,
+                    )
+                    .map_err(ExecuteError::Write)?;
                     disk.write_all_at(&buf, offset)
                         .map_err(ExecuteError::WriteAll)?;
                     if !self.writeback {
@@ -231,21 +262,29 @@ impl Request {
                 }
                 RequestType::GetDeviceId => {
                     if (*data_len as usize) < serial.len() {
-                        return Err(ExecuteError::BadRequest(Error::GetIdBufferTooSmall {
-                            len: *data_len,
-                            needed: serial.len(),
-                        }));
+                        return Err(ExecuteError::BadRequest(
+                            Error::GetIdBufferTooSmall {
+                                len: *data_len,
+                                needed: serial.len(),
+                            },
+                        ));
                     }
                     mem.write_slice(serial, *data_addr)
                         .map_err(ExecuteError::Write)?;
                 }
                 RequestType::Discard => {
-                    return Err(ExecuteError::Unsupported(VIRTIO_BLK_T_DISCARD));
+                    return Err(ExecuteError::Unsupported(
+                        VIRTIO_BLK_T_DISCARD,
+                    ));
                 }
                 RequestType::WriteZeroes => {
-                    return Err(ExecuteError::Unsupported(VIRTIO_BLK_T_WRITE_ZEROES));
+                    return Err(ExecuteError::Unsupported(
+                        VIRTIO_BLK_T_WRITE_ZEROES,
+                    ));
                 }
-                RequestType::Flush | RequestType::Unsupported(_) => unreachable!(),
+                RequestType::Flush | RequestType::Unsupported(_) => {
+                    unreachable!()
+                }
             }
         }
         Ok(len)
@@ -273,7 +312,8 @@ impl Request {
         // Queue operations expected to be submitted.
         match request_type {
             RequestType::In | RequestType::Out => {
-                let op = self.build_data_operation(mem, offset, alignment, user_data)?;
+                let op = self
+                    .build_data_operation(mem, offset, alignment, user_data)?;
                 if disk_image.batch_requests_enabled() {
                     ret.batch_request = Some(op);
                 } else {
@@ -292,16 +332,21 @@ impl Request {
                     .map_err(ExecuteError::AsyncFlush)?;
             }
             RequestType::GetDeviceId => {
-                let (data_addr, data_len) = if self.data_descriptors.len() == 1 {
+                let (data_addr, data_len) = if self.data_descriptors.len() == 1
+                {
                     (self.data_descriptors[0].0, self.data_descriptors[0].1)
                 } else {
-                    return Err(ExecuteError::BadRequest(Error::TooManyDescriptors));
+                    return Err(ExecuteError::BadRequest(
+                        Error::TooManyDescriptors,
+                    ));
                 };
                 if (data_len as usize) < serial.len() {
-                    return Err(ExecuteError::BadRequest(Error::GetIdBufferTooSmall {
-                        len: data_len,
-                        needed: serial.len(),
-                    }));
+                    return Err(ExecuteError::BadRequest(
+                        Error::GetIdBufferTooSmall {
+                            len: data_len,
+                            needed: serial.len(),
+                        },
+                    ));
                 }
                 mem.write_slice(serial, data_addr)
                     .map_err(ExecuteError::Write)?;
@@ -309,26 +354,34 @@ impl Request {
                 return Ok(ret);
             }
             RequestType::Discard => {
-                let (data_addr, data_len) = if self.data_descriptors.len() == 1 {
+                let (data_addr, data_len) = if self.data_descriptors.len() == 1
+                {
                     (self.data_descriptors[0].0, self.data_descriptors[0].1)
                 } else {
-                    return Err(ExecuteError::BadRequest(Error::TooManyDescriptors));
+                    return Err(ExecuteError::BadRequest(
+                        Error::TooManyDescriptors,
+                    ));
                 };
 
                 if data_len < DISCARD_WZ_SEG_SIZE {
-                    return Err(ExecuteError::BadRequest(Error::DescriptorLengthTooSmall));
+                    return Err(ExecuteError::BadRequest(
+                        Error::DescriptorLengthTooSmall,
+                    ));
                 }
                 if data_len > DISCARD_WZ_MAX_PAYLOAD {
-                    return Err(ExecuteError::BadRequest(Error::TooManySegments(
-                        data_len.div_ceil(DISCARD_WZ_SEG_SIZE),
-                    )));
+                    return Err(ExecuteError::BadRequest(
+                        Error::TooManySegments(
+                            data_len.div_ceil(DISCARD_WZ_SEG_SIZE),
+                        ),
+                    ));
                 }
 
                 let mut discard_sector = [0u8; 8];
                 let mut discard_num_sectors = [0u8; 4];
                 let mut discard_flags = [0u8; 4];
 
-                let sector_addr = data_addr.checked_add(DISCARD_WZ_SECTOR_OFFSET).unwrap();
+                let sector_addr =
+                    data_addr.checked_add(DISCARD_WZ_SECTOR_OFFSET).unwrap();
                 mem.read_slice(&mut discard_sector, sector_addr)
                     .map_err(ExecuteError::Read)?;
 
@@ -338,12 +391,14 @@ impl Request {
                 mem.read_slice(&mut discard_num_sectors, num_sectors_addr)
                     .map_err(ExecuteError::Read)?;
 
-                let flags_addr = data_addr.checked_add(DISCARD_WZ_FLAGS_OFFSET).unwrap();
+                let flags_addr =
+                    data_addr.checked_add(DISCARD_WZ_FLAGS_OFFSET).unwrap();
                 mem.read_slice(&mut discard_flags, flags_addr)
                     .map_err(ExecuteError::Read)?;
 
                 let discard_flags = u32::from_le_bytes(discard_flags);
-                // Per virtio spec v1.2 reject discard if any flag is set, including unmap.
+                // Per virtio spec v1.2 reject discard if any flag is set,
+                // including unmap.
                 if discard_flags != 0 {
                     return Err(ExecuteError::UnsupportedFlags {
                         request_type: VIRTIO_BLK_T_DISCARD,
@@ -352,7 +407,8 @@ impl Request {
                 }
 
                 let discard_sector = u64::from_le_bytes(discard_sector);
-                let discard_num_sectors = u32::from_le_bytes(discard_num_sectors);
+                let discard_num_sectors =
+                    u32::from_le_bytes(discard_num_sectors);
 
                 let top = discard_sector
                     .checked_add(discard_num_sectors as u64)
@@ -369,26 +425,34 @@ impl Request {
                     .map_err(ExecuteError::AsyncPunchHole)?;
             }
             RequestType::WriteZeroes => {
-                let (data_addr, data_len) = if self.data_descriptors.len() == 1 {
+                let (data_addr, data_len) = if self.data_descriptors.len() == 1
+                {
                     (self.data_descriptors[0].0, self.data_descriptors[0].1)
                 } else {
-                    return Err(ExecuteError::BadRequest(Error::TooManyDescriptors));
+                    return Err(ExecuteError::BadRequest(
+                        Error::TooManyDescriptors,
+                    ));
                 };
 
                 if data_len < DISCARD_WZ_SEG_SIZE {
-                    return Err(ExecuteError::BadRequest(Error::DescriptorLengthTooSmall));
+                    return Err(ExecuteError::BadRequest(
+                        Error::DescriptorLengthTooSmall,
+                    ));
                 }
                 if data_len > DISCARD_WZ_MAX_PAYLOAD {
-                    return Err(ExecuteError::BadRequest(Error::TooManySegments(
-                        data_len.div_ceil(DISCARD_WZ_SEG_SIZE),
-                    )));
+                    return Err(ExecuteError::BadRequest(
+                        Error::TooManySegments(
+                            data_len.div_ceil(DISCARD_WZ_SEG_SIZE),
+                        ),
+                    ));
                 }
 
                 let mut wz_sector = [0u8; 8];
                 let mut wz_num_sectors = [0u8; 4];
                 let mut wz_flags = [0u8; 4];
 
-                let sector_addr = data_addr.checked_add(DISCARD_WZ_SECTOR_OFFSET).unwrap();
+                let sector_addr =
+                    data_addr.checked_add(DISCARD_WZ_SECTOR_OFFSET).unwrap();
                 mem.read_slice(&mut wz_sector, sector_addr)
                     .map_err(ExecuteError::Read)?;
 
@@ -398,7 +462,8 @@ impl Request {
                 mem.read_slice(&mut wz_num_sectors, num_sectors_addr)
                     .map_err(ExecuteError::Read)?;
 
-                let flags_addr = data_addr.checked_add(DISCARD_WZ_FLAGS_OFFSET).unwrap();
+                let flags_addr =
+                    data_addr.checked_add(DISCARD_WZ_FLAGS_OFFSET).unwrap();
                 mem.read_slice(&mut wz_flags, flags_addr)
                     .map_err(ExecuteError::Read)?;
 
@@ -406,7 +471,8 @@ impl Request {
                 let wz_num_sectors = u32::from_le_bytes(wz_num_sectors);
 
                 let wz_flags = u32::from_le_bytes(wz_flags);
-                // Per virtio spec v1.2 reject write zeroes if any unknown flag is set.
+                // Per virtio spec v1.2 reject write zeroes if any unknown flag
+                // is set.
                 if (wz_flags & !VIRTIO_BLK_WRITE_ZEROES_FLAG_UNMAP) != 0 {
                     return Err(ExecuteError::UnsupportedFlags {
                         request_type: VIRTIO_BLK_T_WRITE_ZEROES,
@@ -425,7 +491,9 @@ impl Request {
 
                 let wz_length = (wz_num_sectors as u64) * SECTOR_SIZE;
 
-                if wz_flags & VIRTIO_BLK_WRITE_ZEROES_FLAG_UNMAP != 0 && self.may_unmap {
+                if wz_flags & VIRTIO_BLK_WRITE_ZEROES_FLAG_UNMAP != 0
+                    && self.may_unmap
+                {
                     disk_image
                         .punch_hole(wz_offset, wz_length, user_data)
                         .map_err(ExecuteError::AsyncPunchHole)?;
@@ -435,7 +503,9 @@ impl Request {
                         .map_err(ExecuteError::AsyncWriteZeroes)?;
                 }
             }
-            RequestType::Unsupported(t) => return Err(ExecuteError::Unsupported(t)),
+            RequestType::Unsupported(t) => {
+                return Err(ExecuteError::Unsupported(t));
+            }
         }
 
         Ok(ret)
@@ -465,17 +535,23 @@ impl Request {
         if let Some(alignment) = alignment
             && !self.guest_memory_is_aligned(mem.as_ref(), alignment)?
         {
-            // The guest-memory buffers are unaligned, so use an aligned bounce buffer.
-            let mut buffer = OwnedIoBuffer::new(self.data_len(), alignment as usize)
-                .map_err(ExecuteError::TemporaryBufferAllocation)?;
+            // The guest-memory buffers are unaligned, so use an aligned bounce
+            // buffer.
+            let mut buffer =
+                OwnedIoBuffer::new(self.data_len(), alignment as usize)
+                    .map_err(ExecuteError::TemporaryBufferAllocation)?;
 
             if self.request_type == RequestType::Out {
                 self.copy_guest_to_buffer(mem.as_ref(), buffer.as_mut_slice())?;
             }
 
             return Ok(match self.request_type {
-                RequestType::In => AsyncIoOperation::read_to_vec(offset, buffer, user_data),
-                RequestType::Out => AsyncIoOperation::write_from_vec(offset, buffer, user_data),
+                RequestType::In => {
+                    AsyncIoOperation::read_to_vec(offset, buffer, user_data)
+                }
+                RequestType::Out => {
+                    AsyncIoOperation::write_from_vec(offset, buffer, user_data)
+                }
                 _ => unreachable!("unexpected data operation type"),
             });
         }
@@ -483,8 +559,12 @@ impl Request {
         let target = GuestMemoryTarget::new(mem, &self.data_descriptors)
             .map_err(ExecuteError::GetHostAddress)?;
         Ok(match self.request_type {
-            RequestType::In => AsyncIoOperation::read_to_memory(offset, target, user_data),
-            RequestType::Out => AsyncIoOperation::write_from_memory(offset, target, user_data),
+            RequestType::In => {
+                AsyncIoOperation::read_to_memory(offset, target, user_data)
+            }
+            RequestType::Out => {
+                AsyncIoOperation::write_from_memory(offset, target, user_data)
+            }
             _ => unreachable!("unexpected data operation type"),
         })
     }
@@ -532,7 +612,11 @@ impl Request {
     }
 
     // Marks the first `len` bytes of the read destinations dirty.
-    fn mark_read_dirty<M: GuestMemoryBackend>(&self, mem: &M, len: usize) -> Result<(), Error> {
+    fn mark_read_dirty<M: GuestMemoryBackend>(
+        &self,
+        mem: &M,
+        len: usize,
+    ) -> Result<(), Error> {
         let mut remaining = len;
         for (data_addr, data_len) in &self.data_descriptors {
             if *data_len == 0 {
@@ -578,9 +662,13 @@ impl Request {
             if buffer_offset >= buffer.len() {
                 break;
             }
-            let data_len = (*data_len as usize).min(buffer.len() - buffer_offset);
-            mem.write_slice(&buffer[buffer_offset..buffer_offset + data_len], *data_addr)
-                .map_err(Error::GuestMemory)?;
+            let data_len =
+                (*data_len as usize).min(buffer.len() - buffer_offset);
+            mem.write_slice(
+                &buffer[buffer_offset..buffer_offset + data_len],
+                *data_addr,
+            )
+            .map_err(Error::GuestMemory)?;
             buffer_offset += data_len;
         }
         Ok(())
@@ -593,11 +681,13 @@ impl Request {
     ) -> Result<(), Error> {
         if self.request_type == RequestType::In && completion.result > 0 {
             if let Some(buffer) = completion.buffer.take() {
-                let len = (completion.result as usize).min(buffer.as_slice().len());
+                let len =
+                    (completion.result as usize).min(buffer.as_slice().len());
                 self.copy_buffer_to_guest(mem, &buffer.as_slice()[..len])?;
             } else {
-                // No bounce buffer: the kernel read through raw iovecs (io_uring,
-                // AIO or preadv()) straight into guest memory, which bypasses the
+                // No bounce buffer: the kernel read through raw iovecs
+                // (io_uring, AIO or preadv()) straight into
+                // guest memory, which bypasses the
                 // dirty bitmap. Formats that copy the data themselves already
                 // marked it, so marking it again is harmless.
                 self.mark_read_dirty(mem, completion.result as usize)?;
@@ -629,9 +719,13 @@ impl Request {
         self.request_type
     }
 
-    /// For In and Out requests, checks that the descriptors collectively fit in a backing disk of
-    /// the given size. Returns `Ok(())` if they fit, or `ExecuteError::BadRequest` otherwise.
-    fn check_data_bounds(&self, disk_nsectors: u64) -> Result<(), ExecuteError> {
+    /// For In and Out requests, checks that the descriptors collectively fit in
+    /// a backing disk of the given size. Returns `Ok(())` if they fit, or
+    /// `ExecuteError::BadRequest` otherwise.
+    fn check_data_bounds(
+        &self,
+        disk_nsectors: u64,
+    ) -> Result<(), ExecuteError> {
         if !matches!(self.request_type, RequestType::In | RequestType::Out) {
             return Ok(());
         }
@@ -666,7 +760,10 @@ mod tests {
     use vmm_sys_util::eventfd::EventFd;
 
     use super::*;
-    use crate::async_io::{AsyncIo, AsyncIoCompletion, AsyncIoOperation, AsyncIoResult};
+    use crate::async_io::AsyncIo;
+    use crate::async_io::AsyncIoCompletion;
+    use crate::async_io::AsyncIoOperation;
+    use crate::async_io::AsyncIoResult;
 
     /// Records submitted data operations instead of performing them.
     struct RecordingAsyncIo {
@@ -691,7 +788,10 @@ mod tests {
         fn notifier(&self) -> &EventFd {
             &self.notifier
         }
-        fn submit_data_operation(&mut self, op: AsyncIoOperation) -> AsyncIoResult<()> {
+        fn submit_data_operation(
+            &mut self,
+            op: AsyncIoOperation,
+        ) -> AsyncIoResult<()> {
             self.submitted.push(op);
             Ok(())
         }
@@ -702,7 +802,12 @@ mod tests {
             self.punch_hole_calls += 1;
             Ok(())
         }
-        fn write_zeroes(&mut self, _: u64, _: u64, _: u64) -> AsyncIoResult<()> {
+        fn write_zeroes(
+            &mut self,
+            _: u64,
+            _: u64,
+            _: u64,
+        ) -> AsyncIoResult<()> {
             self.write_zeroes_calls += 1;
             Ok(())
         }
@@ -713,7 +818,10 @@ mod tests {
 
     #[test]
     fn invalid_data_operations_are_rejected() {
-        let mem = Arc::new(GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), 8192)]).unwrap());
+        let mem = Arc::new(
+            GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), 8192)])
+                .unwrap(),
+        );
         for request_type in [RequestType::In, RequestType::Out] {
             for (alignment, offset, len) in [
                 (Some(4096), 512, 4096),
@@ -724,18 +832,31 @@ mod tests {
                 let request = Request {
                     request_type,
                     sector: 0,
-                    data_descriptors: SmallVec::from_slice(&[(GuestAddress(0), len)]),
+                    data_descriptors: SmallVec::from_slice(&[(
+                        GuestAddress(0),
+                        len,
+                    )]),
                     writeback: true,
                     may_unmap: false,
                     start: Instant::now(),
                 };
-                let result = request.build_data_operation(Arc::clone(&mem), offset, alignment, 1);
+                let result = request.build_data_operation(
+                    Arc::clone(&mem),
+                    offset,
+                    alignment,
+                    1,
+                );
                 if offset < 0 {
-                    assert_matches!(result, Err(ExecuteError::BadRequest(Error::InvalidOffset)));
+                    assert_matches!(
+                        result,
+                        Err(ExecuteError::BadRequest(Error::InvalidOffset))
+                    );
                 } else {
                     assert_matches!(
                         result,
-                        Err(ExecuteError::BadRequest(Error::InvalidDataAlignment(4096)))
+                        Err(ExecuteError::BadRequest(
+                            Error::InvalidDataAlignment(4096)
+                        ))
                     );
                 }
             }
@@ -744,7 +865,10 @@ mod tests {
 
     #[test]
     fn unaligned_guest_buffers_are_bounced() {
-        let mem = Arc::new(GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), 8192)]).unwrap());
+        let mem = Arc::new(
+            GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), 8192)])
+                .unwrap(),
+        );
         mem.write_slice(&vec![0x5a; 4096], GuestAddress(1)).unwrap();
         for request_type in [RequestType::In, RequestType::Out] {
             let request = Request {
@@ -777,7 +901,10 @@ mod tests {
 
     #[test]
     fn write_zeroes_rejects_sector_arithmetic_overflow() {
-        let mem = Arc::new(GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), 4096)]).unwrap());
+        let mem = Arc::new(
+            GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), 4096)])
+                .unwrap(),
+        );
         mem.write_slice(&(u64::MAX - 100).to_le_bytes(), GuestAddress(0))
             .unwrap();
         mem.write_slice(&1000u32.to_le_bytes(), GuestAddress(8))
@@ -786,7 +913,10 @@ mod tests {
         let mut request = Request {
             request_type: RequestType::WriteZeroes,
             sector: 0,
-            data_descriptors: SmallVec::from_slice(&[(GuestAddress(0), DISCARD_WZ_SEG_SIZE)]),
+            data_descriptors: SmallVec::from_slice(&[(
+                GuestAddress(0),
+                DISCARD_WZ_SEG_SIZE,
+            )]),
             writeback: true,
             may_unmap: false,
             start: Instant::now(),
@@ -802,7 +932,10 @@ mod tests {
 
     #[test]
     fn write_zeroes_unmap_respects_may_unmap() {
-        let mem = Arc::new(GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), 4096)]).unwrap());
+        let mem = Arc::new(
+            GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), 4096)])
+                .unwrap(),
+        );
         mem.write_slice(&0u64.to_le_bytes(), GuestAddress(0))
             .unwrap();
         mem.write_slice(&8u32.to_le_bytes(), GuestAddress(8))
@@ -816,7 +949,10 @@ mod tests {
         let mut request = Request {
             request_type: RequestType::WriteZeroes,
             sector: 0,
-            data_descriptors: SmallVec::from_slice(&[(GuestAddress(0), DISCARD_WZ_SEG_SIZE)]),
+            data_descriptors: SmallVec::from_slice(&[(
+                GuestAddress(0),
+                DISCARD_WZ_SEG_SIZE,
+            )]),
             writeback: true,
             may_unmap: false,
             start: Instant::now(),
@@ -841,8 +977,9 @@ mod tests {
     #[test]
     fn read_marks_survive_a_dirty_log_harvest_while_in_flight() {
         use vm_allocator::page_size::get_page_size;
+        use vm_memory::GuestMemoryBackend;
+        use vm_memory::GuestMemoryRegion;
         use vm_memory::bitmap::AtomicBitmap;
-        use vm_memory::{GuestMemoryBackend, GuestMemoryRegion};
 
         let page_size = get_page_size();
         let mem = Arc::new(
@@ -877,7 +1014,8 @@ mod tests {
         (**region).bitmap().get_and_reset();
 
         // The backend filled the first buffer and one page of the second
-        let mut completion = AsyncIoCompletion::from_operation(op, 2 * page_size as i32);
+        let mut completion =
+            AsyncIoCompletion::from_operation(op, 2 * page_size as i32);
         request
             .complete_async(mem.as_ref(), &mut completion)
             .unwrap();
@@ -892,18 +1030,25 @@ mod tests {
     #[test]
     fn zero_length_request_past_capacity_is_rejected() {
         for request_type in [RequestType::In, RequestType::Out] {
-            for (sector, valid) in [(1024, true), (1025, false), (1 << 54, false)] {
+            for (sector, valid) in
+                [(1024, true), (1025, false), (1 << 54, false)]
+            {
                 let request = Request {
                     request_type,
                     sector,
-                    data_descriptors: SmallVec::from_slice(&[(GuestAddress(0), 0)]),
+                    data_descriptors: SmallVec::from_slice(&[(
+                        GuestAddress(0),
+                        0,
+                    )]),
                     writeback: true,
                     may_unmap: false,
                     start: Instant::now(),
                 };
                 let result = request.check_data_bounds(1024);
                 if valid {
-                    result.expect("an empty request at capacity should be accepted");
+                    result.expect(
+                        "an empty request at capacity should be accepted",
+                    );
                 } else {
                     assert_matches!(
                         result,
@@ -918,19 +1063,26 @@ mod tests {
     #[test]
     fn short_header_descriptor_is_rejected() {
         use virtio_bindings::virtio_blk::VIRTIO_BLK_T_IN;
-        use virtio_bindings::virtio_ring::{VRING_DESC_F_NEXT, VRING_DESC_F_WRITE};
+        use virtio_bindings::virtio_ring::VRING_DESC_F_NEXT;
+        use virtio_bindings::virtio_ring::VRING_DESC_F_WRITE;
         use virtio_queue::QueueT;
+        use vm_memory::GuestAddressSpace;
+        use vm_memory::GuestMemoryAtomic;
         use vm_memory::bitmap::AtomicBitmap;
-        use vm_memory::{GuestAddressSpace, GuestMemoryAtomic};
         use vm_virtio::queue::testing::VirtQueue as GuestQ;
 
-        let mem =
-            GuestMemoryMmap::<AtomicBitmap>::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
+        let mem = GuestMemoryMmap::<AtomicBitmap>::from_ranges(&[(
+            GuestAddress(0),
+            0x10000,
+        )])
+        .unwrap();
         mem.write_obj(VIRTIO_BLK_T_IN, GuestAddress(0x2000))
             .unwrap();
         let mem_atomic = GuestMemoryAtomic::new(mem.clone());
 
-        for (hdr_len, valid) in [(0, false), (8, false), (15, false), (16, true)] {
+        for (hdr_len, valid) in
+            [(0, false), (8, false), (15, false), (16, true)]
+        {
             let vq = GuestQ::new(GuestAddress(0x1000), &mem, 4);
             vq.dtable[0].set(0x2000, hdr_len, VRING_DESC_F_NEXT as u16, 1);
             vq.dtable[1].set(
@@ -944,7 +1096,8 @@ mod tests {
             vq.avail.idx.set(1);
 
             let mut queue = vq.create_queue();
-            let mut chain = queue.pop_descriptor_chain(mem_atomic.memory()).unwrap();
+            let mut chain =
+                queue.pop_descriptor_chain(mem_atomic.memory()).unwrap();
             let (result, _) = Request::parse(&mut chain, None);
             if valid {
                 assert_eq!(result.unwrap().request_type(), RequestType::In);
@@ -975,17 +1128,23 @@ mod tests {
         descriptors: &[TestDescriptor],
         access_platform: Option<&dyn AccessPlatform>,
     ) -> (Result<Request, Error>, Option<GuestAddress>) {
-        use virtio_bindings::virtio_ring::{VRING_DESC_F_NEXT, VRING_DESC_F_WRITE};
+        use virtio_bindings::virtio_ring::VRING_DESC_F_NEXT;
+        use virtio_bindings::virtio_ring::VRING_DESC_F_WRITE;
         use virtio_queue::QueueT;
+        use vm_memory::GuestAddressSpace;
+        use vm_memory::GuestMemoryAtomic;
         use vm_memory::bitmap::AtomicBitmap;
-        use vm_memory::{GuestAddressSpace, GuestMemoryAtomic};
         use vm_virtio::queue::testing::VirtQueue as GuestQ;
 
-        let mem =
-            GuestMemoryMmap::<AtomicBitmap>::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
+        let mem = GuestMemoryMmap::<AtomicBitmap>::from_ranges(&[(
+            GuestAddress(0),
+            0x10000,
+        )])
+        .unwrap();
         mem.write_obj(request_type, GuestAddress(0x2000)).unwrap();
         let vq = GuestQ::new(GuestAddress(0x1000), &mem, 8);
-        for (i, &(address, length, writable)) in descriptors.iter().enumerate() {
+        for (i, &(address, length, writable)) in descriptors.iter().enumerate()
+        {
             let last = i + 1 == descriptors.len();
             let mut flags = 0;
             if writable {
@@ -1002,15 +1161,17 @@ mod tests {
 
         let mem_atomic = GuestMemoryAtomic::new(mem.clone());
         let mut queue = vq.create_queue();
-        let mut chain = queue.pop_descriptor_chain(mem_atomic.memory()).unwrap();
+        let mut chain =
+            queue.pop_descriptor_chain(mem_atomic.memory()).unwrap();
         Request::parse(&mut chain, access_platform)
     }
 
     #[test]
     fn parse_returns_request_and_status_address() {
-        use virtio_bindings::virtio_blk::{
-            VIRTIO_BLK_T_FLUSH, VIRTIO_BLK_T_GET_ID, VIRTIO_BLK_T_IN, VIRTIO_BLK_T_OUT,
-        };
+        use virtio_bindings::virtio_blk::VIRTIO_BLK_T_FLUSH;
+        use virtio_bindings::virtio_blk::VIRTIO_BLK_T_GET_ID;
+        use virtio_bindings::virtio_blk::VIRTIO_BLK_T_IN;
+        use virtio_bindings::virtio_blk::VIRTIO_BLK_T_OUT;
 
         for (request_type, data, expected) in [
             (VIRTIO_BLK_T_IN, vec![(0x3000, 512, true)], RequestType::In),
@@ -1041,7 +1202,8 @@ mod tests {
                 RequestType::WriteZeroes,
             ),
         ] {
-            let descriptors = [&[TEST_HEADER][..], &data[..], &[TEST_STATUS][..]].concat();
+            let descriptors =
+                [&[TEST_HEADER][..], &data[..], &[TEST_STATUS][..]].concat();
             let (request, status_address) =
                 parse_descriptor_chain(request_type, &descriptors, None);
             let request = request.unwrap();
@@ -1058,8 +1220,11 @@ mod tests {
         let data = (0x3000, 512, true);
 
         let read_only = (0x4000, 1, false);
-        let (result, status_address) =
-            parse_descriptor_chain(VIRTIO_BLK_T_IN, &[TEST_HEADER, data, read_only], None);
+        let (result, status_address) = parse_descriptor_chain(
+            VIRTIO_BLK_T_IN,
+            &[TEST_HEADER, data, read_only],
+            None,
+        );
         assert_matches!(
             result,
             Err(Error::InvalidDescriptor(
@@ -1069,8 +1234,11 @@ mod tests {
         assert_eq!(status_address, None);
 
         let empty = (0x4000, 0, true);
-        let (result, status_address) =
-            parse_descriptor_chain(VIRTIO_BLK_T_IN, &[TEST_HEADER, data, empty], None);
+        let (result, status_address) = parse_descriptor_chain(
+            VIRTIO_BLK_T_IN,
+            &[TEST_HEADER, data, empty],
+            None,
+        );
         assert_matches!(
             result,
             Err(Error::InvalidDescriptor(
@@ -1096,7 +1264,8 @@ mod tests {
 
     #[test]
     fn rejected_request_keeps_status_address() {
-        use virtio_bindings::virtio_blk::{VIRTIO_BLK_T_IN, VIRTIO_BLK_T_OUT};
+        use virtio_bindings::virtio_blk::VIRTIO_BLK_T_IN;
+        use virtio_bindings::virtio_blk::VIRTIO_BLK_T_OUT;
 
         let write_only_header = (0x2000, 16, true);
         let short_header = (0x2000, 8, false);
@@ -1119,8 +1288,11 @@ mod tests {
         );
         assert_eq!(status_address, Some(GuestAddress(0x4000)));
 
-        let (result, status_address) =
-            parse_descriptor_chain(VIRTIO_BLK_T_IN, &[TEST_HEADER, readable, TEST_STATUS], None);
+        let (result, status_address) = parse_descriptor_chain(
+            VIRTIO_BLK_T_IN,
+            &[TEST_HEADER, readable, TEST_STATUS],
+            None,
+        );
         assert_matches!(
             result,
             Err(Error::InvalidDescriptor(
@@ -1148,8 +1320,11 @@ mod tests {
         );
         assert_eq!(status_address, Some(GuestAddress(0x4000)));
 
-        let (result, status_address) =
-            parse_descriptor_chain(VIRTIO_BLK_T_IN, &[TEST_HEADER, TEST_STATUS], None);
+        let (result, status_address) = parse_descriptor_chain(
+            VIRTIO_BLK_T_IN,
+            &[TEST_HEADER, TEST_STATUS],
+            None,
+        );
         assert_matches!(result, Err(Error::DescriptorChainTooShort));
         assert_eq!(status_address, Some(GuestAddress(0x4000)));
 
@@ -1218,9 +1393,11 @@ mod tests {
     #[test]
     fn status_address_is_translated() {
         use std::io;
-        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::atomic::Ordering;
 
-        use virtio_bindings::virtio_blk::{VIRTIO_BLK_T_FLUSH, VIRTIO_BLK_T_IN};
+        use virtio_bindings::virtio_blk::VIRTIO_BLK_T_FLUSH;
+        use virtio_bindings::virtio_blk::VIRTIO_BLK_T_IN;
 
         #[derive(Debug, Default)]
         struct Offset {
@@ -1232,7 +1409,12 @@ mod tests {
             }
         }
         impl AccessPlatform for Offset {
-            fn translate_gva(&self, base: u64, _: u64, _: AccessType) -> io::Result<u64> {
+            fn translate_gva(
+                &self,
+                base: u64,
+                _: u64,
+                _: AccessType,
+            ) -> io::Result<u64> {
                 self.translations.fetch_add(1, Ordering::Relaxed);
                 base.checked_sub(0x8000_0000)
                     .ok_or_else(|| io::Error::other("unmapped"))
@@ -1250,8 +1432,11 @@ mod tests {
         let status = (0x8000_4000, 1, true);
         let unmapped_status = (0x4000, 1, true);
 
-        let (request, status_address) =
-            parse_descriptor_chain(VIRTIO_BLK_T_IN, &[header, data, status], Some(&offset));
+        let (request, status_address) = parse_descriptor_chain(
+            VIRTIO_BLK_T_IN,
+            &[header, data, status],
+            Some(&offset),
+        );
         assert_eq!(request.unwrap().request_type(), RequestType::In);
         assert_eq!(status_address, Some(GuestAddress(0x4000)));
         assert_eq!(offset.take_translations(), 3);
@@ -1270,8 +1455,11 @@ mod tests {
         assert_eq!(status_address, Some(GuestAddress(0x4000)));
         assert_eq!(offset.take_translations(), 3);
 
-        let (result, status_address) =
-            parse_descriptor_chain(VIRTIO_BLK_T_IN, &[header, status], Some(&offset));
+        let (result, status_address) = parse_descriptor_chain(
+            VIRTIO_BLK_T_IN,
+            &[header, status],
+            Some(&offset),
+        );
         assert_matches!(result, Err(Error::DescriptorChainTooShort));
         assert_eq!(status_address, Some(GuestAddress(0x4000)));
         assert_eq!(offset.take_translations(), 2);
@@ -1291,8 +1479,11 @@ mod tests {
         assert_eq!(offset.take_translations(), 3);
 
         for req_type in [VIRTIO_BLK_T_FLUSH, 0x7f] {
-            let (result, status_address) =
-                parse_descriptor_chain(req_type, &[header, unmapped_data, status], Some(&offset));
+            let (result, status_address) = parse_descriptor_chain(
+                req_type,
+                &[header, unmapped_data, status],
+                Some(&offset),
+            );
             assert!(result.unwrap().data_descriptors().is_empty());
             assert_eq!(status_address, Some(GuestAddress(0x4000)));
             assert_eq!(offset.take_translations(), 2);
@@ -1309,7 +1500,8 @@ mod tests {
         assert_eq!(status_address, None);
 
         let write_only = (0x2000, 16, true);
-        let (result, status_address) = parse_descriptor_chain(VIRTIO_BLK_T_IN, &[write_only], None);
+        let (result, status_address) =
+            parse_descriptor_chain(VIRTIO_BLK_T_IN, &[write_only], None);
         assert_matches!(
             result,
             Err(Error::InvalidDescriptor(
@@ -1327,8 +1519,11 @@ mod tests {
         let outside_data = (0x2_0000, 512, true);
         let partial_status = (0xffff, 16, true);
 
-        let (result, status_address) =
-            parse_descriptor_chain(VIRTIO_BLK_T_IN, &[TEST_HEADER, data, partial_status], None);
+        let (result, status_address) = parse_descriptor_chain(
+            VIRTIO_BLK_T_IN,
+            &[TEST_HEADER, data, partial_status],
+            None,
+        );
         assert_matches!(
             result,
             Err(Error::InvalidDescriptor(
@@ -1353,11 +1548,14 @@ mod tests {
 
     #[test]
     fn rejected_request_with_unusable_status_keeps_first_error() {
-        use virtio_bindings::virtio_blk::{VIRTIO_BLK_T_IN, VIRTIO_BLK_T_OUT};
-        use virtio_bindings::virtio_ring::{VRING_DESC_F_NEXT, VRING_DESC_F_WRITE};
+        use virtio_bindings::virtio_blk::VIRTIO_BLK_T_IN;
+        use virtio_bindings::virtio_blk::VIRTIO_BLK_T_OUT;
+        use virtio_bindings::virtio_ring::VRING_DESC_F_NEXT;
+        use virtio_bindings::virtio_ring::VRING_DESC_F_WRITE;
         use virtio_queue::QueueT;
+        use vm_memory::GuestAddressSpace;
+        use vm_memory::GuestMemoryAtomic;
         use vm_memory::bitmap::AtomicBitmap;
-        use vm_memory::{GuestAddressSpace, GuestMemoryAtomic};
         use vm_virtio::queue::testing::VirtQueue as GuestQ;
 
         let writable = (0x3000, 512, true);
@@ -1375,8 +1573,11 @@ mod tests {
         );
         assert_eq!(status_address, None);
 
-        let mem =
-            GuestMemoryMmap::<AtomicBitmap>::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
+        let mem = GuestMemoryMmap::<AtomicBitmap>::from_ranges(&[(
+            GuestAddress(0),
+            0x10000,
+        )])
+        .unwrap();
         mem.write_obj(VIRTIO_BLK_T_IN, GuestAddress(0x2000))
             .unwrap();
         let mem_atomic = GuestMemoryAtomic::new(mem.clone());
@@ -1390,7 +1591,8 @@ mod tests {
         truncated_vq.avail.ring[0].set(0);
         truncated_vq.avail.idx.set(1);
         let mut queue = truncated_vq.create_queue();
-        let mut chain = queue.pop_descriptor_chain(mem_atomic.memory()).unwrap();
+        let mut chain =
+            queue.pop_descriptor_chain(mem_atomic.memory()).unwrap();
         let (result, status_address) = Request::parse(&mut chain, None);
         assert_matches!(
             result,
@@ -1408,7 +1610,8 @@ mod tests {
         cyclic_vq.avail.ring[0].set(0);
         cyclic_vq.avail.idx.set(1);
         let mut queue = cyclic_vq.create_queue();
-        let mut chain = queue.pop_descriptor_chain(mem_atomic.memory()).unwrap();
+        let mut chain =
+            queue.pop_descriptor_chain(mem_atomic.memory()).unwrap();
         let (result, status_address) = Request::parse(&mut chain, None);
         assert_matches!(
             result,

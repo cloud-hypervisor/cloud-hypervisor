@@ -3,15 +3,20 @@
 // Copyright © 2025, Microsoft Corporation
 //
 
-use crate::arch::aarch64::regs::{EsrEl2, ExceptionClass, IssDataAbort};
+use crate::StandardRegisters;
+use crate::arch::aarch64::regs::EsrEl2;
+use crate::arch::aarch64::regs::ExceptionClass;
+use crate::arch::aarch64::regs::IssDataAbort;
 use crate::arch::emulator::PlatformError;
 use crate::cpu::Vcpu;
-use crate::mshv::{Error, MshvVcpu};
-use crate::{StandardRegisters, vm};
+use crate::mshv::Error;
+use crate::mshv::MshvVcpu;
+use crate::vm;
 
 pub struct MshvEmulatorContext<'a> {
     pub vcpu: &'a MshvVcpu,
-    pub map: (u64, u64), // Initial GVA to GPA mapping provided by the hypervisor
+    pub map: (u64, u64), /* Initial GVA to GPA mapping provided by the
+                          * hypervisor */
     pub syndrome: u64,
     pub instruction_bytes: [u8; 4],
     pub instruction_byte_count: u8,
@@ -55,12 +60,14 @@ fn emulate_mmio_access(
     vm_ops: Option<&dyn vm::VmOps>,
 ) -> Result<(), PlatformError> {
     let pc = regs.get_pc();
-    let next_pc = pc
-        .checked_add(if il { 4 } else { 2 })
-        .ok_or_else(|| PlatformError::InvalidAddress(Error::InvalidEmulatorPc(pc).into()))?;
+    let next_pc = pc.checked_add(if il { 4 } else { 2 }).ok_or_else(|| {
+        PlatformError::InvalidAddress(Error::InvalidEmulatorPc(pc).into())
+    })?;
     let vm_ops = vm_ops.ok_or_else(|| {
         if iss.wnr() {
-            PlatformError::MemoryWriteFailure(Error::MissingEmulatorVmOps.into())
+            PlatformError::MemoryWriteFailure(
+                Error::MissingEmulatorVmOps.into(),
+            )
         } else {
             PlatformError::MemoryReadFailure(Error::MissingEmulatorVmOps.into())
         }
@@ -137,7 +144,9 @@ impl<'a> Emulator<'a> {
     pub fn emulate(&mut self) -> Result<(), PlatformError> {
         match self.emulate_with_syndrome() {
             Ok(true) => Ok(()),
-            Ok(false) => Err(PlatformError::InvalidState(Error::DecodeSyndrome.into())),
+            Ok(false) => {
+                Err(PlatformError::InvalidState(Error::DecodeSyndrome.into()))
+            }
             Err(e) => Err(e),
         }
         // TODO: Add support for instruction decoding in case of failure from
@@ -149,7 +158,8 @@ impl<'a> Emulator<'a> {
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::Ordering;
 
     use super::*;
 
@@ -165,7 +175,11 @@ mod tests {
             unreachable!()
         }
 
-        fn guest_mem_read(&self, _gpa: u64, _buf: &mut [u8]) -> vm::Result<usize> {
+        fn guest_mem_read(
+            &self,
+            _gpa: u64,
+            _buf: &mut [u8],
+        ) -> vm::Result<usize> {
             unreachable!()
         }
 
@@ -206,9 +220,14 @@ mod tests {
         assert!(decode_syndrome(syndrome(iss.with_fnv(true))).is_none());
         assert!(decode_syndrome(syndrome(iss.with_vncr(true))).is_none());
         for access_type in 1..=3 {
-            assert!(decode_syndrome(syndrome(iss.with_set(access_type))).is_none());
+            assert!(
+                decode_syndrome(syndrome(iss.with_set(access_type))).is_none()
+            );
         }
-        assert!(decode_syndrome(u64::from(EsrEl2::from(0).with_iss(iss.into()))).is_none());
+        assert!(
+            decode_syndrome(u64::from(EsrEl2::from(0).with_iss(iss.into())))
+                .is_none()
+        );
     }
 
     #[test]
@@ -228,7 +247,14 @@ mod tests {
         assert_eq!(regs.get_regs(), [0; 31]);
         assert_eq!(regs.get_pc(), 0x1004);
 
-        emulate_mmio_access(iss.with_wnr(true), true, 0x2000, &mut regs, Some(&ops)).unwrap();
+        emulate_mmio_access(
+            iss.with_wnr(true),
+            true,
+            0x2000,
+            &mut regs,
+            Some(&ops),
+        )
+        .unwrap();
         assert_eq!(ops.writes.lock().unwrap().as_slice(), &[0; 4]);
         assert_eq!(regs.get_pc(), 0x1008);
     }
@@ -270,7 +296,13 @@ mod tests {
             Err(PlatformError::MemoryReadFailure(_))
         ));
         assert!(matches!(
-            emulate_mmio_access(iss.with_wnr(true), true, 0x2000, &mut regs, None),
+            emulate_mmio_access(
+                iss.with_wnr(true),
+                true,
+                0x2000,
+                &mut regs,
+                None
+            ),
             Err(PlatformError::MemoryWriteFailure(_))
         ));
         assert_eq!(regs.get_pc(), 0x1000);

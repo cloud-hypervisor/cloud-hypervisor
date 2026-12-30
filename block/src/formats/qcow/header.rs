@@ -8,19 +8,30 @@
 
 //! QCOW2 header parsing, validation, and creation.
 
-use std::fmt::{Display, Formatter, Result as FmtResult};
+use std::fmt::Display;
+use std::fmt::Formatter;
+use std::fmt::Result as FmtResult;
 use std::os::unix::fs::FileExt;
 use std::str::FromStr;
 
 use bitflags::bitflags;
 use vmm_sys_util::file_traits::FileSync;
-use zerocopy::big_endian::{U32 as BeU32, U64 as BeU64};
-use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
+use zerocopy::FromBytes;
+use zerocopy::Immutable;
+use zerocopy::IntoBytes;
+use zerocopy::KnownLayout;
+use zerocopy::big_endian::U32 as BeU32;
+use zerocopy::big_endian::U64 as BeU64;
 
-use super::decoder::{Decoder, ZlibDecoder, ZstdDecoder};
-use super::parser::{Error, Result};
+use super::decoder::Decoder;
+use super::decoder::ZlibDecoder;
+use super::decoder::ZstdDecoder;
+use super::parser::Error;
+use super::parser::Result;
 use crate::aligned_file::AlignedFile;
-use crate::error::{BlockError, BlockErrorKind, BlockResult};
+use crate::error::BlockError;
+use crate::error::BlockErrorKind;
+use crate::error::BlockResult;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ImageType {
@@ -69,13 +80,14 @@ pub(super) const MAX_QCOW_FILE_SIZE: u64 = 0x01 << 44; // 16 TB.
 pub(super) const QCOW_MAGIC: u32 = 0x5146_49fb;
 // Default to a cluster size of 2^DEFAULT_CLUSTER_BITS
 pub(super) const DEFAULT_CLUSTER_BITS: u32 = 16;
-// Limit clusters to reasonable sizes. Choose the same limits as qemu. Making the clusters smaller
-// increases the amount of overhead for book keeping.
+// Limit clusters to reasonable sizes. Choose the same limits as qemu. Making
+// the clusters smaller increases the amount of overhead for book keeping.
 pub(super) const MIN_CLUSTER_BITS: u32 = 9;
 pub(super) const MAX_CLUSTER_BITS: u32 = 21;
-// The L1 and RefCount table are kept in RAM, only handle files that require less than 35M entries.
-// This easily covers 1 TB files. When support for bigger files is needed the assumptions made to
-// keep these tables in RAM needs to be thrown out.
+// The L1 and RefCount table are kept in RAM, only handle files that require
+// less than 35M entries. This easily covers 1 TB files. When support for bigger
+// files is needed the assumptions made to keep these tables in RAM needs to be
+// thrown out.
 pub(super) const MAX_RAM_POINTER_TABLE_SIZE: u64 = 35_000_000;
 // 16-bit refcounts.
 pub(super) const DEFAULT_REFCOUNT_ORDER: u32 = 4;
@@ -137,7 +149,10 @@ pub struct MissingFeatureError {
 }
 
 impl MissingFeatureError {
-    pub(super) fn new(features: IncompatFeatures, feature_names: Vec<(u8, String)>) -> Self {
+    pub(super) fn new(
+        features: IncompatFeatures,
+        feature_names: Vec<(u8, String)>,
+    ) -> Self {
         Self {
             features,
             feature_names,
@@ -156,7 +171,9 @@ impl Display for MissingFeatureError {
                     .find(|(b, _)| *b == bit)
                     .map(|(_, name)| name.clone())
                     // Then try hardcoded fallback names
-                    .or_else(|| IncompatFeatures::flag_name(bit).map(|s| s.to_string()))
+                    .or_else(|| {
+                        IncompatFeatures::flag_name(bit).map(|s| s.to_string())
+                    })
                     // Finally, use generic description
                     .unwrap_or_else(|| format!("unknown feature bit {bit}"))
             })
@@ -284,7 +301,8 @@ impl ExtensionHeader {
 }
 
 impl QcowHeader {
-    /// Read header extensions, optionally collecting feature names for error reporting.
+    /// Read header extensions, optionally collecting feature names for error
+    /// reporting.
     pub(super) fn read_header_extensions(
         f: &AlignedFile,
         header: &mut QcowHeader,
@@ -307,15 +325,17 @@ impl QcowHeader {
                 .map_err(Error::ReadingHeader)?;
             offset += field.len() as u64;
 
-            let extension =
-                ExtensionHeader::read_from_bytes(&field).expect("buffer covers extension header");
+            let extension = ExtensionHeader::read_from_bytes(&field)
+                .expect("buffer covers extension header");
             let ext_type = extension.extension_type.get();
             if ext_type == HEADER_EXT_END {
                 break;
             }
 
             let ext_length = extension.length.get();
-            if offset > extension_area_end || u64::from(ext_length) > extension_area_end - offset {
+            if offset > extension_area_end
+                || u64::from(ext_length) > extension_area_end - offset
+            {
                 return Err(Error::HeaderExtensionTooLong(
                     offset,
                     ext_length,
@@ -331,8 +351,10 @@ impl QcowHeader {
                     let mut format_bytes = vec![0u8; ext_length as usize];
                     f.read_exact_at(&mut format_bytes, data_offset)
                         .map_err(Error::ReadingHeader)?;
-                    let format_str = String::from_utf8(format_bytes)
-                        .map_err(|err| Error::InvalidBackingFileName(err.utf8_error()))?;
+                    let format_str =
+                        String::from_utf8(format_bytes).map_err(|err| {
+                            Error::InvalidBackingFileName(err.utf8_error())
+                        })?;
                     if let Some(backing_file) = &mut header.backing_file {
                         backing_file.format = Some(format_str.parse()?);
                     }
@@ -347,8 +369,14 @@ impl QcowHeader {
                         if entry[0] == FEAT_TYPE_INCOMPATIBLE {
                             let bit_number = entry[1];
                             let name_bytes = &entry[2..];
-                            let name_len = name_bytes.iter().position(|&b| b == 0).unwrap_or(46);
-                            let name = String::from_utf8_lossy(&name_bytes[..name_len]).to_string();
+                            let name_len = name_bytes
+                                .iter()
+                                .position(|&b| b == 0)
+                                .unwrap_or(46);
+                            let name = String::from_utf8_lossy(
+                                &name_bytes[..name_len],
+                            )
+                            .to_string();
                             table.push((bit_number, name));
                         }
                     }
@@ -373,7 +401,8 @@ impl QcowHeader {
 
         // `buf` is always larger than the views, and the views are unaligned,
         // so the casts cannot fail.
-        let (v2, tail) = RawHeaderV2::ref_from_prefix(&buf).expect("buffer covers the v2 header");
+        let (v2, tail) = RawHeaderV2::ref_from_prefix(&buf)
+            .expect("buffer covers the v2 header");
 
         let magic = v2.magic.get();
         if magic != QCOW_MAGIC {
@@ -405,8 +434,8 @@ impl QcowHeader {
         };
 
         if version != 2 {
-            let (v3, rest) =
-                RawHeaderV3Tail::ref_from_prefix(tail).expect("buffer covers the v3 header");
+            let (v3, rest) = RawHeaderV3Tail::ref_from_prefix(tail)
+                .expect("buffer covers the v3 header");
             header.incompatible_features = v3.incompatible_features.get();
             header.compatible_features = v3.compatible_features.get();
             header.autoclear_features = v3.autoclear_features.get();
@@ -414,10 +443,12 @@ impl QcowHeader {
             header.header_size = v3.header_size.get();
 
             if version == 3 && header.header_size > V3_BARE_HEADER_SIZE {
-                let (compression, _) =
-                    BeU64::ref_from_prefix(rest).expect("buffer covers the compression field");
+                let (compression, _) = BeU64::ref_from_prefix(rest)
+                    .expect("buffer covers the compression field");
                 let raw_compression_type = compression.get() >> (64 - 8);
-                header.compression_type = if raw_compression_type == COMPRESSION_TYPE_ZLIB {
+                header.compression_type = if raw_compression_type
+                    == COMPRESSION_TYPE_ZLIB
+                {
                     Ok(CompressionType::Zlib)
                 } else if raw_compression_type == COMPRESSION_TYPE_ZSTD {
                     Ok(CompressionType::Zstd)
@@ -427,13 +458,16 @@ impl QcowHeader {
             }
         }
 
-        // Encryption is not implemented; refuse to treat ciphertext as plain data.
+        // Encryption is not implemented; refuse to treat ciphertext as plain
+        // data.
         if header.crypt_method != 0 {
             return Err(Error::UnsupportedCryptMethod(header.crypt_method));
         }
 
-        // Everything below derives from the cluster size. Validate it before it is used.
-        if !(MIN_CLUSTER_BITS..=MAX_CLUSTER_BITS).contains(&header.cluster_bits) {
+        // Everything below derives from the cluster size. Validate it before it
+        // is used.
+        if !(MIN_CLUSTER_BITS..=MAX_CLUSTER_BITS).contains(&header.cluster_bits)
+        {
             return Err(Error::InvalidClusterSize(header.cluster_bits));
         }
 
@@ -448,7 +482,9 @@ impl QcowHeader {
         }
 
         if header.backing_file_size > MAX_BACKING_FILE_SIZE {
-            return Err(Error::BackingFileTooLong(header.backing_file_size as usize));
+            return Err(Error::BackingFileTooLong(
+                header.backing_file_size as usize,
+            ));
         }
         if header.backing_file_offset == 0 && header.backing_file_size != 0 {
             return Err(Error::BackingFileSizeWithoutOffset(
@@ -470,7 +506,9 @@ impl QcowHeader {
                 ));
             }
             if header.backing_file_offset >= cluster_size
-                || header.backing_file_offset + u64::from(header.backing_file_size) > cluster_size
+                || header.backing_file_offset
+                    + u64::from(header.backing_file_size)
+                    > cluster_size
             {
                 return Err(Error::BackingFileOutsideFirstCluster(
                     header.backing_file_offset,
@@ -478,29 +516,44 @@ impl QcowHeader {
                     cluster_size,
                 ));
             }
-            let mut backing_file_name_bytes = vec![0u8; header.backing_file_size as usize];
-            f.read_exact_at(&mut backing_file_name_bytes, header.backing_file_offset)
-                .map_err(Error::ReadingHeader)?;
-            let path = String::from_utf8(backing_file_name_bytes)
-                .map_err(|err| Error::InvalidBackingFileName(err.utf8_error()))?;
-            header.backing_file = Some(BackingFileConfig { path, format: None });
+            let mut backing_file_name_bytes =
+                vec![0u8; header.backing_file_size as usize];
+            f.read_exact_at(
+                &mut backing_file_name_bytes,
+                header.backing_file_offset,
+            )
+            .map_err(Error::ReadingHeader)?;
+            let path =
+                String::from_utf8(backing_file_name_bytes).map_err(|err| {
+                    Error::InvalidBackingFileName(err.utf8_error())
+                })?;
+            header.backing_file =
+                Some(BackingFileConfig { path, format: None });
         }
 
         if version == 3 {
             // Check for unsupported incompatible features first
-            let features = IncompatFeatures::from_bits_retain(header.incompatible_features);
+            let features = IncompatFeatures::from_bits_retain(
+                header.incompatible_features,
+            );
             let unsupported = features - IncompatFeatures::SUPPORTED;
             if !unsupported.is_empty() {
                 // Read extensions only to get feature names for error reporting
                 let mut feature_table = Vec::new();
-                let _ = Self::read_header_extensions(f, &mut header, Some(&mut feature_table));
-                return Err(Error::UnsupportedFeature(MissingFeatureError::new(
-                    unsupported,
-                    feature_table,
-                )));
+                let _ = Self::read_header_extensions(
+                    f,
+                    &mut header,
+                    Some(&mut feature_table),
+                );
+                return Err(Error::UnsupportedFeature(
+                    MissingFeatureError::new(unsupported, feature_table),
+                ));
             }
-            let non_default_compression = !matches!(header.compression_type, CompressionType::Zlib);
-            if features.contains(IncompatFeatures::COMPRESSION) != non_default_compression {
+            let non_default_compression =
+                !matches!(header.compression_type, CompressionType::Zlib);
+            if features.contains(IncompatFeatures::COMPRESSION)
+                != non_default_compression
+            {
                 return Err(Error::InvalidCompressionFeature);
             }
         }
@@ -519,14 +572,20 @@ impl QcowHeader {
         }
     }
 
-    /// Check the combined table limit and return the L1 and refcount block cluster counts.
-    pub(super) fn validate_table_geometry(&self, size: u64, l1_size: u32) -> Result<(u64, u64)> {
+    /// Check the combined table limit and return the L1 and refcount block
+    /// cluster counts.
+    pub(super) fn validate_table_geometry(
+        &self,
+        size: u64,
+        l1_size: u32,
+    ) -> Result<(u64, u64)> {
         let cluster_size = 1u64 << self.cluster_bits;
         let entries_per_cluster = cluster_size / size_of::<u64>() as u64;
         let num_clusters = size.div_ceil(cluster_size);
         let num_l2_clusters = num_clusters.div_ceil(entries_per_cluster);
         let l1_clusters = u64::from(l1_size).div_ceil(entries_per_cluster);
-        let header_clusters = (size_of::<QcowHeader>() as u64).div_ceil(cluster_size);
+        let header_clusters =
+            (size_of::<QcowHeader>() as u64).div_ceil(cluster_size);
         let refcount_clusters = max_refcount_clusters(
             self.refcount_order,
             cluster_size as u32,
@@ -574,14 +633,17 @@ impl QcowHeader {
             return Err(Error::BackingFileTooLong(path.len() - max_length));
         }
 
-        // L2 blocks are always one cluster long. They contain cluster_size/sizeof(u64) addresses.
-        let entries_per_cluster = u64::from(cluster_size) / size_of::<u64>() as u64;
+        // L2 blocks are always one cluster long. They contain
+        // cluster_size/sizeof(u64) addresses.
+        let entries_per_cluster =
+            u64::from(cluster_size) / size_of::<u64>() as u64;
         let num_clusters = size.div_ceil(u64::from(cluster_size));
         let num_l2_clusters = num_clusters.div_ceil(entries_per_cluster);
-        let l1_size =
-            u32::try_from(num_l2_clusters).map_err(|_| Error::TooManyL1Entries(num_l2_clusters))?;
+        let l1_size = u32::try_from(num_l2_clusters)
+            .map_err(|_| Error::TooManyL1Entries(num_l2_clusters))?;
         let l1_clusters = num_l2_clusters.div_ceil(entries_per_cluster);
-        let header_clusters = (size_of::<QcowHeader>() as u64).div_ceil(u64::from(cluster_size));
+        let header_clusters =
+            (size_of::<QcowHeader>() as u64).div_ceil(u64::from(cluster_size));
         Ok(QcowHeader {
             magic: QCOW_MAGIC,
             version,
@@ -602,19 +664,26 @@ impl QcowHeader {
             // The refcount table is after l1 + header.
             refcount_table_offset: u64::from(cluster_size) * (l1_clusters + 1),
             refcount_table_clusters: {
-                // Pre-allocate enough clusters for the entire refcount table as it must be
-                // continuous in the file. Allocate enough space to refcount all clusters, including
+                // Pre-allocate enough clusters for the entire refcount table as
+                // it must be continuous in the file. Allocate
+                // enough space to refcount all clusters, including
                 // the refcount clusters.
                 let max_refcount_clusters = max_refcount_clusters(
                     DEFAULT_REFCOUNT_ORDER,
                     cluster_size,
-                    num_clusters + l1_clusters + num_l2_clusters + header_clusters,
+                    num_clusters
+                        + l1_clusters
+                        + num_l2_clusters
+                        + header_clusters,
                 );
-                // The refcount table needs to store the offset of each refcount cluster.
-                let table_clusters = (max_refcount_clusters * size_of::<u64>() as u64)
+                // The refcount table needs to store the offset of each refcount
+                // cluster.
+                let table_clusters = (max_refcount_clusters
+                    * size_of::<u64>() as u64)
                     .div_ceil(u64::from(cluster_size));
-                u32::try_from(table_clusters)
-                    .map_err(|_| Error::InvalidRefcountTableSize(table_clusters))?
+                u32::try_from(table_clusters).map_err(|_| {
+                    Error::InvalidRefcountTableSize(table_clusters)
+                })?
             },
             nb_snapshots: 0,
             snapshots_offset: 0,
@@ -631,12 +700,15 @@ impl QcowHeader {
         })
     }
 
-    /// Update the bare header, preserving additional fields, extensions and tables.
+    /// Update the bare header, preserving additional fields, extensions and
+    /// tables.
     pub(super) fn update(&self, f: &AlignedFile) -> Result<()> {
         let mut buf = Vec::new();
         buf.extend_from_slice(RawHeaderV2::from_header(self).as_bytes());
         if self.version == 3 {
-            buf.extend_from_slice(RawHeaderV3Tail::from_header(self).as_bytes());
+            buf.extend_from_slice(
+                RawHeaderV3Tail::from_header(self).as_bytes(),
+            );
         }
         f.write_all_at(&buf, 0).map_err(Error::WritingHeader)
     }
@@ -667,7 +739,9 @@ impl QcowHeader {
 
         f.write_all_at(&buf, 0).map_err(Error::WritingHeader)?;
 
-        if let Some(backing_file_path) = self.backing_file.as_ref().map(|bf| &bf.path) {
+        if let Some(backing_file_path) =
+            self.backing_file.as_ref().map(|bf| &bf.path)
+        {
             let offset = if self.backing_file_offset > 0 {
                 self.backing_file_offset
             } else {
@@ -680,7 +754,8 @@ impl QcowHeader {
         // Set the file length by writing a zero to the last byte. This also
         // zeros the l1 and refcount table clusters.
         let cluster_size = 0x01u64 << self.cluster_bits;
-        let refcount_blocks_size = u64::from(self.refcount_table_clusters) * cluster_size;
+        let refcount_blocks_size =
+            u64::from(self.refcount_table_clusters) * cluster_size;
         f.write_all_at(
             &[0u8],
             self.refcount_table_offset + refcount_blocks_size - 2,
@@ -690,8 +765,12 @@ impl QcowHeader {
         Ok(())
     }
 
-    /// Write only the incompatible_features field to the file at its fixed offset.
-    fn write_incompatible_features(&self, file: &AlignedFile) -> BlockResult<()> {
+    /// Write only the incompatible_features field to the file at its fixed
+    /// offset.
+    fn write_incompatible_features(
+        &self,
+        file: &AlignedFile,
+    ) -> BlockResult<()> {
         if self.version != 3 {
             return Ok(());
         }
@@ -699,7 +778,9 @@ impl QcowHeader {
             &self.incompatible_features.to_be_bytes(),
             V2_BARE_HEADER_SIZE as u64,
         )
-        .map_err(|e| BlockError::new(BlockErrorKind::Io, Error::WritingHeader(e)))?;
+        .map_err(|e| {
+            BlockError::new(BlockErrorKind::Io, Error::WritingHeader(e))
+        })?;
         Ok(())
     }
 
@@ -707,7 +788,11 @@ impl QcowHeader {
     ///
     /// When `dirty` is true, sets the bit to indicate the image is in use.
     /// When `dirty` is false, clears the bit to indicate a clean shutdown.
-    pub fn set_dirty_bit(&mut self, file: &mut AlignedFile, dirty: bool) -> BlockResult<()> {
+    pub fn set_dirty_bit(
+        &mut self,
+        file: &mut AlignedFile,
+        dirty: bool,
+    ) -> BlockResult<()> {
         if self.version == 3 {
             if dirty {
                 self.incompatible_features |= IncompatFeatures::DIRTY.bits();
@@ -715,8 +800,9 @@ impl QcowHeader {
                 self.incompatible_features &= !IncompatFeatures::DIRTY.bits();
             }
             self.write_incompatible_features(file)?;
-            file.fsync()
-                .map_err(|e| BlockError::new(BlockErrorKind::Io, Error::SyncingHeader(e)))?;
+            file.fsync().map_err(|e| {
+                BlockError::new(BlockErrorKind::Io, Error::SyncingHeader(e))
+            })?;
         }
         Ok(())
     }
@@ -725,12 +811,16 @@ impl QcowHeader {
     ///
     /// This marks the image as corrupted. Once set, the image can only be
     /// opened read-only until repaired.
-    pub fn set_corrupt_bit(&mut self, file: &mut AlignedFile) -> BlockResult<()> {
+    pub fn set_corrupt_bit(
+        &mut self,
+        file: &mut AlignedFile,
+    ) -> BlockResult<()> {
         if self.version == 3 {
             self.incompatible_features |= IncompatFeatures::CORRUPT.bits();
             self.write_incompatible_features(file)?;
-            file.fsync()
-                .map_err(|e| BlockError::new(BlockErrorKind::Io, Error::SyncingHeader(e)))?;
+            file.fsync().map_err(|e| {
+                BlockError::new(BlockErrorKind::Io, Error::SyncingHeader(e))
+            })?;
         }
         Ok(())
     }
@@ -744,7 +834,10 @@ impl QcowHeader {
     ///
     /// These bits indicate features that can be safely disabled when modified
     /// by software that doesn't understand them.
-    pub fn clear_autoclear_features(&mut self, file: &mut AlignedFile) -> Result<()> {
+    pub fn clear_autoclear_features(
+        &mut self,
+        file: &mut AlignedFile,
+    ) -> Result<()> {
         if self.version == 3 && self.autoclear_features != 0 {
             self.autoclear_features = 0;
             file.write_all_at(&0u64.to_be_bytes(), AUTOCLEAR_FEATURES_OFFSET)
@@ -769,7 +862,10 @@ pub(super) fn max_refcount_clusters(
 }
 
 /// Returns an Error if the given offset doesn't align to a cluster boundary.
-pub(super) fn offset_is_cluster_boundary(offset: u64, cluster_bits: u32) -> Result<()> {
+pub(super) fn offset_is_cluster_boundary(
+    offset: u64,
+    cluster_bits: u32,
+) -> Result<()> {
     if offset & ((0x01 << cluster_bits) - 1) != 0 {
         return Err(Error::InvalidOffset(offset));
     }

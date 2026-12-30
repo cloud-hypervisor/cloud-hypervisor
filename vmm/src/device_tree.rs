@@ -2,11 +2,14 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use std::collections::{HashMap, hash_map};
-use std::sync::{Arc, Mutex};
+use std::collections::HashMap;
+use std::collections::hash_map;
+use std::sync::Arc;
+use std::sync::Mutex;
 
 use pci::PciBdf;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
+use serde::Serialize;
 use vm_device::Resource;
 use vm_migration::Migratable;
 
@@ -28,7 +31,10 @@ pub struct DeviceNode {
 }
 
 impl DeviceNode {
-    pub fn new(id: String, migratable: Option<Arc<Mutex<dyn Migratable>>>) -> Self {
+    pub fn new(
+        id: String,
+        migratable: Option<Arc<Mutex<dyn Migratable>>>,
+    ) -> Self {
         DeviceNode {
             id,
             resources: Vec::new(),
@@ -86,7 +92,10 @@ impl DeviceTree {
             .collect()
     }
 
-    pub fn remove_node_by_pci_bdf(&mut self, pci_bdf: PciBdf) -> Option<DeviceNode> {
+    pub fn remove_node_by_pci_bdf(
+        &mut self,
+        pci_bdf: PciBdf,
+    ) -> Option<DeviceNode> {
         let mut id = None;
         for (k, v) in self.0.iter() {
             if v.pci_bdf == Some(pci_bdf) {

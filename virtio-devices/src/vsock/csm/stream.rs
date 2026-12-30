@@ -2,18 +2,29 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 
-use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, RawFd};
+use std::io::Read;
+use std::io::Write;
+use std::io::{self};
+use std::os::fd::AsRawFd;
+use std::os::fd::RawFd;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 
-use vm_memory::{ReadVolatile, WriteVolatile};
+use vm_memory::ReadVolatile;
+use vm_memory::WriteVolatile;
 
 use super::super::SocketType;
 use super::super::packet::VsockPacket;
-use super::transport::{PayloadRead, RxState, SendResult, Transport, TxState};
+use super::Error;
+use super::Result;
+use super::connect;
+use super::new_socket;
+use super::transport::PayloadRead;
+use super::transport::RxState;
+use super::transport::SendResult;
+use super::transport::Transport;
+use super::transport::TxState;
 use super::txbuf::TxBuf;
-use super::{Error, Result, connect, new_socket};
 
 pub(crate) struct StreamTransport<S> {
     pub(super) stream: S,
@@ -36,7 +47,8 @@ impl StreamTransport<UnixStream> {
         )?)))
     }
 
-    /// Fails with `WouldBlock` instead of waiting when the listener's backlog is full.
+    /// Fails with `WouldBlock` instead of waiting when the listener's backlog
+    /// is full.
     pub(crate) fn connect(&self, path: &Path) -> io::Result<()> {
         connect(&self.stream, path)
     }
@@ -48,14 +60,22 @@ impl<S: AsRawFd> AsRawFd for StreamTransport<S> {
     }
 }
 
-impl<S: Read + ReadVolatile + Write + WriteVolatile + AsRawFd> Transport for StreamTransport<S> {
+impl<S: Read + ReadVolatile + Write + WriteVolatile + AsRawFd> Transport
+    for StreamTransport<S>
+{
     fn socket_type(&self) -> SocketType {
         SocketType::Stream
     }
 
-    fn receive(&mut self, pkt: &mut VsockPacket, credit: usize, _: u32) -> io::Result<PayloadRead> {
+    fn receive(
+        &mut self,
+        pkt: &mut VsockPacket,
+        credit: usize,
+        _: u32,
+    ) -> io::Result<PayloadRead> {
         let capacity = pkt.buf_capacity().ok_or(io::ErrorKind::InvalidInput)?;
-        let len = pkt.read_volatile_from(&mut self.stream, capacity.min(credit))?;
+        let len =
+            pkt.read_volatile_from(&mut self.stream, capacity.min(credit))?;
         Ok(PayloadRead {
             len,
             eof: len == 0,

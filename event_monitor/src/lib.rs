@@ -5,11 +5,15 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::fmt;
 use std::fs::File;
+use std::io;
 use std::os::unix::io::AsRawFd;
-use std::sync::{Arc, OnceLock, mpsc};
-use std::time::{Duration, Instant};
-use std::{fmt, io};
+use std::sync::Arc;
+use std::sync::OnceLock;
+use std::sync::mpsc;
+use std::time::Duration;
+use std::time::Instant;
 
 use log::info;
 use serde::Serialize;
@@ -76,10 +80,11 @@ fn set_file_nonblocking(file: &File) -> io::Result<()> {
     }
 }
 
-/// This function must only be called once from the main thread before any threads
-/// are created to avoid race conditions.
+/// This function must only be called once from the main thread before any
+/// threads are created to avoid race conditions.
 pub fn set_monitor(file: Option<File>) -> io::Result<Monitor> {
-    // There is only one caller of this function, so MONITOR is written to only once
+    // There is only one caller of this function, so MONITOR is written to only
+    // once
     assert!(MONITOR.get().is_none());
 
     if let Some(ref file) = file {
@@ -96,7 +101,11 @@ pub fn set_monitor(file: Option<File>) -> io::Result<Monitor> {
     Ok(monitor)
 }
 
-pub fn event_log(source: &str, event: &str, properties: Option<&HashMap<Cow<str>, Cow<str>>>) {
+pub fn event_log(
+    source: &str,
+    event: &str,
+    properties: Option<&HashMap<Cow<str>, Cow<str>>>,
+) {
     // `MONITOR` is always in a valid state (None or Some), because it is set
     // only once before any threads are spawned, and it's not mutated
     // afterwards. This function only creates immutable references to `MONITOR`.

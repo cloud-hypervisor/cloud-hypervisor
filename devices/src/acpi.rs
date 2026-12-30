@@ -3,14 +3,23 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Barrier};
-use std::time::{Duration, Instant};
-use std::{io, thread};
+use std::io;
+use std::sync::Arc;
+use std::sync::Barrier;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+use std::thread;
+use std::time::Duration;
+use std::time::Instant;
 
-use acpi_tables::{Aml, AmlSink, aml};
-use log::{debug, error, info};
-use serde::{Deserialize, Serialize};
+use acpi_tables::Aml;
+use acpi_tables::AmlSink;
+use acpi_tables::aml;
+use log::debug;
+use log::error;
+use log::info;
+use serde::Deserialize;
+use serde::Serialize;
 #[cfg(not(target_arch = "riscv64"))]
 use thiserror::Error;
 #[cfg(not(target_arch = "riscv64"))]
@@ -22,7 +31,11 @@ use vm_memory::GuestAddress;
 use vm_memory::VolatileMemory;
 #[cfg(not(target_arch = "riscv64"))]
 use vm_memory::volatile_memory::Error as VolatileMemoryError;
-use vm_migration::{ComponentError, Migratable, Pausable, Snapshot, Snapshottable};
+use vm_migration::ComponentError;
+use vm_migration::Migratable;
+use vm_migration::Pausable;
+use vm_migration::Snapshot;
+use vm_migration::Snapshottable;
 use vmm_sys_util::eventfd::EventFd;
 
 use super::AcpiNotificationFlags;
@@ -38,7 +51,8 @@ pub struct AcpiGedState {
 #[cfg(not(target_arch = "riscv64"))]
 pub const VMGENID_SIZE: usize = 16;
 
-const VMGENID_GED_BIT: usize = AcpiNotificationFlags::VMGENID_CHANGED.bits() as usize;
+const VMGENID_GED_BIT: usize =
+    AcpiNotificationFlags::VMGENID_CHANGED.bits() as usize;
 
 /// A device for handling ACPI shutdown and reboot
 pub struct AcpiShutdownDevice {
@@ -48,7 +62,8 @@ pub struct AcpiShutdownDevice {
 }
 
 impl AcpiShutdownDevice {
-    /// Constructs a device that will signal the given event when the guest requests it.
+    /// Constructs a device that will signal the given event when the guest
+    /// requests it.
     pub fn new(
         guest_exit_evt: EventFd,
         reset_evt: EventFd,
@@ -67,11 +82,19 @@ impl BusDevice for AcpiShutdownDevice {
     // Spec has all fields as zero
     fn read(&mut self, _base: u64, _offset: u64, data: &mut [u8]) {
         if data.len() != 1 {
-            debug!("Invalid sized read of ACPI shutdown device: {}", data.len());
+            debug!(
+                "Invalid sized read of ACPI shutdown device: {}",
+                data.len()
+            );
         }
     }
 
-    fn write(&mut self, _base: u64, _offset: u64, data: &[u8]) -> Option<Arc<Barrier>> {
+    fn write(
+        &mut self,
+        _base: u64,
+        _offset: u64,
+        data: &[u8],
+    ) -> Option<Arc<Barrier>> {
         if data.len() != 1 {
             debug!(
                 "Invalid sized write of ACPI shutdown device: {}",
@@ -84,25 +107,30 @@ impl BusDevice for AcpiShutdownDevice {
             if let Err(e) = self.reset_evt.write(1) {
                 error!("Error triggering ACPI reset event: {e}");
             }
-            // Spin until we are sure the reset_evt has been handled and that when
-            // we return from the KVM_RUN we will exit rather than re-enter the guest.
+            // Spin until we are sure the reset_evt has been handled and that
+            // when we return from the KVM_RUN we will exit rather
+            // than re-enter the guest.
             while !self.vcpus_kill_signalled.load(Ordering::SeqCst) {
                 // This is more effective than thread::yield_now() at
                 // avoiding a priority inversion with the VMM thread
                 thread::sleep(Duration::from_millis(1));
             }
         }
-        // The ACPI DSDT table specifies the S5 sleep state (shutdown) as value 5
+        // The ACPI DSDT table specifies the S5 sleep state (shutdown) as value
+        // 5
         const S5_SLEEP_VALUE: u8 = 5;
         const SLEEP_STATUS_EN_BIT: u8 = 5;
         const SLEEP_VALUE_BIT: u8 = 2;
-        if data[0] == (S5_SLEEP_VALUE << SLEEP_VALUE_BIT) | (1 << SLEEP_STATUS_EN_BIT) {
+        if data[0]
+            == (S5_SLEEP_VALUE << SLEEP_VALUE_BIT) | (1 << SLEEP_STATUS_EN_BIT)
+        {
             info!("ACPI Shutdown signalled");
             if let Err(e) = self.guest_exit_evt.write(1) {
                 error!("Error triggering ACPI shutdown event: {e}");
             }
-            // Spin until we are sure the reset_evt has been handled and that when
-            // we return from the KVM_RUN we will exit rather than re-enter the guest.
+            // Spin until we are sure the reset_evt has been handled and that
+            // when we return from the KVM_RUN we will exit rather
+            // than re-enter the guest.
             while !self.vcpus_kill_signalled.load(Ordering::SeqCst) {
                 // This is more effective than thread::yield_now() at
                 // avoiding a priority inversion with the VMM thread
@@ -138,7 +166,10 @@ impl AcpiGedDevice {
         }
     }
 
-    pub fn notify(&mut self, notification_type: AcpiNotificationFlags) -> io::Result<()> {
+    pub fn notify(
+        &mut self,
+        notification_type: AcpiNotificationFlags,
+    ) -> io::Result<()> {
         self.notification_type |= notification_type;
         self.interrupt.trigger(0)
     }
@@ -185,13 +216,15 @@ impl Aml for AcpiGedDevice {
                 &aml::Name::new("_UID".into(), &"Generic Event Controller"),
                 &aml::Name::new(
                     "_CRS".into(),
-                    &aml::ResourceTemplate::new(vec![&aml::AddressSpace::new_memory(
-                        aml::AddressSpaceCacheable::NotCacheable,
-                        true,
-                        self.address.0,
-                        self.address.0 + GED_DEVICE_ACPI_SIZE as u64 - 1,
-                        None,
-                    )]),
+                    &aml::ResourceTemplate::new(vec![
+                        &aml::AddressSpace::new_memory(
+                            aml::AddressSpaceCacheable::NotCacheable,
+                            true,
+                            self.address.0,
+                            self.address.0 + GED_DEVICE_ACPI_SIZE as u64 - 1,
+                            None,
+                        ),
+                    ]),
                 ),
                 &aml::OpRegion::new(
                     "GDST".into(),
@@ -211,21 +244,37 @@ impl Aml for AcpiGedDevice {
                     0,
                     true,
                     vec![
-                        &aml::Store::new(&aml::Local(0), &aml::Path::new("GDAT")),
-                        &aml::And::new(&aml::Local(1), &aml::Local(0), &aml::ONE),
+                        &aml::Store::new(
+                            &aml::Local(0),
+                            &aml::Path::new("GDAT"),
+                        ),
+                        &aml::And::new(
+                            &aml::Local(1),
+                            &aml::Local(0),
+                            &aml::ONE,
+                        ),
                         &aml::If::new(
                             &aml::Equal::new(&aml::Local(1), &aml::ONE),
-                            vec![&aml::MethodCall::new("\\_SB_.CPUS.CSCN".into(), vec![])],
+                            vec![&aml::MethodCall::new(
+                                "\\_SB_.CPUS.CSCN".into(),
+                                vec![],
+                            )],
                         ),
                         &aml::And::new(&aml::Local(1), &aml::Local(0), &2usize),
                         &aml::If::new(
                             &aml::Equal::new(&aml::Local(1), &2usize),
-                            vec![&aml::MethodCall::new("\\_SB_.MHPC.MSCN".into(), vec![])],
+                            vec![&aml::MethodCall::new(
+                                "\\_SB_.MHPC.MSCN".into(),
+                                vec![],
+                            )],
                         ),
                         &aml::And::new(&aml::Local(1), &aml::Local(0), &4usize),
                         &aml::If::new(
                             &aml::Equal::new(&aml::Local(1), &4usize),
-                            vec![&aml::MethodCall::new("\\_SB_.PHPR.PSCN".into(), vec![])],
+                            vec![&aml::MethodCall::new(
+                                "\\_SB_.PHPR.PSCN".into(),
+                                vec![],
+                            )],
                         ),
                         &aml::And::new(&aml::Local(1), &aml::Local(0), &8usize),
                         &aml::If::new(
@@ -235,7 +284,11 @@ impl Aml for AcpiGedDevice {
                                 &0x80usize,
                             )],
                         ),
-                        &aml::And::new(&aml::Local(1), &aml::Local(0), &VMGENID_GED_BIT),
+                        &aml::And::new(
+                            &aml::Local(1),
+                            &aml::Local(0),
+                            &VMGENID_GED_BIT,
+                        ),
                         &aml::If::new(
                             &aml::Equal::new(&aml::Local(1), &VMGENID_GED_BIT),
                             vec![&aml::Notify::new(
@@ -267,7 +320,10 @@ impl Aml for AcpiGedDevice {
                     "_EVT".into(),
                     1,
                     true,
-                    vec![&aml::MethodCall::new("\\_SB_.GEC_.ESCN".into(), vec![])],
+                    vec![&aml::MethodCall::new(
+                        "\\_SB_.GEC_.ESCN".into(),
+                        vec![],
+                    )],
                 ),
             ],
         )
@@ -429,7 +485,8 @@ impl BusDevice for AcpiPmTimerDevice {
 #[cfg(all(test, not(target_arch = "riscv64")))]
 mod tests {
     use vm_allocator::page_size::get_page_size;
-    use vm_device::interrupt::{InterruptIndex, InterruptSourceConfig};
+    use vm_device::interrupt::InterruptIndex;
+    use vm_device::interrupt::InterruptSourceConfig;
 
     use super::*;
 
@@ -439,7 +496,10 @@ mod tests {
         fn trigger(&self, _index: InterruptIndex) -> io::Result<()> {
             Ok(())
         }
-        fn notifier(&self, _index: InterruptIndex) -> io::Result<Option<EventFd>> {
+        fn notifier(
+            &self,
+            _index: InterruptIndex,
+        ) -> io::Result<Option<EventFd>> {
             Ok(None)
         }
         fn update(
@@ -458,12 +518,21 @@ mod tests {
 
     #[test]
     fn restore_preserves_unread_ged_notifications() {
-        let mut ged = AcpiGedDevice::new(Arc::new(TestInterrupt), 5, GuestAddress(0), None);
+        let mut ged = AcpiGedDevice::new(
+            Arc::new(TestInterrupt),
+            5,
+            GuestAddress(0),
+            None,
+        );
         ged.notify(AcpiNotificationFlags::POWER_BUTTON_CHANGED)
             .unwrap();
         let state = ged.snapshot().unwrap().to_state().unwrap();
-        let mut restored =
-            AcpiGedDevice::new(Arc::new(TestInterrupt), 5, GuestAddress(0), Some(state));
+        let mut restored = AcpiGedDevice::new(
+            Arc::new(TestInterrupt),
+            5,
+            GuestAddress(0),
+            Some(state),
+        );
         restored
             .notify(AcpiNotificationFlags::PCI_DEVICES_CHANGED)
             .unwrap();
@@ -500,7 +569,9 @@ mod tests {
         timer.resume().unwrap();
         timer.pause().unwrap();
         timer.read(0, 0, &mut after);
-        assert!(u32::from_le_bytes(after) >= u32::from_le_bytes(before) + 3_579_545);
+        assert!(
+            u32::from_le_bytes(after) >= u32::from_le_bytes(before) + 3_579_545
+        );
     }
 
     #[test]
@@ -523,7 +594,9 @@ mod tests {
         restored.start -= Duration::from_secs(1);
         restored.pause().unwrap();
         restored.read(0, 0, &mut after);
-        assert!(u32::from_le_bytes(after) >= u32::from_le_bytes(before) + 3_579_545);
+        assert!(
+            u32::from_le_bytes(after) >= u32::from_le_bytes(before) + 3_579_545
+        );
     }
 
     #[test]
@@ -537,7 +610,9 @@ mod tests {
             .unwrap()
             .into(),
         );
-        let device = VmGenIdDevice::new(GuestAddress(0xa_0028), Arc::clone(&region)).unwrap();
+        let device =
+            VmGenIdDevice::new(GuestAddress(0xa_0028), Arc::clone(&region))
+                .unwrap();
 
         let mut first = [0u8; VMGENID_SIZE];
         region

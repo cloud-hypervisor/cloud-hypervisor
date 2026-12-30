@@ -5,17 +5,27 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::fs::File;
-use std::os::unix::io::{AsRawFd, FromRawFd, RawFd};
+use std::io;
+use std::os::unix::io::AsRawFd;
+use std::os::unix::io::FromRawFd;
+use std::os::unix::io::RawFd;
+use std::panic;
 use std::panic::AssertUnwindSafe;
-use std::sync::{Arc, Mutex};
-use std::{io, panic, result, thread};
+use std::result;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::thread;
 
-use log::{error, info, warn};
+use log::error;
+use log::info;
+use log::warn;
 use thiserror::Error;
 use util::flatten_error_chain_to_string;
 use vmm_sys_util::eventfd::EventFd;
 
-use crate::{RateLimiter, TokenBucket, TokenType};
+use crate::RateLimiter;
+use crate::TokenBucket;
+use crate::TokenType;
 
 /// Errors associated with rate-limiter group.
 #[derive(Debug, Error)]
@@ -70,7 +80,8 @@ impl RateLimiterGroupHandle {
 
     /// Attempts to consume tokens and returns whether that is possible.
     ///
-    /// If rate limiting is disabled on provided `token_type`, this function will always succeed.
+    /// If rate limiting is disabled on provided `token_type`, this function
+    /// will always succeed.
     pub fn consume(&self, tokens: u64, token_type: TokenType) -> bool {
         self.inner.rate_limiter.consume(tokens, token_type)
     }
@@ -95,9 +106,10 @@ impl RateLimiterGroupHandle {
 
     /// Returns whether this rate limiter is blocked.
     ///
-    /// The limiter 'blocks' when a `consume()` operation fails because there was not enough
-    /// budget for it.
-    /// An event will be generated on the exported FD when the limiter 'unblocks'.
+    /// The limiter 'blocks' when a `consume()` operation fails because there
+    /// was not enough budget for it.
+    /// An event will be generated on the exported FD when the limiter
+    /// 'unblocks'.
     pub fn is_blocked(&self) -> bool {
         self.inner.rate_limiter.is_blocked()
     }
@@ -121,7 +133,9 @@ impl Drop for RateLimiterGroupHandle {
         let index = handles
             .iter()
             .position(|handle| handle.as_raw_fd() == self.eventfd.as_raw_fd())
-            .expect("RateLimiterGroupHandle must be subscribed to RateLimiterGroup");
+            .expect(
+                "RateLimiterGroupHandle must be subscribed to RateLimiterGroup",
+            );
         handles.remove(index);
     }
 }
@@ -167,7 +181,8 @@ impl RateLimiterGroup {
         bandwidth: Option<TokenBucket>,
         ops: Option<TokenBucket>,
     ) -> result::Result<Self, Error> {
-        let rate_limiter = RateLimiter::from_buckets(bandwidth, ops).map_err(Error::RateLimiter)?;
+        let rate_limiter = RateLimiter::from_buckets(bandwidth, ops)
+            .map_err(Error::RateLimiter)?;
 
         let epoll_fd = epoll::create(true).map_err(Error::Epoll)?;
         let kill_evt = EventFd::new(0).map_err(Error::EventFd)?;
@@ -176,7 +191,10 @@ impl RateLimiterGroup {
             epoll_fd,
             epoll::ControlOptions::EPOLL_CTL_ADD,
             kill_evt.as_raw_fd(),
-            epoll::Event::new(epoll::Events::EPOLLIN, EpollDispatch::Kill as u64),
+            epoll::Event::new(
+                epoll::Events::EPOLLIN,
+                EpollDispatch::Kill as u64,
+            ),
         )
         .map_err(Error::Epoll)?;
 
@@ -184,7 +202,10 @@ impl RateLimiterGroup {
             epoll_fd,
             epoll::ControlOptions::EPOLL_CTL_ADD,
             rate_limiter.as_raw_fd(),
-            epoll::Event::new(epoll::Events::EPOLLIN, EpollDispatch::Unblocked as u64),
+            epoll::Event::new(
+                epoll::Events::EPOLLIN,
+                EpollDispatch::Unblocked as u64,
+            ),
         )
         .map_err(Error::Epoll)?;
 
@@ -209,9 +230,12 @@ impl RateLimiterGroup {
         RateLimiterGroupHandle::new(Arc::clone(&self.inner))
     }
 
-    /// Start a worker thread to broadcast an event to each RateLimiterGroupHandle
-    /// when the RateLimiter becomes unblocked.
-    pub fn start_thread(&mut self, exit_evt: EventFd) -> result::Result<(), Error> {
+    /// Start a worker thread to broadcast an event to each
+    /// RateLimiterGroupHandle when the RateLimiter becomes unblocked.
+    pub fn start_thread(
+        &mut self,
+        exit_evt: EventFd,
+    ) -> result::Result<(), Error> {
         let inner = Arc::clone(&self.inner);
         let epoll_fd = self.epoll_file.as_raw_fd();
         thread::Builder::new()
@@ -305,8 +329,10 @@ pub(crate) mod tests {
     use vmm_sys_util::eventfd::EventFd;
 
     use super::RateLimiterGroupHandle;
+    use crate::REFILL_TIMER_INTERVAL_MS;
+    use crate::TokenBucket;
+    use crate::TokenType;
     use crate::group::RateLimiterGroup;
-    use crate::{REFILL_TIMER_INTERVAL_MS, TokenBucket, TokenType};
 
     impl RateLimiterGroupHandle {
         fn bandwidth(&self) -> Option<TokenBucket> {
@@ -372,7 +398,12 @@ pub(crate) mod tests {
     #[test]
     fn test_rate_limiter_group_bandwidth() {
         // rate limiter with limit of 1000 bytes/s
-        let mut l = RateLimiterGroup::new("test", TokenBucket::new(1000, 0, 1000), None).unwrap();
+        let mut l = RateLimiterGroup::new(
+            "test",
+            TokenBucket::new(1000, 0, 1000),
+            None,
+        )
+        .unwrap();
         l.start_thread(EventFd::new(0).unwrap()).unwrap();
 
         let h = l.new_handle().unwrap();
@@ -408,7 +439,12 @@ pub(crate) mod tests {
     #[test]
     fn test_rate_limiter_group_ops() {
         // rate limiter with limit of 1000 ops/s
-        let mut l = RateLimiterGroup::new("test", None, TokenBucket::new(1000, 0, 1000)).unwrap();
+        let mut l = RateLimiterGroup::new(
+            "test",
+            None,
+            TokenBucket::new(1000, 0, 1000),
+        )
+        .unwrap();
         l.start_thread(EventFd::new(0).unwrap()).unwrap();
 
         let h = l.new_handle().unwrap();

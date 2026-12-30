@@ -20,15 +20,22 @@ mod test_util;
 use std::fs::File;
 use std::io::Error as IoError;
 use std::os::fd::AsRawFd;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
+use std::sync::RwLock;
 
 pub use dynamic::VhdxError;
 
 use self::dynamic::Vhdx;
 use self::engine_sync::VhdxSync;
-use crate::async_io::{AsyncIo, BorrowedDiskFd, DiskFileError};
-use crate::error::{BlockError, BlockErrorKind, BlockResult, ErrorOp};
-use crate::{Error, disk_file};
+use crate::Error;
+use crate::async_io::AsyncIo;
+use crate::async_io::BorrowedDiskFd;
+use crate::async_io::DiskFileError;
+use crate::disk_file;
+use crate::error::BlockError;
+use crate::error::BlockErrorKind;
+use crate::error::BlockResult;
+use crate::error::ErrorOp;
 
 #[derive(Debug)]
 pub struct VhdxDisk {
@@ -40,16 +47,22 @@ pub struct VhdxDisk {
 impl VhdxDisk {
     pub fn new(f: File, direct_io: bool) -> BlockResult<Self> {
         Ok(VhdxDisk {
-            vhdx_file: Arc::new(RwLock::new(Vhdx::new(f, direct_io).map_err(|e| {
-                let kind = match &e {
-                    VhdxError::ParseVhdxHeader(_)
-                    | VhdxError::ParseVhdxMetadata(_)
-                    | VhdxError::ParseVhdxRegionEntry(_)
-                    | VhdxError::UnsupportedLogReplay => BlockErrorKind::InvalidFormat,
-                    VhdxError::ReadBatEntry(_) => BlockErrorKind::CorruptImage,
-                };
-                BlockError::new(kind, e).with_op(ErrorOp::Open)
-            })?)),
+            vhdx_file: Arc::new(RwLock::new(Vhdx::new(f, direct_io).map_err(
+                |e| {
+                    let kind = match &e {
+                        VhdxError::ParseVhdxHeader(_)
+                        | VhdxError::ParseVhdxMetadata(_)
+                        | VhdxError::ParseVhdxRegionEntry(_)
+                        | VhdxError::UnsupportedLogReplay => {
+                            BlockErrorKind::InvalidFormat
+                        }
+                        VhdxError::ReadBatEntry(_) => {
+                            BlockErrorKind::CorruptImage
+                        }
+                    };
+                    BlockError::new(kind, e).with_op(ErrorOp::Open)
+                },
+            )?)),
         })
     }
 }
@@ -67,10 +80,13 @@ impl disk_file::PhysicalSize for VhdxDisk {
             .unwrap()
             .physical_size()
             .map_err(|e| match e {
-                Error::GetFileMetadata(io) => {
-                    BlockError::new(BlockErrorKind::Io, Error::GetFileMetadata(io))
-                }
-                _ => unreachable!("unexpected error from Vhdx::physical_size(): {e}"),
+                Error::GetFileMetadata(io) => BlockError::new(
+                    BlockErrorKind::Io,
+                    Error::GetFileMetadata(io),
+                ),
+                _ => unreachable!(
+                    "unexpected error from Vhdx::physical_size(): {e}"
+                ),
             })
     }
 }
@@ -89,7 +105,9 @@ impl disk_file::Resizable for VhdxDisk {
     fn resize(&mut self, _size: u64) -> BlockResult<()> {
         Err(BlockError::new(
             BlockErrorKind::UnsupportedFeature,
-            DiskFileError::ResizeError(IoError::other("resize not supported for VHDX")),
+            DiskFileError::ResizeError(IoError::other(
+                "resize not supported for VHDX",
+            )),
         )
         .with_op(ErrorOp::Resize))
     }
@@ -106,7 +124,10 @@ impl disk_file::AsyncDiskFile for VhdxDisk {
         }))
     }
 
-    fn create_async_io(&self, _ring_depth: u32) -> BlockResult<Box<dyn AsyncIo>> {
+    fn create_async_io(
+        &self,
+        _ring_depth: u32,
+    ) -> BlockResult<Box<dyn AsyncIo>> {
         let size = self.vhdx_file.read().unwrap().virtual_disk_size();
         Ok(Box::new(VhdxSync::new(Arc::clone(&self.vhdx_file), size)))
     }
@@ -117,17 +138,23 @@ mod tests {
     use std::fs;
     use std::sync::Arc;
 
-    use virtio_bindings::virtio_blk::{VIRTIO_BLK_T_FLUSH, VIRTIO_BLK_T_OUT};
-    use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
+    use virtio_bindings::virtio_blk::VIRTIO_BLK_T_FLUSH;
+    use virtio_bindings::virtio_blk::VIRTIO_BLK_T_OUT;
+    use vm_memory::Bytes;
+    use vm_memory::GuestAddress;
+    use vm_memory::GuestMemoryMmap;
     use vmm_sys_util::tempfile::TempFile;
 
     use super::test_util::create_dynamic_vhdx;
     use crate::ImageType;
-    use crate::factory::{DiskOpenOptions, open_disk};
+    use crate::factory::DiskOpenOptions;
+    use crate::factory::open_disk;
+    use crate::test_util::IoMode;
+    use crate::test_util::check_direct_io_4k;
+    use crate::test_util::execute_virtio_blk_request;
+    use crate::test_util::read_disk_data;
+    use crate::test_util::require_direct_io;
     use crate::test_util::shared::QemuImgCommand;
-    use crate::test_util::{
-        IoMode, check_direct_io_4k, execute_virtio_blk_request, read_disk_data, require_direct_io,
-    };
 
     #[test]
     fn direct_io_4k_vhdx() {
@@ -152,7 +179,11 @@ mod tests {
             disable_aio: true,
         };
         let mem = Arc::new(
-            GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), MIB + 0x20000)]).unwrap(),
+            GuestMemoryMmap::<()>::from_ranges(&[(
+                GuestAddress(0),
+                MIB + 0x20000,
+            )])
+            .unwrap(),
         );
         mem.write_slice(&vec![0xa5; MIB], DATA_ADDRESS).unwrap();
         {
@@ -216,7 +247,11 @@ mod tests {
             disable_aio: true,
         };
         let mem = Arc::new(
-            GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), DISK_SIZE + 0x20000)]).unwrap(),
+            GuestMemoryMmap::<()>::from_ranges(&[(
+                GuestAddress(0),
+                DISK_SIZE + 0x20000,
+            )])
+            .unwrap(),
         );
         {
             let disk = open_disk(&options, ImageType::Vhdx).unwrap();

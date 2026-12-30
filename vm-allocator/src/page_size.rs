@@ -2,9 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #[cfg(fuzzing)]
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::AtomicU64;
+#[cfg(fuzzing)]
+use std::sync::atomic::Ordering;
 
-use libc::{_SC_PAGESIZE, sysconf};
+use libc::_SC_PAGESIZE;
+use libc::sysconf;
 
 #[cfg(fuzzing)]
 static FUZZ_PAGE_SIZE: AtomicU64 = AtomicU64::new(0);

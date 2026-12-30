@@ -3,34 +3,61 @@
 // SPDX-License-Identifier: Apache-2.0 OR BSD-3-Clause
 //
 
+use std::io;
 use std::ops::Deref;
 use std::os::unix::io::AsRawFd;
+use std::result;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
-use std::{io, result};
+use std::time::SystemTime;
+use std::time::UNIX_EPOCH;
 
 use event_monitor::event;
-use log::{error, info, warn};
+use log::error;
+use log::info;
+use log::warn;
 use seccompiler::SeccompAction;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
+use serde::Serialize;
 use thiserror::Error;
-use virtio_queue::{Queue, QueueT};
-use vm_memory::{Address, Bytes, GuestAddressSpace, guest_memory};
-use vm_migration::{ComponentError, Migratable, Pausable, Snapshot, Snapshottable};
-use vm_virtio::checked_descriptor::{CheckedDescriptorError, DescriptorChainExt};
-use vm_virtio::{AccessPlatform, AccessType};
+use virtio_queue::Queue;
+use virtio_queue::QueueT;
+use vm_memory::Address;
+use vm_memory::Bytes;
+use vm_memory::GuestAddressSpace;
+use vm_memory::guest_memory;
+use vm_migration::ComponentError;
+use vm_migration::Migratable;
+use vm_migration::Pausable;
+use vm_migration::Snapshot;
+use vm_migration::Snapshottable;
+use vm_virtio::AccessPlatform;
+use vm_virtio::AccessType;
+use vm_virtio::checked_descriptor::CheckedDescriptorError;
+use vm_virtio::checked_descriptor::DescriptorChainExt;
 use vmm_sys_util::eventfd::EventFd;
-use zerocopy::{FromBytes, FromZeros, Immutable, IntoBytes};
+use zerocopy::FromBytes;
+use zerocopy::FromZeros;
+use zerocopy::Immutable;
+use zerocopy::IntoBytes;
 
-use super::{
-    ActivateResult, EPOLL_HELPER_EVENT_LAST, EpollHelper, EpollHelperError, EpollHelperHandler,
-    Error as DeviceError, FeatureResult, VIRTIO_F_ACCESS_PLATFORM, VIRTIO_F_VERSION_1,
-    VirtioCommon, VirtioDevice, VirtioDeviceType,
-};
+use super::ActivateResult;
+use super::EPOLL_HELPER_EVENT_LAST;
+use super::EpollHelper;
+use super::EpollHelperError;
+use super::EpollHelperHandler;
+use super::Error as DeviceError;
+use super::FeatureResult;
+use super::VIRTIO_F_ACCESS_PLATFORM;
+use super::VIRTIO_F_VERSION_1;
+use super::VirtioCommon;
+use super::VirtioDevice;
+use super::VirtioDeviceType;
+use crate::GuestMemory;
+use crate::VirtioInterrupt;
+use crate::VirtioInterruptType;
 use crate::device::ActivationContext;
 use crate::seccomp_filters::Thread;
 use crate::thread_helper::PauseCommon;
-use crate::{GuestMemory, VirtioInterrupt, VirtioInterruptType};
 
 const QUEUE_SIZE: u16 = 256;
 const QUEUE_SIZES: &[u16] = &[QUEUE_SIZE];
@@ -100,7 +127,8 @@ struct VirtioRtcRespCfg {
     reserved: [u8; 6],
 }
 
-/// CLOCK_CAP response: head (8) + type (1) + leap_second_smearing (1) + flags (1) + reserved (5) = 16 bytes
+/// CLOCK_CAP response: head (8) + type (1) + leap_second_smearing (1) + flags
+/// (1) + reserved (5) = 16 bytes
 #[derive(Copy, Clone, Debug, Default, FromBytes, Immutable, IntoBytes)]
 #[repr(C)]
 struct VirtioRtcRespClockCap {
@@ -181,13 +209,20 @@ impl RtcEpollHandler {
     fn process_queue(&mut self) -> Result<bool, Error> {
         let mut used_descs = false;
 
-        while let Some(mut desc_chain) = self.queue.pop_descriptor_chain(self.mem.memory()) {
+        while let Some(mut desc_chain) =
+            self.queue.pop_descriptor_chain(self.mem.memory())
+        {
             let access_platform = self.access_platform.as_deref();
 
             // Process the descriptor chain and prepare the response.
-            // If processing fails, we still need to add a used descriptor with a response indicating the error.
-            // And continue the loop to process the full queue, instead of breaking on the first error.
-            let resp_len = match Self::process_descriptor(access_platform, &mut desc_chain) {
+            // If processing fails, we still need to add a used descriptor with
+            // a response indicating the error. And continue the
+            // loop to process the full queue, instead of breaking on the first
+            // error.
+            let resp_len = match Self::process_descriptor(
+                access_platform,
+                &mut desc_chain,
+            ) {
                 Ok(len) => len,
                 Err(e) => {
                     error!("Failed to process virtio-rtc descriptor: {e}");
@@ -196,7 +231,11 @@ impl RtcEpollHandler {
             };
 
             self.queue
-                .add_used(desc_chain.memory(), desc_chain.head_index(), resp_len)
+                .add_used(
+                    desc_chain.memory(),
+                    desc_chain.head_index(),
+                    resp_len,
+                )
                 .map_err(Error::QueueAddUsed)?;
 
             used_descs = true;
@@ -234,7 +273,9 @@ impl RtcEpollHandler {
             .addr()
             .checked_add(size_of::<VirtioRtcReqHead>() as u64)
             .ok_or_else(|| {
-                Error::GuestMemoryRead(guest_memory::Error::InvalidGuestAddress(req_desc.addr()))
+                Error::GuestMemoryRead(
+                    guest_memory::Error::InvalidGuestAddress(req_desc.addr()),
+                )
             })?;
 
         // Parse the full request based on msg_type
@@ -242,7 +283,9 @@ impl RtcEpollHandler {
             VIRTIO_RTC_REQ_CFG => VirtioRtcRequest::Cfg,
             VIRTIO_RTC_REQ_CLOCK_CAP => {
                 if req_len
-                    < (size_of::<VirtioRtcReqHead>() + size_of::<VirtioRtcReqClockBody>()) as u32
+                    < (size_of::<VirtioRtcReqHead>()
+                        + size_of::<VirtioRtcReqClockBody>())
+                        as u32
                 {
                     VirtioRtcRequest::Invalid
                 } else {
@@ -258,7 +301,9 @@ impl RtcEpollHandler {
             }
             VIRTIO_RTC_REQ_READ => {
                 if req_len
-                    < (size_of::<VirtioRtcReqHead>() + size_of::<VirtioRtcReqClockBody>()) as u32
+                    < (size_of::<VirtioRtcReqHead>()
+                        + size_of::<VirtioRtcReqClockBody>())
+                        as u32
                 {
                     VirtioRtcRequest::Invalid
                 } else {
@@ -274,7 +319,9 @@ impl RtcEpollHandler {
             }
             VIRTIO_RTC_REQ_CROSS_CAP => {
                 if req_len
-                    < (size_of::<VirtioRtcReqHead>() + size_of::<VirtioRtcReqCrossCapBody>()) as u32
+                    < (size_of::<VirtioRtcReqHead>()
+                        + size_of::<VirtioRtcReqCrossCapBody>())
+                        as u32
                 {
                     VirtioRtcRequest::Invalid
                 } else {
@@ -301,10 +348,16 @@ impl RtcEpollHandler {
 
         let resp_len = match &response {
             VirtioRtcResponse::Cfg(_) => size_of::<VirtioRtcRespCfg>() as u32,
-            VirtioRtcResponse::ClockCap(_) => size_of::<VirtioRtcRespClockCap>() as u32,
+            VirtioRtcResponse::ClockCap(_) => {
+                size_of::<VirtioRtcRespClockCap>() as u32
+            }
             VirtioRtcResponse::Read(_) => size_of::<VirtioRtcRespRead>() as u32,
-            VirtioRtcResponse::CrossCap(_) => size_of::<VirtioRtcRespCrossCap>() as u32,
-            VirtioRtcResponse::Error(_) => size_of::<VirtioRtcRespHead>() as u32,
+            VirtioRtcResponse::CrossCap(_) => {
+                size_of::<VirtioRtcRespCrossCap>() as u32
+            }
+            VirtioRtcResponse::Error(_) => {
+                size_of::<VirtioRtcRespHead>() as u32
+            }
         };
 
         if resp_desc.len() < resp_len {
@@ -350,7 +403,10 @@ impl RtcEpollHandler {
                     .map_err(Error::GuestMemoryWrite)?;
             }
             VirtioRtcResponse::Error(resp) => {
-                warn!("virtio-rtc: responding with error status {}", resp.status);
+                warn!(
+                    "virtio-rtc: responding with error status {}",
+                    resp.status
+                );
                 desc_chain
                     .memory()
                     .write_slice((*resp).as_bytes(), resp_desc.addr())
@@ -391,21 +447,25 @@ impl RtcEpollHandler {
                 }),
             },
             VirtioRtcRequest::Read { clock_id } => match clock_id {
-                // Use CLOCK_REALTIME (SystemTime) intentionally: this is the PTP reference
-                // clock for chronyd in MSHV L2 guests, so readings must track the L1 host's
-                // NTP-disciplined wall clock. CLOCK_MONOTONIC would drift from L1 wall time
-                // as NTP adjusts, causing L2-L1 divergence.
+                // Use CLOCK_REALTIME (SystemTime) intentionally: this is the
+                // PTP reference clock for chronyd in MSHV L2
+                // guests, so readings must track the L1 host's
+                // NTP-disciplined wall clock. CLOCK_MONOTONIC would drift from
+                // L1 wall time as NTP adjusts, causing L2-L1
+                // divergence.
                 0 => match SystemTime::now().duration_since(UNIX_EPOCH) {
                     Ok(now) => {
                         let nanos = now.as_nanos();
                         if nanos > u64::MAX as u128 {
-                            return VirtioRtcResponse::Read(VirtioRtcRespRead {
-                                head: VirtioRtcRespHead {
-                                    status: VIRTIO_RTC_S_EIO,
+                            return VirtioRtcResponse::Read(
+                                VirtioRtcRespRead {
+                                    head: VirtioRtcRespHead {
+                                        status: VIRTIO_RTC_S_EIO,
+                                        ..Default::default()
+                                    },
                                     ..Default::default()
                                 },
-                                ..Default::default()
-                            });
+                            );
                         }
                         VirtioRtcResponse::Read(VirtioRtcRespRead {
                             head: VirtioRtcRespHead {
@@ -448,14 +508,18 @@ impl RtcEpollHandler {
                     ..Default::default()
                 }),
             },
-            VirtioRtcRequest::Invalid => VirtioRtcResponse::Error(VirtioRtcRespHead {
-                status: VIRTIO_RTC_S_EINVAL,
-                ..Default::default()
-            }),
-            VirtioRtcRequest::Unknown => VirtioRtcResponse::Error(VirtioRtcRespHead {
-                status: VIRTIO_RTC_S_EOPNOTSUPP,
-                ..Default::default()
-            }),
+            VirtioRtcRequest::Invalid => {
+                VirtioRtcResponse::Error(VirtioRtcRespHead {
+                    status: VIRTIO_RTC_S_EINVAL,
+                    ..Default::default()
+                })
+            }
+            VirtioRtcRequest::Unknown => {
+                VirtioRtcResponse::Error(VirtioRtcRespHead {
+                    status: VIRTIO_RTC_S_EOPNOTSUPP,
+                    ..Default::default()
+                })
+            }
         }
     }
 
@@ -465,7 +529,10 @@ impl RtcEpollHandler {
             .map_err(DeviceError::FailedSignalingUsedQueue)
     }
 
-    fn run(&mut self, pause_common: &PauseCommon) -> result::Result<(), EpollHelperError> {
+    fn run(
+        &mut self,
+        pause_common: &PauseCommon,
+    ) -> result::Result<(), EpollHelperError> {
         let mut helper = EpollHelper::new(&self.kill_evt, &self.pause_evt)?;
         helper.add_event(self.queue_evt.as_raw_fd(), QUEUE_AVAIL_EVENT)?;
         helper.run(pause_common, self)?;
@@ -527,18 +594,19 @@ impl Rtc {
         exit_evt: EventFd,
         state: Option<RtcState>,
     ) -> io::Result<Rtc> {
-        let (avail_features, acked_features, paused) = if let Some(state) = state {
-            info!("Restoring virtio-rtc {id}");
-            (state.avail_features, state.acked_features, true)
-        } else {
-            let mut avail_features = 1u64 << VIRTIO_F_VERSION_1;
+        let (avail_features, acked_features, paused) =
+            if let Some(state) = state {
+                info!("Restoring virtio-rtc {id}");
+                (state.avail_features, state.acked_features, true)
+            } else {
+                let mut avail_features = 1u64 << VIRTIO_F_VERSION_1;
 
-            if access_platform_enabled {
-                avail_features |= 1u64 << VIRTIO_F_ACCESS_PLATFORM;
-            }
+                if access_platform_enabled {
+                    avail_features |= 1u64 << VIRTIO_F_ACCESS_PLATFORM;
+                }
 
-            (avail_features, 0, false)
-        };
+                (avail_features, 0, false)
+            };
 
         Ok(Rtc {
             common: VirtioCommon {
@@ -635,7 +703,10 @@ impl VirtioDevice for Rtc {
         event!("virtio-device", "reset", "id", &self.id);
     }
 
-    fn set_access_platform(&mut self, access_platform: Arc<dyn AccessPlatform>) {
+    fn set_access_platform(
+        &mut self,
+        access_platform: Arc<dyn AccessPlatform>,
+    ) {
         self.common.set_access_platform(access_platform);
     }
 

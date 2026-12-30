@@ -2,14 +2,20 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+use std::cmp;
 use std::fs::read_to_string;
-use std::sync::{OnceLock, mpsc};
-use std::{cmp, io, thread};
+use std::io;
+use std::sync::OnceLock;
+use std::sync::mpsc;
+use std::thread;
 
-use log::{info, warn};
-use util::{MAX_HOST_CPUS, cpu_set};
+use log::info;
+use log::warn;
+use util::MAX_HOST_CPUS;
+use util::cpu_set;
 
-use crate::memory_manager::{Error, is_aligned};
+use crate::memory_manager::Error;
+use crate::memory_manager::is_aligned;
 
 // A guest memory region to prefault
 pub(crate) struct PrefaultRegion {
@@ -48,7 +54,8 @@ struct RegionPlan {
 }
 
 fn cpu_affinity_ranges(regions: &[PrefaultRegion]) -> Vec<CpuAffinityRange> {
-    let machine_cores = thread::available_parallelism().map_or(1, |val| val.get());
+    let machine_cores =
+        thread::available_parallelism().map_or(1, |val| val.get());
 
     // Pass 1: resolve each region and the pool it draws threads from.
     let mut plans = Vec::with_capacity(regions.len());
@@ -61,11 +68,16 @@ fn cpu_affinity_ranges(regions: &[PrefaultRegion]) -> Vec<CpuAffinityRange> {
         }
 
         let num_pages = region.size / region.page_size;
-        let max_threads = cmp::min(num_pages, cmp::max(1, region.size / MIN_BYTES_PER_THREAD));
+        let max_threads = cmp::min(
+            num_pages,
+            cmp::max(1, region.size / MIN_BYTES_PER_THREAD),
+        );
 
         let (node, pool_cores, cpu_set) =
             match region.host_numa_node.and_then(node_cpu_set_within_current) {
-                Some((cpu_set, node_cores)) => (region.host_numa_node, node_cores, Some(cpu_set)),
+                Some((cpu_set, node_cores)) => {
+                    (region.host_numa_node, node_cores, Some(cpu_set))
+                }
                 None => (None, machine_cores, None),
             };
 
@@ -94,7 +106,8 @@ fn cpu_affinity_ranges(regions: &[PrefaultRegion]) -> Vec<CpuAffinityRange> {
         let remainder = plan.num_pages % plan.threads;
         for i in 0..plan.threads {
             let pages = pages_per_thread + if i < remainder { 1 } else { 0 };
-            let offset = plan.page_size * ((i * pages_per_thread) + cmp::min(i, remainder));
+            let offset = plan.page_size
+                * ((i * pages_per_thread) + cmp::min(i, remainder));
             ranges.push(CpuAffinityRange {
                 addr: plan.addr + offset,
                 len: pages * plan.page_size,
@@ -116,7 +129,8 @@ fn assign_threads(plans: &mut [RegionPlan], machine_cores: usize) {
             .filter(|p| p.node == plans[i].node && p.num_pages > 0)
             .map(|p| p.num_pages * p.page_size)
             .sum();
-        let share = cmp::max(1, plans[i].pool_cores * region_bytes / pool_bytes.max(1));
+        let share =
+            cmp::max(1, plans[i].pool_cores * region_bytes / pool_bytes.max(1));
         plans[i].threads = cmp::min(share, plans[i].max_threads);
     }
 
@@ -128,7 +142,9 @@ fn assign_threads(plans: &mut [RegionPlan], machine_cores: usize) {
     }
 }
 
-pub(crate) fn prefault_regions(regions: &[PrefaultRegion]) -> Result<(), Error> {
+pub(crate) fn prefault_regions(
+    regions: &[PrefaultRegion],
+) -> Result<(), Error> {
     if regions.is_empty() {
         return Ok(());
     }
@@ -204,15 +220,19 @@ pub(crate) fn prefault_regions(regions: &[PrefaultRegion]) -> Result<(), Error> 
     Ok(())
 }
 
-// Intersect with the current affinity so pinning never widens the launched cpu set.
+// Intersect with the current affinity so pinning never widens the launched cpu
+// set.
 fn node_cpu_set_within_current(node: u32) -> Option<(libc::cpu_set_t, usize)> {
     let (node_set, _) = numa_node_cpu_set(node)?;
 
     let current = cpu_set::get_thread_affinity().ok()?;
 
     let intersection = cpu_set::from_cpus((0..MAX_HOST_CPUS).filter(|&cpu| {
-        // SAFETY: cpu is below MAX_HOST_CPUS, node_set and current are initialized
-        unsafe { libc::CPU_ISSET(cpu, &node_set) && libc::CPU_ISSET(cpu, &current) }
+        // SAFETY: cpu is below MAX_HOST_CPUS, node_set and current are
+        // initialized
+        unsafe {
+            libc::CPU_ISSET(cpu, &node_set) && libc::CPU_ISSET(cpu, &current)
+        }
     }))?;
 
     // SAFETY: intersection is an initialized cpu_set_t
@@ -221,7 +241,9 @@ fn node_cpu_set_within_current(node: u32) -> Option<(libc::cpu_set_t, usize)> {
 }
 
 fn numa_node_cpu_set(node: u32) -> Option<(libc::cpu_set_t, usize)> {
-    let cpulist = read_to_string(format!("/sys/devices/system/node/node{node}/cpulist")).ok()?;
+    let cpulist =
+        read_to_string(format!("/sys/devices/system/node/node{node}/cpulist"))
+            .ok()?;
 
     let mut cpus = Vec::new();
     for part in cpulist.trim().split(',') {

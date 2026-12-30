@@ -5,23 +5,33 @@
 //
 // SPDX-License-Identifier: BSD-3-Clause
 
+use std::cmp;
+use std::io;
 use std::os::unix::net::UnixListener;
+use std::result;
 use std::sync::mpsc;
-use std::{cmp, io, result};
 
 use gdbstub::arch::Arch;
-use gdbstub::common::{Signal, Tid};
-use gdbstub::conn::{Connection, ConnectionExt};
-use gdbstub::stub::{DisconnectReason, MultiThreadStopReason, run_blocking};
+use gdbstub::common::Signal;
+use gdbstub::common::Tid;
+use gdbstub::conn::Connection;
+use gdbstub::conn::ConnectionExt;
+use gdbstub::stub::DisconnectReason;
+use gdbstub::stub::MultiThreadStopReason;
+use gdbstub::stub::run_blocking;
+use gdbstub::target::Target;
+use gdbstub::target::TargetError;
+use gdbstub::target::TargetResult;
 use gdbstub::target::ext::base::BaseOps;
-use gdbstub::target::ext::base::multithread::{
-    MultiThreadBase, MultiThreadResume, MultiThreadResumeOps, MultiThreadSingleStep,
-    MultiThreadSingleStepOps,
-};
-use gdbstub::target::ext::breakpoints::{
-    Breakpoints, BreakpointsOps, HwBreakpoint, HwBreakpointOps,
-};
-use gdbstub::target::{Target, TargetError, TargetResult};
+use gdbstub::target::ext::base::multithread::MultiThreadBase;
+use gdbstub::target::ext::base::multithread::MultiThreadResume;
+use gdbstub::target::ext::base::multithread::MultiThreadResumeOps;
+use gdbstub::target::ext::base::multithread::MultiThreadSingleStep;
+use gdbstub::target::ext::base::multithread::MultiThreadSingleStepOps;
+use gdbstub::target::ext::breakpoints::Breakpoints;
+use gdbstub::target::ext::breakpoints::BreakpointsOps;
+use gdbstub::target::ext::breakpoints::HwBreakpoint;
+use gdbstub::target::ext::breakpoints::HwBreakpointOps;
 #[cfg(target_arch = "aarch64")]
 use gdbstub_arch::aarch64::AArch64 as GdbArch;
 #[cfg(target_arch = "aarch64")]
@@ -30,13 +40,17 @@ use gdbstub_arch::aarch64::reg::AArch64CoreRegs as CoreRegs;
 use gdbstub_arch::x86::X86_64_SSE as GdbArch;
 #[cfg(target_arch = "x86_64")]
 use gdbstub_arch::x86::reg::X86_64CoreRegs as CoreRegs;
-use log::{error, info};
+use log::error;
+use log::info;
 use thiserror::Error;
 use util::flatten_error_chain_to_string;
-use vm_memory::{GuestAddress, GuestMemoryError};
+use vm_memory::GuestAddress;
+use vm_memory::GuestMemoryError;
 use vmm_sys_util::eventfd;
 
-use crate::{GuestMemory, cpu, vm};
+use crate::GuestMemory;
+use crate::cpu;
+use crate::vm;
 
 type ArchUsize = u64;
 
@@ -69,8 +83,15 @@ pub(crate) trait Debuggable: vm_migration::Pausable {
     ) -> Result<(), DebuggableError>;
     fn debug_pause(&mut self) -> result::Result<(), DebuggableError>;
     fn debug_resume(&mut self) -> result::Result<(), DebuggableError>;
-    fn read_regs(&self, cpu_id: usize) -> result::Result<CoreRegs, DebuggableError>;
-    fn write_regs(&self, cpu_id: usize, regs: &CoreRegs) -> result::Result<(), DebuggableError>;
+    fn read_regs(
+        &self,
+        cpu_id: usize,
+    ) -> result::Result<CoreRegs, DebuggableError>;
+    fn write_regs(
+        &self,
+        cpu_id: usize,
+        regs: &CoreRegs,
+    ) -> result::Result<(), DebuggableError>;
     fn read_mem(
         &self,
         guest_memory: &GuestMemory,
@@ -289,7 +310,10 @@ impl MultiThreadBase for GdbStub {
         tid: Tid,
     ) -> TargetResult<(), Self> {
         match self.vm_request(
-            GdbRequestPayload::WriteMem(GuestAddress(start_addr), data.to_owned()),
+            GdbRequestPayload::WriteMem(
+                GuestAddress(start_addr),
+                data.to_owned(),
+            ),
             tid_to_cpuid(tid),
         ) {
             Ok(_) => Ok(()),
@@ -374,7 +398,9 @@ impl MultiThreadResume for GdbStub {
     }
 
     #[inline(always)]
-    fn support_single_step(&mut self) -> Option<MultiThreadSingleStepOps<'_, Self>> {
+    fn support_single_step(
+        &mut self,
+    ) -> Option<MultiThreadSingleStepOps<'_, Self>> {
         Some(self)
     }
 }
@@ -390,7 +416,10 @@ impl MultiThreadSingleStep for GdbStub {
         }
 
         if !self.single_step {
-            match self.vm_request(GdbRequestPayload::SetSingleStep(true), tid_to_cpuid(tid)) {
+            match self.vm_request(
+                GdbRequestPayload::SetSingleStep(true),
+                tid_to_cpuid(tid),
+            ) {
                 Ok(_) => {
                     self.single_step = true;
                 }
@@ -436,7 +465,8 @@ impl HwBreakpoint for GdbStub {
 
         self.hw_breakpoints.push(GuestAddress(addr));
 
-        let payload = GdbRequestPayload::SetHwBreakPoint(self.hw_breakpoints.clone());
+        let payload =
+            GdbRequestPayload::SetHwBreakPoint(self.hw_breakpoints.clone());
         match self.vm_request(payload, 0) {
             Ok(_) => Ok(true),
             Err(e) => {
@@ -458,7 +488,8 @@ impl HwBreakpoint for GdbStub {
             Some(pos) => self.hw_breakpoints.remove(pos),
         };
 
-        let payload = GdbRequestPayload::SetHwBreakPoint(self.hw_breakpoints.clone());
+        let payload =
+            GdbRequestPayload::SetHwBreakPoint(self.hw_breakpoints.clone());
         match self.vm_request(payload, 0) {
             Ok(_) => Ok(true),
             Err(e) => {
@@ -494,31 +525,35 @@ impl run_blocking::BlockingEventLoop for GdbEventLoop {
             // This read is non-blocking.
             match target.vm_event.read() {
                 Ok(tid) => {
-                    target
-                        .vm_request(GdbRequestPayload::Pause, 0)
-                        .map_err(|_| {
+                    target.vm_request(GdbRequestPayload::Pause, 0).map_err(
+                        |_| {
                             run_blocking::WaitForStopReasonError::Target(
                                 "Failed to pause VM".to_owned(),
                             )
-                        })?;
+                        },
+                    )?;
                     let stop_reason = if target.single_step {
                         MultiThreadStopReason::DoneStep
                     } else {
-                        MultiThreadStopReason::HwBreak(Tid::new(tid as usize).unwrap())
+                        MultiThreadStopReason::HwBreak(
+                            Tid::new(tid as usize).unwrap(),
+                        )
                     };
                     return Ok(run_blocking::Event::TargetStopped(stop_reason));
                 }
                 Err(e) => {
                     if e.kind() != io::ErrorKind::WouldBlock {
-                        return Err(run_blocking::WaitForStopReasonError::Connection(e));
+                        return Err(
+                            run_blocking::WaitForStopReasonError::Connection(e),
+                        );
                     }
                 }
             }
 
             if conn.peek().map_or(true, |b| b.is_some()) {
-                let byte = conn
-                    .read()
-                    .map_err(run_blocking::WaitForStopReasonError::Connection)?;
+                let byte = conn.read().map_err(
+                    run_blocking::WaitForStopReasonError::Connection,
+                )?;
                 return Ok(run_blocking::Event::IncomingData(byte));
             }
         }
@@ -555,7 +590,8 @@ pub(crate) fn gdb_thread(mut gdbstub: GdbStub, listener: &UnixListener) {
     };
     info!("GDB connected from {addr:?}");
 
-    let connection: Box<dyn ConnectionExt<Error = io::Error>> = Box::new(stream);
+    let connection: Box<dyn ConnectionExt<Error = io::Error>> =
+        Box::new(stream);
     let gdb = gdbstub::stub::GdbStub::new(connection);
 
     match gdb.run_blocking::<GdbEventLoop>(&mut gdbstub) {
@@ -563,23 +599,27 @@ pub(crate) fn gdb_thread(mut gdbstub: GdbStub, listener: &UnixListener) {
             DisconnectReason::Disconnect => {
                 info!("GDB client has disconnected. Running...");
 
-                if let Err(e) = gdbstub.vm_request(GdbRequestPayload::SetSingleStep(false), 0) {
+                if let Err(e) = gdbstub
+                    .vm_request(GdbRequestPayload::SetSingleStep(false), 0)
+                {
                     error!(
                         "Failed to disable single step: {}",
                         flatten_error_chain_to_string(&e)
                     );
                 }
 
-                if let Err(e) =
-                    gdbstub.vm_request(GdbRequestPayload::SetHwBreakPoint(Vec::new()), 0)
-                {
+                if let Err(e) = gdbstub.vm_request(
+                    GdbRequestPayload::SetHwBreakPoint(Vec::new()),
+                    0,
+                ) {
                     error!(
                         "Failed to remove breakpoints: {}",
                         flatten_error_chain_to_string(&e)
                     );
                 }
 
-                if let Err(e) = gdbstub.vm_request(GdbRequestPayload::Resume, 0) {
+                if let Err(e) = gdbstub.vm_request(GdbRequestPayload::Resume, 0)
+                {
                     error!(
                         "Failed to resume the VM: {}",
                         flatten_error_chain_to_string(&e)

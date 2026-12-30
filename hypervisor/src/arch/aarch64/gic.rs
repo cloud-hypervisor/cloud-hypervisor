@@ -4,21 +4,24 @@
 
 use std::result;
 
+use serde::Deserialize;
+use serde::Serialize;
 use serde::de::Error as SerdeError;
-use serde::{Deserialize, Serialize};
 use serde_json;
 use thiserror::Error;
 
+use crate::HypervisorDeviceError;
+use crate::HypervisorVmError;
 #[cfg(feature = "kvm")]
 use crate::kvm::aarch64::gic::Gicv3ItsState;
 #[cfg(feature = "mshv")]
 use crate::mshv::aarch64::gic::MshvGicV2MState;
-use crate::{HypervisorDeviceError, HypervisorVmError};
 
 /// Errors thrown while setting up the VGIC.
 #[derive(Debug, Error)]
 pub enum Error {
-    /// Error while calling KVM ioctl for setting up the global interrupt controller.
+    /// Error while calling KVM ioctl for setting up the global interrupt
+    /// controller.
     #[error("Failed creating GIC device")]
     CreateGic(#[source] HypervisorVmError),
     /// Error while setting device attributes for the GIC.
@@ -67,8 +70,10 @@ impl<'de> Deserialize<'de> for GicState {
     where
         D: serde::Deserializer<'de>,
     {
-        // GicStateDefaultDeserialize is a helper enum that mirrors GicState but also derives the Deserialize trait.
-        // This enables backward-compatible deserialization of GicState, facilitating live-upgrade scenarios.
+        // GicStateDefaultDeserialize is a helper enum that mirrors GicState but
+        // also derives the Deserialize trait. This enables
+        // backward-compatible deserialization of GicState, facilitating
+        // live-upgrade scenarios.
         #[derive(Deserialize)]
         enum GicStateDefaultDeserialize {
             #[cfg(feature = "kvm")]
@@ -78,7 +83,10 @@ impl<'de> Deserialize<'de> for GicState {
         }
 
         const {
-            assert!(size_of::<GicStateDefaultDeserialize>() == size_of::<GicState>());
+            assert!(
+                size_of::<GicStateDefaultDeserialize>()
+                    == size_of::<GicState>()
+            );
         };
 
         let value: serde_json::Value = Deserialize::deserialize(deserializer)?;
@@ -88,12 +96,18 @@ impl<'de> Deserialize<'de> for GicState {
             return Ok(GicState::Kvm(gicv3_its_state));
         }
 
-        if let Ok(gic_state_de) = GicStateDefaultDeserialize::deserialize(value.clone()) {
+        if let Ok(gic_state_de) =
+            GicStateDefaultDeserialize::deserialize(value.clone())
+        {
             return match gic_state_de {
                 #[cfg(feature = "kvm")]
-                GicStateDefaultDeserialize::Kvm(state) => Ok(GicState::Kvm(state)),
+                GicStateDefaultDeserialize::Kvm(state) => {
+                    Ok(GicState::Kvm(state))
+                }
                 #[cfg(feature = "mshv")]
-                GicStateDefaultDeserialize::MshvGicV2M(state) => Ok(GicState::MshvGicV2M(state)),
+                GicStateDefaultDeserialize::MshvGicV2M(state) => {
+                    Ok(GicState::MshvGicV2M(state))
+                }
             };
         }
         Err(SerdeError::custom("Failed to deserialize GicState"))

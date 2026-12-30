@@ -3,18 +3,24 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 
+use std::collections;
 use std::fs::File;
+use std::io;
 use std::io::Write;
 use std::path::PathBuf;
-use std::{collections, io, result};
+use std::result;
 
 use hypervisor::HypervisorCpuError;
 #[cfg(target_arch = "x86_64")]
-use hypervisor::arch::x86::{DescriptorTable, SegmentRegister};
+use hypervisor::arch::x86::DescriptorTable;
+#[cfg(target_arch = "x86_64")]
+use hypervisor::arch::x86::SegmentRegister;
 use linux_loader::elf;
 use thiserror::Error;
 use vm_memory::GuestMemoryError;
-use zerocopy::{FromBytes, Immutable, IntoBytes};
+use zerocopy::FromBytes;
+use zerocopy::Immutable;
+use zerocopy::IntoBytes;
 
 use crate::vm::VmState;
 
@@ -85,7 +91,10 @@ pub enum GuestDebuggableError {
 }
 
 pub(crate) trait GuestDebuggable: vm_migration::Pausable {
-    fn coredump(&mut self, _destination_url: &str) -> result::Result<(), GuestDebuggableError> {
+    fn coredump(
+        &mut self,
+        _destination_url: &str,
+    ) -> result::Result<(), GuestDebuggableError> {
         Ok(())
     }
 }
@@ -263,7 +272,10 @@ const EV_CURRENT: u8 = 1;
 const EM_X86_64: u16 = 62;
 
 pub(crate) trait Elf64Writable {
-    fn write_header(&mut self, dump_state: &DumpState) -> result::Result<(), GuestDebuggableError> {
+    fn write_header(
+        &mut self,
+        dump_state: &DumpState,
+    ) -> result::Result<(), GuestDebuggableError> {
         let e_ident = [
             elf::ELFMAG0, // magic
             elf::ELFMAG1,
@@ -311,7 +323,10 @@ pub(crate) trait Elf64Writable {
         Ok(())
     }
 
-    fn write_note(&mut self, dump_state: &DumpState) -> result::Result<(), GuestDebuggableError> {
+    fn write_note(
+        &mut self,
+        dump_state: &DumpState,
+    ) -> result::Result<(), GuestDebuggableError> {
         let begin = dump_state.mem_offset - dump_state.elf_note_size as u64;
         let elf64_phdr = Elf64ProgramHeader {
             p_type: elf::PT_NOTE,
@@ -361,18 +376,33 @@ pub(crate) trait Elf64Writable {
         Ok(())
     }
 
-    fn write_loads(&mut self, dump_state: &DumpState) -> result::Result<(), GuestDebuggableError> {
+    fn write_loads(
+        &mut self,
+        dump_state: &DumpState,
+    ) -> result::Result<(), GuestDebuggableError> {
         let mem_info = dump_state.mem_info.as_ref().unwrap();
 
         for (gpa, load) in &mem_info.ram_maps {
-            self.write_load(load.mem_offset_in_elf, *gpa, load.mem_size, 0, dump_state)?;
+            self.write_load(
+                load.mem_offset_in_elf,
+                *gpa,
+                load.mem_size,
+                0,
+                dump_state,
+            )?;
         }
 
         Ok(())
     }
 
-    fn elf_note_size(&self, hdr_size: u32, name_size: u32, desc_size: u32) -> u32 {
-        (hdr_size.div_ceil(4) + name_size.div_ceil(4) + desc_size.div_ceil(4)) * 4
+    fn elf_note_size(
+        &self,
+        hdr_size: u32,
+        name_size: u32,
+        desc_size: u32,
+    ) -> u32 {
+        (hdr_size.div_ceil(4) + name_size.div_ceil(4) + desc_size.div_ceil(4))
+            * 4
     }
 
     fn get_note_size(&self, desc_type: NoteDescType, nr_cpus: u32) -> u32 {
@@ -380,14 +410,23 @@ pub(crate) trait Elf64Writable {
         let elf_desc_size = size_of::<X86_64ElfPrStatus>() as u32;
         let cpu_state_desc_size = size_of::<CpuState>() as u32;
 
-        let elf_note_size = self.elf_note_size(note_head_size, COREDUMP_NAME_SIZE, elf_desc_size);
-        let vmm_note_size =
-            self.elf_note_size(note_head_size, COREDUMP_NAME_SIZE, cpu_state_desc_size);
+        let elf_note_size = self.elf_note_size(
+            note_head_size,
+            COREDUMP_NAME_SIZE,
+            elf_desc_size,
+        );
+        let vmm_note_size = self.elf_note_size(
+            note_head_size,
+            COREDUMP_NAME_SIZE,
+            cpu_state_desc_size,
+        );
 
         match desc_type {
             NoteDescType::Elf => elf_note_size * nr_cpus,
             NoteDescType::Vmm => vmm_note_size * nr_cpus,
-            NoteDescType::ElfAndVmm => (elf_note_size + vmm_note_size) * nr_cpus,
+            NoteDescType::ElfAndVmm => {
+                (elf_note_size + vmm_note_size) * nr_cpus
+            }
         }
     }
 }

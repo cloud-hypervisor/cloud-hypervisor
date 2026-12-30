@@ -6,21 +6,37 @@
 
 use std::any::Any;
 use std::collections::BTreeMap;
+use std::io;
 use std::ops::DerefMut;
-use std::sync::{Arc, Barrier, Mutex};
-use std::{io, process, result};
+use std::process;
+use std::result;
+use std::sync::Arc;
+use std::sync::Barrier;
+use std::sync::Mutex;
 
 use log::error;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
+use serde::Serialize;
 use thiserror::Error;
-use vm_device::{Bus, BusDevice, BusDeviceSync, BusError};
-use vm_migration::{ComponentError, Migratable, Pausable, Snapshot, Snapshottable};
+use vm_device::Bus;
+use vm_device::BusDevice;
+use vm_device::BusDeviceSync;
+use vm_device::BusError;
+use vm_migration::ComponentError;
+use vm_migration::Migratable;
+use vm_migration::Pausable;
+use vm_migration::Snapshot;
+use vm_migration::Snapshottable;
 
 use crate::PciBdf;
-use crate::configuration::{
-    PciBarConfiguration, PciBarRegionType, PciBridgeSubclass, PciClassCode, PciConfiguration,
-};
-use crate::device::{DeviceRelocation, PciDevice, UNASSIGNED_BAR_ADDRESS};
+use crate::configuration::PciBarConfiguration;
+use crate::configuration::PciBarRegionType;
+use crate::configuration::PciBridgeSubclass;
+use crate::configuration::PciClassCode;
+use crate::configuration::PciConfiguration;
+use crate::device::DeviceRelocation;
+use crate::device::PciDevice;
+use crate::device::UNASSIGNED_BAR_ADDRESS;
 
 /// Denotes the PCI device ID of a bus' root bridge device.
 pub const PCI_ROOT_DEVICE_ID: u8 = 0;
@@ -135,7 +151,12 @@ impl BusDeviceSync for PciBarBusDevice {
             .read_bar(self.bar_idx, offset, data);
     }
 
-    fn write(&self, _base: u64, offset: u64, data: &[u8]) -> Option<Arc<Barrier>> {
+    fn write(
+        &self,
+        _base: u64,
+        offset: u64,
+        data: &[u8],
+    ) -> Option<Arc<Barrier>> {
         self.device
             .lock()
             .unwrap()
@@ -193,10 +214,16 @@ impl PciBar {
                 .move_bar(idx, old_base, new_base, dev)
                 .map_err(|source| PciRootError::MoveBar { bar: idx, source })?;
             self.update_bus_range(io_bus, mmio_bus, old_base, new_base)
-                .map_err(|source| PciRootError::UpdateBarRange { bar: idx, source })?;
+                .map_err(|source| PciRootError::UpdateBarRange {
+                    bar: idx,
+                    source,
+                })?;
         } else {
             self.update_bus_range(io_bus, mmio_bus, old_base, new_base)
-                .map_err(|source| PciRootError::UpdateBarRange { bar: idx, source })?;
+                .map_err(|source| PciRootError::UpdateBarRange {
+                    bar: idx,
+                    source,
+                })?;
             device_reloc
                 .move_bar(idx, old_base, new_base, dev)
                 .map_err(|source| PciRootError::MoveBar { bar: idx, source })?;
@@ -212,7 +239,10 @@ struct PciBusDevice {
 }
 
 impl PciBusDevice {
-    fn new(device: Arc<Mutex<dyn PciDevice>>, bars: &[PciBarConfiguration]) -> Self {
+    fn new(
+        device: Arc<Mutex<dyn PciDevice>>,
+        bars: &[PciBarConfiguration],
+    ) -> Self {
         let bars = bars
             .iter()
             .map(|&config| PciBar {
@@ -255,7 +285,8 @@ impl PciBus {
         let mut device_ids = [DeviceIdState::Free; NUM_DEVICE_IDS as usize];
 
         if let Some(pci_root) = pci_root {
-            let device: Arc<Mutex<dyn PciDevice>> = Arc::new(Mutex::new(pci_root));
+            let device: Arc<Mutex<dyn PciDevice>> =
+                Arc::new(Mutex::new(pci_root));
             devices.insert(PCI_ROOT_DEVICE_ID, PciBusDevice::new(device, &[]));
             device_ids[PCI_ROOT_DEVICE_ID as usize] = DeviceIdState::Allocated;
         }
@@ -301,23 +332,30 @@ impl PciBus {
         self.device_ids
             .iter()
             .enumerate()
-            .filter_map(|(id, &state)| (state == DeviceIdState::Allocated).then_some(id as u8))
+            .filter_map(|(id, &state)| {
+                (state == DeviceIdState::Allocated).then_some(id as u8)
+            })
     }
 
     /// Returns whether the device occupying this slot supports removal.
     ///
     /// Returns `None` if the slot has no device.
     pub fn is_device_removable(&self, device_id: u8) -> Option<bool> {
-        self.devices
-            .get(&device_id)
-            .map(|pci_bus_device| pci_bus_device.device.lock().unwrap().is_removable())
+        self.devices.get(&device_id).map(|pci_bus_device| {
+            pci_bus_device.device.lock().unwrap().is_removable()
+        })
     }
 
     /// Removes a device from the bus and unmaps its assigned BARs.
-    pub fn remove_by_device(&mut self, device: &Arc<Mutex<dyn PciDevice>>) -> Result<()> {
-        let Some(device_id) = self.devices.iter().find_map(|(id, pci_bus_device)| {
-            Arc::ptr_eq(&pci_bus_device.device, device).then_some(*id)
-        }) else {
+    pub fn remove_by_device(
+        &mut self,
+        device: &Arc<Mutex<dyn PciDevice>>,
+    ) -> Result<()> {
+        let Some(device_id) =
+            self.devices.iter().find_map(|(id, pci_bus_device)| {
+                Arc::ptr_eq(&pci_bus_device.device, device).then_some(*id)
+            })
+        else {
             return Ok(());
         };
 
@@ -352,10 +390,10 @@ impl PciBus {
     ///
     /// ## Errors
     ///
-    /// * Returns [`PciRootError::AlreadyInUsePciDeviceSlot`] if the
-    ///   slot is already reserved or allocated.
-    /// * Returns [`PciRootError::InvalidPciDeviceSlot`] if the slot
-    ///   exceeds [`NUM_DEVICE_IDS`].
+    /// * Returns [`PciRootError::AlreadyInUsePciDeviceSlot`] if the slot is
+    ///   already reserved or allocated.
+    /// * Returns [`PciRootError::InvalidPciDeviceSlot`] if the slot exceeds
+    ///   [`NUM_DEVICE_IDS`].
     pub fn reserve_device_id(&mut self, id: u8) -> Result<u8> {
         let idx = id as usize;
         if idx < NUM_DEVICE_IDS as usize {
@@ -372,20 +410,19 @@ impl PciBus {
 
     /// Allocates a PCI device ID on the bus.
     ///
-    /// - `id`: ID to allocate on the bus. If [`None`], the next free
-    ///   device ID on the bus is allocated, else the ID given is
-    ///   allocated
+    /// - `id`: ID to allocate on the bus. If [`None`], the next free device ID
+    ///   on the bus is allocated, else the ID given is allocated
     ///
     /// ## Errors
     ///
-    /// * Returns [`PciRootError::AlreadyInUsePciDeviceSlot`] in case
-    ///   the ID requested is already allocated.
-    /// * Returns [`PciRootError::InvalidPciDeviceSlot`] in case the
-    ///   requested ID exceeds the maximum number of devices allowed per
-    ///   bus (see [`NUM_DEVICE_IDS`]).
+    /// * Returns [`PciRootError::AlreadyInUsePciDeviceSlot`] in case the ID
+    ///   requested is already allocated.
+    /// * Returns [`PciRootError::InvalidPciDeviceSlot`] in case the requested
+    ///   ID exceeds the maximum number of devices allowed per bus (see
+    ///   [`NUM_DEVICE_IDS`]).
     /// * If `id` is [`None`]: Returns
-    ///   [`PciRootError::NoPciDeviceSlotAvailable`] if no free device
-    ///   slot is available on the bus.
+    ///   [`PciRootError::NoPciDeviceSlotAvailable`] if no free device slot is
+    ///   available on the bus.
     pub fn allocate_device_id(&mut self, id: Option<u8>) -> Result<u8> {
         if let Some(idx) = id.map(|i| i as usize) {
             if idx < NUM_DEVICE_IDS as usize {
@@ -414,8 +451,8 @@ impl PciBus {
     /// - `id`: ID to free on the bus.
     ///
     /// ## Errors
-    /// * Returns [`PciRootError::InvalidPciDeviceSlot`] if the slot
-    ///   exceeds [`NUM_DEVICE_IDS`].
+    /// * Returns [`PciRootError::InvalidPciDeviceSlot`] if the slot exceeds
+    ///   [`NUM_DEVICE_IDS`].
     pub fn free_device_id(&mut self, id: u8) -> Result<()> {
         if id < NUM_DEVICE_IDS {
             self.device_ids[id as usize] = DeviceIdState::Free;
@@ -464,7 +501,8 @@ impl PciBus {
                 }
                 let mut dev = d.device.lock().unwrap();
                 for bar in &mut d.bars {
-                    let Some(new_base) = dev.bar_address(bar.config.idx()) else {
+                    let Some(new_base) = dev.bar_address(bar.config.idx())
+                    else {
                         continue;
                     };
                     let old_base = bar.mapped_address;
@@ -519,7 +557,10 @@ pub struct PciConfigIo {
 }
 
 impl PciConfigIo {
-    pub fn new(pci_bus: Arc<Mutex<PciBus>>, state: Option<PciConfigIoState>) -> Self {
+    pub fn new(
+        pci_bus: Arc<Mutex<PciBus>>,
+        state: Option<PciConfigIoState>,
+    ) -> Self {
         PciConfigIo {
             config_address: state.unwrap_or_default().config_address,
             pci_bus,
@@ -555,7 +596,11 @@ impl PciConfigIo {
             })
     }
 
-    pub fn config_space_write(&mut self, offset: u64, data: &[u8]) -> Option<Arc<Barrier>> {
+    pub fn config_space_write(
+        &mut self,
+        offset: u64,
+        data: &[u8],
+    ) -> Option<Arc<Barrier>> {
         if offset as usize + data.len() > 4 {
             return None;
         }
@@ -573,10 +618,12 @@ impl PciConfigIo {
             return None;
         }
 
-        self.pci_bus
-            .lock()
-            .unwrap()
-            .write_config_register(device as u8, register, offset, data)
+        self.pci_bus.lock().unwrap().write_config_register(
+            device as u8,
+            register,
+            offset,
+            data,
+        )
     }
 
     fn set_config_address(&mut self, offset: u64, data: &[u8]) {
@@ -611,7 +658,12 @@ impl BusDevice for PciConfigIo {
         }
     }
 
-    fn write(&mut self, _base: u64, offset: u64, data: &[u8]) -> Option<Arc<Barrier>> {
+    fn write(
+        &mut self,
+        _base: u64,
+        offset: u64,
+        data: &[u8],
+    ) -> Option<Arc<Barrier>> {
         // `offset` is relative to 0xcf8
         match offset {
             o @ 0..=3 => {
@@ -650,7 +702,8 @@ impl PciConfigMmio {
     }
 
     fn config_space_read(&self, config_address: u32) -> u32 {
-        let (bus, device, function, register) = parse_mmio_config_address(config_address);
+        let (bus, device, function, register) =
+            parse_mmio_config_address(config_address);
 
         // Only support bus 0 and single-function devices.
         if bus != 0 || function > 0 {
@@ -677,17 +730,20 @@ impl PciConfigMmio {
             return None;
         }
 
-        let (bus, device, function, register) = parse_mmio_config_address(config_address);
+        let (bus, device, function, register) =
+            parse_mmio_config_address(config_address);
 
         // Only support bus 0 and single-function devices.
         if bus != 0 || function > 0 {
             return None;
         }
 
-        self.pci_bus
-            .lock()
-            .unwrap()
-            .write_config_register(device as u8, register, offset, data)
+        self.pci_bus.lock().unwrap().write_config_register(
+            device as u8,
+            register,
+            offset,
+            data,
+        )
     }
 }
 
@@ -709,7 +765,12 @@ impl BusDevice for PciConfigMmio {
         }
     }
 
-    fn write(&mut self, _base: u64, offset: u64, data: &[u8]) -> Option<Arc<Barrier>> {
+    fn write(
+        &mut self,
+        _base: u64,
+        offset: u64,
+        data: &[u8],
+    ) -> Option<Arc<Barrier>> {
         if offset > u64::from(u32::MAX) {
             return None;
         }
@@ -724,7 +785,9 @@ fn shift_and_mask(value: u32, offset: usize, mask: u32) -> usize {
 // Parse the MMIO address offset to a (bus, device, function, register) tuple.
 // See section 7.2.2 PCI Express Enhanced Configuration Access Mechanism (ECAM)
 // from the Pci Express Base Specification Revision 5.0 Version 1.0.
-fn parse_mmio_config_address(config_address: u32) -> (usize, usize, usize, usize) {
+fn parse_mmio_config_address(
+    config_address: u32,
+) -> (usize, usize, usize, usize) {
     const BUS_NUMBER_OFFSET: usize = 20;
     const BUS_NUMBER_MASK: u32 = 0x00ff;
     const DEVICE_NUMBER_OFFSET: usize = 15;
@@ -736,14 +799,29 @@ fn parse_mmio_config_address(config_address: u32) -> (usize, usize, usize, usize
 
     (
         shift_and_mask(config_address, BUS_NUMBER_OFFSET, BUS_NUMBER_MASK),
-        shift_and_mask(config_address, DEVICE_NUMBER_OFFSET, DEVICE_NUMBER_MASK),
-        shift_and_mask(config_address, FUNCTION_NUMBER_OFFSET, FUNCTION_NUMBER_MASK),
-        shift_and_mask(config_address, REGISTER_NUMBER_OFFSET, REGISTER_NUMBER_MASK),
+        shift_and_mask(
+            config_address,
+            DEVICE_NUMBER_OFFSET,
+            DEVICE_NUMBER_MASK,
+        ),
+        shift_and_mask(
+            config_address,
+            FUNCTION_NUMBER_OFFSET,
+            FUNCTION_NUMBER_MASK,
+        ),
+        shift_and_mask(
+            config_address,
+            REGISTER_NUMBER_OFFSET,
+            REGISTER_NUMBER_MASK,
+        ),
     )
 }
 
-// Parse the CONFIG_ADDRESS register to a (bus, device, function, register) tuple.
-fn parse_io_config_address(config_address: u32) -> (usize, usize, usize, usize) {
+// Parse the CONFIG_ADDRESS register to a (bus, device, function, register)
+// tuple.
+fn parse_io_config_address(
+    config_address: u32,
+) -> (usize, usize, usize, usize) {
     const BUS_NUMBER_OFFSET: usize = 16;
     const BUS_NUMBER_MASK: u32 = 0x00ff;
     const DEVICE_NUMBER_OFFSET: usize = 11;
@@ -755,17 +833,30 @@ fn parse_io_config_address(config_address: u32) -> (usize, usize, usize, usize) 
 
     (
         shift_and_mask(config_address, BUS_NUMBER_OFFSET, BUS_NUMBER_MASK),
-        shift_and_mask(config_address, DEVICE_NUMBER_OFFSET, DEVICE_NUMBER_MASK),
-        shift_and_mask(config_address, FUNCTION_NUMBER_OFFSET, FUNCTION_NUMBER_MASK),
-        shift_and_mask(config_address, REGISTER_NUMBER_OFFSET, REGISTER_NUMBER_MASK),
+        shift_and_mask(
+            config_address,
+            DEVICE_NUMBER_OFFSET,
+            DEVICE_NUMBER_MASK,
+        ),
+        shift_and_mask(
+            config_address,
+            FUNCTION_NUMBER_OFFSET,
+            FUNCTION_NUMBER_MASK,
+        ),
+        shift_and_mask(
+            config_address,
+            REGISTER_NUMBER_OFFSET,
+            REGISTER_NUMBER_MASK,
+        ),
     )
 }
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
     use std::error::Error;
+    use std::io;
     use std::result::Result;
-    use std::{assert_matches, io};
 
     use super::*;
 
@@ -852,7 +943,8 @@ mod tests {
     }
 
     #[test]
-    fn allocate_device_id_zero_without_host_bridge() -> Result<(), Box<dyn Error>> {
+    fn allocate_device_id_zero_without_host_bridge()
+    -> Result<(), Box<dyn Error>> {
         let mut bus = setup_bus_without_host_bridge();
         assert!(bus.devices.is_empty());
 
@@ -929,7 +1021,8 @@ mod tests {
 
     #[test]
     // Test to request an invalid ID
-    fn allocate_device_id_request_invalid_id_fails() -> Result<(), Box<dyn Error>> {
+    fn allocate_device_id_request_invalid_id_fails()
+    -> Result<(), Box<dyn Error>> {
         let mut bus = setup_bus();
         let max_id = NUM_DEVICE_IDS + 1;
         let result = bus.allocate_device_id(Some(max_id));
@@ -995,10 +1088,12 @@ mod tests {
             new_base: u64,
             pci_dev: &mut dyn PciDevice,
         ) -> Result<(), io::Error> {
-            self.moves
-                .lock()
-                .unwrap()
-                .push((pci_dev.bdf().device(), bar_idx, old_base, new_base));
+            self.moves.lock().unwrap().push((
+                pci_dev.bdf().device(),
+                bar_idx,
+                old_base,
+                new_base,
+            ));
             Ok(())
         }
     }
@@ -1103,7 +1198,8 @@ mod tests {
         bus.add_device(2, dev2, &[bar2]).unwrap();
         reloc.moves.lock().unwrap().clear();
 
-        // Moving dev1 onto dev2's range unmaps dev1 and leaves the move pending.
+        // Moving dev1 onto dev2's range unmaps dev1 and leaves the move
+        // pending.
         bus.write_config_register(1, 4, 0, &0x2000_0000u32.to_le_bytes());
         assert_eq!(read_tag(&mmio_bus, 0x1000_0000), None);
         assert_eq!(read_tag(&mmio_bus, 0x2000_0000), Some(0x20));
@@ -1112,7 +1208,8 @@ mod tests {
             UNASSIGNED_BAR_ADDRESS
         );
 
-        // Moving dev2 frees its old range. The bus retries dev1 before the config write returns.
+        // Moving dev2 frees its old range. The bus retries dev1 before the
+        // config write returns.
         bus.write_config_register(2, 4, 0, &0x1000_0000u32.to_le_bytes());
         assert_eq!(read_tag(&mmio_bus, 0x1000_0000), Some(0x20));
         assert_eq!(read_tag(&mmio_bus, 0x2000_0000), Some(0x10));
@@ -1150,7 +1247,8 @@ mod tests {
             UNASSIGNED_BAR_ADDRESS
         );
 
-        // Moving B frees 0x2000_0000, so A immediately completes while B stays pending.
+        // Moving B frees 0x2000_0000, so A immediately completes while B stays
+        // pending.
         bus.write_config_register(2, 4, 0, &0x3000_0000u32.to_le_bytes());
         assert_eq!(read_tag(&mmio_bus, 0x2000_0000), Some(0x10));
         assert_eq!(read_tag(&mmio_bus, 0x3000_0000), Some(0x30));
@@ -1216,7 +1314,8 @@ mod tests {
         bus.add_device(1, Arc::clone(&dev1), &[bar1]).unwrap();
         bus.add_device(2, Arc::clone(&dev2), &[bar2]).unwrap();
 
-        // Leave dev1 pending on dev2's range, then disable memory decoding on dev2.
+        // Leave dev1 pending on dev2's range, then disable memory decoding on
+        // dev2.
         bus.write_config_register(1, 4, 0, &0x2000_0000u32.to_le_bytes());
         assert_eq!(
             bus.devices[&1].bars[0].mapped_address,
@@ -1226,7 +1325,8 @@ mod tests {
         assert_eq!(read_tag(&mmio_bus, 0x2000_0000), Some(0x10));
         assert_eq!(bus.devices[&1].bars[0].mapped_address, 0x2000_0000);
 
-        // Re-enabling dev2 leaves it pending on dev1's range, and removing dev1 unblocks it.
+        // Re-enabling dev2 leaves it pending on dev1's range, and removing dev1
+        // unblocks it.
         bus.write_config_register(2, 1, 0, &0x0002u16.to_le_bytes());
         assert_eq!(read_tag(&mmio_bus, 0x2000_0000), Some(0x10));
         assert_eq!(
@@ -1263,7 +1363,8 @@ mod tests {
         )
         .unwrap();
 
-        // Permanent overlap terminates without looping, then moving to a free address succeeds.
+        // Permanent overlap terminates without looping, then moving to a free
+        // address succeeds.
         bus.write_config_register(1, 4, 0, &0x2000_0000u32.to_le_bytes());
         assert_eq!(
             bus.devices[&1].bars[0].mapped_address,
@@ -1291,7 +1392,8 @@ mod tests {
         let mut bus = setup_bus_without_host_bridge();
         let mmio_bus = Arc::clone(&bus.mmio_bus);
 
-        // Both devices request the same address, but only dev2 was mapped at snapshot time.
+        // Both devices request the same address, but only dev2 was mapped at
+        // snapshot time.
         let bar = mmio_bar(0, 0x2000_0000);
         let dev1 = TestBarDevice::new(1, 0x10, &[bar]);
         let dev2 = TestBarDevice::new(2, 0x20, &[bar]);
@@ -1303,7 +1405,8 @@ mod tests {
             UNASSIGNED_BAR_ADDRESS
         );
 
-        // Adding dev2 at 0x2000_0000 succeeds because dev1 was not eagerly mapped.
+        // Adding dev2 at 0x2000_0000 succeeds because dev1 was not eagerly
+        // mapped.
         bus.add_device(2, Arc::new(Mutex::new(dev2)), &[bar])
             .unwrap();
         assert_eq!(read_tag(&mmio_bus, 0x2000_0000), Some(0x20));
@@ -1395,7 +1498,8 @@ mod tests {
         );
         let mapped = |address| mmio_bus.read(address, &mut [0]).is_ok();
 
-        let dev1: Arc<Mutex<dyn PciDevice>> = Arc::new(Mutex::new(PciRoot::new(None)));
+        let dev1: Arc<Mutex<dyn PciDevice>> =
+            Arc::new(Mutex::new(PciRoot::new(None)));
         let bar0 = PciBarConfiguration::default()
             .set_index(0)
             .set_address(0x1000_0000)
@@ -1405,7 +1509,8 @@ mod tests {
         assert!(mapped(0x1000_0000));
 
         // Adding a device whose BAR overlaps dev1 fails.
-        let dev2: Arc<Mutex<dyn PciDevice>> = Arc::new(Mutex::new(PciRoot::new(None)));
+        let dev2: Arc<Mutex<dyn PciDevice>> =
+            Arc::new(Mutex::new(PciRoot::new(None)));
         assert_matches!(
             bus.add_device(2, Arc::clone(&dev2), &[bar0]),
             Err(PciRootError::UpdateBarRange { bar: 0, .. })

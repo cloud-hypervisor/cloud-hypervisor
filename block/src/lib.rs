@@ -13,41 +13,73 @@ pub mod error;
 pub mod factory;
 #[path = "io/mod.rs"]
 mod io_impl;
-pub use io_impl::{async_io, fcntl, request};
+pub use io_impl::async_io;
+pub use io_impl::fcntl;
+pub use io_impl::request;
 pub(crate) mod aligned_buffer;
 pub mod aligned_file;
 pub mod formats;
 mod sparse;
 #[cfg(test)]
 pub mod test_util;
-use std::fmt::{self, Debug};
-use std::fs::{File, OpenOptions};
-use std::io::{Seek, SeekFrom};
+use std::cmp;
+use std::fmt::Debug;
+use std::fmt::{self};
+use std::fs::File;
+use std::fs::OpenOptions;
+use std::io;
+use std::io::Seek;
+use std::io::SeekFrom;
+use std::mem;
 use std::os::linux::fs::MetadataExt;
-use std::os::unix::fs::{FileExt, FileTypeExt};
+use std::os::unix::fs::FileExt;
+use std::os::unix::fs::FileTypeExt;
 use std::os::unix::io::AsRawFd;
 use std::path::Path;
+use std::result;
 use std::str::FromStr;
-use std::{cmp, io, mem, result};
 
 pub use aligned_file::AlignedFile;
 #[cfg(feature = "io_uring")]
-use io_uring::{IoUring, Probe, opcode};
+use io_uring::IoUring;
+#[cfg(feature = "io_uring")]
+use io_uring::Probe;
+#[cfg(feature = "io_uring")]
+use io_uring::opcode;
 use libc::ioctl;
-use log::{debug, info, warn};
-pub use request::{ExecuteAsync, MAX_DISCARD_WRITE_ZEROES_SEG, Request, RequestType};
-use serde::{Deserialize, Serialize};
-pub use sparse::{BLKDISCARD, BLKZEROOUT};
+use log::debug;
+use log::info;
+use log::warn;
+pub use request::ExecuteAsync;
+pub use request::MAX_DISCARD_WRITE_ZEROES_SEG;
+pub use request::Request;
+pub use request::RequestType;
+use serde::Deserialize;
+use serde::Serialize;
+pub use sparse::BLKDISCARD;
+pub use sparse::BLKZEROOUT;
 use thiserror::Error;
 use virtio_bindings::virtio_blk::*;
-use vm_memory::{Bytes, GuestAddress, GuestMemoryBackend, GuestMemoryError};
+use vm_memory::Bytes;
+use vm_memory::GuestAddress;
+use vm_memory::GuestMemoryBackend;
+use vm_memory::GuestMemoryError;
 use vm_virtio::checked_descriptor::CheckedDescriptorError;
-use vmm_sys_util::fallocate::{FallocateMode, fallocate};
-use vmm_sys_util::{aio, ioctl_io_nr, ioctl_ior_nr};
-use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
+use vmm_sys_util::aio;
+use vmm_sys_util::fallocate::FallocateMode;
+use vmm_sys_util::fallocate::fallocate;
+use vmm_sys_util::ioctl_io_nr;
+use vmm_sys_util::ioctl_ior_nr;
+use zerocopy::FromBytes;
+use zerocopy::Immutable;
+use zerocopy::IntoBytes;
+use zerocopy::KnownLayout;
 
 use crate::async_io::AsyncIoError;
-use crate::error::{BlockError, BlockErrorKind, BlockResult, ErrorOp};
+use crate::error::BlockError;
+use crate::error::BlockErrorKind;
+use crate::error::BlockResult;
+use crate::error::ErrorOp;
 use crate::formats::vhdx::VhdxError;
 use crate::request::SECTOR_SIZE;
 
@@ -55,7 +87,9 @@ use crate::request::SECTOR_SIZE;
 pub enum Error {
     #[error("Guest gave us bad memory addresses")]
     GuestMemory(#[source] GuestMemoryError),
-    #[error("Guest address {0:?} with sector offset {1} would overflow a usize")]
+    #[error(
+        "Guest address {0:?} with sector offset {1} would overflow a usize"
+    )]
     CheckedOffset(GuestAddress, usize /* sector offset */),
     #[error("Invalid descriptor")]
     InvalidDescriptor(#[source] CheckedDescriptorError),
@@ -63,19 +97,25 @@ pub enum Error {
     DescriptorChainTooShort,
     #[error("Guest gave us a descriptor that was too short to use")]
     DescriptorLengthTooSmall,
-    #[error("GET_ID buffer of {len} bytes is smaller than the {needed}-byte serial")]
+    #[error(
+        "GET_ID buffer of {len} bytes is smaller than the {needed}-byte serial"
+    )]
     GetIdBufferTooSmall { len: u32, needed: usize },
     #[error("Getting a block's metadata failed")]
     GetFileMetadata(#[source] io::Error),
     #[error("The requested operation would cause a seek beyond disk end")]
     InvalidOffset,
-    #[error("Request data length is not a multiple of the 512-byte sector size")]
+    #[error(
+        "Request data length is not a multiple of the 512-byte sector size"
+    )]
     InvalidDataLength,
     #[error("Request offset or length is not aligned to {0} bytes")]
     InvalidDataAlignment(u64),
     #[error("The requested operation does not support multiple descriptors")]
     TooManyDescriptors,
-    #[error("Request contains too many segments ({0}, max {MAX_DISCARD_WRITE_ZEROES_SEG})")]
+    #[error(
+        "Request contains too many segments ({0}, max {MAX_DISCARD_WRITE_ZEROES_SEG})"
+    )]
     TooManySegments(u32),
     #[error("Failure in vhdx")]
     VhdxError(#[source] VhdxError),
@@ -100,7 +140,11 @@ pub fn build_serial(user_serial: Option<&str>, disk_path: &Path) -> Vec<u8> {
     let mut serial = user_serial.map_or_else(
         || {
             build_device_id(disk_path)
-                .inspect_err(|e| warn!("Error building device serial: {e} using zero default"))
+                .inspect_err(|e| {
+                    warn!(
+                        "Error building device serial: {e} using zero default"
+                    )
+                })
                 .map(String::into_bytes)
                 .unwrap_or_default()
         },
@@ -122,7 +166,9 @@ pub enum ExecuteError {
     Read(#[source] GuestMemoryError),
     #[error("Failed to read_exact")]
     ReadExact(#[source] io::Error),
-    #[error("Can't execute an operation other than `read` or `get_id` on a read-only device")]
+    #[error(
+        "Can't execute an operation other than `read` or `get_id` on a read-only device"
+    )]
     ReadOnly,
     #[error("Failed to write")]
     Write(#[source] GuestMemoryError),
@@ -188,7 +234,10 @@ pub fn request_type<M: GuestMemoryBackend>(
     }
 }
 
-fn sector<M: GuestMemoryBackend>(mem: &M, desc_addr: GuestAddress) -> result::Result<u64, Error> {
+fn sector<M: GuestMemoryBackend>(
+    mem: &M,
+    desc_addr: GuestAddress,
+) -> result::Result<u64, Error> {
     const SECTOR_OFFSET: usize = 8;
     let addr = match mem.checked_offset(desc_addr, SECTOR_OFFSET) {
         Some(v) => v,
@@ -232,7 +281,17 @@ pub struct VirtioBlockConfig {
     pub write_zeroes_may_unmap: u8,
     pub unused1: [u8; 3],
 }
-#[derive(Copy, Clone, Debug, Default, Serialize, Deserialize, FromBytes, Immutable, IntoBytes)]
+#[derive(
+    Copy,
+    Clone,
+    Debug,
+    Default,
+    Serialize,
+    Deserialize,
+    FromBytes,
+    Immutable,
+    IntoBytes,
+)]
 #[repr(C, packed)]
 pub struct VirtioBlockGeometry {
     pub cylinders: u16,
@@ -260,7 +319,10 @@ pub fn block_io_uring_is_supported() -> bool {
 
         // Check we can create an io_uring instance, which effectively verifies
         // that io_uring_setup() syscall is supported.
-        let io_uring: IoUring = match IoUring::builder().setup_r_disabled().build(1) {
+        let io_uring: IoUring = match IoUring::builder()
+            .setup_r_disabled()
+            .build(1)
+        {
             Ok(io_uring) => io_uring,
             Err(e) => {
                 info!("{error_msg} failed to create io_uring instance: {e}");
@@ -362,11 +424,16 @@ pub(crate) fn probe_direct_alignment(file: &File) -> Option<u64> {
         // SAFETY: statx succeeded, the struct is fully initialized.
         let stx = unsafe { stx.assume_init() };
         if stx.stx_mask & STATX_DIOALIGN != 0 && stx.stx_dio_mem_align > 0 {
-            return Some(cmp::max(stx.stx_dio_mem_align, stx.stx_dio_offset_align) as u64);
+            return Some(cmp::max(
+                stx.stx_dio_mem_align,
+                stx.stx_dio_offset_align,
+            ) as u64);
         }
     }
 
-    debug!("O_DIRECT alignment query failed, falling back to default {SECTOR_SIZE}");
+    debug!(
+        "O_DIRECT alignment query failed, falling back to default {SECTOR_SIZE}"
+    );
     Some(SECTOR_SIZE)
 }
 
@@ -391,7 +458,8 @@ fn probe_file_sparse_support(mut file: &File) -> bool {
         }
     };
 
-    let punch_hole = fallocate(file, FallocateMode::PunchHole, true, file_size, 1);
+    let punch_hole =
+        fallocate(file, FallocateMode::PunchHole, true, file_size, 1);
     if let Err(err) = &punch_hole {
         if err.errno() == libc::EOPNOTSUPP {
             debug!("File does not support FALLOC_FL_PUNCH_HOLE: {err}");
@@ -400,7 +468,8 @@ fn probe_file_sparse_support(mut file: &File) -> bool {
         }
     }
 
-    let zero_range = fallocate(file, FallocateMode::ZeroRange, true, file_size, 1);
+    let zero_range =
+        fallocate(file, FallocateMode::ZeroRange, true, file_size, 1);
     if let Err(err) = &zero_range
         && err.errno() == libc::EOPNOTSUPP
     {
@@ -451,7 +520,8 @@ pub fn preallocate_disk<P: AsRef<Path>>(file: &File, path: P) {
     }
 
     // SAFETY: FFI call with valid file descriptor and size
-    let ret = unsafe { libc::fallocate(file.as_raw_fd(), 0, 0, size as libc::off_t) };
+    let ret =
+        unsafe { libc::fallocate(file.as_raw_fd(), 0, 0, size as libc::off_t) };
 
     if ret != 0 {
         warn!(
@@ -467,7 +537,9 @@ pub fn preallocate_disk<P: AsRef<Path>>(file: &File, path: P) {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(
+    Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default,
+)]
 pub enum ImageType {
     FlatVmdk,
     FixedVhd,
@@ -531,7 +603,10 @@ const VHDX_SIGN: u64 = 0x656C_6966_7864_6876;
 
 /// Open a disk image file, returning a [`BlockError`] with path context
 /// on failure.
-pub fn open_disk_image(path: &Path, options: &OpenOptions) -> BlockResult<File> {
+pub fn open_disk_image(
+    path: &Path,
+    options: &OpenOptions,
+) -> BlockResult<File> {
     options.open(path).map_err(|e| {
         BlockError::new(BlockErrorKind::Io, e)
             .with_op(ErrorOp::Open)
@@ -540,7 +615,10 @@ pub fn open_disk_image(path: &Path, options: &OpenOptions) -> BlockResult<File> 
 }
 
 /// Validate image type through file parsing.
-pub fn validate_image_type(f: &mut File, image_type: ImageType) -> BlockResult<bool> {
+pub fn validate_image_type(
+    f: &mut File,
+    image_type: ImageType,
+) -> BlockResult<bool> {
     let aligned = AlignedFile::new(f.try_clone()?, true);
     // A VMDK descriptor file is small few hundred bytes of text. Read
     // best-effort so a short file yields a zero-padded partial block instead
@@ -553,23 +631,30 @@ pub fn validate_image_type(f: &mut File, image_type: ImageType) -> BlockResult<b
             Ok(n) => filled += n,
             Err(ref e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(e) => {
-                return Err(
-                    BlockError::new(BlockErrorKind::Io, e).with_op(ErrorOp::ValidateImageType)
-                );
+                return Err(BlockError::new(BlockErrorKind::Io, e)
+                    .with_op(ErrorOp::ValidateImageType));
             }
         }
     }
 
     match image_type {
-        ImageType::Qcow2 => Ok(u32::from_be_bytes(*block[0..4].as_array().unwrap()) == QCOW_MAGIC),
+        ImageType::Qcow2 => {
+            Ok(u32::from_be_bytes(*block[0..4].as_array().unwrap())
+                == QCOW_MAGIC)
+        }
         ImageType::FixedVhd => formats::vhd::is_fixed_vhd(f).map_err(|e| {
-            BlockError::new(BlockErrorKind::Io, e).with_op(ErrorOp::ValidateImageType)
+            BlockError::new(BlockErrorKind::Io, e)
+                .with_op(ErrorOp::ValidateImageType)
         }),
-        ImageType::Vhdx => Ok(u64::from_le_bytes(*block[0..8].as_array().unwrap()) == VHDX_SIGN),
+        ImageType::Vhdx => {
+            Ok(u64::from_le_bytes(*block[0..8].as_array().unwrap())
+                == VHDX_SIGN)
+        }
         ImageType::FlatVmdk => {
             if formats::vmdk::has_descriptor_header(&block) {
                 formats::vmdk::is_flat_vmdk(f).map_err(|e| {
-                    BlockError::new(BlockErrorKind::Io, e).with_op(ErrorOp::ValidateImageType)
+                    BlockError::new(BlockErrorKind::Io, e)
+                        .with_op(ErrorOp::ValidateImageType)
                 })
             } else {
                 Ok(false)
@@ -605,7 +690,8 @@ ioctl_io_nr!(BLKIOMIN, 0x12, 120);
 ioctl_io_nr!(BLKIOOPT, 0x12, 121);
 ioctl_ior_nr!(BLKGETSIZE64, 0x12, 114, u64);
 
-/// Returns `(logical_size, physical_size)` in bytes for regular files and block devices.
+/// Returns `(logical_size, physical_size)` in bytes for regular files and block
+/// devices.
 ///
 /// For regular files, logical size is `st_size` and physical size is
 /// `st_blocks * 512` (actual host allocation). For block devices both
@@ -618,7 +704,9 @@ pub fn query_device_size(file: &File) -> io::Result<(u64, u64)> {
     } else if m.file_type().is_block_device() {
         let mut size: u64 = 0;
         // SAFETY: BLKGETSIZE64 reads the device size into a u64 pointer.
-        let ret = unsafe { libc::ioctl(file.as_raw_fd(), BLKGETSIZE64() as _, &mut size) };
+        let ret = unsafe {
+            libc::ioctl(file.as_raw_fd(), BLKGETSIZE64() as _, &mut size)
+        };
         if ret != 0 {
             return Err(io::Error::last_os_error());
         }
@@ -643,9 +731,10 @@ enum BlockSize {
 }
 
 impl DiskTopology {
-    /// Overrides the logical block size advertised to the guest with `block_size`.
-    /// The physical block size and minimum I/O size are raised to `block_size`
-    /// when smaller, since neither can be below one logical block.
+    /// Overrides the logical block size advertised to the guest with
+    /// `block_size`. The physical block size and minimum I/O size are
+    /// raised to `block_size` when smaller, since neither can be below one
+    /// logical block.
     #[must_use]
     pub fn with_block_size(self, block_size: u64) -> Self {
         Self {
@@ -657,7 +746,10 @@ impl DiskTopology {
     }
 
     // libc::ioctl() takes different types on different architectures
-    fn query_block_size(f: &File, block_size_type: BlockSize) -> io::Result<u64> {
+    fn query_block_size(
+        f: &File,
+        block_size_type: BlockSize,
+    ) -> io::Result<u64> {
         let mut block_size = 0;
         // SAFETY: FFI call with correct arguments
         let ret = unsafe {
@@ -682,10 +774,22 @@ impl DiskTopology {
     pub fn probe(f: &File) -> io::Result<Self> {
         let topology = if is_block_device(f) {
             DiskTopology {
-                logical_block_size: Self::query_block_size(f, BlockSize::LogicalBlock)?,
-                physical_block_size: Self::query_block_size(f, BlockSize::PhysicalBlock)?,
-                minimum_io_size: Self::query_block_size(f, BlockSize::MinimumIo)?,
-                optimal_io_size: Self::query_block_size(f, BlockSize::OptimalIo)?,
+                logical_block_size: Self::query_block_size(
+                    f,
+                    BlockSize::LogicalBlock,
+                )?,
+                physical_block_size: Self::query_block_size(
+                    f,
+                    BlockSize::PhysicalBlock,
+                )?,
+                minimum_io_size: Self::query_block_size(
+                    f,
+                    BlockSize::MinimumIo,
+                )?,
+                optimal_io_size: Self::query_block_size(
+                    f,
+                    BlockSize::OptimalIo,
+                )?,
             }
         } else {
             DiskTopology::default()

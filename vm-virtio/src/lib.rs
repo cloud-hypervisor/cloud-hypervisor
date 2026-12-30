@@ -10,10 +10,12 @@
 
 //! Implements virtio queues
 
-use std::fmt::{self, Debug};
+use std::fmt::Debug;
+use std::fmt::{self};
 use std::io;
 
-use virtio_queue::{Queue, QueueT};
+use virtio_queue::Queue;
+use virtio_queue::QueueT;
 use vm_memory::GuestAddress;
 
 pub mod checked_descriptor;
@@ -105,7 +107,12 @@ pub enum AccessType {
 /// translated.
 pub trait AccessPlatform: Send + Sync + Debug {
     /// Provide a way to translate GVA address ranges into GPAs.
-    fn translate_gva(&self, base: u64, size: u64, access_type: AccessType) -> io::Result<u64>;
+    fn translate_gva(
+        &self,
+        base: u64,
+        size: u64,
+        access_type: AccessType,
+    ) -> io::Result<u64>;
     /// Provide a way to translate GPA address ranges into GVAs.
     fn translate_gpa(&self, base: u64, size: u64) -> io::Result<u64>;
 }

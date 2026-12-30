@@ -4,26 +4,36 @@
 //
 
 use std::any::Any;
+use std::fs;
+use std::io;
 #[cfg(feature = "sev_snp")]
 use std::num::NonZeroUsize;
 #[cfg(feature = "sev_snp")]
 use std::ptr;
-use std::sync::{Arc, Mutex};
+use std::result;
+use std::sync::Arc;
+use std::sync::Mutex;
 #[cfg(target_arch = "x86_64")]
-use std::time::{SystemTime, UNIX_EPOCH};
-use std::{fs, io, result};
+use std::time::SystemTime;
+#[cfg(target_arch = "x86_64")]
+use std::time::UNIX_EPOCH;
 
 #[cfg(target_arch = "x86_64")]
 use arc_swap::ArcSwap;
+use log::debug;
 #[cfg(feature = "sev_snp")]
 use log::info;
-use log::{debug, warn};
+use log::warn;
 use mshv_bindings::*;
 #[cfg(target_arch = "x86_64")]
 use mshv_ioctls::InterruptRequest;
-use mshv_ioctls::{
-    IoEventAddress as MshvIoEventAddress, Mshv, NoDatamatch, VcpuFd, VmFd, VmType, set_registers_64,
-};
+use mshv_ioctls::IoEventAddress as MshvIoEventAddress;
+use mshv_ioctls::Mshv;
+use mshv_ioctls::NoDatamatch;
+use mshv_ioctls::VcpuFd;
+use mshv_ioctls::VmFd;
+use mshv_ioctls::VmType;
+use mshv_ioctls::set_registers_64;
 use vfio_ioctls::VfioDeviceFd;
 use vm::DataMatch;
 #[cfg(feature = "sev_snp")]
@@ -31,21 +41,33 @@ use vm_memory::bitmap::AtomicBitmap;
 
 #[cfg(feature = "sev_snp")]
 use crate::CvmConfig;
+use crate::HypervisorType;
+use crate::HypervisorVmConfig;
 #[cfg(target_arch = "aarch64")]
-use crate::arch::aarch64::regs::{
-    AARCH64_ARCH_TIMER_VIRT_IRQ, AARCH64_MIN_PPI_IRQ, AARCH64_PMU_IRQ,
-};
+use crate::arch::aarch64::regs::AARCH64_ARCH_TIMER_VIRT_IRQ;
+#[cfg(target_arch = "aarch64")]
+use crate::arch::aarch64::regs::AARCH64_MIN_PPI_IRQ;
+#[cfg(target_arch = "aarch64")]
+use crate::arch::aarch64::regs::AARCH64_PMU_IRQ;
 #[cfg(target_arch = "x86_64")]
 use crate::arch::emulator::PlatformEmulator;
 #[cfg(target_arch = "x86_64")]
-use crate::arch::x86::emulator::Emulator;
+use crate::arch::x86::LapicState;
 #[cfg(target_arch = "x86_64")]
-use crate::arch::x86::{LapicState, SpecialRegisters, VcpuMsrConfigUpdate};
+use crate::arch::x86::SpecialRegisters;
+#[cfg(target_arch = "x86_64")]
+use crate::arch::x86::VcpuMsrConfigUpdate;
+#[cfg(target_arch = "x86_64")]
+use crate::arch::x86::emulator::Emulator;
+use crate::cpu;
+use crate::hypervisor;
 #[cfg(target_arch = "aarch64")]
 use crate::mshv::aarch64::emulator;
 use crate::mshv::emulator::MshvEmulatorContext;
-use crate::vm::{self, InterruptSourceConfig, VmOps};
-use crate::{HypervisorType, HypervisorVmConfig, cpu, hypervisor, vec_with_array_field};
+use crate::vec_with_array_field;
+use crate::vm::InterruptSourceConfig;
+use crate::vm::VmOps;
+use crate::vm::{self};
 #[cfg(feature = "sev_snp")]
 mod snp_constants;
 // x86_64 dependencies
@@ -59,34 +81,64 @@ use std::os::unix::io::AsRawFd;
 #[cfg(target_arch = "aarch64")]
 pub use aarch64::VcpuMshvState;
 #[cfg(target_arch = "aarch64")]
-use aarch64::gic::{BASE_SPI_IRQ, MshvGicV2M};
+use aarch64::gic::BASE_SPI_IRQ;
+#[cfg(target_arch = "aarch64")]
+use aarch64::gic::MshvGicV2M;
 #[cfg(feature = "sev_snp")]
-use igvm_defs::{IGVM_VHS_SNP_ID_BLOCK, SnpPolicy};
+use igvm_defs::IGVM_VHS_SNP_ID_BLOCK;
+#[cfg(feature = "sev_snp")]
+use igvm_defs::SnpPolicy;
+/// Export generically-named wrappers of mshv-bindings for Unix-based
+/// platforms
+pub use mshv_bindings::hv_partition_property_code_HV_PARTITION_PROPERTY_PROCESSORS_PER_SOCKET as HV_PARTITION_PROPERTY_PROCESSORS_PER_SOCKET;
+/// Export generically-named wrappers of mshv-bindings for Unix-based
+/// platforms
+pub use mshv_bindings::mshv_create_device as CreateDevice;
+/// Export generically-named wrappers of mshv-bindings for Unix-based
+/// platforms
+pub use mshv_bindings::mshv_device_attr as DeviceAttr;
+/// Export generically-named wrappers of mshv-bindings for Unix-based
+/// platforms
+pub use mshv_ioctls;
+/// Export generically-named wrappers of mshv-bindings for Unix-based
+/// platforms
+pub use mshv_ioctls::DeviceFd;
 #[cfg(feature = "sev_snp")]
 use snp_constants::*;
 use vmm_sys_util::eventfd::EventFd;
 #[cfg(target_arch = "x86_64")]
 use vmm_sys_util::fam;
 #[cfg(target_arch = "x86_64")]
-pub use x86_64::*;
+pub use x86_64::VcpuMshvState;
 #[cfg(target_arch = "x86_64")]
-pub use x86_64::{VcpuMshvState, emulator};
-/// Export generically-named wrappers of mshv-bindings for Unix-based platforms
-pub use {
-    mshv_bindings::hv_partition_property_code_HV_PARTITION_PROPERTY_PROCESSORS_PER_SOCKET as HV_PARTITION_PROPERTY_PROCESSORS_PER_SOCKET,
-    mshv_bindings::mshv_create_device as CreateDevice,
-    mshv_bindings::mshv_device_attr as DeviceAttr, mshv_ioctls, mshv_ioctls::DeviceFd,
-};
+pub use x86_64::emulator;
+#[cfg(target_arch = "x86_64")]
+pub use x86_64::*;
 
+#[cfg(target_arch = "x86_64")]
+use crate::ClockData;
+#[cfg(target_arch = "x86_64")]
+use crate::ClockRestoreMode;
+#[cfg(target_arch = "x86_64")]
+use crate::ClockState;
+use crate::CpuState;
+use crate::IoEventAddress;
+use crate::IrqRoutingEntry;
+use crate::MpState;
+#[cfg(target_arch = "x86_64")]
+use crate::SnapshotClockMode;
 #[cfg(target_arch = "aarch64")]
-use crate::arch::aarch64::gic::{Vgic, VgicConfig};
+use crate::arch::aarch64::gic::Vgic;
+#[cfg(target_arch = "aarch64")]
+use crate::arch::aarch64::gic::VgicConfig;
 #[cfg(target_arch = "aarch64")]
 use crate::arch::aarch64::regs;
 #[cfg(target_arch = "x86_64")]
-use crate::arch::x86::{CpuIdEntry, FpuState, MsrEntry};
+use crate::arch::x86::CpuIdEntry;
 #[cfg(target_arch = "x86_64")]
-use crate::{ClockData, ClockRestoreMode, ClockState, SnapshotClockMode};
-use crate::{CpuState, IoEventAddress, IrqRoutingEntry, MpState};
+use crate::arch::x86::FpuState;
+#[cfg(target_arch = "x86_64")]
+use crate::arch::x86::MsrEntry;
 
 pub const PAGE_SHIFT: usize = 12;
 
@@ -241,7 +293,9 @@ enum Error {
     #[error("Failed to modify host access for a GPA attribute intercept")]
     ModifyGpaHostAccess(#[source] mshv_ioctls::MshvError),
     #[cfg(target_arch = "x86_64")]
-    #[error("Unhandled vCPU exit: unaccepted GPA {gpa:#x} found at GVA {gva:#x}")]
+    #[error(
+        "Unhandled vCPU exit: unaccepted GPA {gpa:#x} found at GVA {gva:#x}"
+    )]
     UnacceptedGpa { gpa: u64, gva: u64 },
     #[cfg(feature = "sev_snp")]
     #[error("Reading MSR {0:#x} returned no entries")]
@@ -306,7 +360,9 @@ enum Error {
     #[error("Emulator VM operations are unavailable")]
     MissingEmulatorVmOps,
     #[cfg(target_arch = "x86_64")]
-    #[error("Intercept instruction byte count {count} exceeds buffer length {capacity}")]
+    #[error(
+        "Intercept instruction byte count {count} exceeds buffer length {capacity}"
+    )]
     InvalidInstructionByteCount { count: usize, capacity: usize },
     #[cfg(target_arch = "aarch64")]
     #[error("Failed to decode instruction using syndrome register")]
@@ -325,9 +381,11 @@ impl MshvHypervisor {
     /// Create a hypervisor based on Mshv
     #[expect(clippy::new_ret_no_self)]
     pub fn new() -> hypervisor::Result<Arc<dyn hypervisor::Hypervisor>> {
-        let mshv_obj = Mshv::new().map_err(|e| hypervisor::HypervisorError::HypervisorCreate {
-            backend: HypervisorType::Mshv,
-            source: Error::OpenMshv(e).into(),
+        let mshv_obj = Mshv::new().map_err(|e| {
+            hypervisor::HypervisorError::HypervisorCreate {
+                backend: HypervisorType::Mshv,
+                source: Error::OpenMshv(e).into(),
+            }
         })?;
         Ok(Arc::new(MshvHypervisor { mshv: mshv_obj }))
     }
@@ -336,9 +394,11 @@ impl MshvHypervisor {
         match fs::metadata("/dev/mshv") {
             Ok(_) => Ok(true),
             Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
-            Err(err) => Err(hypervisor::HypervisorError::HypervisorAvailableCheck(
-                err.into(),
-            )),
+            Err(err) => {
+                Err(hypervisor::HypervisorError::HypervisorAvailableCheck(
+                    err.into(),
+                ))
+            }
         }
     }
 }
@@ -373,10 +433,15 @@ impl hypervisor::Hypervisor for MshvHypervisor {
     /// let hypervisor = MshvHypervisor::new().unwrap();
     /// let vm = hypervisor.create_vm(config).unwrap();
     /// ```
-    fn create_vm(&self, _config: HypervisorVmConfig) -> hypervisor::Result<Arc<dyn vm::Vm>> {
+    fn create_vm(
+        &self,
+        _config: HypervisorVmConfig,
+    ) -> hypervisor::Result<Arc<dyn vm::Vm>> {
         #[cfg(target_arch = "aarch64")]
         if _config.nested {
-            return Err(hypervisor::HypervisorError::NestedVirtualizationNotSupported);
+            return Err(
+                hypervisor::HypervisorError::NestedVirtualizationNotSupported,
+            );
         }
 
         let mshv_vm_type = match _config.cvm {
@@ -385,19 +450,24 @@ impl hypervisor::Hypervisor for MshvHypervisor {
             Some(CvmConfig::SevSnp { .. }) => VmType::Snp,
         };
 
-        let mut create_args = self.mshv.make_default_partition_create_arg(mshv_vm_type);
-        let mut disable_proc_features = hv_partition_processor_features::default();
+        let mut create_args =
+            self.mshv.make_default_partition_create_arg(mshv_vm_type);
+        let mut disable_proc_features =
+            hv_partition_processor_features::default();
         // SAFETY: Accessing a union element from bindgen generated bindings.
         unsafe {
             for i in 0..create_args.pt_num_cpu_fbanks {
-                disable_proc_features.as_uint64[i as usize] = create_args.pt_cpu_fbanks[i as usize];
+                disable_proc_features.as_uint64[i as usize] =
+                    create_args.pt_cpu_fbanks[i as usize];
             }
             #[cfg(target_arch = "x86_64")]
             {
                 // Modify create_args based on user configuration
-                // For now we only handle nested virtualization, but more features can be added here
+                // For now we only handle nested virtualization, but more
+                // features can be added here
                 if _config.nested {
-                    create_args.pt_flags |= 1 << MSHV_PT_BIT_NESTED_VIRTUALIZATION;
+                    create_args.pt_flags |=
+                        1 << MSHV_PT_BIT_NESTED_VIRTUALIZATION;
                     disable_proc_features
                         .__bindgen_anon_1
                         .set_nested_virt_support(0u64);
@@ -413,10 +483,12 @@ impl hypervisor::Hypervisor for MshvHypervisor {
             }
             // Modified feature bit fields are written back to create_args
             for i in 0..create_args.pt_num_cpu_fbanks {
-                create_args.pt_cpu_fbanks[i as usize] = disable_proc_features.as_uint64[i as usize];
+                create_args.pt_cpu_fbanks[i as usize] =
+                    disable_proc_features.as_uint64[i as usize];
             }
         }
-        let synthetic_features_mask = self.mshv.make_default_synthetic_features_mask();
+        let synthetic_features_mask =
+            self.mshv.make_default_synthetic_features_mask();
         let fd: VmFd;
         loop {
             match self.mshv.create_vm_with_args(&create_args) {
@@ -428,7 +500,9 @@ impl hypervisor::Hypervisor for MshvHypervisor {
                         // this can't be considered as a regular error.
                         continue;
                     }
-                    return Err(hypervisor::HypervisorError::VmCreate(e.into()));
+                    return Err(hypervisor::HypervisorError::VmCreate(
+                        e.into(),
+                    ));
                 }
             }
             break;
@@ -518,7 +592,10 @@ impl hypervisor::Hypervisor for MshvHypervisor {
 
         match host_ipa {
             Ok(ipa) => ipa.try_into().unwrap(),
-            #[expect(clippy::panic, reason = "the host must report its IPA limit")]
+            #[expect(
+                clippy::panic,
+                reason = "the host must report its IPA limit"
+            )]
             Err(e) => {
                 panic!("Failed to get host IPA limit: {e}");
             }
@@ -617,7 +694,9 @@ impl cpu::Vcpu for MshvVcpu {
         Ok(self
             .fd
             .get_fpu()
-            .map_err(|e| cpu::HypervisorCpuError::GetFloatingPointRegs(e.into()))?
+            .map_err(|e| {
+                cpu::HypervisorCpuError::GetFloatingPointRegs(e.into())
+            })?
             .into())
     }
 
@@ -625,15 +704,16 @@ impl cpu::Vcpu for MshvVcpu {
     /// Set the floating point state (FPU) of a vCPU.
     fn set_fpu(&self, fpu: &FpuState) -> cpu::Result<()> {
         let fpu: mshv_bindings::FloatingPointUnit = (*fpu).clone().into();
-        self.fd
-            .set_fpu(&fpu)
-            .map_err(|e| cpu::HypervisorCpuError::SetFloatingPointRegs(e.into()))
+        self.fd.set_fpu(&fpu).map_err(|e| {
+            cpu::HypervisorCpuError::SetFloatingPointRegs(e.into())
+        })
     }
 
     #[cfg(target_arch = "x86_64")]
     /// Returns the model-specific registers (MSR) for this vCPU.
     fn get_msrs(&self, msrs: &mut Vec<MsrEntry>) -> cpu::Result<usize> {
-        let mshv_msrs: Vec<msr_entry> = msrs.iter().map(|e| (*e).into()).collect();
+        let mshv_msrs: Vec<msr_entry> =
+            msrs.iter().map(|e| (*e).into()).collect();
         let mut mshv_msrs = MsrEntries::from_entries(&mshv_msrs).unwrap();
         let succ = self
             .fd
@@ -654,7 +734,8 @@ impl cpu::Vcpu for MshvVcpu {
     /// Setup the model-specific registers (MSR) for this vCPU.
     /// Returns the number of MSR entries actually written.
     fn set_msrs(&self, msrs: &[MsrEntry]) -> cpu::Result<usize> {
-        let mshv_msrs: Vec<msr_entry> = msrs.iter().map(|e| (*e).into()).collect();
+        let mshv_msrs: Vec<msr_entry> =
+            msrs.iter().map(|e| (*e).into()).collect();
         let mshv_msrs = MsrEntries::from_entries(&mshv_msrs).unwrap();
         self.fd
             .set_msrs(&mshv_msrs)
@@ -681,7 +762,9 @@ impl cpu::Vcpu for MshvVcpu {
                     let reset_msg = x.to_reset_intercept_msg().unwrap();
 
                     match reset_msg.reset_type {
-                        hv_arm64_reset_type_HV_ARM64_RESET_TYPE_REBOOT => Ok(cpu::VmExit::Reset),
+                        hv_arm64_reset_type_HV_ARM64_RESET_TYPE_REBOOT => {
+                            Ok(cpu::VmExit::Reset)
+                        }
                         hv_arm64_reset_type_HV_ARM64_RESET_TYPE_POWER_OFF => {
                             Ok(cpu::VmExit::Shutdown)
                         }
@@ -714,7 +797,8 @@ impl cpu::Vcpu for MshvVcpu {
                         syndrome: info.syndrome,
                         instruction_bytes: info.instruction_bytes,
                         instruction_byte_count: info.instruction_byte_count,
-                        // SAFETY: Accessing a union element from bindgen generated bindings.
+                        // SAFETY: Accessing a union element from bindgen
+                        // generated bindings.
                         interruption_pending: unsafe {
                             info.header
                                 .execution_state
@@ -726,9 +810,9 @@ impl cpu::Vcpu for MshvVcpu {
                     };
 
                     let mut emulator = emulator::Emulator::new(context);
-                    emulator
-                        .emulate()
-                        .map_err(|e| cpu::HypervisorCpuError::RunVcpu(e.into()))?;
+                    emulator.emulate().map_err(|e| {
+                        cpu::HypervisorCpuError::RunVcpu(e.into())
+                    })?;
 
                     Ok(cpu::VmExit::Ignore)
                 }
@@ -737,21 +821,27 @@ impl cpu::Vcpu for MshvVcpu {
                 | hv_message_type_HVMSG_GPA_INTERCEPT) => {
                     let info = x.to_memory_info().unwrap();
                     let insn_len = info.instruction_byte_count as usize;
-                    let insn_bytes =
-                        emulator::intercept_instruction_bytes(&info.instruction_bytes, insn_len)
-                            .map_err(|e| cpu::HypervisorCpuError::RunVcpu(e.into()))?;
+                    let insn_bytes = emulator::intercept_instruction_bytes(
+                        &info.instruction_bytes,
+                        insn_len,
+                    )
+                    .map_err(|e| cpu::HypervisorCpuError::RunVcpu(e.into()))?;
                     let gva = info.guest_virtual_address;
                     let gpa = info.guest_physical_address;
 
-                    // The GvaGpaValid flag indicates that the GPA in the intercept
-                    // message corresponds to the GVA in the message. If that flag
-                    // is set, and the GVA in the message matches the GVA in the decoded
-                    // instruction, then the emulator can use the GPA provided by
-                    // the hypervisor. Otherwise, the emulator must translate the GVA
-                    // via a hypercall.
+                    // The GvaGpaValid flag indicates that the GPA in the
+                    // intercept message corresponds to the
+                    // GVA in the message. If that flag
+                    // is set, and the GVA in the message matches the GVA in the
+                    // decoded instruction, then the
+                    // emulator can use the GPA provided by
+                    // the hypervisor. Otherwise, the emulator must translate
+                    // the GVA via a hypercall.
                     // SAFETY: accessing the bitfield union variant.
-                    let gva_gpa_valid =
-                        unsafe { info.memory_access_info.__bindgen_anon_1.gva_gpa_valid() != 0 };
+                    let gva_gpa_valid = unsafe {
+                        info.memory_access_info.__bindgen_anon_1.gva_gpa_valid()
+                            != 0
+                    };
 
                     debug!(
                         "Exit ({msg_type:?}) GVA {gva:x} GPA {gpa:x} \
@@ -766,9 +856,10 @@ impl cpu::Vcpu for MshvVcpu {
                         ),
                     };
 
-                    let old_state = context
-                        .cpu_state(self.vp_index as usize)
-                        .map_err(|e| cpu::HypervisorCpuError::RunVcpu(e.into()))?;
+                    let old_state =
+                        context.cpu_state(self.vp_index as usize).map_err(
+                            |e| cpu::HypervisorCpuError::RunVcpu(e.into()),
+                        )?;
 
                     // Create a new emulator.
                     let mut emul = Emulator::new(&mut context);
@@ -776,12 +867,20 @@ impl cpu::Vcpu for MshvVcpu {
                     // Emulate the trapped instruction, and only the first one.
                     let new_state = emul
                         .emulate_insn_stream(&old_state, insn_bytes, Some(1))
-                        .map_err(|e| cpu::HypervisorCpuError::RunVcpu(e.into()))?;
+                        .map_err(|e| {
+                            cpu::HypervisorCpuError::RunVcpu(e.into())
+                        })?;
 
                     // Set CPU state back.
                     context
-                        .update_cpu_state(self.vp_index as usize, &old_state, &new_state)
-                        .map_err(|e| cpu::HypervisorCpuError::RunVcpu(e.into()))?;
+                        .update_cpu_state(
+                            self.vp_index as usize,
+                            &old_state,
+                            &new_state,
+                        )
+                        .map_err(|e| {
+                            cpu::HypervisorCpuError::RunVcpu(e.into())
+                        })?;
 
                     Ok(cpu::VmExit::Ignore)
                 }
@@ -790,7 +889,9 @@ impl cpu::Vcpu for MshvVcpu {
                     let info = x.to_gpa_attribute_info().unwrap();
                     let host_vis = info.__bindgen_anon_1.host_visibility();
                     if host_vis >= HV_MAP_GPA_READABLE | HV_MAP_GPA_WRITABLE {
-                        warn!("Ignored attribute intercept with full host visibility");
+                        warn!(
+                            "Ignored attribute intercept with full host visibility"
+                        );
                         return Ok(cpu::VmExit::Ignore);
                     }
 
@@ -802,38 +903,51 @@ impl cpu::Vcpu for MshvVcpu {
                         ));
                     }
 
-                    // TODO: we could also deny the request with HvCallCompleteIntercept
+                    // TODO: we could also deny the request with
+                    // HvCallCompleteIntercept
                     let mut gpas = Vec::new();
                     let ranges = info.ranges;
-                    let (gfn_start, gfn_count) = snp::parse_gpa_range(ranges[0]).unwrap();
+                    let (gfn_start, gfn_count) =
+                        snp::parse_gpa_range(ranges[0]).unwrap();
 
-                    // Update the bitmap(cache) to mark the pages as host inaccessible
+                    // Update the bitmap(cache) to mark the pages as host
+                    // inaccessible
                     self.host_access_pages.rcu(|bitmap| {
                         let bm = Arc::clone(bitmap);
-                        bm.reset_addr_range(gfn_start as usize, gfn_count as usize);
+                        bm.reset_addr_range(
+                            gfn_start as usize,
+                            gfn_count as usize,
+                        );
                         bm
                     });
 
-                    debug!("Releasing pages: gfn_start: {gfn_start:x?}, gfn_count: {gfn_count:?}");
+                    debug!(
+                        "Releasing pages: gfn_start: {gfn_start:x?}, gfn_count: {gfn_count:?}"
+                    );
                     let gpa_start = gfn_start * HV_PAGE_SIZE as u64;
                     for i in 0..gfn_count {
                         gpas.push(gpa_start + i * HV_PAGE_SIZE as u64);
                     }
 
-                    let mut gpa_list =
-                        vec_with_array_field::<mshv_modify_gpa_host_access, u64>(gpas.len());
+                    let mut gpa_list = vec_with_array_field::<
+                        mshv_modify_gpa_host_access,
+                        u64,
+                    >(gpas.len());
                     gpa_list[0].page_count = gpas.len() as u64;
                     gpa_list[0].flags = 0;
                     if host_vis & HV_MAP_GPA_READABLE != 0 {
-                        gpa_list[0].flags |= 1 << MSHV_GPA_HOST_ACCESS_BIT_READABLE;
+                        gpa_list[0].flags |=
+                            1 << MSHV_GPA_HOST_ACCESS_BIT_READABLE;
                     }
                     if host_vis & HV_MAP_GPA_WRITABLE != 0 {
-                        gpa_list[0].flags |= 1 << MSHV_GPA_HOST_ACCESS_BIT_WRITABLE;
+                        gpa_list[0].flags |=
+                            1 << MSHV_GPA_HOST_ACCESS_BIT_WRITABLE;
                     }
 
-                    // SAFETY: gpa_list initialized with gpas.len() and now it is being turned into
-                    // gpas_slice with gpas.len() again. It is guaranteed to be large enough to hold
-                    // everything from gpas.
+                    // SAFETY: gpa_list initialized with gpas.len() and now it
+                    // is being turned into gpas_slice with
+                    // gpas.len() again. It is guaranteed to be large enough to
+                    // hold everything from gpas.
                     unsafe {
                         let gpas_slice: &mut [u64] =
                             gpa_list[0].guest_pfns.as_mut_slice(gpas.len());
@@ -843,11 +957,17 @@ impl cpu::Vcpu for MshvVcpu {
                     self.vm_fd
                         .modify_gpa_host_access(&gpa_list[0])
                         .map_err(Error::ModifyGpaHostAccess)
-                        .map_err(|e| cpu::HypervisorCpuError::RunVcpu(e.into()))?;
-                    // Guest is revoking the shared access, so we need to update the bitmap
+                        .map_err(|e| {
+                            cpu::HypervisorCpuError::RunVcpu(e.into())
+                        })?;
+                    // Guest is revoking the shared access, so we need to update
+                    // the bitmap
                     self.host_access_pages.rcu(|_bitmap| {
                         let bm = self.host_access_pages.load().as_ref().clone();
-                        bm.reset_addr_range(gpa_start as usize, gfn_count as usize);
+                        bm.reset_addr_range(
+                            gpa_start as usize,
+                            gfn_count as usize,
+                        );
                         bm
                     });
                     Ok(cpu::VmExit::Ignore)
@@ -891,9 +1011,10 @@ impl cpu::Vcpu for MshvVcpu {
                     // The kernel should dispatch the EOI to the correct thread.
                     // Check the VP index is the same as the one we have.
                     assert!(info.vp_index == self.vp_index as u32);
-                    // The interrupt vector in info is u32, but x86 only supports 256 vectors.
-                    // There is no good way to recover from this if the hypervisor messes around.
-                    // Just unwrap.
+                    // The interrupt vector in info is u32, but x86 only
+                    // supports 256 vectors. There is no
+                    // good way to recover from this if the hypervisor messes
+                    // around. Just unwrap.
                     Ok(cpu::VmExit::IoapicEoi(
                         info.interrupt_vector.try_into().unwrap(),
                     ))
@@ -906,61 +1027,85 @@ impl cpu::Vcpu for MshvVcpu {
                         as_uint64: info.ghcb_msr,
                     };
                     // Safe to use unwrap, for sev_snp guest we already have the
-                    // GHCB pointer wrapped in the option, otherwise this place is not reached.
+                    // GHCB pointer wrapped in the option, otherwise this place
+                    // is not reached.
                     let ghcb = self.ghcb.as_ref().unwrap().0;
 
-                    // SAFETY: Accessing a union element from bindgen generated bindings.
-                    let ghcb_op = unsafe { ghcb_msr.__bindgen_anon_2.ghcb_info() as u32 };
-                    // Sanity check on the header fields before handling other operations.
-                    assert!(info.header.intercept_access_type == HV_INTERCEPT_ACCESS_EXECUTE as u8);
+                    // SAFETY: Accessing a union element from bindgen generated
+                    // bindings.
+                    let ghcb_op =
+                        unsafe { ghcb_msr.__bindgen_anon_2.ghcb_info() as u32 };
+                    // Sanity check on the header fields before handling other
+                    // operations.
+                    assert!(
+                        info.header.intercept_access_type
+                            == HV_INTERCEPT_ACCESS_EXECUTE as u8
+                    );
 
                     match ghcb_op {
                         GHCB_INFO_SPECIAL_DBGPRINT => {
                             // Handle debug print from guest
-                            // The guest sends a character to print via GHCB data
-                            // Sample debug print implementation that only prints ASCII characters and ignores the rest
+                            // The guest sends a character to print via GHCB
+                            // data Sample debug
+                            // print implementation that only prints ASCII
+                            // characters and ignores the rest
                             // let char_to_print = (ghcb_data & 0xFF) as u8;
                             // if char_to_print.is_ascii() {
                             // debug!("'{}'", char_to_print as char);
                             // }
-                            // Not printing the character to slow down the guest a bit,
-                            // as these debug prints can be very frequent.
-                            // In real implementation, we might want to buffer these characters and
-                            // print them out together or implement some rate limiting.]
+                            // Not printing the character to slow down the guest
+                            // a bit, as these debug
+                            // prints can be very frequent.
+                            // In real implementation, we might want to buffer
+                            // these characters and
+                            // print them out together or implement some rate
+                            // limiting.]
                         }
                         GHCB_INFO_HYP_FEATURE_REQUEST => {
                             // Pre-condition: GHCB data must be zero
                             assert!(ghcb_data == 0);
-                            let mut ghcb_response = GHCB_INFO_HYP_FEATURE_RESPONSE as u64;
+                            let mut ghcb_response =
+                                GHCB_INFO_HYP_FEATURE_RESPONSE as u64;
                             // Indicate support for basic SEV-SNP features
-                            ghcb_response |=
-                                (GHCB_HYP_FEATURE_SEV_SNP << GHCB_INFO_BIT_WIDTH) as u64;
-                            // Indicate support for SEV-SNP AP creation
-                            ghcb_response |= (GHCB_HYP_FEATURE_SEV_SNP_AP_CREATION
+                            ghcb_response |= (GHCB_HYP_FEATURE_SEV_SNP
                                 << GHCB_INFO_BIT_WIDTH)
                                 as u64;
+                            // Indicate support for SEV-SNP AP creation
+                            ghcb_response |=
+                                (GHCB_HYP_FEATURE_SEV_SNP_AP_CREATION
+                                    << GHCB_INFO_BIT_WIDTH)
+                                    as u64;
                             debug!(
                                 "GHCB_INFO_HYP_FEATURE_REQUEST: Supported features: {ghcb_response:0x}"
                             );
-                            let arr_reg_name_value =
-                                [(hv_register_name_HV_X64_REGISTER_GHCB, ghcb_response)];
+                            let arr_reg_name_value = [(
+                                hv_register_name_HV_X64_REGISTER_GHCB,
+                                ghcb_response,
+                            )];
                             set_registers_64!(self.fd, arr_reg_name_value)
-                                .map_err(|e| cpu::HypervisorCpuError::SetRegister(e.into()))?;
+                                .map_err(|e| {
+                                    cpu::HypervisorCpuError::SetRegister(
+                                        e.into(),
+                                    )
+                                })?;
                         }
                         GHCB_INFO_REGISTER_REQUEST => {
-                            let mut ghcb_gpa = hv_x64_register_sev_ghcb::default();
+                            let mut ghcb_gpa =
+                                hv_x64_register_sev_ghcb::default();
 
                             // Disable the previously used GHCB page.
                             self.disable_prev_ghcb_page()?;
 
-                            // SAFETY: Accessing a union element from bindgen generated bindings.
+                            // SAFETY: Accessing a union element from bindgen
+                            // generated bindings.
                             unsafe {
                                 ghcb_gpa.__bindgen_anon_1.set_enabled(1);
-                                ghcb_gpa
-                                    .__bindgen_anon_1
-                                    .set_page_number(ghcb_msr.__bindgen_anon_2.gpa_page_number());
+                                ghcb_gpa.__bindgen_anon_1.set_page_number(
+                                    ghcb_msr.__bindgen_anon_2.gpa_page_number(),
+                                );
                             }
-                            // SAFETY: Accessing a union element from bindgen generated bindings.
+                            // SAFETY: Accessing a union element from bindgen
+                            // generated bindings.
                             let reg_name_value = unsafe {
                                 [(
                                     hv_register_name_HV_X64_REGISTER_SEV_GHCB_GPA,
@@ -969,20 +1114,30 @@ impl cpu::Vcpu for MshvVcpu {
                             };
 
                             set_registers_64!(self.fd, reg_name_value)
-                                .map_err(|e| cpu::HypervisorCpuError::SetRegister(e.into()))?;
+                                .map_err(|e| {
+                                    cpu::HypervisorCpuError::SetRegister(
+                                        e.into(),
+                                    )
+                                })?;
 
                             let mut resp_ghcb_msr = svm_ghcb_msr::default();
-                            // SAFETY: Accessing a union element from bindgen generated bindings.
+                            // SAFETY: Accessing a union element from bindgen
+                            // generated bindings.
                             unsafe {
+                                resp_ghcb_msr.__bindgen_anon_2.set_ghcb_info(
+                                    GHCB_INFO_REGISTER_RESPONSE as u64,
+                                );
                                 resp_ghcb_msr
                                     .__bindgen_anon_2
-                                    .set_ghcb_info(GHCB_INFO_REGISTER_RESPONSE as u64);
-                                resp_ghcb_msr.__bindgen_anon_2.set_gpa_page_number(
-                                    ghcb_msr.__bindgen_anon_2.gpa_page_number(),
-                                );
+                                    .set_gpa_page_number(
+                                        ghcb_msr
+                                            .__bindgen_anon_2
+                                            .gpa_page_number(),
+                                    );
                                 debug!("GHCB GPA is {:x}", ghcb_gpa.as_uint64);
                             }
-                            // SAFETY: Accessing a union element from bindgen generated bindings.
+                            // SAFETY: Accessing a union element from bindgen
+                            // generated bindings.
                             let reg_name_value = unsafe {
                                 [(
                                     hv_register_name_HV_X64_REGISTER_GHCB,
@@ -991,7 +1146,11 @@ impl cpu::Vcpu for MshvVcpu {
                             };
 
                             set_registers_64!(self.fd, reg_name_value)
-                                .map_err(|e| cpu::HypervisorCpuError::SetRegister(e.into()))?;
+                                .map_err(|e| {
+                                    cpu::HypervisorCpuError::SetRegister(
+                                        e.into(),
+                                    )
+                                })?;
                         }
                         GHCB_INFO_SEV_INFO_REQUEST => {
                             let sev_cpuid_function = 0x8000_001F;
@@ -1000,34 +1159,56 @@ impl cpu::Vcpu for MshvVcpu {
                                 .get_cpuid_values(sev_cpuid_function, 0, 0, 0)
                                 .unwrap();
                             let ebx = cpu_leaf[1];
-                            // First 6-byte of EBX represents page table encryption bit number
+                            // First 6-byte of EBX represents page table
+                            // encryption bit number
                             let pbit_encryption = (ebx & 0x3f) as u8;
-                            let mut ghcb_response = GHCB_INFO_SEV_INFO_RESPONSE as u64;
+                            let mut ghcb_response =
+                                GHCB_INFO_SEV_INFO_RESPONSE as u64;
 
-                            // GHCBData[63:48] specifies the maximum GHCB protocol version supported
-                            ghcb_response |= (GHCB_PROTOCOL_VERSION_MAX as u64) << 48;
-                            // GHCBData[47:32] specifies the minimum GHCB protocol version supported
-                            ghcb_response |= (GHCB_PROTOCOL_VERSION_MIN as u64) << 32;
-                            // GHCBData[31:24] specifies the SEV page table encryption bit number.
+                            // GHCBData[63:48] specifies the maximum GHCB
+                            // protocol version supported
+                            ghcb_response |=
+                                (GHCB_PROTOCOL_VERSION_MAX as u64) << 48;
+                            // GHCBData[47:32] specifies the minimum GHCB
+                            // protocol version supported
+                            ghcb_response |=
+                                (GHCB_PROTOCOL_VERSION_MIN as u64) << 32;
+                            // GHCBData[31:24] specifies the SEV page table
+                            // encryption bit number.
                             ghcb_response |= (pbit_encryption as u64) << 24;
 
-                            let arr_reg_name_value =
-                                [(hv_register_name_HV_X64_REGISTER_GHCB, ghcb_response)];
+                            let arr_reg_name_value = [(
+                                hv_register_name_HV_X64_REGISTER_GHCB,
+                                ghcb_response,
+                            )];
                             set_registers_64!(self.fd, arr_reg_name_value)
-                                .map_err(|e| cpu::HypervisorCpuError::SetRegister(e.into()))?;
+                                .map_err(|e| {
+                                    cpu::HypervisorCpuError::SetRegister(
+                                        e.into(),
+                                    )
+                                })?;
                         }
                         GHCB_INFO_NORMAL => {
-                            let exit_code =
-                                info.__bindgen_anon_2.__bindgen_anon_1.sw_exit_code as u32;
+                            let exit_code = info
+                                .__bindgen_anon_2
+                                .__bindgen_anon_1
+                                .sw_exit_code
+                                as u32;
 
                             match exit_code {
                                 SVM_EXITCODE_HV_DOORBELL_PAGE => {
-                                    let exit_info1 =
-                                        info.__bindgen_anon_2.__bindgen_anon_1.sw_exit_info1 as u32;
+                                    let exit_info1 = info
+                                        .__bindgen_anon_2
+                                        .__bindgen_anon_1
+                                        .sw_exit_info1
+                                        as u32;
                                     match exit_info1 {
-                                        SVM_NAE_HV_DOORBELL_PAGE_GET_PREFERRED => {
-                                            // Hypervisor does not have any preference for doorbell GPA.
-                                            let preferred_doorbell_gpa: u64 = 0xFFFFFFFFFFFFFFFF;
+                                        SVM_NAE_HV_DOORBELL_PAGE_GET_PREFERRED =>
+                                        {
+                                            // Hypervisor does not have any
+                                            // preference for doorbell GPA.
+                                            let preferred_doorbell_gpa: u64 =
+                                                0xFFFFFFFFFFFFFFFF;
                                             set_svm_field_u64_ptr!(
                                                 ghcb,
                                                 exit_info2,
@@ -1041,14 +1222,21 @@ impl cpu::Vcpu for MshvVcpu {
                                                 .sw_exit_info2;
                                             let mut ghcb_doorbell_gpa =
                                                 hv_x64_register_sev_hv_doorbell::default();
-                                            // SAFETY: Accessing a union element from bindgen generated bindings.
+                                            // SAFETY: Accessing a union element
+                                            // from bindgen generated bindings.
                                             unsafe {
-                                                ghcb_doorbell_gpa.__bindgen_anon_1.set_enabled(1);
                                                 ghcb_doorbell_gpa
                                                     .__bindgen_anon_1
-                                                    .set_page_number(exit_info2 >> PAGE_SHIFT);
+                                                    .set_enabled(1);
+                                                ghcb_doorbell_gpa
+                                                    .__bindgen_anon_1
+                                                    .set_page_number(
+                                                        exit_info2
+                                                            >> PAGE_SHIFT,
+                                                    );
                                             }
-                                            // SAFETY: Accessing a union element from bindgen generated bindings.
+                                            // SAFETY: Accessing a union element
+                                            // from bindgen generated bindings.
                                             let reg_names = unsafe {
                                                 [(
                                                     hv_register_name_HV_X64_REGISTER_SEV_DOORBELL_GPA,
@@ -1059,9 +1247,12 @@ impl cpu::Vcpu for MshvVcpu {
                                                 cpu::HypervisorCpuError::SetRegister(e.into())
                                             })?;
 
-                                            set_svm_field_u64_ptr!(ghcb, exit_info2, exit_info2);
+                                            set_svm_field_u64_ptr!(
+                                                ghcb, exit_info2, exit_info2
+                                            );
 
-                                            // Clear the SW_EXIT_INFO1 register to indicate no error
+                                            // Clear the SW_EXIT_INFO1 register
+                                            // to indicate no error
                                             self.clear_swexit_info1()?;
                                         }
                                         SVM_NAE_HV_DOORBELL_PAGE_QUERY => {
@@ -1069,17 +1260,29 @@ impl cpu::Vcpu for MshvVcpu {
                                                 name: hv_register_name_HV_X64_REGISTER_SEV_DOORBELL_GPA,
                                                 ..Default::default()
                                             } ];
-                                            self.fd.get_reg(&mut reg_assocs).unwrap();
-                                            // SAFETY: Accessing a union element from bindgen generated bindings.
-                                            let doorbell_gpa = unsafe { reg_assocs[0].value.reg64 };
+                                            self.fd
+                                                .get_reg(&mut reg_assocs)
+                                                .unwrap();
+                                            // SAFETY: Accessing a union element
+                                            // from bindgen generated bindings.
+                                            let doorbell_gpa = unsafe {
+                                                reg_assocs[0].value.reg64
+                                            };
 
-                                            set_svm_field_u64_ptr!(ghcb, exit_info2, doorbell_gpa);
+                                            set_svm_field_u64_ptr!(
+                                                ghcb,
+                                                exit_info2,
+                                                doorbell_gpa
+                                            );
 
-                                            // Clear the SW_EXIT_INFO1 register to indicate no error
+                                            // Clear the SW_EXIT_INFO1 register
+                                            // to indicate no error
                                             self.clear_swexit_info1()?;
                                         }
                                         SVM_NAE_HV_DOORBELL_PAGE_CLEAR => {
-                                            set_svm_field_u64_ptr!(ghcb, exit_info2, 0);
+                                            set_svm_field_u64_ptr!(
+                                                ghcb, exit_info2, 0
+                                            );
                                         }
                                         #[expect(
                                             clippy::panic,
@@ -1093,8 +1296,11 @@ impl cpu::Vcpu for MshvVcpu {
                                     }
                                 }
                                 SVM_EXITCODE_IOIO_PROT => {
-                                    let exit_info1 =
-                                        info.__bindgen_anon_2.__bindgen_anon_1.sw_exit_info1 as u32;
+                                    let exit_info1 = info
+                                        .__bindgen_anon_2
+                                        .__bindgen_anon_1
+                                        .sw_exit_info1
+                                        as u32;
                                     let port_info = hv_sev_vmgexit_port_info {
                                         as_uint32: exit_info1,
                                     };
@@ -1103,11 +1309,18 @@ impl cpu::Vcpu for MshvVcpu {
                                         // SAFETY: Accessing a union element from bindgen generated bindings.
                                         unsafe { port_info.__bindgen_anon_1.intercepted_port() };
                                     let mut len = 4;
-                                    // SAFETY: Accessing a union element from bindgen generated bindings.
+                                    // SAFETY: Accessing a union element from
+                                    // bindgen generated bindings.
                                     unsafe {
-                                        if port_info.__bindgen_anon_1.operand_size_16bit() == 1 {
+                                        if port_info
+                                            .__bindgen_anon_1
+                                            .operand_size_16bit()
+                                            == 1
+                                        {
                                             len = 2;
-                                        } else if port_info.__bindgen_anon_1.operand_size_8bit()
+                                        } else if port_info
+                                            .__bindgen_anon_1
+                                            .operand_size_8bit()
                                             == 1
                                         {
                                             len = 1;
@@ -1116,8 +1329,10 @@ impl cpu::Vcpu for MshvVcpu {
                                     let is_write =
                                         // SAFETY: Accessing a union element from bindgen generated bindings.
                                         unsafe { port_info.__bindgen_anon_1.access_type() == 0 };
-                                    // SAFETY: Accessing the field from a mapped address
-                                    let mut data = unsafe { (*ghcb).rax.to_le_bytes() };
+                                    // SAFETY: Accessing the field from a mapped
+                                    // address
+                                    let mut data =
+                                        unsafe { (*ghcb).rax.to_le_bytes() };
 
                                     if is_write {
                                         if let Some(vm_ops) = &self.vm_ops {
@@ -1133,19 +1348,29 @@ impl cpu::Vcpu for MshvVcpu {
                                                     cpu::HypervisorCpuError::RunVcpu(e.into())
                                                 })?;
                                         }
-                                        set_svm_field_u64_ptr!(ghcb, rax, u64::from_le_bytes(data));
+                                        set_svm_field_u64_ptr!(
+                                            ghcb,
+                                            rax,
+                                            u64::from_le_bytes(data)
+                                        );
                                     }
 
-                                    // Clear the SW_EXIT_INFO1 register to indicate no error
+                                    // Clear the SW_EXIT_INFO1 register to
+                                    // indicate no error
                                     self.clear_swexit_info1()?;
                                 }
                                 SVM_EXITCODE_MMIO_READ => {
-                                    let src_gpa =
-                                        info.__bindgen_anon_2.__bindgen_anon_1.sw_exit_info1;
-                                    let data_len =
-                                        info.__bindgen_anon_2.__bindgen_anon_1.sw_exit_info2
-                                            as usize;
-                                    // Sanity check to make sure data len is within supported range.
+                                    let src_gpa = info
+                                        .__bindgen_anon_2
+                                        .__bindgen_anon_1
+                                        .sw_exit_info1;
+                                    let data_len = info
+                                        .__bindgen_anon_2
+                                        .__bindgen_anon_1
+                                        .sw_exit_info2
+                                        as usize;
+                                    // Sanity check to make sure data len is
+                                    // within supported range.
                                     assert!(data_len <= 0x8);
 
                                     let mut data: Vec<u8> = vec![0; data_len];
@@ -1154,29 +1379,44 @@ impl cpu::Vcpu for MshvVcpu {
                                             cpu::HypervisorCpuError::RunVcpu(e.into())
                                         })?;
                                     }
-                                    // Copy the data to the shared buffer of the GHCB page
+                                    // Copy the data to the shared buffer of the
+                                    // GHCB page
                                     let mut buffer_data = [0; 8];
-                                    buffer_data[..data_len].copy_from_slice(&data[..data_len]);
+                                    buffer_data[..data_len]
+                                        .copy_from_slice(&data[..data_len]);
                                     // SAFETY: Updating the value of mapped area
-                                    unsafe { (*ghcb).shared[0] = u64::from_le_bytes(buffer_data) };
+                                    unsafe {
+                                        (*ghcb).shared[0] =
+                                            u64::from_le_bytes(buffer_data)
+                                    };
 
-                                    // Clear the SW_EXIT_INFO1 register to indicate no error
+                                    // Clear the SW_EXIT_INFO1 register to
+                                    // indicate no error
                                     self.clear_swexit_info1()?;
                                 }
                                 SVM_EXITCODE_MMIO_WRITE => {
-                                    let dst_gpa =
-                                        info.__bindgen_anon_2.__bindgen_anon_1.sw_exit_info1;
-                                    let data_len =
-                                        info.__bindgen_anon_2.__bindgen_anon_1.sw_exit_info2
-                                            as usize;
-                                    // Sanity check to make sure data len is within supported range.
+                                    let dst_gpa = info
+                                        .__bindgen_anon_2
+                                        .__bindgen_anon_1
+                                        .sw_exit_info1;
+                                    let data_len = info
+                                        .__bindgen_anon_2
+                                        .__bindgen_anon_1
+                                        .sw_exit_info2
+                                        as usize;
+                                    // Sanity check to make sure data len is
+                                    // within supported range.
                                     assert!(data_len <= 0x8);
 
                                     let mut data = vec![0; data_len];
-                                    // SAFETY: Accessing data from a mapped address
-                                    let bytes_shared_ghcb =
-                                        unsafe { (*ghcb).shared[0].to_le_bytes() };
-                                    data.copy_from_slice(&bytes_shared_ghcb[..data_len]);
+                                    // SAFETY: Accessing data from a mapped
+                                    // address
+                                    let bytes_shared_ghcb = unsafe {
+                                        (*ghcb).shared[0].to_le_bytes()
+                                    };
+                                    data.copy_from_slice(
+                                        &bytes_shared_ghcb[..data_len],
+                                    );
 
                                     if let Some(vm_ops) = &self.vm_ops {
                                         vm_ops.mmio_write(dst_gpa, &data).map_err(|e| {
@@ -1184,7 +1424,8 @@ impl cpu::Vcpu for MshvVcpu {
                                         })?;
                                     }
 
-                                    // Clear the SW_EXIT_INFO1 register to indicate no error
+                                    // Clear the SW_EXIT_INFO1 register to
+                                    // indicate no error
                                     self.clear_swexit_info1()?;
                                 }
                                 SVM_EXITCODE_SNP_GUEST_REQUEST
@@ -1208,16 +1449,27 @@ impl cpu::Vcpu for MshvVcpu {
                                         }
                                     }
 
-                                    let req_gpa =
-                                        info.__bindgen_anon_2.__bindgen_anon_1.sw_exit_info1;
-                                    let rsp_gpa =
-                                        info.__bindgen_anon_2.__bindgen_anon_1.sw_exit_info2;
+                                    let req_gpa = info
+                                        .__bindgen_anon_2
+                                        .__bindgen_anon_1
+                                        .sw_exit_info1;
+                                    let rsp_gpa = info
+                                        .__bindgen_anon_2
+                                        .__bindgen_anon_1
+                                        .sw_exit_info2;
 
                                     let mshv_psp_req =
-                                        mshv_issue_psp_guest_request { req_gpa, rsp_gpa };
+                                        mshv_issue_psp_guest_request {
+                                            req_gpa,
+                                            rsp_gpa,
+                                        };
                                     self.vm_fd
                                         .psp_issue_guest_request(&mshv_psp_req)
-                                        .map_err(|e| cpu::HypervisorCpuError::RunVcpu(e.into()))?;
+                                        .map_err(|e| {
+                                            cpu::HypervisorCpuError::RunVcpu(
+                                                e.into(),
+                                            )
+                                        })?;
 
                                     debug!(
                                         "SNP guest request: req_gpa {req_gpa:0x} rsp_gpa {rsp_gpa:0x}"
@@ -1226,61 +1478,107 @@ impl cpu::Vcpu for MshvVcpu {
                                     set_svm_field_u64_ptr!(ghcb, exit_info2, 0);
                                 }
                                 SVM_EXITCODE_SNP_AP_CREATION => {
-                                    let vmsa_gpa =
-                                        info.__bindgen_anon_2.__bindgen_anon_1.sw_exit_info2;
-                                    let apic_id =
-                                        info.__bindgen_anon_2.__bindgen_anon_1.sw_exit_info1 >> 32;
+                                    let vmsa_gpa = info
+                                        .__bindgen_anon_2
+                                        .__bindgen_anon_1
+                                        .sw_exit_info2;
+                                    let apic_id = info
+                                        .__bindgen_anon_2
+                                        .__bindgen_anon_1
+                                        .sw_exit_info1
+                                        >> 32;
                                     debug!(
                                         "SNP AP CREATE REQUEST with VMSA GPA {vmsa_gpa:0x}, and APIC ID {apic_id:?}"
                                     );
 
-                                    let mshv_ap_create_req = mshv_sev_snp_ap_create {
-                                        vp_id: apic_id,
-                                        vmsa_gpa,
-                                    };
+                                    let mshv_ap_create_req =
+                                        mshv_sev_snp_ap_create {
+                                            vp_id: apic_id,
+                                            vmsa_gpa,
+                                        };
                                     self.vm_fd
                                         .sev_snp_ap_create(&mshv_ap_create_req)
-                                        .map_err(|e| cpu::HypervisorCpuError::RunVcpu(e.into()))?;
+                                        .map_err(|e| {
+                                            cpu::HypervisorCpuError::RunVcpu(
+                                                e.into(),
+                                            )
+                                        })?;
 
-                                    // Clear the SW_EXIT_INFO1 register to indicate no error
+                                    // Clear the SW_EXIT_INFO1 register to
+                                    // indicate no error
                                     self.clear_swexit_info1()?;
                                 }
                                 SVM_EXITCODE_CPUID => {
-                                    // SAFETY: Accessing fields from the mapped GHCB page
-                                    let cpuid_fn = unsafe { (*ghcb).rax } as u32;
-                                    // SAFETY: Accessing fields from the mapped GHCB page
-                                    let cpuid_idx = unsafe { (*ghcb).rcx } as u32;
-                                    // SAFETY: Accessing fields from the mapped GHCB page
+                                    // SAFETY: Accessing fields from the mapped
+                                    // GHCB page
+                                    let cpuid_fn =
+                                        unsafe { (*ghcb).rax } as u32;
+                                    // SAFETY: Accessing fields from the mapped
+                                    // GHCB page
+                                    let cpuid_idx =
+                                        unsafe { (*ghcb).rcx } as u32;
+                                    // SAFETY: Accessing fields from the mapped
+                                    // GHCB page
                                     let xcr0 = unsafe { (*ghcb).xfem };
-                                    // SAFETY: Accessing fields from the mapped GHCB page
+                                    // SAFETY: Accessing fields from the mapped
+                                    // GHCB page
                                     let xss = unsafe { (*ghcb).xss };
-                                    debug!("GHCB CPUID: fn=0x{cpuid_fn:x} idx=0x{cpuid_idx:x}");
+                                    debug!(
+                                        "GHCB CPUID: fn=0x{cpuid_fn:x} idx=0x{cpuid_idx:x}"
+                                    );
 
                                     let cpuid_result = self
                                         .fd
-                                        .get_cpuid_values(cpuid_fn, cpuid_idx, xcr0, xss)
+                                        .get_cpuid_values(
+                                            cpuid_fn, cpuid_idx, xcr0, xss,
+                                        )
                                         .unwrap_or([0u32; 4]);
 
-                                    set_svm_field_u64_ptr!(ghcb, rax, cpuid_result[0] as u64);
-                                    set_svm_field_u64_ptr!(ghcb, rbx, cpuid_result[1] as u64);
-                                    set_svm_field_u64_ptr!(ghcb, rcx, cpuid_result[2] as u64);
-                                    set_svm_field_u64_ptr!(ghcb, rdx, cpuid_result[3] as u64);
+                                    set_svm_field_u64_ptr!(
+                                        ghcb,
+                                        rax,
+                                        cpuid_result[0] as u64
+                                    );
+                                    set_svm_field_u64_ptr!(
+                                        ghcb,
+                                        rbx,
+                                        cpuid_result[1] as u64
+                                    );
+                                    set_svm_field_u64_ptr!(
+                                        ghcb,
+                                        rcx,
+                                        cpuid_result[2] as u64
+                                    );
+                                    set_svm_field_u64_ptr!(
+                                        ghcb,
+                                        rdx,
+                                        cpuid_result[3] as u64
+                                    );
 
                                     self.clear_swexit_info1()?;
                                 }
                                 SVM_EXITCODE_MSR => {
-                                    let exit_info1 =
-                                        info.__bindgen_anon_2.__bindgen_anon_1.sw_exit_info1;
-                                    // SAFETY: Accessing fields from the mapped GHCB page
-                                    let msr_index = unsafe { (*ghcb).rcx } as u32;
+                                    let exit_info1 = info
+                                        .__bindgen_anon_2
+                                        .__bindgen_anon_1
+                                        .sw_exit_info1;
+                                    // SAFETY: Accessing fields from the mapped
+                                    // GHCB page
+                                    let msr_index =
+                                        unsafe { (*ghcb).rcx } as u32;
                                     let is_write = exit_info1 & 1 != 0;
 
                                     if is_write {
-                                        // SAFETY: Accessing fields from the mapped GHCB page
-                                        let msr_lo = unsafe { (*ghcb).rax } as u32;
-                                        // SAFETY: Accessing fields from the mapped GHCB page
-                                        let msr_hi = unsafe { (*ghcb).rdx } as u32;
-                                        let msr_val = ((msr_hi as u64) << 32) | (msr_lo as u64);
+                                        // SAFETY: Accessing fields from the
+                                        // mapped GHCB page
+                                        let msr_lo =
+                                            unsafe { (*ghcb).rax } as u32;
+                                        // SAFETY: Accessing fields from the
+                                        // mapped GHCB page
+                                        let msr_hi =
+                                            unsafe { (*ghcb).rdx } as u32;
+                                        let msr_val = ((msr_hi as u64) << 32)
+                                            | (msr_lo as u64);
                                         debug!(
                                             "GHCB MSR WRITE: index=0x{msr_index:x} val=0x{msr_val:x}"
                                         );
@@ -1318,15 +1616,28 @@ impl cpu::Vcpu for MshvVcpu {
                                         debug!(
                                             "GHCB MSR READ: index=0x{msr_index:x} val=0x{msr_val:x}"
                                         );
-                                        set_svm_field_u64_ptr!(ghcb, rax, msr_val & 0xFFFFFFFF);
-                                        set_svm_field_u64_ptr!(ghcb, rdx, msr_val >> 32);
+                                        set_svm_field_u64_ptr!(
+                                            ghcb,
+                                            rax,
+                                            msr_val & 0xFFFFFFFF
+                                        );
+                                        set_svm_field_u64_ptr!(
+                                            ghcb,
+                                            rdx,
+                                            msr_val >> 32
+                                        );
                                     }
 
                                     self.clear_swexit_info1()?;
                                 }
-                                #[expect(clippy::panic, reason = "unsupported GHCB request")]
+                                #[expect(
+                                    clippy::panic,
+                                    reason = "unsupported GHCB request"
+                                )]
                                 _ => {
-                                    panic!("GHCB_INFO_NORMAL: Unhandled exit code: {exit_code:0x}")
+                                    panic!(
+                                        "GHCB_INFO_NORMAL: Unhandled exit code: {exit_code:0x}"
+                                    )
                                 }
                             }
                         }
@@ -1343,8 +1654,13 @@ impl cpu::Vcpu for MshvVcpu {
                                 .into(),
                             ));
                         }
-                        #[expect(clippy::panic, reason = "unsupported GHCB request")]
-                        _ => panic!("Unsupported VMGEXIT operation: {ghcb_op:0x}"),
+                        #[expect(
+                            clippy::panic,
+                            reason = "unsupported GHCB request"
+                        )]
+                        _ => panic!(
+                            "Unsupported VMGEXIT operation: {ghcb_op:0x}"
+                        ),
                     }
 
                     Ok(cpu::VmExit::Ignore)
@@ -1464,7 +1780,8 @@ impl cpu::Vcpu for MshvVcpu {
     #[cfg(target_arch = "x86_64")]
     /// X86 specific call to setup the CPUID registers.
     fn set_cpuid2(&self, cpuid: &[CpuIdEntry]) -> cpu::Result<()> {
-        let cpuid: Vec<mshv_bindings::hv_cpuid_entry> = cpuid.iter().map(|e| (*e).into()).collect();
+        let cpuid: Vec<mshv_bindings::hv_cpuid_entry> =
+            cpuid.iter().map(|e| (*e).into()).collect();
         let mshv_cpuid = <CpuId>::from_entries(&cpuid)
             .map_err(Error::CreateCpuId)
             .map_err(|e| cpu::HypervisorCpuError::SetCpuid(e.into()))?;
@@ -1495,7 +1812,8 @@ impl cpu::Vcpu for MshvVcpu {
     }
 
     #[cfg(target_arch = "x86_64")]
-    /// Returns the state of the LAPIC (Local Advanced Programmable Interrupt Controller).
+    /// Returns the state of the LAPIC (Local Advanced Programmable Interrupt
+    /// Controller).
     fn get_lapic(&self) -> cpu::Result<LapicState> {
         Ok(self
             .fd
@@ -1505,7 +1823,8 @@ impl cpu::Vcpu for MshvVcpu {
     }
 
     #[cfg(target_arch = "x86_64")]
-    /// Sets the state of the LAPIC (Local Advanced Programmable Interrupt Controller).
+    /// Sets the state of the LAPIC (Local Advanced Programmable Interrupt
+    /// Controller).
     fn set_lapic(&self, lapic: &LapicState) -> cpu::Result<()> {
         let lapic: mshv_bindings::LapicState = (*lapic).clone().into();
         self.fd
@@ -1534,7 +1853,8 @@ impl cpu::Vcpu for MshvVcpu {
         self.set_fpu(&state.fpu)?;
         self.set_xcrs(&state.xcrs)?;
         // These registers are global and needed to be set only for first VCPU
-        // as Microsoft Hypervisor allows setting this register for only one VCPU
+        // as Microsoft Hypervisor allows setting this register for only one
+        // VCPU
         if self.vp_index == 0 {
             self.fd
                 .set_misc_regs(&state.misc)
@@ -1545,7 +1865,9 @@ impl cpu::Vcpu for MshvVcpu {
             .map_err(|e| cpu::HypervisorCpuError::SetDebugRegs(e.into()))?;
         self.fd
             .set_all_vp_state_components(&mut state.vp_states)
-            .map_err(|e| cpu::HypervisorCpuError::SetAllVpStateComponents(e.into()))?;
+            .map_err(|e| {
+                cpu::HypervisorCpuError::SetAllVpStateComponents(e.into())
+            })?;
         Ok(())
     }
 
@@ -1573,10 +1895,9 @@ impl cpu::Vcpu for MshvVcpu {
             .fd
             .get_debug_regs()
             .map_err(|e| cpu::HypervisorCpuError::GetDebugRegs(e.into()))?;
-        let vp_states = self
-            .fd
-            .get_all_vp_state_components()
-            .map_err(|e| cpu::HypervisorCpuError::GetAllVpStateComponents(e.into()))?;
+        let vp_states = self.fd.get_all_vp_state_components().map_err(|e| {
+            cpu::HypervisorCpuError::GetAllVpStateComponents(e.into())
+        })?;
 
         Ok(VcpuMshvState {
             msrs,
@@ -1601,10 +1922,9 @@ impl cpu::Vcpu for MshvVcpu {
     #[cfg(target_arch = "x86_64")]
     /// Translate guest virtual address to guest physical address
     fn translate_gva(&self, gva: u64, flags: u64) -> cpu::Result<(u64, u32)> {
-        let r = self
-            .fd
-            .translate_gva(gva, flags)
-            .map_err(|e| cpu::HypervisorCpuError::TranslateVirtualAddress(e.into()))?;
+        let r = self.fd.translate_gva(gva, flags).map_err(|e| {
+            cpu::HypervisorCpuError::TranslateVirtualAddress(e.into())
+        })?;
 
         let gpa = r.0;
         // SAFETY: r is valid, otherwise this function will have returned
@@ -1616,7 +1936,9 @@ impl cpu::Vcpu for MshvVcpu {
     #[cfg(target_arch = "x86_64")]
     /// Return the list of initial MSR entries for a VCPU
     fn boot_msr_entries(&self) -> Vec<MsrEntry> {
-        use crate::arch::x86::{MTRR_ENABLE, MTRR_MEM_TYPE_WB, msr_index};
+        use crate::arch::x86::MTRR_ENABLE;
+        use crate::arch::x86::MTRR_MEM_TYPE_WB;
+        use crate::arch::x86::msr_index;
 
         vec![
             msr!(msr_index::MSR_IA32_SYSENTER_CS),
@@ -1627,7 +1949,10 @@ impl cpu::Vcpu for MshvVcpu {
             msr!(msr_index::MSR_LSTAR),
             msr!(msr_index::MSR_KERNEL_GS_BASE),
             msr!(msr_index::MSR_SYSCALL_MASK),
-            msr_data!(msr_index::MSR_MTRRdefType, MTRR_ENABLE | MTRR_MEM_TYPE_WB),
+            msr_data!(
+                msr_index::MSR_MTRRdefType,
+                MTRR_ENABLE | MTRR_MEM_TYPE_WB
+            ),
         ]
     }
 
@@ -1638,7 +1963,9 @@ impl cpu::Vcpu for MshvVcpu {
 
         self.fd
             .set_sev_control_register(sev_control_reg)
-            .map_err(|e| cpu::HypervisorCpuError::SetSevControlRegister(e.into()))
+            .map_err(|e| {
+                cpu::HypervisorCpuError::SetSevControlRegister(e.into())
+            })
     }
     #[cfg(target_arch = "x86_64")]
     /// Trigger NMI interrupt
@@ -1657,7 +1984,10 @@ impl cpu::Vcpu for MshvVcpu {
     }
     /// Set the GICR base address for the vcpu.
     #[cfg(target_arch = "aarch64")]
-    fn set_gic_redistributor_addr(&self, gicr_base_addr: u64) -> cpu::Result<()> {
+    fn set_gic_redistributor_addr(
+        &self,
+        gicr_base_addr: u64,
+    ) -> cpu::Result<()> {
         debug!(
             "Setting GICR base address to: {:#x}, for vp_index: {:?}",
             gicr_base_addr, self.vp_index
@@ -1729,8 +2059,8 @@ impl MshvVcpu {
     }
 
     #[cfg(target_arch = "x86_64")]
-    /// Returns currently pending exceptions, interrupts, and NMIs as well as related
-    /// states of the vcpu.
+    /// Returns currently pending exceptions, interrupts, and NMIs as well as
+    /// related states of the vcpu.
     fn get_vcpu_events(&self) -> cpu::Result<VcpuEvents> {
         self.fd
             .get_vcpu_events()
@@ -1748,10 +2078,13 @@ impl MshvVcpu {
 
     /// Clear SW_EXIT_INFO1 register for SEV-SNP guests.
     #[cfg(feature = "sev_snp")]
-    fn clear_swexit_info1(&self) -> result::Result<cpu::VmExit, cpu::HypervisorCpuError> {
+    fn clear_swexit_info1(
+        &self,
+    ) -> result::Result<cpu::VmExit, cpu::HypervisorCpuError> {
         // Clear the SW_EXIT_INFO1 register to indicate no error
         // Safe to use unwrap, for sev_snp guest we already have the
-        // GHCB pointer wrapped in the option, otherwise this place is not reached.
+        // GHCB pointer wrapped in the option, otherwise this place is not
+        // reached.
         let ghcb = self.ghcb.as_ref().unwrap().0;
         set_svm_field_u64_ptr!(ghcb, exit_info1, 0);
 
@@ -1800,7 +2133,8 @@ impl MshvVcpu {
             set_gp_regs_field_ptr!(vp_reg_page, rax, ret_rax);
             // SAFETY: access raw pointer to reg page, access union fields
             unsafe {
-                (*vp_reg_page).__bindgen_anon_1.__bindgen_anon_1.rip = info.header.rip + insn_len;
+                (*vp_reg_page).__bindgen_anon_1.__bindgen_anon_1.rip =
+                    info.header.rip + insn_len;
                 (*vp_reg_page).dirty |= 1 << HV_X64_REGISTER_CLASS_IP;
                 (*vp_reg_page).dirty |= 1 << HV_X64_REGISTER_CLASS_GENERAL;
             }
@@ -1850,15 +2184,17 @@ impl MshvVm {
     /// Creates an in-kernel device.
     ///
     /// See the documentation for `MSHV_CREATE_DEVICE`.
-    fn create_device(&self, device: &mut CreateDevice) -> vm::Result<VfioDeviceFd> {
-        let device_fd =
-            self.fd
-                .create_device(device)
-                .map_err(|e| vm::HypervisorVmError::CreateDevice {
-                    name: device_type_name(device.type_),
-                    device_type: device.type_,
-                    source: e.into(),
-                })?;
+    fn create_device(
+        &self,
+        device: &mut CreateDevice,
+    ) -> vm::Result<VfioDeviceFd> {
+        let device_fd = self.fd.create_device(device).map_err(|e| {
+            vm::HypervisorVmError::CreateDevice {
+                name: device_type_name(device.type_),
+                device_type: device.type_,
+                source: e.into(),
+            }
+        })?;
         Ok(VfioDeviceFd::new_from_mshv(device_fd))
     }
 
@@ -1908,12 +2244,12 @@ impl vm::Vm for MshvVm {
     fn register_irqfd(&self, fd: &EventFd, gsi: u32) -> vm::Result<()> {
         debug!("register_irqfd fd {} gsi {}", fd.as_raw_fd(), gsi);
 
-        self.fd
-            .register_irqfd(fd, gsi)
-            .map_err(|e| vm::HypervisorVmError::RegisterIrqFd {
+        self.fd.register_irqfd(fd, gsi).map_err(|e| {
+            vm::HypervisorVmError::RegisterIrqFd {
                 gsi,
                 source: e.into(),
-            })?;
+            }
+        })?;
 
         Ok(())
     }
@@ -1922,12 +2258,12 @@ impl vm::Vm for MshvVm {
     fn unregister_irqfd(&self, fd: &EventFd, gsi: u32) -> vm::Result<()> {
         debug!("unregister_irqfd fd {} gsi {}", fd.as_raw_fd(), gsi);
 
-        self.fd
-            .unregister_irqfd(fd, gsi)
-            .map_err(|e| vm::HypervisorVmError::UnregisterIrqFd {
+        self.fd.unregister_irqfd(fd, gsi).map_err(|e| {
+            vm::HypervisorVmError::UnregisterIrqFd {
                 gsi,
                 source: e.into(),
-            })?;
+            }
+        })?;
 
         Ok(())
     }
@@ -1937,25 +2273,28 @@ impl vm::Vm for MshvVm {
         &self,
         id: u32,
         vm_ops: Option<Arc<dyn VmOps>>,
-        #[cfg(target_arch = "x86_64")] _msr_config_update: Option<VcpuMsrConfigUpdate>,
+        #[cfg(target_arch = "x86_64")] _msr_config_update: Option<
+            VcpuMsrConfigUpdate,
+        >,
     ) -> vm::Result<Box<dyn cpu::Vcpu>> {
         let id: u8 = id.try_into().unwrap();
-        let vcpu_fd = self
-            .fd
-            .create_vcpu(id)
-            .map_err(|e| vm::HypervisorVmError::CreateVcpu {
+        let vcpu_fd = self.fd.create_vcpu(id).map_err(|e| {
+            vm::HypervisorVmError::CreateVcpu {
                 id: id.into(),
                 source: e.into(),
-            })?;
+            }
+        })?;
 
         /* Map the GHCB page to the VMM(root) address space
-         * The map is available after the vcpu creation. This address is mapped
-         * to the overlay ghcb page of the Microsoft Hypervisor, don't have
-         * to worry about the scenario when a guest changes the GHCB mapping.
+         * The map is available after the vcpu creation. This address is
+         * mapped to the overlay ghcb page of the Microsoft
+         * Hypervisor, don't have to worry about the scenario when a
+         * guest changes the GHCB mapping.
          */
         #[cfg(feature = "sev_snp")]
         let ghcb = if self.sev_snp_enabled {
-            // SAFETY: Safe to call as VCPU has this map already available upon creation
+            // SAFETY: Safe to call as VCPU has this map already available upon
+            // creation
             let addr = unsafe {
                 libc::mmap(
                     ptr::null_mut(),
@@ -1963,12 +2302,13 @@ impl vm::Vm for MshvVm {
                     libc::PROT_READ | libc::PROT_WRITE,
                     libc::MAP_SHARED,
                     vcpu_fd.as_raw_fd(),
-                    MSHV_VP_MMAP_OFFSET_GHCB as i64 * libc::sysconf(libc::_SC_PAGE_SIZE),
+                    MSHV_VP_MMAP_OFFSET_GHCB as i64
+                        * libc::sysconf(libc::_SC_PAGE_SIZE),
                 )
             };
             if ptr::eq(addr, libc::MAP_FAILED) {
-                // No point of continuing, without this mmap VMGEXIT will fail anyway
-                // Return error
+                // No point of continuing, without this mmap VMGEXIT will fail
+                // anyway Return error
                 return Err(vm::HypervisorVmError::MmapToRoot {
                     id: id.into(),
                     source: io::Error::last_os_error(),
@@ -1990,7 +2330,9 @@ impl vm::Vm for MshvVm {
             #[cfg(feature = "sev_snp")]
             ghcb,
             #[cfg(feature = "sev_snp")]
-            host_access_pages: ArcSwap::new(self.host_access_pages.load().clone()),
+            host_access_pages: ArcSwap::new(
+                self.host_access_pages.load().clone(),
+            ),
         };
         Ok(Box::new(vcpu))
     }
@@ -2021,14 +2363,22 @@ impl vm::Vm for MshvVm {
             match dm {
                 vm::DataMatch::DataMatch32(mshv_dm32) => self
                     .fd
-                    .register_ioevent(fd, &MshvIoEventAddress::from(*addr), mshv_dm32)
+                    .register_ioevent(
+                        fd,
+                        &MshvIoEventAddress::from(*addr),
+                        mshv_dm32,
+                    )
                     .map_err(|e| vm::HypervisorVmError::RegisterIoEvent {
                         addr: *addr,
                         source: e.into(),
                     }),
                 vm::DataMatch::DataMatch64(mshv_dm64) => self
                     .fd
-                    .register_ioevent(fd, &MshvIoEventAddress::from(*addr), mshv_dm64)
+                    .register_ioevent(
+                        fd,
+                        &MshvIoEventAddress::from(*addr),
+                        mshv_dm64,
+                    )
                     .map_err(|e| vm::HypervisorVmError::RegisterIoEvent {
                         addr: *addr,
                         source: e.into(),
@@ -2036,7 +2386,11 @@ impl vm::Vm for MshvVm {
             }
         } else {
             self.fd
-                .register_ioevent(fd, &MshvIoEventAddress::from(*addr), NoDatamatch)
+                .register_ioevent(
+                    fd,
+                    &MshvIoEventAddress::from(*addr),
+                    NoDatamatch,
+                )
                 .map_err(|e| vm::HypervisorVmError::RegisterIoEvent {
                     addr: *addr,
                     source: e.into(),
@@ -2044,8 +2398,13 @@ impl vm::Vm for MshvVm {
         }
     }
 
-    /// Unregister an event from a certain address it has been previously registered to.
-    fn unregister_ioevent(&self, fd: &EventFd, addr: &IoEventAddress) -> vm::Result<()> {
+    /// Unregister an event from a certain address it has been previously
+    /// registered to.
+    fn unregister_ioevent(
+        &self,
+        fd: &EventFd,
+        addr: &IoEventAddress,
+    ) -> vm::Result<()> {
         #[cfg(feature = "sev_snp")]
         if self.sev_snp_enabled {
             return Ok(());
@@ -2054,7 +2413,11 @@ impl vm::Vm for MshvVm {
         debug!("unregister_ioevent fd {} addr {:x?}", fd.as_raw_fd(), addr);
 
         self.fd
-            .unregister_ioevent(fd, &MshvIoEventAddress::from(*addr), NoDatamatch)
+            .unregister_ioevent(
+                fd,
+                &MshvIoEventAddress::from(*addr),
+                NoDatamatch,
+            )
             .map_err(|e| vm::HypervisorVmError::UnregisterIoEvent {
                 addr: *addr,
                 source: e.into(),
@@ -2146,12 +2509,17 @@ impl vm::Vm for MshvVm {
             flags: 0,
         };
 
-        self.create_device(&mut vfio_dev)
-            .map_err(|e| vm::HypervisorVmError::CreatePassthroughDevice(e.into()))
+        self.create_device(&mut vfio_dev).map_err(|e| {
+            vm::HypervisorVmError::CreatePassthroughDevice(e.into())
+        })
     }
 
     /// Constructs a routing entry
-    fn make_routing_entry(&self, gsi: u32, config: &InterruptSourceConfig) -> IrqRoutingEntry {
+    fn make_routing_entry(
+        &self,
+        gsi: u32,
+        config: &InterruptSourceConfig,
+    ) -> IrqRoutingEntry {
         match config {
             InterruptSourceConfig::MsiIrq(cfg) => mshv_user_irq_entry {
                 gsi,
@@ -2167,8 +2535,9 @@ impl vm::Vm for MshvVm {
             #[cfg(target_arch = "aarch64")]
             InterruptSourceConfig::LegacyIrq(cfg) => mshv_user_irq_entry {
                 gsi,
-                // In order to get IRQ line we need to add `BASE_SPI_IRQ` to the pin number
-                // as `BASE_SPI_IRQ` is the base SPI interrupt number exposed via FDT to the
+                // In order to get IRQ line we need to add `BASE_SPI_IRQ` to the
+                // pin number as `BASE_SPI_IRQ` is the base SPI
+                // interrupt number exposed via FDT to the
                 // guest.
                 data: cfg.pin + BASE_SPI_IRQ,
                 ..Default::default()
@@ -2178,8 +2547,10 @@ impl vm::Vm for MshvVm {
     }
 
     fn set_gsi_routing(&self, entries: &[IrqRoutingEntry]) -> vm::Result<()> {
-        let mut msi_routing =
-            vec_with_array_field::<mshv_user_irq_table, mshv_user_irq_entry>(entries.len());
+        let mut msi_routing = vec_with_array_field::<
+            mshv_user_irq_table,
+            mshv_user_irq_entry,
+        >(entries.len());
         msi_routing[0].nr = entries.len() as u32;
 
         let entries: Vec<mshv_user_irq_entry> = entries
@@ -2192,9 +2563,10 @@ impl vm::Vm for MshvVm {
             })
             .collect();
 
-        // SAFETY: msi_routing initialized with entries.len() and now it is being turned into
-        // entries_slice with entries.len() again. It is guaranteed to be large enough to hold
-        // everything from entries.
+        // SAFETY: msi_routing initialized with entries.len() and now it is
+        // being turned into entries_slice with entries.len() again. It
+        // is guaranteed to be large enough to hold everything from
+        // entries.
         unsafe {
             let entries_slice: &mut [mshv_user_irq_entry] =
                 msi_routing[0].entries.as_mut_slice(entries.len());
@@ -2216,9 +2588,9 @@ impl vm::Vm for MshvVm {
         {
             let mut enabled = self.dirty_tracking_enabled.lock().unwrap();
             if !*enabled {
-                self.fd
-                    .enable_dirty_page_tracking()
-                    .map_err(|e| vm::HypervisorVmError::StartDirtyLog(e.into()))?;
+                self.fd.enable_dirty_page_tracking().map_err(|e| {
+                    vm::HypervisorVmError::StartDirtyLog(e.into())
+                })?;
                 *enabled = true;
             }
         }
@@ -2247,7 +2619,12 @@ impl vm::Vm for MshvVm {
     }
 
     /// Get dirty pages bitmap (one bit per page)
-    fn get_dirty_log(&self, _slot: u32, base_gpa: u64, memory_size: u64) -> vm::Result<Vec<u64>> {
+    fn get_dirty_log(
+        &self,
+        _slot: u32,
+        base_gpa: u64,
+        memory_size: u64,
+    ) -> vm::Result<Vec<u64>> {
         self.fd
             .get_dirty_log(
                 base_gpa >> PAGE_SHIFT,
@@ -2262,7 +2639,9 @@ impl vm::Vm for MshvVm {
     fn get_clock(&self) -> vm::Result<ClockData> {
         let val = self
             .fd
-            .get_partition_property(hv_partition_property_code_HV_PARTITION_PROPERTY_REFERENCE_TIME)
+            .get_partition_property(
+                hv_partition_property_code_HV_PARTITION_PROPERTY_REFERENCE_TIME,
+            )
             .map_err(|e| vm::HypervisorVmError::GetClock(e.into()))?;
         Ok(MshvClockData {
             ref_time: val,
@@ -2285,7 +2664,10 @@ impl vm::Vm for MshvVm {
 
     /// Capture the partition reference time for snapshot/migration.
     #[cfg(target_arch = "x86_64")]
-    fn snapshot_clock(&self, _boot_vcpu: &dyn cpu::Vcpu) -> vm::Result<Option<ClockState>> {
+    fn snapshot_clock(
+        &self,
+        _boot_vcpu: &dyn cpu::Vcpu,
+    ) -> vm::Result<Option<ClockState>> {
         Ok(Some(ClockState {
             data: self.get_clock()?.with_realtime_filled(),
             tsc: None,
@@ -2302,7 +2684,8 @@ impl vm::Vm for MshvVm {
         mode: ClockRestoreMode,
     ) -> vm::Result<()> {
         let mut data = MshvClockData::from(state.data);
-        if mode == ClockRestoreMode::SnapshotRestore(SnapshotClockMode::Advance) {
+        if mode == ClockRestoreMode::SnapshotRestore(SnapshotClockMode::Advance)
+        {
             let now_ns = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_err(|e| vm::HypervisorVmError::SetClock(e.into()))?
@@ -2338,20 +2721,25 @@ impl vm::Vm for MshvVm {
         pages: &[u64],
         _uaddrs: &[u64],
     ) -> vm::Result<()> {
-        debug_assert!(page_size == hv_isolated_page_size_HV_ISOLATED_PAGE_SIZE_4KB);
+        debug_assert!(
+            page_size == hv_isolated_page_size_HV_ISOLATED_PAGE_SIZE_4KB
+        );
         if pages.is_empty() {
             return Ok(());
         }
 
-        let mut isolated_pages =
-            vec_with_array_field::<mshv_import_isolated_pages, u64>(pages.len());
+        let mut isolated_pages = vec_with_array_field::<
+            mshv_import_isolated_pages,
+            u64,
+        >(pages.len());
         isolated_pages[0].page_type = page_type as u8;
         isolated_pages[0].page_count = pages.len() as u64;
-        // SAFETY: isolated_pages initialized with pages.len() and now it is being turned into
-        // pages_slice with pages.len() again. It is guaranteed to be large enough to hold
-        // everything from pages.
+        // SAFETY: isolated_pages initialized with pages.len() and now it is
+        // being turned into pages_slice with pages.len() again. It is
+        // guaranteed to be large enough to hold everything from pages.
         unsafe {
-            let pages_slice: &mut [u64] = isolated_pages[0].guest_pfns.as_mut_slice(pages.len());
+            let pages_slice: &mut [u64] =
+                isolated_pages[0].guest_pfns.as_mut_slice(pages.len());
             pages_slice.copy_from_slice(pages);
         }
         self.fd
@@ -2377,14 +2765,17 @@ impl vm::Vm for MshvVm {
         // Each of r/s component is 576 bits long
         auth_info.id_block_signature[..SIG_R_COMPONENT_SIZE_IN_BYTES]
             .copy_from_slice(snp_id_block.id_key_signature.r_comp.as_ref());
-        auth_info.id_block_signature
-            [SIG_R_COMPONENT_SIZE_IN_BYTES..SIG_R_AND_S_COMPONENT_SIZE_IN_BYTES]
+        auth_info.id_block_signature[SIG_R_COMPONENT_SIZE_IN_BYTES
+            ..SIG_R_AND_S_COMPONENT_SIZE_IN_BYTES]
             .copy_from_slice(snp_id_block.id_key_signature.s_comp.as_ref());
-        auth_info.id_key[..ECDSA_CURVE_ID_SIZE_IN_BYTES]
-            .copy_from_slice(snp_id_block.id_public_key.curve.to_le_bytes().as_ref());
-        auth_info.id_key[ECDSA_SIG_X_COMPONENT_START..ECDSA_SIG_X_COMPONENT_END]
+        auth_info.id_key[..ECDSA_CURVE_ID_SIZE_IN_BYTES].copy_from_slice(
+            snp_id_block.id_public_key.curve.to_le_bytes().as_ref(),
+        );
+        auth_info.id_key
+            [ECDSA_SIG_X_COMPONENT_START..ECDSA_SIG_X_COMPONENT_END]
             .copy_from_slice(snp_id_block.id_public_key.qx.as_ref());
-        auth_info.id_key[ECDSA_SIG_Y_COMPONENT_START..ECDSA_SIG_Y_COMPONENT_END]
+        auth_info.id_key
+            [ECDSA_SIG_Y_COMPONENT_START..ECDSA_SIG_Y_COMPONENT_END]
             .copy_from_slice(snp_id_block.id_public_key.qy.as_ref());
 
         let data = mshv_complete_isolated_import {
@@ -2405,13 +2796,16 @@ impl vm::Vm for MshvVm {
                 },
             },
         };
-        self.fd
-            .complete_isolated_import(&data)
-            .map_err(|e| vm::HypervisorVmError::CompleteIsolatedImport(e.into()))
+        self.fd.complete_isolated_import(&data).map_err(|e| {
+            vm::HypervisorVmError::CompleteIsolatedImport(e.into())
+        })
     }
 
     #[cfg(target_arch = "aarch64")]
-    fn create_vgic(&self, config: &VgicConfig) -> vm::Result<Arc<Mutex<dyn Vgic>>> {
+    fn create_vgic(
+        &self,
+        config: &VgicConfig,
+    ) -> vm::Result<Arc<Mutex<dyn Vgic>>> {
         let gic_device = MshvGicV2M::new(self, config)
             .map_err(|e| vm::HypervisorVmError::CreateVgic(e.into()))?;
 
@@ -2438,7 +2832,10 @@ impl vm::Vm for MshvVm {
     }
 
     #[cfg(target_arch = "aarch64")]
-    fn get_preferred_target(&self, _kvi: &mut crate::VcpuInit) -> vm::Result<()> {
+    fn get_preferred_target(
+        &self,
+        _kvi: &mut crate::VcpuInit,
+    ) -> vm::Result<()> {
         Ok(())
     }
 
@@ -2501,7 +2898,10 @@ impl vm::Vm for MshvVm {
             .collect();
 
         if !gpas.is_empty() {
-            let mut gpa_list = vec_with_array_field::<mshv_modify_gpa_host_access, u64>(gpas.len());
+            let mut gpa_list = vec_with_array_field::<
+                mshv_modify_gpa_host_access,
+                u64,
+            >(gpas.len());
             gpa_list[0].page_count = gpas.len() as u64;
             gpa_list[0].flags = set_bits!(
                 u8,
@@ -2510,17 +2910,19 @@ impl vm::Vm for MshvVm {
                 MSHV_GPA_HOST_ACCESS_BIT_WRITABLE
             );
 
-            // SAFETY: gpa_list initialized with gpas.len() and now it is being turned into
-            // gpas_slice with gpas.len() again. It is guaranteed to be large enough to hold
-            // everything from gpas.
+            // SAFETY: gpa_list initialized with gpas.len() and now it is being
+            // turned into gpas_slice with gpas.len() again. It is
+            // guaranteed to be large enough to hold everything from
+            // gpas.
             unsafe {
-                let gpas_slice: &mut [u64] = gpa_list[0].guest_pfns.as_mut_slice(gpas.len());
+                let gpas_slice: &mut [u64] =
+                    gpa_list[0].guest_pfns.as_mut_slice(gpas.len());
                 gpas_slice.copy_from_slice(gpas.as_slice());
             }
 
-            self.fd
-                .modify_gpa_host_access(&gpa_list[0])
-                .map_err(|e| vm::HypervisorVmError::ModifyGpaHostAccess(e.into()))?;
+            self.fd.modify_gpa_host_access(&gpa_list[0]).map_err(|e| {
+                vm::HypervisorVmError::ModifyGpaHostAccess(e.into())
+            })?;
 
             for acquired_gpa in gpas {
                 self.host_access_pages.rcu(|bitmap| {
@@ -2596,8 +2998,8 @@ impl vm::Vm for MshvVm {
         // Default Microsoft Hypervisor behavior for unimplemented MSR is to
         // send a fault to the guest if it tries to access it. It is possible
         // to override this behavior with a more suitable option i.e., ignore
-        // writes from the guest and return zero in attempt to read unimplemented
-        // MSR.
+        // writes from the guest and return zero in attempt to read
+        // unimplemented MSR.
         #[cfg(target_arch = "x86_64")]
         self.fd
             .set_partition_property(

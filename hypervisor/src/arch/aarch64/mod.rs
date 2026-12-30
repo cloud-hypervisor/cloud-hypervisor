@@ -5,10 +5,12 @@
 pub mod gic;
 pub mod regs;
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
+use serde::Serialize;
 
-/// Reads the architected counter frequency (`CNTFRQ_EL0`, Hz) from the host: KVM
-/// does not expose it through ONE_REG and the guest counter runs at host frequency.
+/// Reads the architected counter frequency (`CNTFRQ_EL0`, Hz) from the host:
+/// KVM does not expose it through ONE_REG and the guest counter runs at host
+/// frequency.
 pub fn get_cntfrq() -> u64 {
     use std::arch::asm;
     let cntfrq: u64;

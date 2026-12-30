@@ -6,35 +6,61 @@
 // found in the LICENSE-BSD-3-Clause file.
 
 use std::fs::File;
-use std::io::{self, Read};
+use std::io::Read;
+use std::io::{self};
 #[cfg(fuzzing)]
 use std::mem;
-use std::os::unix::io::{AsRawFd, FromRawFd, RawFd};
-use std::sync::{Arc, Mutex};
+use std::os::unix::io::AsRawFd;
+use std::os::unix::io::FromRawFd;
+use std::os::unix::io::RawFd;
+use std::ptr;
+use std::result;
+use std::sync::Arc;
+use std::sync::Mutex;
 use std::time::Instant;
-use std::{ptr, result};
 
 use event_monitor::event;
-use log::{error, info};
+use log::error;
+use log::info;
 use seccompiler::SeccompAction;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
+use serde::Serialize;
 use thiserror::Error;
-use virtio_queue::{Queue, QueueT};
-use vm_memory::{Bytes, GuestAddressSpace, guest_memory};
-use vm_migration::{ComponentError, Migratable, Pausable, Snapshot, Snapshottable};
-use vm_virtio::checked_descriptor::{CheckedDescriptorError, QueueExt};
-use vm_virtio::{AccessPlatform, AccessType};
+use virtio_queue::Queue;
+use virtio_queue::QueueT;
+use vm_memory::Bytes;
+use vm_memory::GuestAddressSpace;
+use vm_memory::guest_memory;
+use vm_migration::ComponentError;
+use vm_migration::Migratable;
+use vm_migration::Pausable;
+use vm_migration::Snapshot;
+use vm_migration::Snapshottable;
+use vm_virtio::AccessPlatform;
+use vm_virtio::AccessType;
+use vm_virtio::checked_descriptor::CheckedDescriptorError;
+use vm_virtio::checked_descriptor::QueueExt;
 use vmm_sys_util::eventfd::EventFd;
 
-use super::{
-    ActivateError, ActivateResult, EPOLL_HELPER_EVENT_LAST, EpollHelper, EpollHelperError,
-    EpollHelperHandler, Error as DeviceError, FeatureResult, VIRTIO_F_ACCESS_PLATFORM,
-    VIRTIO_F_VERSION_1, VirtioCommon, VirtioDevice, VirtioDeviceType,
-};
+use super::ActivateError;
+use super::ActivateResult;
+use super::EPOLL_HELPER_EVENT_LAST;
+use super::EpollHelper;
+use super::EpollHelperError;
+use super::EpollHelperHandler;
+use super::Error as DeviceError;
+use super::FeatureResult;
+use super::VIRTIO_F_ACCESS_PLATFORM;
+use super::VIRTIO_F_VERSION_1;
+use super::VirtioCommon;
+use super::VirtioDevice;
+use super::VirtioDeviceType;
+use crate::GuestMemory;
+use crate::VirtioInterrupt;
+use crate::VirtioInterruptType;
 use crate::device::ActivationContext;
 use crate::seccomp_filters::Thread;
 use crate::thread_helper::PauseCommon;
-use crate::{GuestMemory, VirtioInterrupt, VirtioInterruptType};
 
 const QUEUE_SIZE: u16 = 8;
 const QUEUE_SIZES: &[u16] = &[QUEUE_SIZE];
@@ -93,8 +119,9 @@ struct WatchdogEpollHandler {
 }
 
 impl WatchdogEpollHandler {
-    // The main queue is very simple - the driver "pings" the device by passing it a (write-only)
-    // descriptor. In response the device writes a 1 into the descriptor and returns it to the driver
+    // The main queue is very simple - the driver "pings" the device by passing
+    // it a (write-only) descriptor. In response the device writes a 1 into
+    // the descriptor and returns it to the driver
     fn process_queue(&mut self) -> result::Result<bool, Error> {
         let queue = &mut self.queue;
         let mut used_descs = false;
@@ -119,12 +146,17 @@ impl WatchdogEpollHandler {
                 info!(
                     "First ping received. Starting timer (every {WATCHDOG_TIMER_INTERVAL} seconds)"
                 );
-                timerfd_setup(&self.timer, WATCHDOG_TIMER_INTERVAL).map_err(Error::TimerfdSetup)?;
+                timerfd_setup(&self.timer, WATCHDOG_TIMER_INTERVAL)
+                    .map_err(Error::TimerfdSetup)?;
             }
             last_ping_time.replace(Instant::now());
 
             queue
-                .add_used(desc_chain.memory(), desc_chain.head_index(), desc.len())
+                .add_used(
+                    desc_chain.memory(),
+                    desc_chain.head_index(),
+                    desc.len(),
+                )
                 .map_err(Error::QueueAddUsed)?;
             used_descs = true;
         }
@@ -138,7 +170,10 @@ impl WatchdogEpollHandler {
             .map_err(DeviceError::FailedSignalingUsedQueue)
     }
 
-    fn run(&mut self, pause_common: &PauseCommon) -> result::Result<(), EpollHelperError> {
+    fn run(
+        &mut self,
+        pause_common: &PauseCommon,
+    ) -> result::Result<(), EpollHelperError> {
         let mut helper = EpollHelper::new(&self.kill_evt, &self.pause_evt)?;
         helper.add_event(self.queue_evt.as_raw_fd(), QUEUE_AVAIL_EVENT)?;
         helper.add_event(self.timer.as_raw_fd(), TIMER_EXPIRED_EVENT)?;
@@ -173,18 +208,23 @@ impl EpollHelperHandler for WatchdogEpollHandler {
             }
             TIMER_EXPIRED_EVENT => {
                 // When reading from the timerfd you get 8 bytes indicating
-                // the number of times this event has elapsed since the last read.
+                // the number of times this event has elapsed since the last
+                // read.
                 let mut buf = vec![0; 8];
                 self.timer
                     .read_exact(&mut buf)
                     .map_err(Error::ReadTimer)
                     .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
 
-                if let Some(last_ping_time) = self.last_ping_time.lock().unwrap().as_ref() {
+                if let Some(last_ping_time) =
+                    self.last_ping_time.lock().unwrap().as_ref()
+                {
                     let now = Instant::now();
                     let gap = now.duration_since(*last_ping_time).as_secs();
                     if gap > WATCHDOG_TIMEOUT {
-                        error!("Watchdog triggered: {gap} seconds since last ping");
+                        error!(
+                            "Watchdog triggered: {gap} seconds since last ping"
+                        );
                         self.reset_evt.write(1).ok();
                     }
                 }
@@ -218,7 +258,8 @@ pub struct WatchdogState {
 }
 
 impl Watchdog {
-    /// Create a new virtio watchdog device that will reboot VM if the guest hangs
+    /// Create a new virtio watchdog device that will reboot VM if the guest
+    /// hangs
     pub fn new(
         id: String,
         access_platform_enabled: bool,
@@ -228,7 +269,9 @@ impl Watchdog {
         state: Option<WatchdogState>,
     ) -> result::Result<Watchdog, Error> {
         let mut last_ping_time = None;
-        let (avail_features, acked_features, paused) = if let Some(state) = state {
+        let (avail_features, acked_features, paused) = if let Some(state) =
+            state
+        {
             info!("Restoring virtio-watchdog {id}");
 
             // When restoring enable the watchdog if it was previously enabled.
@@ -258,7 +301,8 @@ impl Watchdog {
                 avail_features,
                 acked_features,
                 min_queues: 1,
-                ..VirtioCommon::new(paused).map_err(Error::CreateVirtioCommon)?
+                ..VirtioCommon::new(paused)
+                    .map_err(Error::CreateVirtioCommon)?
             },
             id,
             seccomp_action,
@@ -310,12 +354,20 @@ fn timerfd_setup(timer: &File, secs: i64) -> Result<(), io::Error> {
     timerfd_setup_duration(timer, secs, 0)
 }
 
-fn timerfd_setup_duration(timer: &File, secs: i64, nanos: i64) -> Result<(), io::Error> {
+fn timerfd_setup_duration(
+    timer: &File,
+    secs: i64,
+    nanos: i64,
+) -> Result<(), io::Error> {
     timerfd_settime(timer, secs, nanos, secs, nanos)
 }
 
 #[cfg(fuzzing)]
-fn timerfd_setup_one_shot(timer: &File, secs: i64, nanos: i64) -> Result<(), io::Error> {
+fn timerfd_setup_one_shot(
+    timer: &File,
+    secs: i64,
+    nanos: i64,
+) -> Result<(), io::Error> {
     timerfd_settime(timer, 0, 0, secs, nanos)
 }
 
@@ -428,7 +480,10 @@ impl VirtioDevice for Watchdog {
         event!("virtio-device", "reset", "id", &self.id);
     }
 
-    fn set_access_platform(&mut self, access_platform: Arc<dyn AccessPlatform>) {
+    fn set_access_platform(
+        &mut self,
+        access_platform: Arc<dyn AccessPlatform>,
+    ) {
         self.common.set_access_platform(access_platform);
     }
 
@@ -448,8 +503,12 @@ impl Pausable for Watchdog {
 
     fn resume(&mut self) -> result::Result<(), ComponentError> {
         // Reset the timer on pause if it was previously used
-        if let Some(last_ping_time) = self.last_ping_time.lock().unwrap().as_mut() {
-            info!("Watchdog resumed - enabling timer (every {WATCHDOG_TIMER_INTERVAL} seconds)");
+        if let Some(last_ping_time) =
+            self.last_ping_time.lock().unwrap().as_mut()
+        {
+            info!(
+                "Watchdog resumed - enabling timer (every {WATCHDOG_TIMER_INTERVAL} seconds)"
+            );
             *last_ping_time = Instant::now();
             #[cfg(fuzzing)]
             let setup = if self.fuzz_one_shot {

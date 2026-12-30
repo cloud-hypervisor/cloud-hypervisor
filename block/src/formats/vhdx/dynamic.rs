@@ -3,16 +3,28 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::fs::File;
-use std::io::{self, Error as IoError, ErrorKind as IoErrorKind, Result as IoResult};
-use std::os::fd::{AsRawFd, RawFd};
+use std::io::Error as IoError;
+use std::io::ErrorKind as IoErrorKind;
+use std::io::Result as IoResult;
+use std::io::{self};
+use std::os::fd::AsRawFd;
+use std::os::fd::RawFd;
 use std::os::unix::fs::FileExt;
 use std::result;
 
 use thiserror::Error;
 
-use super::bat::{self, BatEntry, VhdxBatError};
-use super::header::{self, RegionInfo, RegionTableEntry, VhdxHeader, VhdxHeaderError};
-use super::metadata::{self, DiskSpec, VhdxMetadataError};
+use super::bat::BatEntry;
+use super::bat::VhdxBatError;
+use super::bat::{self};
+use super::header::RegionInfo;
+use super::header::RegionTableEntry;
+use super::header::VhdxHeader;
+use super::header::VhdxHeaderError;
+use super::header::{self};
+use super::metadata::DiskSpec;
+use super::metadata::VhdxMetadataError;
+use super::metadata::{self};
 use crate::aligned_file::AlignedFile;
 
 #[derive(Error, Debug)]
@@ -35,7 +47,9 @@ pub(super) type Result<T> = result::Result<T, VhdxError>;
 enum VhdxIoError {
     #[error("Invalid BAT entry state")]
     InvalidBatEntryState,
-    #[error("Invalid BAT entry file offset: payload block overlaps a reserved area")]
+    #[error(
+        "Invalid BAT entry file offset: payload block overlaps a reserved area"
+    )]
     InvalidBatFileOffset,
     #[error("BAT index {index} out of range for {count} entries")]
     InvalidBatIndex { index: u64, count: usize },
@@ -80,12 +94,14 @@ impl Sector {
         let block_index = sector_index / disk_spec.sectors_per_block as u64;
         sector.bat_index = block_index + block_index / disk_spec.chunk_ratio;
         sector.block_offset = sector_index % disk_spec.sectors_per_block as u64;
-        sector.free_sectors = disk_spec.sectors_per_block as u64 - sector.block_offset;
+        sector.free_sectors =
+            disk_spec.sectors_per_block as u64 - sector.block_offset;
         if sector.free_sectors > sector_count {
             sector.free_sectors = sector_count;
         }
 
-        sector.free_bytes = sector.free_sectors * disk_spec.logical_sector_size as u64;
+        sector.free_bytes =
+            sector.free_sectors * disk_spec.logical_sector_size as u64;
         sector.block_offset *= disk_spec.logical_sector_size as u64;
 
         let bat_entry = match bat.get(sector.bat_index as usize) {
@@ -125,7 +141,8 @@ impl Vhdx {
     pub(super) fn new(file: File, direct_io: bool) -> Result<Vhdx> {
         let aligned = AlignedFile::new(file, direct_io);
 
-        let vhdx_header = VhdxHeader::new(&aligned).map_err(VhdxError::ParseVhdxHeader)?;
+        let vhdx_header =
+            VhdxHeader::new(&aligned).map_err(VhdxError::ParseVhdxHeader)?;
         if vhdx_header.has_active_log() {
             return Err(VhdxError::UnsupportedLogReplay);
         }
@@ -141,10 +158,11 @@ impl Vhdx {
         let mdr_entry = collected_entries.mdr_entry;
         let (log_offset, log_length) = vhdx_header.log_region();
 
-        let disk_spec =
-            DiskSpec::new(&aligned, &mdr_entry).map_err(VhdxError::ParseVhdxMetadata)?;
-        let bat_entries = BatEntry::collect_bat_entries(&aligned, &disk_spec, &bat_entry)
-            .map_err(VhdxError::ReadBatEntry)?;
+        let disk_spec = DiskSpec::new(&aligned, &mdr_entry)
+            .map_err(VhdxError::ParseVhdxMetadata)?;
+        let bat_entries =
+            BatEntry::collect_bat_entries(&aligned, &disk_spec, &bat_entry)
+                .map_err(VhdxError::ReadBatEntry)?;
 
         Ok(Vhdx {
             aligned,
@@ -164,8 +182,12 @@ impl Vhdx {
     }
 
     /// A fully-present BAT entry must describe a payload block that lies
-    /// outside the areas reserved for the header, metadata, BAT and log regions.
-    fn check_payload_block_offset(&self, block_base: u64) -> result::Result<(), VhdxIoError> {
+    /// outside the areas reserved for the header, metadata, BAT and log
+    /// regions.
+    fn check_payload_block_offset(
+        &self,
+        block_base: u64,
+    ) -> result::Result<(), VhdxIoError> {
         let block_size = self.disk_spec.block_size as u64;
         let mdr_start = self.mdr_entry.file_offset;
         let mdr_end = mdr_start.saturating_add(self.mdr_entry.length as u64);
@@ -174,9 +196,12 @@ impl Vhdx {
         let log_end = self.log_offset.saturating_add(self.log_length as u64);
 
         if block_base < metadata::BLOCK_SIZE_MIN as u64
-            || (block_base < mdr_end && block_base.saturating_add(block_size) > mdr_start)
-            || (block_base < bat_end && block_base.saturating_add(block_size) > bat_start)
-            || (block_base < log_end && block_base.saturating_add(block_size) > self.log_offset)
+            || (block_base < mdr_end
+                && block_base.saturating_add(block_size) > mdr_start)
+            || (block_base < bat_end
+                && block_base.saturating_add(block_size) > bat_start)
+            || (block_base < log_end
+                && block_base.saturating_add(block_size) > self.log_offset)
         {
             return Err(VhdxIoError::InvalidBatFileOffset);
         }
@@ -186,7 +211,12 @@ impl Vhdx {
 
     /// Convert `offset` and `buf_len` to a sector index and count, rejecting
     /// unaligned I/O.
-    fn sector_range(&self, buf_len: usize, offset: u64, op: &str) -> IoResult<(u64, u64)> {
+    fn sector_range(
+        &self,
+        buf_len: usize,
+        offset: u64,
+        op: &str,
+    ) -> IoResult<(u64, u64)> {
         let sector_size = self.disk_spec.logical_sector_size as u64;
         if !(buf_len as u64).is_multiple_of(sector_size) {
             return Err(IoError::new(
@@ -209,8 +239,13 @@ impl Vhdx {
 
     /// Read into `buf` at byte `offset`. The offset and length must be
     /// sector aligned.
-    pub(super) fn read_at(&self, buf: &mut [u8], offset: u64) -> IoResult<usize> {
-        let (sector_index, sector_count) = self.sector_range(buf.len(), offset, "Read")?;
+    pub(super) fn read_at(
+        &self,
+        buf: &mut [u8],
+        offset: u64,
+    ) -> IoResult<usize> {
+        let (sector_index, sector_count) =
+            self.sector_range(buf.len(), offset, "Read")?;
         self.read_sectors(buf, sector_index, sector_count)
             .map_err(|e| {
                 IoError::other(format!(
@@ -221,14 +256,19 @@ impl Vhdx {
 
     /// Write all of `buf` at byte `offset`. The offset and length must be
     /// sector aligned.
-    pub(super) fn write_all_at(&mut self, buf: &[u8], offset: u64) -> IoResult<()> {
-        let (sector_index, sector_count) = self.sector_range(buf.len(), offset, "Write")?;
+    pub(super) fn write_all_at(
+        &mut self,
+        buf: &[u8],
+        offset: u64,
+    ) -> IoResult<()> {
+        let (sector_index, sector_count) =
+            self.sector_range(buf.len(), offset, "Write")?;
 
         if self.first_write {
             self.first_write = false;
-            self.vhdx_header
-                .update(&self.aligned)
-                .map_err(|e| IoError::other(format!("Failed to update VHDx header: {e}")))?;
+            self.vhdx_header.update(&self.aligned).map_err(|e| {
+                IoError::other(format!("Failed to update VHDx header: {e}"))
+            })?;
         }
 
         self.write_sectors(buf, sector_index, sector_count)
@@ -266,15 +306,16 @@ impl Vhdx {
                 sector_count,
             )?;
 
-            let bat_entry = match self.bat_entries.get(sector.bat_index as usize) {
-                Some(entry) => entry.0,
-                None => {
-                    return Err(VhdxIoError::InvalidBatIndex {
-                        index: sector.bat_index,
-                        count: self.bat_entries.len(),
-                    });
-                }
-            };
+            let bat_entry =
+                match self.bat_entries.get(sector.bat_index as usize) {
+                    Some(entry) => entry.0,
+                    None => {
+                        return Err(VhdxIoError::InvalidBatIndex {
+                            index: sector.bat_index,
+                            count: self.bat_entries.len(),
+                        });
+                    }
+                };
 
             match bat_entry & bat::BAT_STATE_BIT_MASK {
                 bat::PAYLOAD_BLOCK_NOT_PRESENT
@@ -282,11 +323,14 @@ impl Vhdx {
                 | bat::PAYLOAD_BLOCK_UNMAPPED
                 | bat::PAYLOAD_BLOCK_ZERO => {}
                 bat::PAYLOAD_BLOCK_FULLY_PRESENT => {
-                    self.check_payload_block_offset(bat_entry & bat::BAT_FILE_OFF_MASK)?;
+                    self.check_payload_block_offset(
+                        bat_entry & bat::BAT_FILE_OFF_MASK,
+                    )?;
 
                     self.aligned
                         .read_exact_at(
-                            &mut buf[read_count..(read_count + sector.free_bytes as usize)],
+                            &mut buf[read_count
+                                ..(read_count + sector.free_bytes as usize)],
                             sector.file_offset,
                         )
                         .map_err(VhdxIoError::ReadSectorBlock)?;
@@ -331,15 +375,16 @@ impl Vhdx {
                 sector_count,
             )?;
 
-            let bat_entry = match self.bat_entries.get(sector.bat_index as usize) {
-                Some(entry) => entry.0,
-                None => {
-                    return Err(VhdxIoError::InvalidBatIndex {
-                        index: sector.bat_index,
-                        count: self.bat_entries.len(),
-                    });
-                }
-            };
+            let bat_entry =
+                match self.bat_entries.get(sector.bat_index as usize) {
+                    Some(entry) => entry.0,
+                    None => {
+                        return Err(VhdxIoError::InvalidBatIndex {
+                            index: sector.bat_index,
+                            count: self.bat_entries.len(),
+                        });
+                    }
+                };
 
             match bat_entry & bat::BAT_STATE_BIT_MASK {
                 bat::PAYLOAD_BLOCK_NOT_PRESENT
@@ -348,7 +393,8 @@ impl Vhdx {
                 | bat::PAYLOAD_BLOCK_ZERO => {
                     let block_size_min = metadata::BLOCK_SIZE_MIN as u64;
                     let file_offset =
-                        self.disk_spec.image_size.div_ceil(block_size_min) * block_size_min;
+                        self.disk_spec.image_size.div_ceil(block_size_min)
+                            * block_size_min;
                     let new_size = file_offset
                         .checked_add(self.disk_spec.block_size as u64)
                         .ok_or(VhdxIoError::InvalidDiskSize)?;
@@ -359,28 +405,38 @@ impl Vhdx {
                         .map_err(VhdxIoError::ResizeFile)?;
                     self.disk_spec.image_size = new_size;
 
-                    let new_bat_entry =
-                        file_offset | (bat::PAYLOAD_BLOCK_FULLY_PRESENT & bat::BAT_STATE_BIT_MASK);
-                    self.bat_entries[sector.bat_index as usize] = BatEntry(new_bat_entry);
-                    BatEntry::write_bat_entries(&self.aligned, bat_offset, &self.bat_entries)
-                        .map_err(VhdxIoError::WriteBat)?;
+                    let new_bat_entry = file_offset
+                        | (bat::PAYLOAD_BLOCK_FULLY_PRESENT
+                            & bat::BAT_STATE_BIT_MASK);
+                    self.bat_entries[sector.bat_index as usize] =
+                        BatEntry(new_bat_entry);
+                    BatEntry::write_bat_entries(
+                        &self.aligned,
+                        bat_offset,
+                        &self.bat_entries,
+                    )
+                    .map_err(VhdxIoError::WriteBat)?;
 
                     // The BAT entry addresses the start of the payload block;
                     // the sector's data lives at its own offset within that
                     // block, not at the block base.
                     self.aligned
                         .write_all_at(
-                            &buf[write_count..(write_count + sector.free_bytes as usize)],
+                            &buf[write_count
+                                ..(write_count + sector.free_bytes as usize)],
                             file_offset + sector.block_offset,
                         )
                         .map_err(VhdxIoError::WriteSectorBlock)?;
                 }
                 bat::PAYLOAD_BLOCK_FULLY_PRESENT => {
-                    self.check_payload_block_offset(bat_entry & bat::BAT_FILE_OFF_MASK)?;
+                    self.check_payload_block_offset(
+                        bat_entry & bat::BAT_FILE_OFF_MASK,
+                    )?;
 
                     self.aligned
                         .write_all_at(
-                            &buf[write_count..(write_count + sector.free_bytes as usize)],
+                            &buf[write_count
+                                ..(write_count + sector.free_bytes as usize)],
                             sector.file_offset,
                         )
                         .map_err(VhdxIoError::WriteSectorBlock)?;
@@ -420,12 +476,15 @@ impl AsRawFd for Vhdx {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+    use std::fs;
     use std::os::unix::fs::FileExt;
-    use std::{assert_matches, fs};
 
     use super::*;
     use crate::formats::vhdx::bat::PAYLOAD_BLOCK_FULLY_PRESENT;
-    use crate::formats::vhdx::test_util::{create_dynamic_vhdx, edit_header, open_vhdx};
+    use crate::formats::vhdx::test_util::create_dynamic_vhdx;
+    use crate::formats::vhdx::test_util::edit_header;
+    use crate::formats::vhdx::test_util::open_vhdx;
 
     const VHDX_HEADER_1_OFFSET: u64 = 0x10000;
     const VHDX_HEADER_2_OFFSET: u64 = 0x20000;
@@ -470,7 +529,8 @@ mod tests {
         // VHDX header 1 and 2 live at fixed 64 KiB offsets.
         for base in [VHDX_HEADER_1_OFFSET, VHDX_HEADER_2_OFFSET] {
             edit_header(&file, base, VHDX_HEADER_SIZE, |header| {
-                header[VHDX_LOG_GUID_OFFSET..VHDX_LOG_GUID_OFFSET + 16].fill(0x5a);
+                header[VHDX_LOG_GUID_OFFSET..VHDX_LOG_GUID_OFFSET + 16]
+                    .fill(0x5a);
             });
         }
         file.sync_all().unwrap();
@@ -490,13 +550,17 @@ mod tests {
 
         // Force a non-zero alignment so all of vhdx's positioned I/O exercises
         // the bounce/RMW path even though the tempfile is not really O_DIRECT.
-        vhdx.aligned =
-            AlignedFile::with_alignment(vhdx.aligned.file().try_clone().unwrap(), Some(512));
+        vhdx.aligned = AlignedFile::with_alignment(
+            vhdx.aligned.file().try_clone().unwrap(),
+            Some(512),
+        );
 
         let sector = vhdx.disk_spec.logical_sector_size as usize;
-        let data: Vec<u8> = (0..sector).map(|i| ((i + 1) % 251) as u8).collect();
+        let data: Vec<u8> =
+            (0..sector).map(|i| ((i + 1) % 251) as u8).collect();
 
-        // Write at virtual offset 0 (allocates a new data block + rewrites BAT).
+        // Write at virtual offset 0 (allocates a new data block + rewrites
+        // BAT).
         vhdx.write_all_at(&data, 0).unwrap();
         vhdx.flush().unwrap();
 
@@ -529,7 +593,8 @@ mod tests {
 
         let vhdx = open_vhdx(tf.as_path()).unwrap();
 
-        let mut buf = vec![0u8; vhdx.disk_spec.logical_sector_size as usize - 1];
+        let mut buf =
+            vec![0u8; vhdx.disk_spec.logical_sector_size as usize - 1];
         let err = vhdx.read_at(&mut buf, 0).unwrap_err();
         assert_eq!(err.kind(), IoErrorKind::InvalidInput);
     }
@@ -554,7 +619,8 @@ mod tests {
         let bat_start = vhdx.bat_entry.file_offset;
         vhdx.log_length = 0;
         vhdx.bat_entries[0] = BatEntry(
-            PAYLOAD_BLOCK_FULLY_PRESENT | ((bat_start - (1 << 20)) & bat::BAT_FILE_OFF_MASK),
+            PAYLOAD_BLOCK_FULLY_PRESENT
+                | ((bat_start - (1 << 20)) & bat::BAT_FILE_OFF_MASK),
         );
 
         let mut buf = [0u8; 512];
@@ -568,8 +634,9 @@ mod tests {
 
         let mut vhdx = open_vhdx(tf.as_path()).unwrap();
         let (log_offset, _) = vhdx.vhdx_header.log_region();
-        vhdx.bat_entries[0] =
-            BatEntry(PAYLOAD_BLOCK_FULLY_PRESENT | (log_offset & bat::BAT_FILE_OFF_MASK));
+        vhdx.bat_entries[0] = BatEntry(
+            PAYLOAD_BLOCK_FULLY_PRESENT | (log_offset & bat::BAT_FILE_OFF_MASK),
+        );
 
         let mut buf = [0u8; 512];
         let read = vhdx.read_at(&mut buf, 0).unwrap_err();
@@ -594,8 +661,9 @@ mod tests {
 
         // The 1 MiB payload ends exactly where the metadata region starts, so
         // only the BAT-region check can reject it.
-        vhdx.bat_entries[0] =
-            BatEntry(PAYLOAD_BLOCK_FULLY_PRESENT | (bat_start & bat::BAT_FILE_OFF_MASK));
+        vhdx.bat_entries[0] = BatEntry(
+            PAYLOAD_BLOCK_FULLY_PRESENT | (bat_start & bat::BAT_FILE_OFF_MASK),
+        );
 
         let mut buf = [0u8; 512];
         let read = vhdx.read_at(&mut buf, 0).unwrap_err();
@@ -616,7 +684,8 @@ mod tests {
 
         let vhdx = open_vhdx(tf.as_path()).unwrap();
         let bat_offset = vhdx.bat_entry.file_offset;
-        let past_eof = ((vhdx.disk_spec.image_size / (1 << 20) + 1) << 20 & bat::BAT_FILE_OFF_MASK)
+        let past_eof = ((vhdx.disk_spec.image_size / (1 << 20) + 1) << 20
+            & bat::BAT_FILE_OFF_MASK)
             | PAYLOAD_BLOCK_FULLY_PRESENT;
         vhdx.aligned
             .file()
@@ -688,7 +757,8 @@ mod tests {
             .read_exact_at(&mut before, mdr_offset)
             .unwrap();
 
-        vhdx.bat_entries[0] = BatEntry(PAYLOAD_BLOCK_FULLY_PRESENT | mdr_offset);
+        vhdx.bat_entries[0] =
+            BatEntry(PAYLOAD_BLOCK_FULLY_PRESENT | mdr_offset);
 
         let data = [0x44u8; 512];
         let err = vhdx.write_all_at(&data, 0).unwrap_err();
@@ -711,7 +781,8 @@ mod tests {
 
         let mut vhdx = open_vhdx(tf.as_path()).unwrap();
         let mdr_offset = vhdx.mdr_entry.file_offset;
-        vhdx.bat_entries[0] = BatEntry(PAYLOAD_BLOCK_FULLY_PRESENT | mdr_offset);
+        vhdx.bat_entries[0] =
+            BatEntry(PAYLOAD_BLOCK_FULLY_PRESENT | mdr_offset);
 
         let mut buf = vec![0u8; vhdx.disk_spec.logical_sector_size as usize];
         let err = vhdx.read_at(&mut buf, 0).unwrap_err();
@@ -766,7 +837,8 @@ mod tests {
         // Sector 1 of a fresh image: its block is still unallocated, so the
         // write has to allocate the block and place the data at the sector's
         // offset within it.
-        let data: Vec<u8> = (0..sector).map(|i| ((i + 1) % 251) as u8).collect();
+        let data: Vec<u8> =
+            (0..sector).map(|i| ((i + 1) % 251) as u8).collect();
         vhdx.write_all_at(&data, sector as u64).unwrap();
         vhdx.flush().unwrap();
 

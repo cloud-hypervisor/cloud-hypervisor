@@ -2,29 +2,47 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::result;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::Mutex;
 
 use event_monitor::event;
 use log::info;
 use seccompiler::SeccompAction;
-use serde::{Deserialize, Serialize};
-use serde_with::{Bytes, serde_as};
+use serde::Deserialize;
+use serde::Serialize;
+use serde_with::Bytes;
+use serde_with::serde_as;
+use vhost::vhost_user::FrontendReqHandler;
+use vhost::vhost_user::VhostUserFrontend;
+use vhost::vhost_user::VhostUserFrontendReqHandler;
 use vhost::vhost_user::message::VhostUserProtocolFeatures;
-use vhost::vhost_user::{FrontendReqHandler, VhostUserFrontend, VhostUserFrontendReqHandler};
+use vm_migration::ComponentError;
+use vm_migration::Migratable;
+use vm_migration::Pausable;
+use vm_migration::Snapshot;
+use vm_migration::Snapshottable;
 use vm_migration::protocol::MemoryRangeTable;
-use vm_migration::{ComponentError, Migratable, Pausable, Snapshot, Snapshottable};
 use vmm_sys_util::eventfd::EventFd;
-use zerocopy::{FromBytes, Immutable, IntoBytes};
+use zerocopy::FromBytes;
+use zerocopy::Immutable;
+use zerocopy::IntoBytes;
 
+use super::DEFAULT_VIRTIO_FEATURES;
+use super::Error;
+use super::Result;
 use super::vu_common_ctrl::VhostUserHandle;
-use super::{DEFAULT_VIRTIO_FEATURES, Error, Result};
+use crate::ActivateResult;
+use crate::FeatureResult;
+use crate::VIRTIO_F_ACCESS_PLATFORM;
+use crate::VirtioCommon;
+use crate::VirtioDevice;
+use crate::VirtioDeviceType;
+use crate::VirtioSharedMemoryList;
 use crate::device::ActivationContext;
 use crate::seccomp_filters::Thread;
-use crate::vhost_user::{PostcopyHandler, VhostUserCommon, VhostUserState};
-use crate::{
-    ActivateResult, FeatureResult, VIRTIO_F_ACCESS_PLATFORM, VirtioCommon, VirtioDevice,
-    VirtioDeviceType, VirtioSharedMemoryList,
-};
+use crate::vhost_user::PostcopyHandler;
+use crate::vhost_user::VhostUserCommon;
+use crate::vhost_user::VhostUserState;
 
 const NUM_QUEUE_OFFSET: u16 = 1;
 const DEFAULT_QUEUE_NUMBER: u16 = 2;
@@ -36,7 +54,9 @@ impl VhostUserFrontendReqHandler for BackendReqHandler {}
 
 pub const VIRTIO_FS_TAG_LEN: usize = 36;
 #[serde_as]
-#[derive(Copy, Clone, Serialize, Deserialize, FromBytes, Immutable, IntoBytes)]
+#[derive(
+    Copy, Clone, Serialize, Deserialize, FromBytes, Immutable, IntoBytes,
+)]
 #[repr(C, packed)]
 pub struct VirtioFsConfig {
     #[serde_as(as = "Bytes")]
@@ -86,8 +106,14 @@ impl Fs {
             .ok_or(Error::BadQueueNum)?;
 
         // Connect to the vhost-user socket.
-        let mut vu =
-            VhostUserHandle::connect(false, path, num_queues, false, &exit_evt, |_| Ok(()))?;
+        let mut vu = VhostUserHandle::connect(
+            false,
+            path,
+            num_queues,
+            false,
+            &exit_evt,
+            |_| Ok(()),
+        )?;
 
         let (
             avail_features,
@@ -100,7 +126,10 @@ impl Fs {
         ) = if let Some(state) = state {
             info!("Restoring vhost-user-fs {id}");
 
-            vu.set_protocol_features(state.acked_protocol_features, postcopy_handler.is_some())?;
+            vu.set_protocol_features(
+                state.acked_protocol_features,
+                postcopy_handler.is_some(),
+            )?;
 
             vu.restore_state(&state)?;
 
@@ -124,20 +153,23 @@ impl Fs {
                 | VhostUserProtocolFeatures::LOG_SHMFD
                 | VhostUserProtocolFeatures::DEVICE_STATE;
 
-            let (acked_features, acked_protocol_features) = vu.negotiate_features(
-                avail_features,
-                avail_protocol_features,
-                postcopy_handler.is_some(),
-            )?;
+            let (acked_features, acked_protocol_features) = vu
+                .negotiate_features(
+                    avail_features,
+                    avail_protocol_features,
+                    postcopy_handler.is_some(),
+                )?;
 
-            let backend_num_queues =
-                if acked_protocol_features & VhostUserProtocolFeatures::MQ.bits() != 0 {
-                    vu.socket_handle()
-                        .get_queue_num()
-                        .map_err(Error::VhostUserGetQueueMaxNum)?
-                } else {
-                    DEFAULT_QUEUE_NUMBER as u64
-                };
+            let backend_num_queues = if acked_protocol_features
+                & VhostUserProtocolFeatures::MQ.bits()
+                != 0
+            {
+                vu.socket_handle()
+                    .get_queue_num()
+                    .map_err(Error::VhostUserGetQueueMaxNum)?
+            } else {
+                DEFAULT_QUEUE_NUMBER as u64
+            };
 
             if num_queues as u64 > backend_num_queues {
                 return Err(Error::TooManyQueues {
@@ -251,10 +283,12 @@ impl VirtioDevice for Fs {
             .virtio_common
             .activate(&queues, Arc::clone(&interrupt_cb))?;
 
-        let backend_req_handler: Option<FrontendReqHandler<BackendReqHandler>> = None;
+        let backend_req_handler: Option<FrontendReqHandler<BackendReqHandler>> =
+            None;
         // Run a dedicated thread for handling potential reconnections with
         // the backend.
-        let (kill_evt, pause_evt) = self.vu_common.virtio_common.dup_eventfds()?;
+        let (kill_evt, pause_evt) =
+            self.vu_common.virtio_common.dup_eventfds()?;
 
         let mut handler = self.vu_common.activate(
             mem,
@@ -340,19 +374,27 @@ impl Migratable for Fs {
         self.vu_common.stop_dirty_log()
     }
 
-    fn dirty_log(&mut self) -> result::Result<MemoryRangeTable, ComponentError> {
+    fn dirty_log(
+        &mut self,
+    ) -> result::Result<MemoryRangeTable, ComponentError> {
         self.vu_common.dirty_log()
     }
 
-    fn notify_started_migration(&mut self) -> result::Result<(), ComponentError> {
+    fn notify_started_migration(
+        &mut self,
+    ) -> result::Result<(), ComponentError> {
         self.vu_common.notify_started_migration()
     }
 
-    fn notify_failed_migration(&mut self) -> result::Result<(), ComponentError> {
+    fn notify_failed_migration(
+        &mut self,
+    ) -> result::Result<(), ComponentError> {
         self.vu_common.notify_failed_migration()
     }
 
-    fn notify_completed_migration(&mut self) -> result::Result<(), ComponentError> {
+    fn notify_completed_migration(
+        &mut self,
+    ) -> result::Result<(), ComponentError> {
         self.vu_common.notify_completed_migration()
     }
 }

@@ -6,52 +6,76 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the THIRD-PARTY file.
 
+use std::cmp;
 use std::collections::HashMap;
 use std::ffi::CStr;
 use std::fmt::Debug;
 use std::hash::BuildHasher;
-use std::sync::{Arc, Mutex};
-use std::{cmp, result, str};
+use std::result;
+use std::str;
+use std::sync::Arc;
+use std::sync::Mutex;
 
 use fdt_parser::node::FdtNode;
 use hypervisor::arch::aarch64::gic::Vgic;
-use hypervisor::arch::aarch64::regs::{
-    AARCH64_ARCH_TIMER_HYP_IRQ, AARCH64_ARCH_TIMER_PHYS_NONSECURE_IRQ,
-    AARCH64_ARCH_TIMER_PHYS_SECURE_IRQ, AARCH64_ARCH_TIMER_VIRT_IRQ, AARCH64_PMU_PPI_INDEX,
-};
-use log::{debug, info};
+use hypervisor::arch::aarch64::regs::AARCH64_ARCH_TIMER_HYP_IRQ;
+use hypervisor::arch::aarch64::regs::AARCH64_ARCH_TIMER_PHYS_NONSECURE_IRQ;
+use hypervisor::arch::aarch64::regs::AARCH64_ARCH_TIMER_PHYS_SECURE_IRQ;
+use hypervisor::arch::aarch64::regs::AARCH64_ARCH_TIMER_VIRT_IRQ;
+use hypervisor::arch::aarch64::regs::AARCH64_PMU_PPI_INDEX;
+use log::debug;
+use log::info;
 use thiserror::Error;
-use vm_fdt::{FdtWriter, FdtWriterResult};
-use vm_memory::{Address, Bytes, GuestMemoryBackend, GuestMemoryError, GuestMemoryRegion};
+use vm_fdt::FdtWriter;
+use vm_fdt::FdtWriterResult;
+use vm_memory::Address;
+use vm_memory::Bytes;
+use vm_memory::GuestMemoryBackend;
+use vm_memory::GuestMemoryError;
+use vm_memory::GuestMemoryRegion;
 
-use super::super::{DeviceType, InitramfsConfig};
+use super::super::DeviceType;
+use super::super::InitramfsConfig;
 use super::cache::CacheTopologyInfo;
-use super::layout::{
-    GIC_V2M_COMPATIBLE, GICV2M_SPI_BASE, GICV2M_SPI_NUM, IRQ_BASE, MEM_32BIT_DEVICES_SIZE,
-    MEM_32BIT_DEVICES_START, MEM_PCI_IO_SIZE, MEM_PCI_IO_START, PCI_HIGH_BASE,
-    PCI_MMIO_CONFIG_SIZE_PER_SEGMENT,
-};
+use super::layout::GIC_V2M_COMPATIBLE;
+use super::layout::GICV2M_SPI_BASE;
+use super::layout::GICV2M_SPI_NUM;
+use super::layout::IRQ_BASE;
+use super::layout::MEM_32BIT_DEVICES_SIZE;
+use super::layout::MEM_32BIT_DEVICES_START;
+use super::layout::MEM_PCI_IO_SIZE;
+use super::layout::MEM_PCI_IO_START;
+use super::layout::PCI_HIGH_BASE;
+use super::layout::PCI_MMIO_CONFIG_SIZE_PER_SEGMENT;
 use super::uefi;
-use crate::{NumaNodes, PciSpaceInfo};
+use crate::NumaNodes;
+use crate::PciSpaceInfo;
 
-// This is a value for uniquely identifying the FDT node declaring the interrupt controller.
+// This is a value for uniquely identifying the FDT node declaring the interrupt
+// controller.
 const GIC_PHANDLE: u32 = 1;
-// This is a value for uniquely identifying the FDT node declaring the MSI controller.
+// This is a value for uniquely identifying the FDT node declaring the MSI
+// controller.
 const MSI_PHANDLE: u32 = 2;
-// This is a value for uniquely identifying the FDT node containing the clock definition.
+// This is a value for uniquely identifying the FDT node containing the clock
+// definition.
 const CLOCK_PHANDLE: u32 = 3;
-// This is a value for uniquely identifying the FDT node containing the gpio controller.
+// This is a value for uniquely identifying the FDT node containing the gpio
+// controller.
 const GPIO_PHANDLE: u32 = 4;
-// This is a value for virtio-iommu. Now only one virtio-iommu device is supported.
+// This is a value for virtio-iommu. Now only one virtio-iommu device is
+// supported.
 const VIRTIO_IOMMU_PHANDLE: u32 = 5;
 // NOTE: Keep FIRST_VCPU_PHANDLE the last PHANDLE defined.
-// This is a value for uniquely identifying the FDT node containing the first vCPU.
-// The last number of vCPU phandle depends on the number of vCPUs.
+// This is a value for uniquely identifying the FDT node containing the first
+// vCPU. The last number of vCPU phandle depends on the number of vCPUs.
 const FIRST_VCPU_PHANDLE: u32 = 8;
 
-// This is a value for uniquely identifying the FDT node containing the L2 cache info
+// This is a value for uniquely identifying the FDT node containing the L2 cache
+// info
 const L2_CACHE_PHANDLE: u32 = 6;
-// This is a value for uniquely identifying the FDT node containing the L3 cache info
+// This is a value for uniquely identifying the FDT node containing the L3 cache
+// info
 const L3_CACHE_PHANDLE: u32 = 7;
 // Read the documentation specified when appending the root node to the FDT.
 const ADDRESS_CELLS: u32 = 0x2;
@@ -95,7 +119,11 @@ type Result<T> = result::Result<T, Error>;
 
 /// Creates the flattened device tree for this aarch64 VM.
 #[expect(clippy::too_many_arguments)]
-pub fn create_fdt<T: DeviceInfoForFdt + Clone + Debug, S: BuildHasher, M: GuestMemoryBackend>(
+pub fn create_fdt<
+    T: DeviceInfoForFdt + Clone + Debug,
+    S: BuildHasher,
+    M: GuestMemoryBackend,
+>(
     guest_mem: &M,
     cmdline: &str,
     vcpu_mpidr: &[u64],
@@ -114,15 +142,15 @@ pub fn create_fdt<T: DeviceInfoForFdt + Clone + Debug, S: BuildHasher, M: GuestM
     // Allocate stuff necessary for the holding the blob.
     let mut fdt = FdtWriter::new().unwrap();
 
-    // For an explanation why these nodes were introduced in the blob take a look at
-    // the "Device Node Requirements" chapter of the Devicetree Specification.
-    // https://www.devicetree.org/specifications/
+    // For an explanation why these nodes were introduced in the blob take a
+    // look at the "Device Node Requirements" chapter of the Devicetree
+    // Specification. https://www.devicetree.org/specifications/
 
     // Header or the root node as per above mentioned documentation.
     let root_node = fdt.begin_node("")?;
     fdt.property_string("compatible", "linux,dummy-virt")?;
-    // For info on #address-cells and size-cells read "Note about cells and address representation"
-    // from the above mentioned txt file.
+    // For info on #address-cells and size-cells read "Note about cells and
+    // address representation" from the above mentioned txt file.
     fdt.property_u32("#address-cells", ADDRESS_CELLS)?;
     fdt.property_u32("#size-cells", SIZE_CELLS)?;
     // This is not mandatory but we use it to point the root node to the node
@@ -158,7 +186,10 @@ pub fn create_fdt<T: DeviceInfoForFdt + Clone + Debug, S: BuildHasher, M: GuestM
     Ok(fdt_final)
 }
 
-pub fn write_fdt_to_memory<M: GuestMemoryBackend>(fdt_final: &[u8], guest_mem: &M) -> Result<()> {
+pub fn write_fdt_to_memory<M: GuestMemoryBackend>(
+    fdt_final: &[u8],
+    guest_mem: &M,
+) -> Result<()> {
     if fdt_final.len() as u64 > super::layout::FDT_MAX_SIZE {
         return Err(Error::FdtTooLarge(
             fdt_final.len(),
@@ -172,7 +203,8 @@ pub fn write_fdt_to_memory<M: GuestMemoryBackend>(fdt_final: &[u8], guest_mem: &
     Ok(())
 }
 
-// Following are the auxiliary function for creating the different nodes that we append to our FDT.
+// Following are the auxiliary function for creating the different nodes that we
+// append to our FDT.
 fn create_cpu_nodes(
     fdt: &mut FdtWriter,
     vcpu_mpidr: &[u64],
@@ -189,8 +221,10 @@ fn create_cpu_nodes(
     let (threads_per_core, cores_per_die, dies_per_package, packages) =
         vcpu_topology.unwrap_or((1, 1, 1, 1));
     let cores_per_package = cores_per_die * dies_per_package;
-    let max_cpus: u32 =
-        threads_per_core as u32 * cores_per_die as u32 * dies_per_package as u32 * packages as u32;
+    let max_cpus: u32 = threads_per_core as u32
+        * cores_per_die as u32
+        * dies_per_package as u32
+        * packages as u32;
 
     // Add cache info.
     let cache_exist = cache_topology.is_some();
@@ -217,9 +251,12 @@ fn create_cpu_nodes(
     // When a guest kernel does not boot under "acpi=force" mode it can
     // hang due to conflicting numa information present in FDT which
     // does not support Generic Initiators
-    let has_generic_initiator = numa_nodes.values().any(|node| node.device_id.is_some());
+    let has_generic_initiator =
+        numa_nodes.values().any(|node| node.device_id.is_some());
     if has_generic_initiator {
-        info!("Skipping NUMA CPU node encoding in FDT with Generic Initiator devices");
+        info!(
+            "Skipping NUMA CPU node encoding in FDT with Generic Initiator devices"
+        );
     }
 
     for (cpu_id, mpidr) in vcpu_mpidr.iter().enumerate().take(num_cpus) {
@@ -228,11 +265,12 @@ fn create_cpu_nodes(
         fdt.property_string("device_type", "cpu")?;
         fdt.property_string("compatible", "arm,arm-v8")?;
         if num_cpus > 1 {
-            // This is required on armv8 64-bit. See aforementioned documentation.
+            // This is required on armv8 64-bit. See aforementioned
+            // documentation.
             fdt.property_string("enable-method", "psci")?;
         }
-        // Set the field to first 24 bits of the MPIDR - Multiprocessor Affinity Register.
-        // See http://infocenter.arm.com/help/index.jsp?topic=/com.arm.doc.ddi0488c/BABHBJCI.html.
+        // Set the field to first 24 bits of the MPIDR - Multiprocessor Affinity
+        // Register. See http://infocenter.arm.com/help/index.jsp?topic=/com.arm.doc.ddi0488c/BABHBJCI.html.
         fdt.property_u32("reg", (mpidr & 0x7FFFFF) as u32)?;
         fdt.property_u32("phandle", cpu_id as u32 + FIRST_VCPU_PHANDLE)?;
 
@@ -260,17 +298,25 @@ fn create_cpu_nodes(
             if l2_cache_size != 0 && !l2_cache_shared {
                 fdt.property_u32(
                     "next-level-cache",
-                    cpu_id as u32 + max_cpus + FIRST_VCPU_PHANDLE + L2_CACHE_PHANDLE,
+                    cpu_id as u32
+                        + max_cpus
+                        + FIRST_VCPU_PHANDLE
+                        + L2_CACHE_PHANDLE,
                 )?;
 
                 let l2_cache_name = "l2-cache0";
                 let l2_cache_node = fdt.begin_node(l2_cache_name)?;
-                // PHANDLE is used to mark device node, and PHANDLE is unique. To avoid phandle
-                // conflicts with other device nodes, consider the previous CPU PHANDLE, so the
-                // CPU L2 cache PHANDLE must start from the largest CPU PHANDLE plus 1.
+                // PHANDLE is used to mark device node, and PHANDLE is unique.
+                // To avoid phandle conflicts with other device
+                // nodes, consider the previous CPU PHANDLE, so the
+                // CPU L2 cache PHANDLE must start from the largest CPU PHANDLE
+                // plus 1.
                 fdt.property_u32(
                     "phandle",
-                    cpu_id as u32 + max_cpus + FIRST_VCPU_PHANDLE + L2_CACHE_PHANDLE,
+                    cpu_id as u32
+                        + max_cpus
+                        + FIRST_VCPU_PHANDLE
+                        + L2_CACHE_PHANDLE,
                 )?;
 
                 fdt.property_string("compatible", "cache")?;
@@ -280,7 +326,8 @@ fn create_cpu_nodes(
                 fdt.property_u32("cache-level", 2)?;
 
                 if l3_cache_size != 0 && l3_cache_shared {
-                    let package_id: u32 = cpu_id as u32 / cores_per_package as u32;
+                    let package_id: u32 =
+                        cpu_id as u32 / cores_per_package as u32;
                     fdt.property_u32(
                         "next-level-cache",
                         package_id
@@ -299,15 +346,17 @@ fn create_cpu_nodes(
         fdt.end_node(cpu_node)?;
     }
 
-    if cache_exist && l3_cache_size != 0 && !l2_cache_shared && l3_cache_shared {
+    if cache_exist && l3_cache_size != 0 && !l2_cache_shared && l3_cache_shared
+    {
         let mut i: u32 = 0;
         while i < packages.into() {
             let l3_cache_name = format!("l3-cache{i}");
             let l3_cache_node = fdt.begin_node(&l3_cache_name)?;
-            // ARM L3 cache is generally shared within the package (socket), so the
-            // L3 cache node pointed to by the CPU in the package has the same L3
-            // cache PHANDLE. The L3 cache phandle must start from the largest L2
-            // cache PHANDLE plus 1 to avoid duplication.
+            // ARM L3 cache is generally shared within the package (socket), so
+            // the L3 cache node pointed to by the CPU in the
+            // package has the same L3 cache PHANDLE. The L3 cache
+            // phandle must start from the largest L2 cache PHANDLE
+            // plus 1 to avoid duplication.
             fdt.property_u32(
                 "phandle",
                 i + num_cpus as u32
@@ -330,7 +379,8 @@ fn create_cpu_nodes(
     }
 
     if let Some(topology) = vcpu_topology {
-        let (threads_per_core, cores_per_die, dies_per_package, packages) = topology;
+        let (threads_per_core, cores_per_die, dies_per_package, packages) =
+            topology;
         let cores_per_package = cores_per_die * dies_per_package;
         let cpu_map_node = fdt.begin_node("cpu-map")?;
 
@@ -339,8 +389,9 @@ fn create_cpu_nodes(
             let package_name = format!("socket{package_idx}");
             let package_node = fdt.begin_node(&package_name)?;
 
-            // Cluster is the container of cores, and it is mandatory in the CPU topology.
-            // Add a default "cluster0" in each socket/package.
+            // Cluster is the container of cores, and it is mandatory in the CPU
+            // topology. Add a default "cluster0" in each
+            // socket/package.
             let cluster_node = fdt.begin_node("cluster0")?;
 
             for core_idx in 0..cores_per_package {
@@ -350,10 +401,14 @@ fn create_cpu_nodes(
                 for thread_idx in 0..threads_per_core {
                     let thread_name = format!("thread{thread_idx}");
                     let thread_node = fdt.begin_node(&thread_name)?;
-                    let cpu_idx = threads_per_core * cores_per_package * package_idx
-                        + threads_per_core * core_idx
-                        + thread_idx;
-                    fdt.property_u32("cpu", cpu_idx as u32 + FIRST_VCPU_PHANDLE)?;
+                    let cpu_idx =
+                        threads_per_core * cores_per_package * package_idx
+                            + threads_per_core * core_idx
+                            + thread_idx;
+                    fdt.property_u32(
+                        "cpu",
+                        cpu_idx as u32 + FIRST_VCPU_PHANDLE,
+                    )?;
                     fdt.end_node(thread_node)?;
                 }
 
@@ -364,7 +419,9 @@ fn create_cpu_nodes(
         }
         fdt.end_node(cpu_map_node)?;
     } else {
-        debug!("Boot using device tree, CPU topology is not (correctly) specified");
+        debug!(
+            "Boot using device tree, CPU topology is not (correctly) specified"
+        );
     }
 
     fdt.end_node(cpus_node)?;
@@ -379,9 +436,12 @@ fn create_memory_node<M: GuestMemoryBackend>(
 ) -> FdtWriterResult<()> {
     // See https://github.com/torvalds/linux/blob/58ae0b51506802713aa0e9956d1853ba4c722c98/Documentation/devicetree/bindings/numa.txt
     // for NUMA setting in memory node.
-    let has_generic_initiator = numa_nodes.values().any(|node| node.device_id.is_some());
+    let has_generic_initiator =
+        numa_nodes.values().any(|node| node.device_id.is_some());
     if has_generic_initiator {
-        info!("Skipping NUMA memory node encoding in FDT with Generic Initiator devices");
+        info!(
+            "Skipping NUMA memory node encoding in FDT with Generic Initiator devices"
+        );
     }
     // Skipping NUMA encoding in FDT when Generic Initiator devices
     // are present allowed guest kernels to boot and
@@ -393,7 +453,8 @@ fn create_memory_node<M: GuestMemoryBackend>(
             // Each memory zone of numa will have its own memory node, but
             // different numa nodes should not share same memory zones.
             for memory_region in numa_node.memory_regions.iter() {
-                let memory_region_start_addr: u64 = memory_region.start_addr().raw_value();
+                let memory_region_start_addr: u64 =
+                    memory_region.start_addr().raw_value();
                 let memory_region_size: u64 = memory_region.size() as u64;
                 mem_reg_prop.push(memory_region_start_addr);
                 mem_reg_prop.push(memory_region_size);
@@ -413,14 +474,17 @@ fn create_memory_node<M: GuestMemoryBackend>(
             }
         }
     } else {
-        // Note: memory regions from "GuestMemoryBackend" are sorted and non-zero sized.
+        // Note: memory regions from "GuestMemoryBackend" are sorted and
+        // non-zero sized.
         let ram_regions = {
             let mut ram_regions = Vec::new();
             let mut current_start = guest_mem
                 .iter()
                 .next()
                 .map(GuestMemoryRegion::start_addr)
-                .expect("GuestMemoryBackend must have one memory region at least")
+                .expect(
+                    "GuestMemoryBackend must have one memory region at least",
+                )
                 .raw_value();
             let mut current_end = current_start;
 
@@ -458,7 +522,8 @@ fn create_memory_node<M: GuestMemoryBackend>(
                 .first()
                 .expect("There should be at last one memory region");
             let ram_start = super::layout::RAM_START.raw_value();
-            let mem_32bit_reserved_start = super::layout::MEM_32BIT_RESERVED_START.raw_value();
+            let mem_32bit_reserved_start =
+                super::layout::MEM_32BIT_RESERVED_START.raw_value();
 
             #[expect(clippy::panic, reason = "memory layout invariant")]
             if !((first_region_start <= &ram_start)
@@ -481,7 +546,9 @@ fn create_memory_node<M: GuestMemoryBackend>(
         }
 
         // Create the memory map entry for memory region after the gap if any
-        if let Some((second_region_start, second_region_end)) = ram_regions.get(1) {
+        if let Some((second_region_start, second_region_end)) =
+            ram_regions.get(1)
+        {
             let ram_64bit_start = super::layout::RAM_64BIT_START.raw_value();
 
             #[expect(clippy::panic, reason = "memory layout invariant")]
@@ -514,17 +581,24 @@ fn create_chosen_node(
     fdt.property_string("bootargs", cmdline)?;
 
     if let Some(size) = uefi_mmap_size {
-        fdt.property_u64("linux,uefi-system-table", super::layout::EFI_TABLES_START.0)?;
+        fdt.property_u64(
+            "linux,uefi-system-table",
+            super::layout::EFI_TABLES_START.0,
+        )?;
         fdt.property_u64("linux,uefi-mmap-start", uefi::MEMORY_MAP_START.0)?;
         fdt.property_u32("linux,uefi-mmap-size", size)?;
-        fdt.property_u32("linux,uefi-mmap-desc-size", uefi::MEMORY_DESCRIPTOR_SIZE)?;
+        fdt.property_u32(
+            "linux,uefi-mmap-desc-size",
+            uefi::MEMORY_DESCRIPTOR_SIZE,
+        )?;
         fdt.property_u32("linux,uefi-mmap-desc-ver", 1)?;
         fdt.property_u32("linux,uefi-secure-boot", 2)?;
     }
 
     if let Some(initrd_config) = initrd {
         let initrd_start = initrd_config.address.raw_value();
-        let initrd_end = initrd_config.address.raw_value() + initrd_config.size as u64;
+        let initrd_end =
+            initrd_config.address.raw_value() + initrd_config.size as u64;
         fdt.property_u64("linux,initrd-start", initrd_start)?;
         fdt.property_u64("linux,initrd-end", initrd_end)?;
     }
@@ -534,7 +608,10 @@ fn create_chosen_node(
     Ok(())
 }
 
-fn create_gic_node(fdt: &mut FdtWriter, gic_device: &Arc<Mutex<dyn Vgic>>) -> FdtWriterResult<()> {
+fn create_gic_node(
+    fdt: &mut FdtWriter,
+    gic_device: &Arc<Mutex<dyn Vgic>>,
+) -> FdtWriterResult<()> {
     let gic_device = gic_device.lock().unwrap();
     let gic_reg_prop = gic_device.device_properties();
 
@@ -543,8 +620,8 @@ fn create_gic_node(fdt: &mut FdtWriter, gic_device: &Arc<Mutex<dyn Vgic>>) -> Fd
     fdt.property_string("compatible", gic_device.fdt_compatibility())?;
     fdt.property_null("interrupt-controller")?;
     // "interrupt-cells" field specifies the number of cells needed to encode an
-    // interrupt source. The type shall be a <u32> and the value shall be 3 if no PPI affinity description
-    // is required.
+    // interrupt source. The type shall be a <u32> and the value shall be 3 if
+    // no PPI affinity description is required.
     fdt.property_u32("#interrupt-cells", 3)?;
     fdt.property_array_u64("reg", &gic_reg_prop)?;
     fdt.property_u32("phandle", GIC_PHANDLE)?;
@@ -583,10 +660,11 @@ fn create_gic_node(fdt: &mut FdtWriter, gic_device: &Arc<Mutex<dyn Vgic>>) -> Fd
 }
 
 fn create_clock_node(fdt: &mut FdtWriter) -> FdtWriterResult<()> {
-    // The Advanced Peripheral Bus (APB) is part of the Advanced Microcontroller Bus Architecture
-    // (AMBA) protocol family. It defines a low-cost interface that is optimized for minimal power
-    // consumption and reduced interface complexity.
-    // PCLK is the clock source and this node defines exactly the clock for the APB.
+    // The Advanced Peripheral Bus (APB) is part of the Advanced Microcontroller
+    // Bus Architecture (AMBA) protocol family. It defines a low-cost
+    // interface that is optimized for minimal power consumption and reduced
+    // interface complexity. PCLK is the clock source and this node defines
+    // exactly the clock for the APB.
     let clock_node = fdt.begin_node("apb-pclk")?;
     fdt.property_string("compatible", "fixed-clock")?;
     fdt.property_u32("#clock-cells", 0x0)?;
@@ -632,7 +710,8 @@ fn create_psci_node(fdt: &mut FdtWriter, nested: bool) -> FdtWriterResult<()> {
     fdt.property_string("compatible", compatible)?;
     // Two methods available: hvc and smc.
     // Regular EL1 guests use the HVC conduit.
-    // With nested virtualisation, L1 guests need to use SMC as HVC is forwarded to vEL2.
+    // With nested virtualisation, L1 guests need to use SMC as HVC is forwarded
+    // to vEL2.
     fdt.property_string("method", if nested { "smc" } else { "hvc" })?;
     fdt.end_node(psci_node)?;
 
@@ -646,7 +725,8 @@ fn create_virtio_node<T: DeviceInfoForFdt + Clone + Debug>(
     let device_reg_prop = [dev_info.addr(), dev_info.length()];
     let irq = [GIC_FDT_IRQ_TYPE_SPI, dev_info.irq(), IRQ_TYPE_EDGE_RISING];
 
-    let virtio_node = fdt.begin_node(&format!("virtio_mmio@{:x}", dev_info.addr()))?;
+    let virtio_node =
+        fdt.begin_node(&format!("virtio_mmio@{:x}", dev_info.addr()))?;
     fdt.property_string("compatible", "virtio,mmio")?;
     fdt.property_array_u64("reg", &device_reg_prop)?;
     fdt.property_array_u32("interrupts", &irq)?;
@@ -668,7 +748,8 @@ fn create_serial_node<T: DeviceInfoForFdt + Clone + Debug>(
         IRQ_TYPE_EDGE_RISING,
     ];
 
-    let serial_node = fdt.begin_node(&format!("pl011@{:x}", dev_info.addr()))?;
+    let serial_node =
+        fdt.begin_node(&format!("pl011@{:x}", dev_info.addr()))?;
     fdt.property("compatible", compatible)?;
     fdt.property_array_u64("reg", &serial_reg_prop)?;
     fdt.property_u32("clocks", CLOCK_PHANDLE)?;
@@ -749,7 +830,8 @@ fn create_fw_cfg_node<T: DeviceInfoForFdt + Clone + Debug>(
     dev_info: &T,
 ) -> FdtWriterResult<()> {
     // FwCfg node
-    let fw_cfg_node = fdt.begin_node(&format!("fw-cfg@{:x}", dev_info.addr()))?;
+    let fw_cfg_node =
+        fdt.begin_node(&format!("fw-cfg@{:x}", dev_info.addr()))?;
     fdt.property("compatible", b"qemu,fw-cfg-mmio\0")?;
     fdt.property_array_u64("reg", &[dev_info.addr(), dev_info.length()])?;
     fdt.property_null("dma-coherent")?;
@@ -778,11 +860,13 @@ fn create_devices_node<T: DeviceInfoForFdt + Clone + Debug, S: BuildHasher>(
         }
     }
 
-    // Sort out virtio devices by address from low to high and insert them into fdt table.
+    // Sort out virtio devices by address from low to high and insert them into
+    // fdt table.
     ordered_virtio_device.sort_by_key(|&a| a.addr());
-    // Current address allocation strategy in cloud-hypervisor is: the first created device
-    // will be allocated to higher address. Here we reverse the vector to make sure that
-    // the older created device will appear in front of the newer created device in FDT.
+    // Current address allocation strategy in cloud-hypervisor is: the first
+    // created device will be allocated to higher address. Here we reverse
+    // the vector to make sure that the older created device will appear in
+    // front of the newer created device in FDT.
     ordered_virtio_device.reverse();
     for ordered_device_info in ordered_virtio_device.drain(..) {
         create_virtio_node(fdt, ordered_device_info)?;
@@ -812,21 +896,24 @@ fn create_pci_nodes(
     virtio_iommu_devices: Option<(u32, &[u32])>,
 ) -> FdtWriterResult<()> {
     // Add node for PCIe controller.
-    // See Documentation/devicetree/bindings/pci/host-generic-pci.txt in the kernel
-    // and https://elinux.org/Device_Tree_Usage.
+    // See Documentation/devicetree/bindings/pci/host-generic-pci.txt in the
+    // kernel and https://elinux.org/Device_Tree_Usage.
     // In multiple PCI segments setup, each PCI segment needs a PCI node.
     for pci_device_info_elem in pci_device_info.iter() {
         // EDK2 requires the PCIe high space above 4G address.
-        // The actual space in CLH follows the RAM. If the RAM space is small, the PCIe high space
-        // could fall below 4G.
-        // Here we cut off PCI device space below 8G in FDT to workaround the EDK2 check.
-        // But the address written in ACPI is not impacted.
+        // The actual space in CLH follows the RAM. If the RAM space is small,
+        // the PCIe high space could fall below 4G.
+        // Here we cut off PCI device space below 8G in FDT to workaround the
+        // EDK2 check. But the address written in ACPI is not impacted.
         let (pci_device_base_64bit, pci_device_size_64bit) =
-            if pci_device_info_elem.pci_device_space_start < PCI_HIGH_BASE.raw_value() {
+            if pci_device_info_elem.pci_device_space_start
+                < PCI_HIGH_BASE.raw_value()
+            {
                 (
                     PCI_HIGH_BASE.raw_value(),
                     pci_device_info_elem.pci_device_space_size
-                        - (PCI_HIGH_BASE.raw_value() - pci_device_info_elem.pci_device_space_start),
+                        - (PCI_HIGH_BASE.raw_value()
+                            - pci_device_info_elem.pci_device_space_start),
                 )
             } else {
                 (
@@ -836,10 +923,12 @@ fn create_pci_nodes(
             };
         // There is no specific requirement of the 32bit MMIO range, and
         // therefore at least we can make these ranges 4K aligned.
-        let pci_device_size_32bit: u64 =
-            MEM_32BIT_DEVICES_SIZE / ((1 << 12) * pci_device_info.len() as u64) * (1 << 12);
+        let pci_device_size_32bit: u64 = MEM_32BIT_DEVICES_SIZE
+            / ((1 << 12) * pci_device_info.len() as u64)
+            * (1 << 12);
         let pci_device_base_32bit: u64 = MEM_32BIT_DEVICES_START.0
-            + pci_device_size_32bit * pci_device_info_elem.pci_segment_id as u64;
+            + pci_device_size_32bit
+                * pci_device_info_elem.pci_segment_id as u64;
 
         let ranges = [
             // io addresses. Since AArch64 will not use IO address,
@@ -852,7 +941,7 @@ fn create_pci_nodes(
             (MEM_PCI_IO_SIZE >> 32) as u32,
             MEM_PCI_IO_SIZE as u32,
             // mmio addresses
-            0x2000000,                            // (ss = 10: 32-bit memory space)
+            0x2000000, // (ss = 10: 32-bit memory space)
             (pci_device_base_32bit >> 32) as u32, // PCI address
             pci_device_base_32bit as u32,
             (pci_device_base_32bit >> 32) as u32, // CPU address
@@ -860,7 +949,7 @@ fn create_pci_nodes(
             (pci_device_size_32bit >> 32) as u32, // size
             pci_device_size_32bit as u32,
             // device addresses
-            0x3000000,                            // (ss = 11: 64-bit memory space)
+            0x3000000, // (ss = 11: 64-bit memory space)
             (pci_device_base_64bit >> 32) as u32, // PCI address
             pci_device_base_64bit as u32,
             (pci_device_base_64bit >> 32) as u32, // CPU address
@@ -875,19 +964,21 @@ fn create_pci_nodes(
         ];
         // See kernel document Documentation/devicetree/bindings/pci/pci-msi.txt
         let msi_map = [
-            // rid-base: A single cell describing the first RID matched by the entry.
+            // rid-base: A single cell describing the first RID matched by the
+            // entry.
             0x0,
             // msi-controller: A single phandle to an MSI controller.
             MSI_PHANDLE,
-            // msi-base: An msi-specifier describing the msi-specifier produced for the
-            // first RID matched by the entry.
+            // msi-base: An msi-specifier describing the msi-specifier produced
+            // for the first RID matched by the entry.
             (pci_device_info_elem.pci_segment_id as u32) << 8,
-            // length: A single cell describing how many consecutive RIDs are matched
-            // following the rid-base.
+            // length: A single cell describing how many consecutive RIDs are
+            // matched following the rid-base.
             0x100,
         ];
 
-        let pci_node_name = format!("pci@{:x}", pci_device_info_elem.mmio_config_address);
+        let pci_node_name =
+            format!("pci@{:x}", pci_device_info_elem.mmio_config_address);
         let pci_node = fdt.begin_node(&pci_node_name)?;
 
         fdt.property_string("compatible", "pci-host-ecam-generic")?;
@@ -909,7 +1000,8 @@ fn create_pci_nodes(
         fdt.property_u32("msi-parent", MSI_PHANDLE)?;
 
         if let Some((virtio_iommu_bdf, devices_bdf)) = virtio_iommu_devices {
-            // See kernel document Documentation/devicetree/bindings/pci/pci-iommu.txt
+            // See kernel document
+            // Documentation/devicetree/bindings/pci/pci-iommu.txt
             // for 'iommu-map' attribute setting.
             let mut iommu_map = Vec::new();
             for &device_bdf in devices_bdf {
@@ -917,10 +1009,16 @@ fn create_pci_nodes(
                 // BDF must be omitted from 'iommu-map'. See kernel document
                 // Documentation/devicetree/bindings/virtio/pci-iommu.yaml.
                 if device_bdf != virtio_iommu_bdf
-                    && (device_bdf >> 16) as u16 == pci_device_info_elem.pci_segment_id
+                    && (device_bdf >> 16) as u16
+                        == pci_device_info_elem.pci_segment_id
                 {
                     let rid = device_bdf & 0xffff;
-                    iommu_map.extend_from_slice(&[rid, VIRTIO_IOMMU_PHANDLE, device_bdf, 1]);
+                    iommu_map.extend_from_slice(&[
+                        rid,
+                        VIRTIO_IOMMU_PHANDLE,
+                        device_bdf,
+                        1,
+                    ]);
                 }
             }
             if !iommu_map.is_empty() {
@@ -928,16 +1026,20 @@ fn create_pci_nodes(
             }
 
             if pci_device_info_elem.pci_segment_id == 0 {
-                // See kernel document Documentation/devicetree/bindings/virtio/iommu.txt
+                // See kernel document
+                // Documentation/devicetree/bindings/virtio/iommu.txt
                 // for virtio-iommu node settings.
-                let virtio_iommu_node_name = format!("virtio_iommu@{virtio_iommu_bdf:x}");
-                let virtio_iommu_node = fdt.begin_node(&virtio_iommu_node_name)?;
+                let virtio_iommu_node_name =
+                    format!("virtio_iommu@{virtio_iommu_bdf:x}");
+                let virtio_iommu_node =
+                    fdt.begin_node(&virtio_iommu_node_name)?;
                 fdt.property_u32("#iommu-cells", 1)?;
                 fdt.property_string("compatible", "virtio,pci-iommu")?;
 
                 // 'reg' is a five-cell address encoded as
-                // (phys.hi phys.mid phys.lo size.hi size.lo). phys.hi should contain the
-                // device's BDF as 0b00000000 bbbbbbbb dddddfff 00000000. The other cells
+                // (phys.hi phys.mid phys.lo size.hi size.lo). phys.hi should
+                // contain the device's BDF as 0b00000000
+                // bbbbbbbb dddddfff 00000000. The other cells
                 // should be zero.
                 let reg = [virtio_iommu_bdf << 8, 0_u32, 0_u32, 0_u32, 0_u32];
                 fdt.property_array_u32("reg", &reg)?;
@@ -953,13 +1055,20 @@ fn create_pci_nodes(
     Ok(())
 }
 
-fn create_distance_map_node(fdt: &mut FdtWriter, numa_nodes: &NumaNodes) -> FdtWriterResult<()> {
+fn create_distance_map_node(
+    fdt: &mut FdtWriter,
+    numa_nodes: &NumaNodes,
+) -> FdtWriterResult<()> {
     // When Generic Initiator nodes are present, skip ALL FDT NUMA information.
-    // Let ACPI (which supports Generic Initiator via SRAT Type 5) handle the entire NUMA topology.
-    // FDT cannot represent Generic Initiator nodes, and mixing FDT + ACPI NUMA info causes conflicts.
-    let has_generic_initiator = numa_nodes.values().any(|node| node.device_id.is_some());
+    // Let ACPI (which supports Generic Initiator via SRAT Type 5) handle the
+    // entire NUMA topology. FDT cannot represent Generic Initiator nodes,
+    // and mixing FDT + ACPI NUMA info causes conflicts.
+    let has_generic_initiator =
+        numa_nodes.values().any(|node| node.device_id.is_some());
     if has_generic_initiator {
-        info!("Skipping NUMA distance map encoding in FDT with Generic Initiator devices");
+        info!(
+            "Skipping NUMA distance map encoding in FDT with Generic Initiator devices"
+        );
         return Ok(());
     }
     // At this point, we know there are no Generic Initiator nodes
@@ -997,17 +1106,19 @@ fn create_distance_map_node(fdt: &mut FdtWriter, numa_nodes: &NumaNodes) -> FdtW
 
             distance_matrix.push(*numa_id);
             distance_matrix.push(*dest_numa_id);
-            // Use user-specified distance, checking both directions for symmetry
-            let distance = if let Some(&dist) = numa_node.distances.get(dest_numa_id) {
-                // Forward direction: current node -> dest node
-                dist
-            } else if let Some(dest_node) = numa_nodes.get(dest_numa_id) {
-                // Reverse direction for symmetry: dest node -> current node
-                dest_node.distances.get(numa_id).copied().unwrap_or(20)
-            } else {
-                // Default distance when neither direction is specified
-                20
-            };
+            // Use user-specified distance, checking both directions for
+            // symmetry
+            let distance =
+                if let Some(&dist) = numa_node.distances.get(dest_numa_id) {
+                    // Forward direction: current node -> dest node
+                    dist
+                } else if let Some(dest_node) = numa_nodes.get(dest_numa_id) {
+                    // Reverse direction for symmetry: dest node -> current node
+                    dest_node.distances.get(numa_id).copied().unwrap_or(20)
+                } else {
+                    // Default distance when neither direction is specified
+                    20
+                };
             distance_matrix.push(distance as u32);
         }
     }
@@ -1039,7 +1150,8 @@ fn print_node(node: FdtNode<'_, '_>, n_spaces: usize) {
 
         // If the property is 'compatible', its value requires special handling.
         // The u8 array could contain multiple null-terminated strings.
-        // We copy the original array and simply replace all 'null' characters with spaces.
+        // We copy the original array and simply replace all 'null' characters
+        // with spaces.
         let value = if name == "compatible" {
             let mut compatible = vec![0u8; 256];
             let handled_value = property
@@ -1076,7 +1188,8 @@ fn print_node(node: FdtNode<'_, '_>, n_spaces: usize) {
             );
         } else {
             let (chunks, _) = value.as_chunks::<4>();
-            let array: Vec<u32> = chunks.iter().map(|c| u32::from_be_bytes(*c)).collect();
+            let array: Vec<u32> =
+                chunks.iter().map(|c| u32::from_be_bytes(*c)).collect();
             debug!(
                 "{:indent$}{} : {:X?}",
                 "",
@@ -1140,7 +1253,10 @@ mod tests {
     }
 
     // Helper function to create a simple NumaNode for testing
-    fn create_test_numa_node(cpus: Vec<u32>, device_id: Option<String>) -> NumaNode {
+    fn create_test_numa_node(
+        cpus: Vec<u32>,
+        device_id: Option<String>,
+    ) -> NumaNode {
         NumaNode {
             memory_regions: Vec::new(),
             hotplug_regions: Vec::new(),

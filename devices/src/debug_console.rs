@@ -7,11 +7,16 @@
 
 use std::io;
 use std::io::Write;
-use std::sync::{Arc, Barrier};
+use std::sync::Arc;
+use std::sync::Barrier;
 
 use log::error;
 use vm_device::BusDevice;
-use vm_migration::{ComponentError, Migratable, Pausable, Snapshot, Snapshottable};
+use vm_migration::ComponentError;
+use vm_migration::Migratable;
+use vm_migration::Pausable;
+use vm_migration::Snapshot;
+use vm_migration::Snapshottable;
 
 /// I/O-port.
 pub const DEFAULT_PORT: u64 = 0xe9;
@@ -39,7 +44,12 @@ impl DebugConsole {
 impl BusDevice for DebugConsole {
     fn read(&mut self, _base: u64, _offset: u64, _data: &mut [u8]) {}
 
-    fn write(&mut self, _base: u64, _offset: u64, data: &[u8]) -> Option<Arc<Barrier>> {
+    fn write(
+        &mut self,
+        _base: u64,
+        _offset: u64,
+        data: &[u8],
+    ) -> Option<Arc<Barrier>> {
         if let Err(e) = self.out.write_all(data) {
             // unlikely
             error!("debug-console: failed writing data: {e}");

@@ -2,7 +2,8 @@
 //
 // Portions Copyright 2019 Intel Corporation. All Rights Reserved.
 //
-// Portions Copyright 2018 Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// Portions Copyright 2018 Amazon.com, Inc. or its affiliates. All Rights
+// Reserved.
 //
 // Portions Copyright 2017 The Chromium OS Authors. All rights reserved.
 //
@@ -41,8 +42,12 @@ mod tests {
 
     #[test]
     fn test_backend_argument() {
-        let cli = Cli::try_parse_from(["backend", "--block-backend", "socket=/tmp/backend"])
-            .expect("the backend option should parse");
+        let cli = Cli::try_parse_from([
+            "backend",
+            "--block-backend",
+            "socket=/tmp/backend",
+        ])
+        .expect("the backend option should parse");
         assert_eq!(cli.block_backend, "socket=/tmp/backend");
         assert!(Cli::try_parse_from(["backend"]).is_err());
     }

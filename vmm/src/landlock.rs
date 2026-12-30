@@ -3,15 +3,23 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::io::Error as IoError;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::path::PathBuf;
 use std::str::FromStr;
 
+use landlock::ABI;
+use landlock::Access;
+use landlock::AccessFs;
+use landlock::BitFlags;
+use landlock::Compatible;
+use landlock::Ruleset;
+use landlock::RulesetAttr;
+use landlock::RulesetCreated;
+use landlock::RulesetCreatedAttr;
+use landlock::RulesetError;
 #[cfg(test)]
 use landlock::make_bitflags;
-use landlock::{
-    ABI, Access, AccessFs, BitFlags, Compatible, Ruleset, RulesetAttr, RulesetCreated,
-    RulesetCreatedAttr, RulesetError, path_beneath_rules,
-};
+use landlock::path_beneath_rules;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -70,7 +78,11 @@ impl FromStr for LandlockAccess {
             match c {
                 'r' => access |= AccessFs::from_read(ABI),
                 'w' => access |= AccessFs::from_write(ABI),
-                _ => return Err(LandlockError::InvalidLandlockAccess(s.to_owned())),
+                _ => {
+                    return Err(LandlockError::InvalidLandlockAccess(
+                        s.to_owned(),
+                    ));
+                }
             }
         }
         Ok(LandlockAccess { access })
@@ -90,9 +102,11 @@ impl Landlock {
             .map_err(LandlockError::CreateRuleset)?
             .set_compatibility(landlock::CompatLevel::HardRequirement);
 
-        // By default, rulesets are created in `BestEffort` mode. This lets Landlock
-        // to enable all the supported rules and silently ignore the unsupported ones.
-        let ruleset = def_ruleset.create().map_err(LandlockError::CreateRuleset)?;
+        // By default, rulesets are created in `BestEffort` mode. This lets
+        // Landlock to enable all the supported rules and silently
+        // ignore the unsupported ones.
+        let ruleset =
+            def_ruleset.create().map_err(LandlockError::CreateRuleset)?;
 
         Ok(Landlock { ruleset })
     }
@@ -102,9 +116,10 @@ impl Landlock {
         path: &Path,
         access: BitFlags<AccessFs>,
     ) -> Result<(), LandlockError> {
-        // path_beneath_rules in landlock crate handles file and directory access rules.
-        // Incoming path/s are passed to path_beneath_rules, so that we don't
-        // have to worry about the type of the path.
+        // path_beneath_rules in landlock crate handles file and directory
+        // access rules. Incoming path/s are passed to
+        // path_beneath_rules, so that we don't have to worry about the
+        // type of the path.
         let paths = vec![&path];
         let path_beneath_rules = path_beneath_rules(paths, access);
         self.ruleset

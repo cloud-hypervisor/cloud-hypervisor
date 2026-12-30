@@ -8,25 +8,39 @@
 //! Handles routing to devices in an address space.
 
 use std::cmp::Ordering;
-use std::collections::btree_map::{BTreeMap, Entry};
-use std::sync::{Arc, Barrier, Mutex, RwLock, Weak};
-use std::{convert, io, ptr, result};
+use std::collections::btree_map::BTreeMap;
+use std::collections::btree_map::Entry;
+use std::convert;
+use std::io;
+use std::ptr;
+use std::result;
+use std::sync::Arc;
+use std::sync::Barrier;
+use std::sync::Mutex;
+use std::sync::RwLock;
+use std::sync::Weak;
 
 use thiserror::Error;
 
 const BUS_DEFAULT_READ_VALUE: u8 = 0x00;
 const BUS_UNASSIGNED_READ_VALUE: u8 = 0xff;
 
-/// Trait for devices that respond to reads or writes in an arbitrary address space.
+/// Trait for devices that respond to reads or writes in an arbitrary address
+/// space.
 ///
-/// The device does not care where it exists in address space as each method is only given an offset
-/// into its allocated portion of address space.
+/// The device does not care where it exists in address space as each method is
+/// only given an offset into its allocated portion of address space.
 #[expect(unused_variables)]
 pub trait BusDevice: Send {
     /// Reads at `offset` from this device
     fn read(&mut self, base: u64, offset: u64, data: &mut [u8]) {}
     /// Writes at `offset` into this device
-    fn write(&mut self, base: u64, offset: u64, data: &[u8]) -> Option<Arc<Barrier>> {
+    fn write(
+        &mut self,
+        base: u64,
+        offset: u64,
+        data: &[u8],
+    ) -> Option<Arc<Barrier>> {
         None
     }
 }
@@ -36,7 +50,12 @@ pub trait BusDeviceSync: Send + Sync {
     /// Reads at `offset` from this device
     fn read(&self, base: u64, offset: u64, data: &mut [u8]) {}
     /// Writes at `offset` into this device
-    fn write(&self, base: u64, offset: u64, data: &[u8]) -> Option<Arc<Barrier>> {
+    fn write(
+        &self,
+        base: u64,
+        offset: u64,
+        data: &[u8],
+    ) -> Option<Arc<Barrier>> {
         None
     }
 }
@@ -49,7 +68,12 @@ impl<B: BusDevice> BusDeviceSync for Mutex<B> {
             .read(base, offset, data);
     }
     /// Writes at `offset` into this device
-    fn write(&self, base: u64, offset: u64, data: &[u8]) -> Option<Arc<Barrier>> {
+    fn write(
+        &self,
+        base: u64,
+        offset: u64,
+        data: &[u8],
+    ) -> Option<Arc<Barrier>> {
         self.lock()
             .expect("Failed to acquire device lock")
             .write(base, offset, data)
@@ -87,7 +111,8 @@ impl convert::From<Error> for io::Error {
     }
 }
 
-/// Holds a base and length representing the address space occupied by a `BusDevice`.
+/// Holds a base and length representing the address space occupied by a
+/// `BusDevice`.
 ///
 /// * base - The address at which the range start.
 /// * len - The length of the range in bytes.
@@ -100,7 +125,8 @@ struct BusRange {
 impl BusRange {
     /// Returns true if there is overlap with the given range.
     pub(crate) fn overlaps(&self, base: u64, len: u64) -> bool {
-        self.base < base.saturating_add(len) && base < self.base.saturating_add(self.len)
+        self.base < base.saturating_add(len)
+            && base < self.base.saturating_add(self.len)
     }
 }
 
@@ -126,8 +152,9 @@ impl PartialOrd for BusRange {
 
 /// A device container for routing reads and writes over some address space.
 ///
-/// This doesn't have any restrictions on what kind of device or address space this applies to. The
-/// only restriction is that no two devices can overlap in this address space.
+/// This doesn't have any restrictions on what kind of device or address space
+/// this applies to. The only restriction is that no two devices can overlap in
+/// this address space.
 #[derive(Default)]
 pub struct Bus {
     devices: RwLock<BTreeMap<BusRange, Weak<dyn BusDeviceSync>>>,
@@ -141,7 +168,10 @@ impl Bus {
         }
     }
 
-    fn first_before(&self, addr: u64) -> Option<(BusRange, Arc<dyn BusDeviceSync>)> {
+    fn first_before(
+        &self,
+        addr: u64,
+    ) -> Option<(BusRange, Arc<dyn BusDeviceSync>)> {
         let devices = self.devices.read().unwrap();
         let (range, dev) = devices
             .range(..=BusRange { base: addr, len: 1 })
@@ -163,7 +193,12 @@ impl Bus {
     ///
     /// The bus will only hold a weak reference to the object.
     #[expect(clippy::needless_pass_by_value)]
-    pub fn insert(&self, device: Arc<dyn BusDeviceSync>, base: u64, len: u64) -> Result<()> {
+    pub fn insert(
+        &self,
+        device: Arc<dyn BusDeviceSync>,
+        base: u64,
+        len: u64,
+    ) -> Result<()> {
         if len == 0 {
             return Err(Error::ZeroSizedRange { base });
         }
@@ -173,8 +208,11 @@ impl Bus {
 
         let mut devices = self.devices.write().unwrap();
 
-        // Reject all cases where the new device's range overlaps with an existing device.
-        if let Some(existing) = devices.keys().find(|range| range.overlaps(base, len)) {
+        // Reject all cases where the new device's range overlaps with an
+        // existing device.
+        if let Some(existing) =
+            devices.keys().find(|range| range.overlaps(base, len))
+        {
             return Err(Error::Overlap {
                 new_base: base,
                 new_len: len,
@@ -288,15 +326,18 @@ impl Bus {
         Ok(())
     }
 
-    /// Reads data from the device that owns the range containing `addr` and puts it into `data`.
+    /// Reads data from the device that owns the range containing `addr` and
+    /// puts it into `data`.
     ///
-    /// Fills the buffer with BUS_DEFAULT_READ_VALUE before dispatching the read to the owning
-    /// device. Fills the buffer with BUS_UNASSIGNED_READ_VALUE if no device owns the range.
+    /// Fills the buffer with BUS_DEFAULT_READ_VALUE before dispatching the read
+    /// to the owning device. Fills the buffer with
+    /// BUS_UNASSIGNED_READ_VALUE if no device owns the range.
     pub fn read(&self, addr: u64, data: &mut [u8]) -> Result<()> {
         if let Some((base, offset, dev)) = self.resolve(addr) {
             // The Linux kernel doesn't zero the memory it gives us.
             data.fill(BUS_DEFAULT_READ_VALUE);
-            // OK to unwrap as lock() failing is a serious error condition and should panic.
+            // OK to unwrap as lock() failing is a serious error condition and
+            // should panic.
             dev.read(base, offset, data);
             Ok(())
         } else {
@@ -308,9 +349,14 @@ impl Bus {
     /// Writes `data` to the device that owns the range containing `addr`.
     ///
     /// Returns true on success, otherwise `data` is untouched.
-    pub fn write(&self, addr: u64, data: &[u8]) -> Result<Option<Arc<Barrier>>> {
+    pub fn write(
+        &self,
+        addr: u64,
+        data: &[u8],
+    ) -> Result<Option<Arc<Barrier>>> {
         if let Some((base, offset, dev)) = self.resolve(addr) {
-            // OK to unwrap as lock() failing is a serious error condition and should panic.
+            // OK to unwrap as lock() failing is a serious error condition and
+            // should panic.
             Ok(dev.write(base, offset, data))
         } else {
             Err(Error::UnassignedAddressRange(addr))
@@ -335,7 +381,12 @@ mod tests {
             }
         }
 
-        fn write(&self, _base: u64, offset: u64, data: &[u8]) -> Option<Arc<Barrier>> {
+        fn write(
+            &self,
+            _base: u64,
+            offset: u64,
+            data: &[u8],
+        ) -> Option<Arc<Barrier>> {
             for (i, v) in data.iter().enumerate() {
                 assert_eq!(*v, (offset as u8) + (i as u8));
             }

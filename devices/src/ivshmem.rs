@@ -4,22 +4,37 @@
 //
 
 use std::any::Any;
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Barrier};
-use std::{io, result};
+use std::io;
+use std::result;
+use std::sync::Arc;
+use std::sync::Barrier;
+use std::sync::atomic::AtomicU32;
+use std::sync::atomic::Ordering;
 
 use log::debug;
-use pci::{
-    PCI_CONFIGURATION_ID, PciBarConfiguration, PciBarPrefetchable, PciBarRegion, PciBarRegionType,
-    PciBdf, PciClassCode, PciConfiguration, PciDevice, PciDeviceError, PciSubclass,
-    UNASSIGNED_BAR_ADDRESS,
-};
-use serde::{Deserialize, Serialize};
+use pci::PCI_CONFIGURATION_ID;
+use pci::PciBarConfiguration;
+use pci::PciBarPrefetchable;
+use pci::PciBarRegion;
+use pci::PciBarRegionType;
+use pci::PciBdf;
+use pci::PciClassCode;
+use pci::PciConfiguration;
+use pci::PciDevice;
+use pci::PciDeviceError;
+use pci::PciSubclass;
+use pci::UNASSIGNED_BAR_ADDRESS;
+use serde::Deserialize;
+use serde::Serialize;
 use thiserror::Error;
 use vm_allocator::GuestRegion;
 use vm_device::Resource;
 use vm_memory::GuestAddress;
-use vm_migration::{ComponentError, Migratable, Pausable, Snapshot, Snapshottable};
+use vm_migration::ComponentError;
+use vm_migration::Migratable;
+use vm_migration::Pausable;
+use vm_migration::Snapshot;
+use vm_migration::Snapshottable;
 
 const IVSHMEM_BAR0_IDX: usize = 0;
 const IVSHMEM_BAR1_IDX: usize = 1;
@@ -89,8 +104,9 @@ impl IvshmemDevice {
         snapshot: Option<&Snapshot>,
     ) -> Result<Self, IvshmemError> {
         let region = PciBarRegion::new(region);
-        let pci_configuration_state = vm_migration::state_from_id(snapshot, PCI_CONFIGURATION_ID)
-            .map_err(IvshmemError::RetrievePciConfigurationState)?;
+        let pci_configuration_state =
+            vm_migration::state_from_id(snapshot, PCI_CONFIGURATION_ID)
+                .map_err(IvshmemError::RetrievePciConfigurationState)?;
 
         let state: Option<IvshmemDeviceState> = snapshot
             .as_ref()
@@ -168,7 +184,11 @@ impl PciDevice for IvshmemDevice {
                         IVSHMEM_DATA_BAR_IDX => {
                             data_bar_address = Some(base);
                         }
-                        _ => return Err(PciDeviceError::InvalidResource(resource)),
+                        _ => {
+                            return Err(PciDeviceError::InvalidResource(
+                                resource,
+                            ));
+                        }
                     },
                     _ => return Err(PciDeviceError::InvalidResource(resource)),
                 }
@@ -177,7 +197,9 @@ impl PciDevice for IvshmemDevice {
                 return Err(PciDeviceError::MissingResource(IVSHMEM_BAR0_IDX));
             }
             if data_bar_address.is_none() {
-                return Err(PciDeviceError::MissingResource(IVSHMEM_DATA_BAR_IDX));
+                return Err(PciDeviceError::MissingResource(
+                    IVSHMEM_DATA_BAR_IDX,
+                ));
             }
         }
 
@@ -195,7 +217,8 @@ impl PciDevice for IvshmemDevice {
         // BAR1 holds MSI-X table and PBA (only ivshmem-doorbell).
 
         // The data BAR maps the shared memory object
-        let data_bar_address = data_bar_address.unwrap_or(UNASSIGNED_BAR_ADDRESS);
+        let data_bar_address =
+            data_bar_address.unwrap_or(UNASSIGNED_BAR_ADDRESS);
         debug!("ivshmem data BAR address 0x{data_bar_address:x}");
 
         let data_bar = PciBarConfiguration::default()
@@ -206,12 +229,12 @@ impl PciDevice for IvshmemDevice {
             .set_prefetchable(PciBarPrefetchable::Prefetchable);
 
         if !restoring {
-            self.configuration
-                .add_pci_bar(&bar0)
-                .map_err(|e| PciDeviceError::IoRegistrationFailed(bar0_address, e))?;
-            self.configuration
-                .add_pci_bar(&data_bar)
-                .map_err(|e| PciDeviceError::IoRegistrationFailed(data_bar_address, e))?;
+            self.configuration.add_pci_bar(&bar0).map_err(|e| {
+                PciDeviceError::IoRegistrationFailed(bar0_address, e)
+            })?;
+            self.configuration.add_pci_bar(&data_bar).map_err(|e| {
+                PciDeviceError::IoRegistrationFailed(data_bar_address, e)
+            })?;
         }
 
         bars.push(bar0);
@@ -245,12 +268,19 @@ impl PciDevice for IvshmemDevice {
         match bar_idx {
             // BAR0 reads as zero for ivshmem-plain.
             IVSHMEM_BAR0_IDX => {}
-            IVSHMEM_DATA_BAR_IDX => debug!("Unexpected read ivshmem memory idx: {offset}"),
+            IVSHMEM_DATA_BAR_IDX => {
+                debug!("Unexpected read ivshmem memory idx: {offset}")
+            }
             _ => debug!("Invalid bar_idx: {bar_idx}"),
         }
     }
 
-    fn write_bar(&mut self, bar_idx: usize, offset: u64, _data: &[u8]) -> Option<Arc<Barrier>> {
+    fn write_bar(
+        &mut self,
+        bar_idx: usize,
+        offset: u64,
+        _data: &[u8],
+    ) -> Option<Arc<Barrier>> {
         debug!("write bar {bar_idx} offset {offset}");
         debug!("Unexpected write ivshmem memory idx: {offset}");
         None
@@ -290,13 +320,17 @@ impl Snapshottable for IvshmemDevice {
         self.id.clone()
     }
 
-    // The snapshot/restore (also live migration) support only work for ivshmem-plain mode.
-    // Additional work is needed for supporting ivshmem-doorbell.
+    // The snapshot/restore (also live migration) support only work for
+    // ivshmem-plain mode. Additional work is needed for supporting
+    // ivshmem-doorbell.
     fn snapshot(&mut self) -> result::Result<Snapshot, ComponentError> {
         let mut snapshot = Snapshot::new_from_state(&self.state())?;
 
         // Snapshot PciConfiguration
-        snapshot.add_snapshot(self.configuration.id(), self.configuration.snapshot()?);
+        snapshot.add_snapshot(
+            self.configuration.id(),
+            self.configuration.snapshot()?,
+        );
 
         Ok(snapshot)
     }

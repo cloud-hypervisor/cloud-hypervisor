@@ -2,29 +2,40 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 //
+use std::io;
+use std::result;
 use std::time::Instant;
-use std::{io, result};
 
 use acpi_tables::Aml;
-use acpi_tables::gas::{AccessSize, AddressSpace, GAS};
+use acpi_tables::gas::AccessSize;
+use acpi_tables::gas::AddressSpace;
+use acpi_tables::gas::GAS;
 use acpi_tables::rsdp::Rsdp;
 #[cfg(target_arch = "aarch64")]
 use acpi_tables::sdt::GenericAddress;
 use acpi_tables::sdt::Sdt;
 #[cfg(target_arch = "aarch64")]
 use arch::DeviceType;
+use arch::NumaNodes;
 #[cfg(target_arch = "aarch64")]
 use arch::aarch64::DeviceInfoForFdt;
-use arch::{NumaNodes, layout};
+use arch::layout;
 use bitflags::bitflags;
 #[cfg(target_arch = "aarch64")]
 use devices::iommu::Smmuv3AcpiInfo;
-use log::{info, warn};
+use log::info;
+use log::warn;
 use pci::PciBdf;
 use thiserror::Error;
 use tracer::trace_scoped;
-use vm_memory::{Address, Bytes, GuestAddress, GuestMemoryBackend, GuestMemoryRegion};
-use zerocopy::{FromBytes, Immutable, IntoBytes};
+use vm_memory::Address;
+use vm_memory::Bytes;
+use vm_memory::GuestAddress;
+use vm_memory::GuestMemoryBackend;
+use vm_memory::GuestMemoryRegion;
+use zerocopy::FromBytes;
+use zerocopy::Immutable;
+use zerocopy::IntoBytes;
 
 use crate::GuestRegion;
 use crate::cpu::CpuManager;
@@ -43,7 +54,9 @@ pub enum Error {
     #[error("Failed to write ACPI data to guest memory")]
     GuestMemory(#[source] vm_memory::GuestMemoryError),
 
-    #[error("ACPI tables of size {size:#x} exceed their reserved memory of {max:#x}")]
+    #[error(
+        "ACPI tables of size {size:#x} exceed their reserved memory of {max:#x}"
+    )]
     TablesTooLarge { size: u64, max: u64 },
 
     #[error("Failed to add ACPI data to fw_cfg")]
@@ -52,7 +65,10 @@ pub enum Error {
 
 pub(crate) type Result<T> = result::Result<T, Error>;
 
-fn next_table_address(address: GuestAddress, length: u64) -> Result<GuestAddress> {
+fn next_table_address(
+    address: GuestAddress,
+    length: u64,
+) -> Result<GuestAddress> {
     address.checked_add(length).ok_or(Error::AddressOverflow)
 }
 
@@ -134,7 +150,8 @@ struct ProcessorGiccAffinity {
 }
 
 // ACPI 6.6 Section 5.2.16.6 - Generic Initiator Affinity Structure
-// Associates devices (e.g., GPUs, NVMe, accelerators) with NUMA proximity domains
+// Associates devices (e.g., GPUs, NVMe, accelerators) with NUMA proximity
+// domains
 //
 // Device Handle Type values per ACPI 6.6 spec:
 //   0 = ACPI device handle (uses HID and UID)
@@ -211,7 +228,11 @@ bitflags! {
 }
 
 impl MemoryAffinity {
-    fn from_region(region: &GuestRegion, proximity_domain: u32, flags: MemAffinityFlags) -> Self {
+    fn from_region(
+        region: &GuestRegion,
+        proximity_domain: u32,
+        flags: MemAffinityFlags,
+    ) -> Self {
         Self::from_range(
             region.start_addr().raw_value(),
             region.len(),
@@ -324,7 +345,9 @@ fn create_facp_table(
     let mut facp = Sdt::new(*b"FACP", 276, 6, *b"CLOUDH", *b"CLOUDH  ", 1);
 
     {
-        if let Some(address) = device_manager.acpi_platform_addresses().reset_reg_address {
+        if let Some(address) =
+            device_manager.acpi_platform_addresses().reset_reg_address
+        {
             // RESET_REG
             facp.write(116, address);
             // RESET_VALUE
@@ -347,7 +370,9 @@ fn create_facp_table(
             facp.write(256, address);
         }
 
-        if let Some(address) = device_manager.acpi_platform_addresses().pm_timer_address {
+        if let Some(address) =
+            device_manager.acpi_platform_addresses().pm_timer_address
+        {
             // X_PM_TMR_BLK
             facp.write(208, address);
         }
@@ -368,8 +393,9 @@ fn create_facp_table(
     // Hypervisor Vendor Identity
     facp.write_bytes(268, b"CLOUDHYP");
 
-    // Windows' nested-Hyper-V hvloader rejects a HW-reduced FADT whose PM1a GAS is
-    // zero; point the blocks at unused ACPI I/O ports (conforming guests ignore them).
+    // Windows' nested-Hyper-V hvloader rejects a HW-reduced FADT whose PM1a GAS
+    // is zero; point the blocks at unused ACPI I/O ports (conforming guests
+    // ignore them).
     if legacy_acpi_pm1a {
         const PM1A_EVT_PORT: u16 = 0x60c;
         facp.write(56, PM1A_EVT_PORT as u32); // PM1a_EVT_BLK (0x38)
@@ -404,10 +430,16 @@ fn create_facp_table(
         let mut allocator = device_manager.allocator().lock().unwrap();
         for (port, len) in [(PM1A_EVT_PORT, 4u64), (PM1A_CNT_PORT, 2u64)] {
             if allocator
-                .allocate_io_addresses(Some(GuestAddress(port.into())), len, None)
+                .allocate_io_addresses(
+                    Some(GuestAddress(port.into())),
+                    len,
+                    None,
+                )
                 .is_none()
             {
-                warn!("Could not reserve PM1a I/O port {port:#x} advertised in the FADT");
+                warn!(
+                    "Could not reserve PM1a I/O port {port:#x} advertised in the FADT"
+                );
             }
         }
     }
@@ -517,7 +549,9 @@ fn create_srat_table(
                     proximity_domain,
                 ));
             } else {
-                warn!("Generic Initiator: device_id '{device_id}' not found in device manager");
+                warn!(
+                    "Generic Initiator: device_id '{device_id}' not found in device manager"
+                );
             }
         }
     }
@@ -621,7 +655,8 @@ fn create_dbg2_table(base_address: u64) -> Sdt {
                        12 /* BaseAddressRegister */ +
                        4 /* AddressSize */ +
                        namespace.len() as u16 + 1 /* zero-terminated */;
-    let tbl_len: u32 = debug_device_info_offset as u32 + debug_device_info_len as u32;
+    let tbl_len: u32 =
+        debug_device_info_offset as u32 + debug_device_info_len as u32;
     let mut dbg2 = Sdt::new(*b"DBG2", tbl_len, 0, *b"CLOUDH", *b"CHDBG2  ", 1);
 
     /* OffsetDbgDeviceInfo */
@@ -811,7 +846,10 @@ struct RcIdMapping {
 #[cfg(target_arch = "aarch64")]
 // Generate IORT table based on Spec Revision E.e:
 // https://developer.arm.com/documentation/den0049/ee/?lang=en
-fn create_iort_table(pci_segments: &[PciSegment], smmus: &[Smmuv3AcpiInfo]) -> (Sdt, Vec<u32>) {
+fn create_iort_table(
+    pci_segments: &[PciSegment],
+    smmus: &[Smmuv3AcpiInfo],
+) -> (Sdt, Vec<u32>) {
     const ACPI_IORT_HEADER_SIZE: u32 = 36;
     const DEVICE_IDS_PER_SEGMENT: usize = 256;
     const ACPI_IORT_NODE_ITS_GROUP: u8 = 0x00;
@@ -862,12 +900,13 @@ fn create_iort_table(pci_segments: &[PciSegment], smmus: &[Smmuv3AcpiInfo]) -> (
 
     // ITS Group Node contains:
     // - IortItsGroupBase
-    // - ITS Identifiers Array: Array of u32 ITS IDs
-    //   Currently contains a single ITS with ID 0, which matches the
-    //   `translation_id` field of the `GisIts`` structure in the MADT table.
+    // - ITS Identifiers Array: Array of u32 ITS IDs Currently contains a single
+    //   ITS with ID 0, which matches the `translation_id` field of the
+    //   `GisIts`` structure in the MADT table.
     let its_id_array = [0u32; 1];
     let its_count = its_id_array.len();
-    let its_group_node_size = size_of::<IortItsGroupBase>() + its_count * size_of::<u32>();
+    let its_group_node_size =
+        size_of::<IortItsGroupBase>() + its_count * size_of::<u32>();
     let padding = align_to_8_bytes(iort.len() + its_group_node_size);
     iort.append(IortItsGroupBase {
         common: IortNodeCommon {
@@ -894,7 +933,8 @@ fn create_iort_table(pci_segments: &[PciSegment], smmus: &[Smmuv3AcpiInfo]) -> (
 
         // Single ID mapping since all StreamIDs map to a single ITS group
         let num_id_mappings = 1;
-        let node_size = size_of::<IortSmmuV3Base>() + num_id_mappings * size_of::<IortIdMapping>();
+        let node_size = size_of::<IortSmmuV3Base>()
+            + num_id_mappings * size_of::<IortIdMapping>();
         let padding = align_to_8_bytes(iort.len() + node_size);
         let mut flags = 0;
         if smmu.coherent {
@@ -945,7 +985,8 @@ fn create_iort_table(pci_segments: &[PciSegment], smmus: &[Smmuv3AcpiInfo]) -> (
         let num_mem_range_descriptors = 1usize;
         let node_size = size_of::<IortRmrBase>()
             + num_id_mappings * size_of::<IortIdMapping>()
-            + num_mem_range_descriptors * size_of::<IortRmrMemRangeDescriptor>();
+            + num_mem_range_descriptors
+                * size_of::<IortRmrMemRangeDescriptor>();
         let padding = align_to_8_bytes(iort.len() + node_size);
         iort.append(IortRmrBase {
             common: IortNodeCommon {
@@ -963,8 +1004,9 @@ fn create_iort_table(pci_segments: &[PciSegment], smmus: &[Smmuv3AcpiInfo]) -> (
                 as u32,
         });
         for bdf in &smmu.attached_bdfs {
-            let stream_id =
-                DEVICE_IDS_PER_SEGMENT as u32 * u32::from(bdf.segment()) + (u32::from(*bdf) & 0xff);
+            let stream_id = DEVICE_IDS_PER_SEGMENT as u32
+                * u32::from(bdf.segment())
+                + (u32::from(*bdf) & 0xff);
             iort.append(IortIdMapping {
                 input_base: stream_id,
                 num_ids: 0,
@@ -1030,8 +1072,8 @@ fn create_iort_table(pci_segments: &[PciSegment], smmus: &[Smmuv3AcpiInfo]) -> (
         };
 
         let num_id_mappings = id_mappings.len();
-        let node_size =
-            size_of::<IortPciRootComplexBase>() + num_id_mappings * size_of::<IortIdMapping>();
+        let node_size = size_of::<IortPciRootComplexBase>()
+            + num_id_mappings * size_of::<IortIdMapping>();
         let padding = align_to_8_bytes(iort.len() + node_size);
         iort.append(IortPciRootComplexBase {
             common: IortNodeCommon {
@@ -1041,7 +1083,8 @@ fn create_iort_table(pci_segments: &[PciSegment], smmus: &[Smmuv3AcpiInfo]) -> (
                 node_id: next_node_id(&mut next_id),
                 num_id_mappings: num_id_mappings as u32,
                 // ID mapping array starts right after `IortPciRootComplexBase`
-                id_mappings_array_offset: size_of::<IortPciRootComplexBase>() as u32,
+                id_mappings_array_offset: size_of::<IortPciRootComplexBase>()
+                    as u32,
             },
             mem_access_props: IortMemoryAccessProperties {
                 cca: 1, // Fully coherent device
@@ -1072,7 +1115,8 @@ fn create_iort_table(pci_segments: &[PciSegment], smmus: &[Smmuv3AcpiInfo]) -> (
                 // shares the same limitation - only 1 bus per segment and
                 // up to 256 segments.
                 // See: https://github.com/cloud-hypervisor/cloud-hypervisor/commit/c9374d87ac453d49185aa7b734df089444166484
-                output_base: (DEVICE_IDS_PER_SEGMENT * segment.id as usize) as u32
+                output_base: (DEVICE_IDS_PER_SEGMENT * segment.id as usize)
+                    as u32
                     + u32::from(mapping.input_base),
                 output_reference,
                 flags: 0,
@@ -1145,7 +1189,8 @@ fn create_acpi_tables_internal(
     #[cfg(target_arch = "aarch64")]
     let smmus = device_manager.smmuv3_acpi_infos();
     #[cfg(target_arch = "aarch64")]
-    let (iort, smmu_node_ids) = create_iort_table(device_manager.pci_segments(), &smmus);
+    let (iort, smmu_node_ids) =
+        create_iort_table(device_manager.pci_segments(), &smmus);
 
     // DSDT
     let dsdt = create_dsdt_table(
@@ -1160,7 +1205,8 @@ fn create_acpi_tables_internal(
     tables_bytes.extend_from_slice(dsdt.as_slice());
 
     // FACP aka FADT
-    // The legacy PM1a blocks are x86-only; there is nothing to emit on other arches.
+    // The legacy PM1a blocks are x86-only; there is nothing to emit on other
+    // arches.
     #[cfg(target_arch = "x86_64")]
     let legacy_acpi_pm1a = cpu_manager.nested() && cpu_manager.kvm_hyperv();
     #[cfg(not(target_arch = "x86_64"))]
@@ -1233,11 +1279,13 @@ fn create_acpi_tables_internal(
     // SPCR and DBG2
     #[cfg(target_arch = "aarch64")]
     {
-        let is_serial_on = device_manager
-            .get_device_info()
-            .clone()
-            .contains_key(&(DeviceType::Serial, DeviceType::Serial.to_string()));
-        let serial_device_addr = layout::LEGACY_SERIAL_MAPPED_IO_START.raw_value();
+        let is_serial_on =
+            device_manager.get_device_info().clone().contains_key(&(
+                DeviceType::Serial,
+                DeviceType::Serial.to_string(),
+            ));
+        let serial_device_addr =
+            layout::LEGACY_SERIAL_MAPPED_IO_START.raw_value();
         let serial_device_irq = if is_serial_on {
             device_manager
                 .get_device_info()
@@ -1313,7 +1361,9 @@ fn create_acpi_tables_internal(
     }
 
     // VIOT
-    if let Some((iommu_bdf, devices_bdf)) = device_manager.iommu_attached_devices() {
+    if let Some((iommu_bdf, devices_bdf)) =
+        device_manager.iommu_attached_devices()
+    {
         let viot = create_viot_table(iommu_bdf, devices_bdf);
 
         let viot_addr = next_table_address(prev_tbl_addr, prev_tbl_len)?;
@@ -1376,8 +1426,12 @@ pub(crate) fn create_acpi_tables_for_fw_cfg(
     let mut i = 0;
     while i < xsdt_table_pointers.len() - 1 {
         let current_table_offset = xsdt_table_pointers[i];
-        let current_table_length = xsdt_table_pointers[i + 1] - current_table_offset;
-        checksums.push((current_table_offset as usize, current_table_length as usize));
+        let current_table_length =
+            xsdt_table_pointers[i + 1] - current_table_offset;
+        checksums.push((
+            current_table_offset as usize,
+            current_table_length as usize,
+        ));
         i += 1;
     }
     checksums.push((
@@ -1409,14 +1463,15 @@ pub(crate) fn create_acpi_tables<M: GuestMemoryBackend>(
     let rsdp_addr = layout::RSDP_POINTER;
     let dsdt_addr = next_table_address(rsdp_addr, Rsdp::len() as u64)?;
 
-    let (rsdp, tables_bytes, _xsdt_table_pointers) = create_acpi_tables_internal(
-        dsdt_addr,
-        device_manager,
-        cpu_manager,
-        memory_manager,
-        numa_nodes,
-        tpm_enabled,
-    )?;
+    let (rsdp, tables_bytes, _xsdt_table_pointers) =
+        create_acpi_tables_internal(
+            dsdt_addr,
+            device_manager,
+            cpu_manager,
+            memory_manager,
+            numa_nodes,
+            tpm_enabled,
+        )?;
 
     let size = Rsdp::len() as u64 + tables_bytes.len() as u64;
     if size > layout::ACPI_MAX_SIZE {
@@ -1445,7 +1500,8 @@ pub(crate) fn create_acpi_tables<M: GuestMemoryBackend>(
 
 #[cfg(test)]
 mod tests {
-    use std::{assert_matches, slice};
+    use std::assert_matches;
+    use std::slice;
 
     use super::*;
 
@@ -1497,7 +1553,8 @@ mod tests {
         // Bytes 4-15: Reserved
         //
         // 0000:00:05.0 -> device_function = (5 << 3) | 0 = 0x28.
-        let expected_handle: [u8; 16] = [0, 0, 0, 0x28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let expected_handle: [u8; 16] =
+            [0, 0, 0, 0x28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
         assert_eq!(
             gi.device_handle, expected_handle,
             "Device handle must encode PCI BDF correctly per ACPI 6.6 Section 5.2.16.6"
@@ -1542,9 +1599,10 @@ mod tests {
         };
 
         // Convert to bytes and verify layout
-        // SAFETY: `gi` is a local, initialized struct. Because it is `repr(packed)`,
-        // there is no internal padding, making every byte within it
-        // safe to read. Casting to `u8` satisfies alignment requirements.
+        // SAFETY: `gi` is a local, initialized struct. Because it is
+        // `repr(packed)`, there is no internal padding, making every
+        // byte within it safe to read. Casting to `u8` satisfies
+        // alignment requirements.
         let bytes = unsafe {
             slice::from_raw_parts(
                 (&raw const gi).cast::<u8>(),
@@ -1556,7 +1614,10 @@ mod tests {
         assert_eq!(bytes[0], 5, "Offset 0: Type");
         assert_eq!(bytes[1], 32, "Offset 1: Length");
         assert_eq!(bytes[2], 0, "Offset 2: Reserved");
-        assert_eq!(bytes[3], 1, "Offset 3: Device Handle Type (1=PCI per spec)");
+        assert_eq!(
+            bytes[3], 1,
+            "Offset 3: Device Handle Type (1=PCI per spec)"
+        );
         // Proximity domain at offset 4-7 (u32 little-endian)
         assert_eq!(bytes[4], 1);
         assert_eq!(bytes[5], 0);

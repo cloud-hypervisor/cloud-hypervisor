@@ -19,7 +19,8 @@ pub fn set_apic_delivery_mode(reg: u32, mode: u32) -> u32 {
     ((reg) & !0x700) | ((mode) << 8)
 }
 
-/// Configures LAPICs.  LAPIC0 is set for external interrupts, LAPIC1 is set for NMI.
+/// Configures LAPICs.  LAPIC0 is set for external interrupts, LAPIC1 is set for
+/// NMI.
 ///
 /// # Arguments
 /// * `vcpu` - The VCPU object to configure.
@@ -32,7 +33,10 @@ pub fn set_lint(vcpu: &dyn hypervisor::Vcpu) -> Result<()> {
         set_apic_delivery_mode(lvt_lint0, APIC_MODE_EXTINT),
     );
     let lvt_lint1 = klapic.get_klapic_reg(APIC_LVT1);
-    klapic.set_klapic_reg(APIC_LVT1, set_apic_delivery_mode(lvt_lint1, APIC_MODE_NMI));
+    klapic.set_klapic_reg(
+        APIC_LVT1,
+        set_apic_delivery_mode(lvt_lint1, APIC_MODE_NMI),
+    );
 
     vcpu.set_lapic(&klapic)
 }

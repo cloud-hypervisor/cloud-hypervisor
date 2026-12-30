@@ -20,7 +20,8 @@ const FLAGS_MASK: u64 = CF | PF | AF | ZF | SF | OF;
 fn calc_rflags_pzs(result: u64, op_size: usize) -> u64 {
     let msb_shift = op_size * 8 - 1;
 
-    // PF only needs the least significant byte, see calc_rflags_cpazso() in cmp.rs.
+    // PF only needs the least significant byte, see calc_rflags_cpazso() in
+    // cmp.rs.
     let pf = ((0x9669 >> ((result ^ (result >> 4)) & 0xf)) & 0x1) << PF_SHIFT;
 
     let zf = u64::from(result & (!0u64 >> (63 - msb_shift)) == 0) << ZF_SHIFT;
@@ -38,11 +39,13 @@ macro_rules! or_rm_r {
             state: &mut T,
             platform: &mut dyn PlatformEmulator<CpuState = T>,
         ) -> Result<(), EmulationError> {
-            let src_reg_value = get_op(&insn, 1, size_of::<$bound>(), state, platform)
-                .map_err(EmulationError::PlatformEmulationError)?;
+            let src_reg_value =
+                get_op(&insn, 1, size_of::<$bound>(), state, platform)
+                    .map_err(EmulationError::PlatformEmulationError)?;
 
-            let dst_value = get_op(&insn, 0, size_of::<$bound>(), state, platform)
-                .map_err(EmulationError::PlatformEmulationError)?;
+            let dst_value =
+                get_op(&insn, 0, size_of::<$bound>(), state, platform)
+                    .map_err(EmulationError::PlatformEmulationError)?;
 
             let result = src_reg_value | dst_value;
 
@@ -112,7 +115,8 @@ mod tests {
                 Some((0, &memory)),
             );
 
-            // CF, OF and AF must be cleared, other flags must be left untouched.
+            // CF, OF and AF must be cleared, other flags must be left
+            // untouched.
             let mut state = vmm.cpu_state(0).unwrap();
             state.set_flags(state.flags() | FLAGS_MASK | DF);
             vmm.set_cpu_state(0, state).unwrap();

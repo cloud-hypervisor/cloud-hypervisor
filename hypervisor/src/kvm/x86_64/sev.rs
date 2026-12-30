@@ -3,22 +3,29 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 
+use std::fmt;
 use std::fs::OpenOptions;
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::AsRawFd;
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
-use std::{fmt, result};
+use std::result;
 
-use igvm_defs::{IGVM_VHS_SNP_ID_BLOCK, SnpPolicy};
-use kvm_bindings::{
-    kvm_sev_cmd, sev_cmd_id_KVM_SEV_INIT2, sev_cmd_id_KVM_SEV_SNP_LAUNCH_FINISH,
-    sev_cmd_id_KVM_SEV_SNP_LAUNCH_START, sev_cmd_id_KVM_SEV_SNP_LAUNCH_UPDATE,
-};
+use igvm_defs::IGVM_VHS_SNP_ID_BLOCK;
+use igvm_defs::SnpPolicy;
+use kvm_bindings::kvm_sev_cmd;
+use kvm_bindings::sev_cmd_id_KVM_SEV_INIT2;
+use kvm_bindings::sev_cmd_id_KVM_SEV_SNP_LAUNCH_FINISH;
+use kvm_bindings::sev_cmd_id_KVM_SEV_SNP_LAUNCH_START;
+use kvm_bindings::sev_cmd_id_KVM_SEV_SNP_LAUNCH_UPDATE;
 use kvm_ioctls::VmFd;
-use log::{debug, info};
+use log::debug;
+use log::info;
 use thiserror::Error;
 use vmm_sys_util::errno;
-use zerocopy::{FromZeros, Immutable, IntoBytes};
+use zerocopy::FromZeros;
+use zerocopy::Immutable;
+use zerocopy::IntoBytes;
 
 pub(crate) type Result<T> = result::Result<T, errno::Error>;
 
@@ -189,8 +196,8 @@ struct KvmSevSnpIdBlock {
     pub policy: u64,
 }
 
-// See AMD Spec Section 8.19 — Layout of the ID Authentication Information Structure
-// https://docs.amd.com/v/u/en-US/56860_PUB_SEV_SNP
+// See AMD Spec Section 8.19 — Layout of the ID Authentication Information
+// Structure https://docs.amd.com/v/u/en-US/56860_PUB_SEV_SNP
 #[repr(C)]
 #[derive(Clone, FromZeros, IntoBytes, Immutable)]
 struct KvmSevSnpIdAuth {
@@ -210,7 +217,10 @@ struct KvmSevSnpIdAuth {
 // https://docs.amd.com/v/u/en-US/56860_PUB_SEV_SNP
 const IGVM_SEV_ID_BLOCK_VERSION: u32 = 1;
 
-fn build_id_block(snp_id_block: &IGVM_VHS_SNP_ID_BLOCK, guest_policy: u64) -> KvmSevSnpIdBlock {
+fn build_id_block(
+    snp_id_block: &IGVM_VHS_SNP_ID_BLOCK,
+    guest_policy: u64,
+) -> KvmSevSnpIdBlock {
     KvmSevSnpIdBlock {
         ld: snp_id_block.ld,
         family_id: snp_id_block.family_id,
@@ -223,7 +233,11 @@ fn build_id_block(snp_id_block: &IGVM_VHS_SNP_ID_BLOCK, guest_policy: u64) -> Kv
 
 // SEV-SNP Firmware ABI Spec Appendix B: Format for an ECDSA P-384 Public Key
 // https://docs.amd.com/v/u/en-US/56860_PUB_SEV_SNP
-fn serialize_public_key(curve: u32, qx: &[u8; 72], qy: &[u8; 72]) -> [u8; 1028] {
+fn serialize_public_key(
+    curve: u32,
+    qx: &[u8; 72],
+    qy: &[u8; 72],
+) -> [u8; 1028] {
     let mut key = [0u8; 0x404];
     key[..0x004].copy_from_slice(&curve.to_le_bytes());
     key[0x004..0x04C].copy_from_slice(qx);
@@ -265,13 +279,19 @@ impl SevFd {
             .write(true)
             .custom_flags(libc::O_CLOEXEC)
             .open(sev_path.as_ref())
-            .map_err(|e| errno::Error::new(e.raw_os_error().unwrap_or(libc::EINVAL)))?;
+            .map_err(|e| {
+                errno::Error::new(e.raw_os_error().unwrap_or(libc::EINVAL))
+            })?;
         Ok(SevFd {
             fd: OwnedFd::from(file),
         })
     }
 
-    pub(crate) fn init2(&self, vm: &VmFd, vmsa_features: u64) -> result::Result<(), SevOpError> {
+    pub(crate) fn init2(
+        &self,
+        vm: &VmFd,
+        vmsa_features: u64,
+    ) -> result::Result<(), SevOpError> {
         // Clear the SNP bit, KVM sets it directly
         let vmsa_features = vmsa_features & !SVM_SEV_FEAT_SNP_ACTIVE;
 

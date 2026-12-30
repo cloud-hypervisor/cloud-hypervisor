@@ -1,4 +1,6 @@
 edition = "2024"
-group_imports="StdExternalCrate"
-imports_granularity="Module"
-
+group_imports = "StdExternalCrate"
+imports_granularity = "Item"
+max_width = 80
+comment_width = 80
+wrap_comments = true

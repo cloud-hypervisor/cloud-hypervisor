@@ -5,14 +5,18 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::io;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
+use std::sync::RwLock;
 
 use vmm_sys_util::eventfd::EventFd;
 
 use super::dynamic::Vhdx;
-use crate::async_io::{
-    AsyncIo, AsyncIoCompletion, AsyncIoError, AsyncIoOperation, AsyncIoResult, CompletionCommon,
-};
+use crate::async_io::AsyncIo;
+use crate::async_io::AsyncIoCompletion;
+use crate::async_io::AsyncIoError;
+use crate::async_io::AsyncIoOperation;
+use crate::async_io::AsyncIoResult;
+use crate::async_io::CompletionCommon;
 
 pub(super) struct VhdxSync {
     vhdx_file: Arc<RwLock<Vhdx>>,
@@ -29,7 +33,10 @@ impl VhdxSync {
         }
     }
 
-    fn read_operation(&mut self, op: &mut AsyncIoOperation) -> AsyncIoResult<usize> {
+    fn read_operation(
+        &mut self,
+        op: &mut AsyncIoOperation,
+    ) -> AsyncIoResult<usize> {
         let offset = op.offset();
         let mut buf = vec![0u8; op.total_len()];
         let vhdx = self.vhdx_file.read().unwrap();
@@ -43,7 +50,10 @@ impl VhdxSync {
         Ok(result)
     }
 
-    fn write_operation(&mut self, op: &AsyncIoOperation) -> AsyncIoResult<usize> {
+    fn write_operation(
+        &mut self,
+        op: &AsyncIoOperation,
+    ) -> AsyncIoResult<usize> {
         let offset = op.offset();
         let mut buf = vec![0u8; op.total_len()];
         op.read_bytes_at(0, &mut buf)
@@ -61,7 +71,10 @@ impl AsyncIo for VhdxSync {
         self.completions.notifier()
     }
 
-    fn submit_data_operation(&mut self, op: AsyncIoOperation) -> AsyncIoResult<()> {
+    fn submit_data_operation(
+        &mut self,
+        op: AsyncIoOperation,
+    ) -> AsyncIoResult<()> {
         op.validate_bounds(self.size)?;
         let is_read = op.is_read();
         let mut op = op;
@@ -93,13 +106,23 @@ impl AsyncIo for VhdxSync {
         self.completions.next_completed()
     }
 
-    fn punch_hole(&mut self, _offset: u64, _length: u64, _user_data: u64) -> AsyncIoResult<()> {
+    fn punch_hole(
+        &mut self,
+        _offset: u64,
+        _length: u64,
+        _user_data: u64,
+    ) -> AsyncIoResult<()> {
         Err(AsyncIoError::PunchHole(io::Error::other(
             "punch_hole not supported for VHDX",
         )))
     }
 
-    fn write_zeroes(&mut self, _offset: u64, _length: u64, _user_data: u64) -> AsyncIoResult<()> {
+    fn write_zeroes(
+        &mut self,
+        _offset: u64,
+        _length: u64,
+        _user_data: u64,
+    ) -> AsyncIoResult<()> {
         Err(AsyncIoError::WriteZeroes(io::Error::other(
             "write_zeroes not supported for VHDX",
         )))
@@ -109,13 +132,18 @@ impl AsyncIo for VhdxSync {
 #[cfg(test)]
 mod tests {
     use std::assert_matches;
-    use std::sync::{Arc, RwLock};
+    use std::sync::Arc;
+    use std::sync::RwLock;
 
     use vmm_sys_util::tempfile::TempFile;
 
     use super::*;
-    use crate::async_io::{AsyncIo, AsyncIoError, AsyncIoOperation, OwnedIoBuffer};
-    use crate::formats::vhdx::test_util::{create_dynamic_vhdx, open_vhdx};
+    use crate::async_io::AsyncIo;
+    use crate::async_io::AsyncIoError;
+    use crate::async_io::AsyncIoOperation;
+    use crate::async_io::OwnedIoBuffer;
+    use crate::formats::vhdx::test_util::create_dynamic_vhdx;
+    use crate::formats::vhdx::test_util::open_vhdx;
 
     fn make_vhdx_sync(tf: &TempFile) -> (VhdxSync, u64) {
         let vhdx = open_vhdx(tf.as_path()).unwrap();
@@ -164,8 +192,11 @@ mod tests {
     fn sync_accepts_operation_exactly_filling_logical_size() {
         let (mut sync, size) = setup();
 
-        let op =
-            AsyncIoOperation::read_to_vec(0, OwnedIoBuffer::from_vec(vec![0u8; size as usize]), 1);
+        let op = AsyncIoOperation::read_to_vec(
+            0,
+            OwnedIoBuffer::from_vec(vec![0u8; size as usize]),
+            1,
+        );
         sync.submit_data_operation(op).unwrap();
     }
 

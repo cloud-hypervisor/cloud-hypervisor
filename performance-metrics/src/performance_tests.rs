@@ -5,14 +5,20 @@
 
 // Performance tests
 
+use std::fs;
+use std::panic;
+use std::thread;
 use std::time::Duration;
-use std::{fs, panic, thread};
 
-use test_infra::{Error as InfraError, *};
+use test_infra::Error as InfraError;
+use test_infra::*;
 use thiserror::Error;
 
+use crate::ImageFormat;
+use crate::PerformanceTestControl;
+use crate::PerformanceTestOverrides;
+use crate::mean;
 use crate::test_utils::QemuImgCommand;
-use crate::{ImageFormat, PerformanceTestControl, PerformanceTestOverrides, mean};
 
 #[derive(Error, Debug)]
 enum Error {
@@ -28,10 +34,13 @@ enum Error {
 // as tmpfs does not support O_DIRECT
 pub(crate) const BLK_IO_TEST_IMG: &str = "/var/tmp/ch-blk-io-test.img";
 const QCOW2_BACKING_FILE: &str = "/var/tmp/ch-blk-io-test-qcow2-backing.qcow2";
-pub(crate) const OVERLAY_WITH_QCOW2_BACKING: &str = "/var/tmp/ch-blk-io-test-overlay-qcow2.qcow2";
+pub(crate) const OVERLAY_WITH_QCOW2_BACKING: &str =
+    "/var/tmp/ch-blk-io-test-overlay-qcow2.qcow2";
 const RAW_BACKING_FILE: &str = "/var/tmp/ch-blk-io-test-raw-backing.raw";
-pub(crate) const OVERLAY_WITH_RAW_BACKING: &str = "/var/tmp/ch-blk-io-test-overlay-raw.qcow2";
-pub(crate) const QCOW2_UNCOMPRESSED_IMG: &str = "/var/tmp/ch-blk-io-test-uncompressed.qcow2";
+pub(crate) const OVERLAY_WITH_RAW_BACKING: &str =
+    "/var/tmp/ch-blk-io-test-overlay-raw.qcow2";
+pub(crate) const QCOW2_UNCOMPRESSED_IMG: &str =
+    "/var/tmp/ch-blk-io-test-uncompressed.qcow2";
 pub(crate) const QCOW2_ZLIB_IMG: &str = "/var/tmp/ch-blk-io-test-zlib.qcow2";
 pub(crate) const QCOW2_ZSTD_IMG: &str = "/var/tmp/ch-blk-io-test-zstd.qcow2";
 
@@ -48,7 +57,8 @@ pub(crate) fn init_tests(overrides: &PerformanceTestOverrides) {
             .args(&[BLK_IO_TEST_IMG, "4G"])
             .run("Failed to create block IO test image");
     } else {
-        let cmd = format!("dd if=/dev/zero of={BLK_IO_TEST_IMG} bs=1M count=4096");
+        let cmd =
+            format!("dd if=/dev/zero of={BLK_IO_TEST_IMG} bs=1M count=4096");
         assert!(exec_host_command_output(&cmd).status.success());
     }
 
@@ -108,22 +118,30 @@ pub(crate) fn init_tests(overrides: &PerformanceTestOverrides) {
 }
 
 pub(crate) fn cleanup_tests() {
-    fs::remove_file(BLK_IO_TEST_IMG)
-        .unwrap_or_else(|_| panic!("Failed to remove file '{BLK_IO_TEST_IMG}'."));
-    fs::remove_file(QCOW2_BACKING_FILE)
-        .unwrap_or_else(|_| panic!("Failed to remove file '{QCOW2_BACKING_FILE}'."));
-    fs::remove_file(OVERLAY_WITH_QCOW2_BACKING)
-        .unwrap_or_else(|_| panic!("Failed to remove file '{OVERLAY_WITH_QCOW2_BACKING}'."));
-    fs::remove_file(RAW_BACKING_FILE)
-        .unwrap_or_else(|_| panic!("Failed to remove file '{RAW_BACKING_FILE}'."));
-    fs::remove_file(OVERLAY_WITH_RAW_BACKING)
-        .unwrap_or_else(|_| panic!("Failed to remove file '{OVERLAY_WITH_RAW_BACKING}'."));
-    fs::remove_file(QCOW2_UNCOMPRESSED_IMG)
-        .unwrap_or_else(|_| panic!("Failed to remove file '{QCOW2_UNCOMPRESSED_IMG}'."));
-    fs::remove_file(QCOW2_ZLIB_IMG)
-        .unwrap_or_else(|_| panic!("Failed to remove file '{QCOW2_ZLIB_IMG}'."));
-    fs::remove_file(QCOW2_ZSTD_IMG)
-        .unwrap_or_else(|_| panic!("Failed to remove file '{QCOW2_ZSTD_IMG}'."));
+    fs::remove_file(BLK_IO_TEST_IMG).unwrap_or_else(|_| {
+        panic!("Failed to remove file '{BLK_IO_TEST_IMG}'.")
+    });
+    fs::remove_file(QCOW2_BACKING_FILE).unwrap_or_else(|_| {
+        panic!("Failed to remove file '{QCOW2_BACKING_FILE}'.")
+    });
+    fs::remove_file(OVERLAY_WITH_QCOW2_BACKING).unwrap_or_else(|_| {
+        panic!("Failed to remove file '{OVERLAY_WITH_QCOW2_BACKING}'.")
+    });
+    fs::remove_file(RAW_BACKING_FILE).unwrap_or_else(|_| {
+        panic!("Failed to remove file '{RAW_BACKING_FILE}'.")
+    });
+    fs::remove_file(OVERLAY_WITH_RAW_BACKING).unwrap_or_else(|_| {
+        panic!("Failed to remove file '{OVERLAY_WITH_RAW_BACKING}'.")
+    });
+    fs::remove_file(QCOW2_UNCOMPRESSED_IMG).unwrap_or_else(|_| {
+        panic!("Failed to remove file '{QCOW2_UNCOMPRESSED_IMG}'.")
+    });
+    fs::remove_file(QCOW2_ZLIB_IMG).unwrap_or_else(|_| {
+        panic!("Failed to remove file '{QCOW2_ZLIB_IMG}'.")
+    });
+    fs::remove_file(QCOW2_ZSTD_IMG).unwrap_or_else(|_| {
+        panic!("Failed to remove file '{QCOW2_ZSTD_IMG}'.")
+    });
 }
 
 // Performance tests are expected to be executed sequentially, so we can
@@ -145,7 +163,9 @@ fn performance_test_new_guest(
     guest
 }
 
-pub(crate) fn performance_net_throughput(control: &PerformanceTestControl) -> f64 {
+pub(crate) fn performance_net_throughput(
+    control: &PerformanceTestControl,
+) -> f64 {
     let test_timeout = control.test_timeout;
     let (rx, bandwidth) = control.net_control.unwrap();
 
@@ -156,7 +176,10 @@ pub(crate) fn performance_net_throughput(control: &PerformanceTestControl) -> f6
     let queue_size = control.queue_size.unwrap();
     let net_params = format!(
         "tap=,mac={},ip={},mask=255.255.255.128,num_queues={},queue_size={}",
-        guest.network.guest_mac0, guest.network.host_ip0, num_queues, queue_size,
+        guest.network.guest_mac0,
+        guest.network.host_ip0,
+        num_queues,
+        queue_size,
     );
     guest.num_cpu = num_queues as u32;
     let mut child = GuestCommand::new(&guest)
@@ -173,7 +196,14 @@ pub(crate) fn performance_net_throughput(control: &PerformanceTestControl) -> f6
 
     let r = panic::catch_unwind(|| {
         guest.wait_vm_boot().unwrap();
-        measure_virtio_net_throughput(test_timeout, num_queues / 2, &guest, rx, bandwidth).unwrap()
+        measure_virtio_net_throughput(
+            test_timeout,
+            num_queues / 2,
+            &guest,
+            rx,
+            bandwidth,
+        )
+        .unwrap()
     });
 
     let _ = child.kill();
@@ -196,7 +226,10 @@ pub(crate) fn performance_net_latency(control: &PerformanceTestControl) -> f64 {
     let queue_size = control.queue_size.unwrap();
     let net_params = format!(
         "tap=,mac={},ip={},mask=255.255.255.128,num_queues={},queue_size={}",
-        guest.network.guest_mac0, guest.network.host_ip0, num_queues, queue_size,
+        guest.network.guest_mac0,
+        guest.network.host_ip0,
+        num_queues,
+        queue_size,
     );
     guest.num_cpu = num_queues as u32;
     let mut child = GuestCommand::new(&guest)
@@ -214,8 +247,10 @@ pub(crate) fn performance_net_latency(control: &PerformanceTestControl) -> f64 {
     let r = panic::catch_unwind(|| {
         guest.wait_vm_boot().unwrap();
 
-        // 'ethr' tool will measure the latency multiple times with provided test time
-        let latency = measure_virtio_net_latency(&guest, control.test_timeout).unwrap();
+        // 'ethr' tool will measure the latency multiple times with provided
+        // test time
+        let latency =
+            measure_virtio_net_latency(&guest, control.test_timeout).unwrap();
         mean(&latency).unwrap()
     });
 
@@ -310,7 +345,10 @@ fn parse_boot_time_output(output: &[u8]) -> Result<f64, Error> {
     })
 }
 
-fn measure_boot_time(cmd: &mut GuestCommand, guest: &Guest) -> Result<f64, Error> {
+fn measure_boot_time(
+    cmd: &mut GuestCommand,
+    guest: &Guest,
+) -> Result<f64, Error> {
     let mut child = cmd
         .capture_output()
         .verbosity(VerbosityLevel::Warn)
@@ -360,7 +398,9 @@ pub(crate) fn performance_boot_time(control: &PerformanceTestControl) -> f64 {
     }
 }
 
-pub(crate) fn performance_boot_time_pmem(control: &PerformanceTestControl) -> f64 {
+pub(crate) fn performance_boot_time_pmem(
+    control: &PerformanceTestControl,
+) -> f64 {
     let r = panic::catch_unwind(|| {
         let jammy = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
         let guest = performance_test_new_guest(Box::new(jammy), control);
@@ -412,8 +452,9 @@ pub(crate) fn performance_block_io(control: &PerformanceTestControl) -> f64 {
         .unwrap()
         .to_string();
 
-    let mut test_disk_arg =
-        format!("path={test_file},queue_size={queue_size},num_queues={num_queues}");
+    let mut test_disk_arg = format!(
+        "path={test_file},queue_size={queue_size},num_queues={num_queues}"
+    );
     if test_file == OVERLAY_WITH_QCOW2_BACKING
         || test_file == OVERLAY_WITH_RAW_BACKING
         || test_file == QCOW2_UNCOMPRESSED_IMG
@@ -421,11 +462,14 @@ pub(crate) fn performance_block_io(control: &PerformanceTestControl) -> f64 {
         || test_file == QCOW2_ZSTD_IMG
     {
         test_disk_arg.push_str(",image_type=qcow2");
-        if test_file == OVERLAY_WITH_QCOW2_BACKING || test_file == OVERLAY_WITH_RAW_BACKING {
+        if test_file == OVERLAY_WITH_QCOW2_BACKING
+            || test_file == OVERLAY_WITH_RAW_BACKING
+        {
             test_disk_arg.push_str(",backing_files=on");
         }
     } else if test_file == BLK_IO_TEST_IMG {
-        test_disk_arg.push_str(&format!(",image_type={}", control.test_image_format));
+        test_disk_arg
+            .push_str(&format!(",image_type={}", control.test_image_format));
     }
     guest.num_cpu = num_queues as u32;
     let mut child = GuestCommand::new(&guest)
@@ -490,11 +534,15 @@ fn parse_event_file(event_file: &str) -> Vec<serde_json::Value> {
     ret
 }
 
-fn parse_restore_time_output(events: &[serde_json::Value]) -> Result<f64, Error> {
+fn parse_restore_time_output(
+    events: &[serde_json::Value],
+) -> Result<f64, Error> {
     for entry in events.iter() {
         if entry["event"].as_str().unwrap() == "restored" {
-            let duration = entry["timestamp"]["secs"].as_u64().unwrap() as f64 * 1_000f64
-                + entry["timestamp"]["nanos"].as_u64().unwrap() as f64 / 1_000_000f64;
+            let duration = entry["timestamp"]["secs"].as_u64().unwrap() as f64
+                * 1_000f64
+                + entry["timestamp"]["nanos"].as_u64().unwrap() as f64
+                    / 1_000_000f64;
             return Ok(duration);
         }
     }
@@ -531,7 +579,9 @@ fn measure_restore_time(
     })
 }
 
-pub(crate) fn performance_restore_latency(control: &PerformanceTestControl) -> f64 {
+pub(crate) fn performance_restore_latency(
+    control: &PerformanceTestControl,
+) -> f64 {
     let r = panic::catch_unwind(|| {
         let jammy = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
         let guest = performance_test_new_guest(Box::new(jammy), control);
@@ -556,7 +606,9 @@ pub(crate) fn performance_restore_latency(control: &PerformanceTestControl) -> f
             .unwrap();
 
         thread::sleep(Duration::new((control.test_timeout / 2) as u64, 0));
-        let snapshot_dir = String::from(guest.tmp_dir.as_path().join("snapshot").to_str().unwrap());
+        let snapshot_dir = String::from(
+            guest.tmp_dir.as_path().join("snapshot").to_str().unwrap(),
+        );
         fs::create_dir(&snapshot_dir).unwrap();
         assert!(remote_command(&api_socket_source, "pause", None));
         assert!(remote_command(
@@ -568,7 +620,9 @@ pub(crate) fn performance_restore_latency(control: &PerformanceTestControl) -> f
         let _ = child.kill();
         child.wait().unwrap();
 
-        let event_path = String::from(guest.tmp_dir.as_path().join("event.json").to_str().unwrap());
+        let event_path = String::from(
+            guest.tmp_dir.as_path().join("event.json").to_str().unwrap(),
+        );
         let mut cmd = GuestCommand::new(&guest);
         let c = cmd
             .args([
@@ -577,7 +631,8 @@ pub(crate) fn performance_restore_latency(control: &PerformanceTestControl) -> f
             ])
             .args(["--event-monitor", format!("path={event_path}").as_str()]);
 
-        measure_restore_time(c, event_path.as_str(), control.test_timeout).unwrap()
+        measure_restore_time(c, event_path.as_str(), control.test_timeout)
+            .unwrap()
     });
 
     match r {
@@ -775,7 +830,8 @@ cloud-hypervisor: 613.57361ms: <vcpu0> INFO:vmm/src/vm.rs:392 -- [Debug I/O port
 }
 "#;
 
-        let bps = 1172783104_f64 / (5002_f64 / 1000_f64) + 1172234240_f64 / (5002_f64 / 1000_f64);
+        let bps = 1172783104_f64 / (5002_f64 / 1000_f64)
+            + 1172234240_f64 / (5002_f64 / 1000_f64);
         assert_eq!(
             parse_fio_output(output, &FioOps::RandomWrite, 2).unwrap(),
             bps

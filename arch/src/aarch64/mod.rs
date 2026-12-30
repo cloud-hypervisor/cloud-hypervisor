@@ -14,15 +14,24 @@ pub mod uefi;
 use std::collections::HashMap;
 use std::fmt::Debug;
 use std::hash::BuildHasher;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::Mutex;
 
 use hypervisor::arch::aarch64::gic::Vgic;
-use log::{Level, log_enabled};
+use log::Level;
+use log::log_enabled;
 use thiserror::Error;
-use vm_memory::{Address, GuestAddress, GuestMemoryBackend};
+use vm_memory::Address;
+use vm_memory::GuestAddress;
+use vm_memory::GuestMemoryBackend;
 
 pub use self::fdt::DeviceInfoForFdt;
-use crate::{DeviceType, GuestMemory, NumaNodes, PciSpaceInfo, RegionType, smbios};
+use crate::DeviceType;
+use crate::GuestMemory;
+use crate::NumaNodes;
+use crate::PciSpaceInfo;
+use crate::RegionType;
+use crate::smbios;
 
 pub const _NSIG: i32 = 65;
 
@@ -107,7 +116,8 @@ pub fn arch_memory_regions() -> Vec<(GuestAddress, usize, RegionType)> {
         // 1GiB ~ 4032 MiB: RAM before the gap
         (
             layout::RAM_START,
-            layout::MEM_32BIT_RESERVED_START.unchecked_offset_from(layout::RAM_START) as usize,
+            layout::MEM_32BIT_RESERVED_START
+                .unchecked_offset_from(layout::RAM_START) as usize,
             RegionType::Ram,
         ),
         // 4GiB ~ inf: RAM after the gap
@@ -121,7 +131,8 @@ pub fn arch_memory_regions() -> Vec<(GuestAddress, usize, RegionType)> {
     ]
 }
 
-/// Configures the system and should be called once per vm before starting vcpu threads.
+/// Configures the system and should be called once per vm before starting vcpu
+/// threads.
 #[expect(clippy::too_many_arguments)]
 pub fn configure_system<
     T: DeviceInfoForFdt + Clone + Debug,
@@ -170,7 +181,8 @@ pub fn configure_system<
         fdt::print_fdt(&fdt_final);
     }
 
-    fdt::write_fdt_to_memory(&fdt_final, guest_mem).map_err(Error::WriteFdtToMemory)?;
+    fdt::write_fdt_to_memory(&fdt_final, guest_mem)
+        .map_err(Error::WriteFdtToMemory)?;
 
     smbios::setup_smbios(guest_mem, smbios).map_err(Error::SmbiosSetup)?;
 
@@ -182,7 +194,8 @@ pub fn initramfs_load_addr<M: GuestMemoryBackend>(
     guest_mem: &M,
     initramfs_size: usize,
 ) -> super::Result<u64> {
-    let round_to_pagesize = |size| (size + (super::PAGE_SIZE - 1)) & !(super::PAGE_SIZE - 1);
+    let round_to_pagesize =
+        |size| (size + (super::PAGE_SIZE - 1)) & !(super::PAGE_SIZE - 1);
     match guest_mem
         .last_addr()
         .checked_sub(round_to_pagesize(initramfs_size) as u64 - 1)
@@ -203,7 +216,8 @@ pub fn initramfs_load_addr<M: GuestMemoryBackend>(
 }
 
 pub fn get_host_cpu_phys_bits(hypervisor: &dyn hypervisor::Hypervisor) -> u8 {
-    let host_cpu_phys_bits = hypervisor.get_host_ipa_limit().try_into().unwrap();
+    let host_cpu_phys_bits =
+        hypervisor.get_host_ipa_limit().try_into().unwrap();
     if host_cpu_phys_bits == 0 {
         // Host kernel does not support `get_host_ipa_limit`,
         // we return the default value 40 here.

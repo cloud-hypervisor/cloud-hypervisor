@@ -7,43 +7,87 @@
 // SPDX-License-Identifier: Apache-2.0 AND BSD-3-Clause
 
 use std::any::Any;
+use std::cmp;
+use std::io;
 use std::ops::Deref;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicUsize, Ordering};
-use std::sync::{Arc, Barrier, Mutex};
-use std::{cmp, io, result};
+use std::result;
+use std::sync::Arc;
+use std::sync::Barrier;
+use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicU8;
+use std::sync::atomic::AtomicU16;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
 
 use hypervisor::IoEventAddress;
 use libc::EFD_NONBLOCK;
-use log::{debug, error, info, warn};
-use pci::{
-    MsixCap, MsixConfig, PciBarConfiguration, PciBarRegionType, PciBdf, PciCapability,
-    PciCapabilityId, PciClassCode, PciConfiguration, PciDevice, PciDeviceError,
-    PciMassStorageSubclass, PciNetworkControllerSubclass, PciSubclass, UNASSIGNED_BAR_ADDRESS,
-};
-use serde::{Deserialize, Serialize};
+use log::debug;
+use log::error;
+use log::info;
+use log::warn;
+use pci::MsixCap;
+use pci::MsixConfig;
+use pci::PciBarConfiguration;
+use pci::PciBarRegionType;
+use pci::PciBdf;
+use pci::PciCapability;
+use pci::PciCapabilityId;
+use pci::PciClassCode;
+use pci::PciConfiguration;
+use pci::PciDevice;
+use pci::PciDeviceError;
+use pci::PciMassStorageSubclass;
+use pci::PciNetworkControllerSubclass;
+use pci::PciSubclass;
+use pci::UNASSIGNED_BAR_ADDRESS;
+use serde::Deserialize;
+use serde::Serialize;
 use thiserror::Error;
-use virtio_queue::{Queue, QueueT};
+use virtio_queue::Queue;
+use virtio_queue::QueueT;
+use vm_device::PciBarType;
+use vm_device::Resource;
 use vm_device::dma_mapping::ExternalDmaMapping;
-use vm_device::interrupt::{
-    InterruptIndex, InterruptManager, InterruptSourceGroup, MsiIrqGroupConfig,
-};
-use vm_device::{PciBarType, Resource};
-use vm_memory::{GuestAddress, GuestAddressSpace};
-use vm_migration::{ComponentError, Migratable, Pausable, Snapshot, Snapshottable};
+use vm_device::interrupt::InterruptIndex;
+use vm_device::interrupt::InterruptManager;
+use vm_device::interrupt::InterruptSourceGroup;
+use vm_device::interrupt::MsiIrqGroupConfig;
+use vm_memory::GuestAddress;
+use vm_memory::GuestAddressSpace;
+use vm_migration::ComponentError;
+use vm_migration::Migratable;
+use vm_migration::Pausable;
+use vm_migration::Snapshot;
+use vm_migration::Snapshottable;
 use vm_virtio::AccessPlatform;
 use vmm_sys_util::eventfd::EventFd;
+use zerocopy::FromBytes;
+use zerocopy::Immutable;
+use zerocopy::IntoBytes;
+use zerocopy::KnownLayout;
 use zerocopy::little_endian::U32 as Le32;
-use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
-use super::pci_common_config::{
-    VIRTIO_PCI_COMMON_MSIX_CONFIG, VIRTIO_PCI_COMMON_QUEUE_MSIX_VECTOR, VirtioPciCommonConfigState,
-};
-use crate::transport::{VIRTIO_PCI_COMMON_CONFIG_ID, VirtioPciCommonConfig};
-use crate::{
-    ActivateError, ActivateResult, ActivationContext, DEVICE_ACKNOWLEDGE, DEVICE_DRIVER,
-    DEVICE_DRIVER_OK, DEVICE_FAILED, DEVICE_FEATURES_OK, DEVICE_INIT, GuestMemory, VirtioDevice,
-    VirtioDeviceType, VirtioInterrupt, VirtioInterruptType, mark_device_needs_reset,
-};
+use super::pci_common_config::VIRTIO_PCI_COMMON_MSIX_CONFIG;
+use super::pci_common_config::VIRTIO_PCI_COMMON_QUEUE_MSIX_VECTOR;
+use super::pci_common_config::VirtioPciCommonConfigState;
+use crate::ActivateError;
+use crate::ActivateResult;
+use crate::ActivationContext;
+use crate::DEVICE_ACKNOWLEDGE;
+use crate::DEVICE_DRIVER;
+use crate::DEVICE_DRIVER_OK;
+use crate::DEVICE_FAILED;
+use crate::DEVICE_FEATURES_OK;
+use crate::DEVICE_INIT;
+use crate::GuestMemory;
+use crate::VirtioDevice;
+use crate::VirtioDeviceType;
+use crate::VirtioInterrupt;
+use crate::VirtioInterruptType;
+use crate::mark_device_needs_reset;
+use crate::transport::VIRTIO_PCI_COMMON_CONFIG_ID;
+use crate::transport::VirtioPciCommonConfig;
 
 /// Vector value used to disable MSI for a queue.
 pub(super) const VIRTQ_MSI_NO_VECTOR: u16 = 0xffff;
@@ -87,9 +131,15 @@ impl PciCapability for VirtioPciCap {
 const VIRTIO_PCI_CAP_LEN_OFFSET: u8 = 2;
 
 impl VirtioPciCap {
-    pub(crate) fn new(cfg_type: PciCapabilityType, pci_bar: u8, offset: u32, length: u32) -> Self {
+    pub(crate) fn new(
+        cfg_type: PciCapabilityType,
+        pci_bar: u8,
+        offset: u32,
+        length: u32,
+    ) -> Self {
         VirtioPciCap {
-            cap_len: (size_of::<VirtioPciCap>() as u8) + VIRTIO_PCI_CAP_LEN_OFFSET,
+            cap_len: (size_of::<VirtioPciCap>() as u8)
+                + VIRTIO_PCI_CAP_LEN_OFFSET,
             cfg_type: cfg_type as u8,
             pci_bar,
             id: 0,
@@ -127,7 +177,8 @@ impl VirtioPciNotifyCap {
     ) -> Self {
         VirtioPciNotifyCap {
             cap: VirtioPciCap {
-                cap_len: (size_of::<VirtioPciNotifyCap>() as u8) + VIRTIO_PCI_CAP_LEN_OFFSET,
+                cap_len: (size_of::<VirtioPciNotifyCap>() as u8)
+                    + VIRTIO_PCI_CAP_LEN_OFFSET,
                 cfg_type: cfg_type as u8,
                 pci_bar,
                 id: 0,
@@ -168,7 +219,8 @@ impl VirtioPciCap64 {
     ) -> Self {
         VirtioPciCap64 {
             cap: VirtioPciCap {
-                cap_len: (size_of::<VirtioPciCap64>() as u8) + VIRTIO_PCI_CAP_LEN_OFFSET,
+                cap_len: (size_of::<VirtioPciCap64>() as u8)
+                    + VIRTIO_PCI_CAP_LEN_OFFSET,
                 cfg_type: cfg_type as u8,
                 pci_bar,
                 id,
@@ -183,7 +235,9 @@ impl VirtioPciCap64 {
 }
 
 #[repr(C, packed)]
-#[derive(Clone, Copy, Default, FromBytes, Immutable, IntoBytes, KnownLayout)]
+#[derive(
+    Clone, Copy, Default, FromBytes, Immutable, IntoBytes, KnownLayout,
+)]
 struct VirtioPciCfgCap {
     cap: VirtioPciCap,
     pci_cfg_data: [u8; 4],
@@ -203,7 +257,8 @@ impl VirtioPciCfgCap {
     fn new() -> Self {
         VirtioPciCfgCap {
             cap: VirtioPciCap {
-                cap_len: (size_of::<VirtioPciCfgCap>() as u8) + VIRTIO_PCI_CAP_LEN_OFFSET,
+                cap_len: (size_of::<VirtioPciCfgCap>() as u8)
+                    + VIRTIO_PCI_CAP_LEN_OFFSET,
                 cfg_type: PciCapabilityType::Pci as u8,
                 pci_bar: 0,
                 id: 0,
@@ -217,8 +272,13 @@ impl VirtioPciCfgCap {
 
     /// Return the BAR offset and clamped access length for a PCI CFG cap
     /// indirect BAR access at `window_offset` within `pci_cfg_data`.
-    fn bar_access_params(&self, window_offset: usize, data_len: usize) -> (u64, usize) {
-        let bar_offset = u64::from(self.cap.offset.get()).saturating_add(window_offset as u64);
+    fn bar_access_params(
+        &self,
+        window_offset: usize,
+        data_len: usize,
+    ) -> (u64, usize) {
+        let bar_offset = u64::from(self.cap.offset.get())
+            .saturating_add(window_offset as u64);
         let cap_length = self.cap.length.get() as usize;
         let rem_length = cap_length.saturating_sub(window_offset);
         (bar_offset, cmp::min(rem_length, data_len))
@@ -265,24 +325,30 @@ const fn next_bar_addr(offset: u64, size: u64) -> u64 {
 // structures.
 const COMMON_CONFIG_BAR_OFFSET: u64 = 0x0000;
 const COMMON_CONFIG_SIZE: u64 = 56;
-const ISR_CONFIG_BAR_OFFSET: u64 = next_bar_addr(COMMON_CONFIG_BAR_OFFSET, COMMON_CONFIG_SIZE);
+const ISR_CONFIG_BAR_OFFSET: u64 =
+    next_bar_addr(COMMON_CONFIG_BAR_OFFSET, COMMON_CONFIG_SIZE);
 const ISR_CONFIG_SIZE: u64 = 1;
 const ISR_STATUS_CONFIG_BIT: usize = 0x2;
-const DEVICE_CONFIG_BAR_OFFSET: u64 = next_bar_addr(ISR_CONFIG_BAR_OFFSET, ISR_CONFIG_SIZE);
+const DEVICE_CONFIG_BAR_OFFSET: u64 =
+    next_bar_addr(ISR_CONFIG_BAR_OFFSET, ISR_CONFIG_SIZE);
 const DEVICE_CONFIG_SIZE: u64 = 0x1000;
-const NOTIFICATION_BAR_OFFSET: u64 = next_bar_addr(DEVICE_CONFIG_BAR_OFFSET, DEVICE_CONFIG_SIZE);
+const NOTIFICATION_BAR_OFFSET: u64 =
+    next_bar_addr(DEVICE_CONFIG_BAR_OFFSET, DEVICE_CONFIG_SIZE);
 const NOTIFICATION_SIZE: u64 = MAX_QUEUES as u64 * NOTIFY_OFF_MULTIPLIER as u64;
-const MSIX_TABLE_BAR_OFFSET: u64 = next_bar_addr(NOTIFICATION_BAR_OFFSET, NOTIFICATION_SIZE);
+const MSIX_TABLE_BAR_OFFSET: u64 =
+    next_bar_addr(NOTIFICATION_BAR_OFFSET, NOTIFICATION_SIZE);
 
 // The size is 256KiB because the table can hold up to 2048 entries, with each
 // entry being 128 bits (4 DWORDS).
 const MSIX_TABLE_SIZE: u64 = 0x40000;
-const MSIX_PBA_BAR_OFFSET: u64 = next_bar_addr(MSIX_TABLE_BAR_OFFSET, MSIX_TABLE_SIZE);
+const MSIX_PBA_BAR_OFFSET: u64 =
+    next_bar_addr(MSIX_TABLE_BAR_OFFSET, MSIX_TABLE_SIZE);
 // The size is 2KiB because the Pending Bit Array has one bit per vector and it
 // can support up to 2048 vectors.
 const MSIX_PBA_SIZE: u64 = 0x800;
 // The BAR size must be a power of 2.
-const CAPABILITY_BAR_SIZE: u64 = (MSIX_PBA_BAR_OFFSET + MSIX_PBA_SIZE).next_power_of_two();
+const CAPABILITY_BAR_SIZE: u64 =
+    (MSIX_PBA_BAR_OFFSET + MSIX_PBA_SIZE).next_power_of_two();
 pub const VIRTIO_CONFIG_BAR_INDEX: usize = 0;
 pub const VIRTIO_SHM_BAR_INDEX: usize = 2;
 
@@ -435,7 +501,9 @@ impl VirtioPciDevice {
         memory: GuestMemory,
         device: Arc<Mutex<dyn VirtioDevice>>,
         access_platform: Option<&Arc<dyn AccessPlatform>>,
-        interrupt_manager: &dyn InterruptManager<GroupConfig = MsiIrqGroupConfig>,
+        interrupt_manager: &dyn InterruptManager<
+            GroupConfig = MsiIrqGroupConfig,
+        >,
         bdf: PciBdf,
         activate_evt: EventFd,
         use_64bit_bar: bool,
@@ -447,7 +515,8 @@ impl VirtioPciDevice {
         let mut queue_evts = Vec::new();
         for _ in locked_device.queue_max_sizes().iter() {
             queue_evts.push(
-                EventFd::new(EFD_NONBLOCK).map_err(VirtioPciDeviceError::CreateQueueEventFd)?,
+                EventFd::new(EFD_NONBLOCK)
+                    .map_err(VirtioPciDeviceError::CreateQueueEventFd)?,
             );
         }
         let num_queues = locked_device.queue_max_sizes().len() as u16;
@@ -462,11 +531,12 @@ impl VirtioPciDevice {
             .map(|&s| Queue::new(s).unwrap())
             .collect();
 
-        let pci_device_id = VIRTIO_PCI_DEVICE_ID_BASE + locked_device.device_type() as u16;
+        let pci_device_id =
+            VIRTIO_PCI_DEVICE_ID_BASE + locked_device.device_type() as u16;
 
-        // Allows support for one MSI-X vector per interrupt needed by the device.
-        // It also adds 1 as we need to take into account the dedicated vector to notify
-        // about a virtio config change.
+        // Allows support for one MSI-X vector per interrupt needed by the
+        // device. It also adds 1 as we need to take into account the
+        // dedicated vector to notify about a virtio config change.
         let msix_num = (locked_device.queue_max_sizes().len() + 1) as u16;
 
         let interrupt_source_group = interrupt_manager
@@ -475,32 +545,41 @@ impl VirtioPciDevice {
                 count: msix_num as InterruptIndex,
             })
             .map_err(VirtioPciDeviceError::CreateMsiInterruptGroup)?;
-        let msix_state = vm_migration::state_from_id(snapshot, pci::MSIX_CONFIG_ID)
-            .map_err(VirtioPciDeviceError::RetrieveMsixConfigState)?;
+        let msix_state =
+            vm_migration::state_from_id(snapshot, pci::MSIX_CONFIG_ID)
+                .map_err(VirtioPciDeviceError::RetrieveMsixConfigState)?;
 
         let (msix_config, msix_config_clone) = {
             let interrupt_source_group = Arc::clone(&interrupt_source_group);
             let msix_config = Arc::new(Mutex::new(
-                MsixConfig::new(msix_num, interrupt_source_group, bdf.into(), msix_state).unwrap(),
+                MsixConfig::new(
+                    msix_num,
+                    interrupt_source_group,
+                    bdf.into(),
+                    msix_state,
+                )
+                .unwrap(),
             ));
             let msix_config_clone = Arc::clone(&msix_config);
             (msix_config, msix_config_clone)
         };
 
-        let (class, subclass) = match VirtioDeviceType::from(locked_device.device_type()) {
-            VirtioDeviceType::Net => (
-                PciClassCode::NetworkController,
-                &PciNetworkControllerSubclass::EthernetController as &dyn PciSubclass,
-            ),
-            VirtioDeviceType::Block => (
-                PciClassCode::MassStorage,
-                &PciMassStorageSubclass::MassStorage as &dyn PciSubclass,
-            ),
-            _ => (
-                PciClassCode::Other,
-                &PciVirtioSubclass::NonTransitionalBase as &dyn PciSubclass,
-            ),
-        };
+        let (class, subclass) =
+            match VirtioDeviceType::from(locked_device.device_type()) {
+                VirtioDeviceType::Net => (
+                    PciClassCode::NetworkController,
+                    &PciNetworkControllerSubclass::EthernetController
+                        as &dyn PciSubclass,
+                ),
+                VirtioDeviceType::Block => (
+                    PciClassCode::MassStorage,
+                    &PciMassStorageSubclass::MassStorage as &dyn PciSubclass,
+                ),
+                _ => (
+                    PciClassCode::Other,
+                    &PciVirtioSubclass::NonTransitionalBase as &dyn PciSubclass,
+                ),
+            };
 
         let pci_configuration_state =
             vm_migration::state_from_id(snapshot, pci::PCI_CONFIGURATION_ID)
@@ -523,7 +602,9 @@ impl VirtioPciDevice {
             vm_migration::state_from_id(snapshot, VIRTIO_PCI_COMMON_CONFIG_ID)
                 .map_err(VirtioPciDeviceError::RetrieveCommonConfigState)?;
 
-        let common_config = if let Some(common_config_state) = common_config_state {
+        let common_config = if let Some(common_config_state) =
+            common_config_state
+        {
             VirtioPciCommonConfig::new(common_config_state, Arc::clone(&device))
         } else {
             VirtioPciCommonConfig::new(
@@ -548,41 +629,55 @@ impl VirtioPciDevice {
             .transpose()
             .map_err(VirtioPciDeviceError::RetrieveDeviceState)?;
 
-        let (device_activated, interrupt_status, cap_pci_cfg_info) = if let Some(state) = state {
-            // Update virtqueues indexes for both available and used rings.
-            for (i, queue) in queues.iter_mut().enumerate() {
-                queue.set_size(state.queues[i].size);
-                queue.set_ready(state.queues[i].ready);
-                queue
-                    .try_set_desc_table_address(GuestAddress(state.queues[i].desc_table))
-                    .unwrap();
-                queue
-                    .try_set_avail_ring_address(GuestAddress(state.queues[i].avail_ring))
-                    .unwrap();
-                queue
-                    .try_set_used_ring_address(GuestAddress(state.queues[i].used_ring))
-                    .unwrap();
-                if queue.ready() && queue.is_valid(memory.memory().deref()) {
-                    let used_idx = queue
-                        .used_idx(memory.memory().deref(), Ordering::Acquire)
-                        .unwrap()
-                        .0;
-                    queue.set_next_avail(used_idx);
-                    queue.set_next_used(used_idx);
+        let (device_activated, interrupt_status, cap_pci_cfg_info) =
+            if let Some(state) = state {
+                // Update virtqueues indexes for both available and used rings.
+                for (i, queue) in queues.iter_mut().enumerate() {
+                    queue.set_size(state.queues[i].size);
+                    queue.set_ready(state.queues[i].ready);
+                    queue
+                        .try_set_desc_table_address(GuestAddress(
+                            state.queues[i].desc_table,
+                        ))
+                        .unwrap();
+                    queue
+                        .try_set_avail_ring_address(GuestAddress(
+                            state.queues[i].avail_ring,
+                        ))
+                        .unwrap();
+                    queue
+                        .try_set_used_ring_address(GuestAddress(
+                            state.queues[i].used_ring,
+                        ))
+                        .unwrap();
+                    if queue.ready() && queue.is_valid(memory.memory().deref())
+                    {
+                        let used_idx = queue
+                            .used_idx(
+                                memory.memory().deref(),
+                                Ordering::Acquire,
+                            )
+                            .unwrap()
+                            .0;
+                        queue.set_next_avail(used_idx);
+                        queue.set_next_used(used_idx);
+                    }
                 }
-            }
 
-            (
-                state.device_activated,
-                state.interrupt_status,
-                VirtioPciCfgCapInfo {
-                    offset: state.cap_pci_cfg_offset,
-                    cap: *VirtioPciCfgCap::ref_from_bytes(&state.cap_pci_cfg).unwrap(),
-                },
-            )
-        } else {
-            (false, 0, VirtioPciCfgCapInfo::default())
-        };
+                (
+                    state.device_activated,
+                    state.interrupt_status,
+                    VirtioPciCfgCapInfo {
+                        offset: state.cap_pci_cfg_offset,
+                        cap: *VirtioPciCfgCap::ref_from_bytes(
+                            &state.cap_pci_cfg,
+                        )
+                        .unwrap(),
+                    },
+                )
+            } else {
+                (false, 0, VirtioPciCfgCapInfo::default())
+            };
 
         // Dropping the MutexGuard to unlock the VirtioDevice. This is required
         // in the context of a restore given the device might require some
@@ -657,30 +752,38 @@ impl VirtioPciDevice {
         }
     }
 
-    /// Gets the list of queue events that must be triggered whenever the VM writes to
-    /// `virtio::NOTIFY_REG_OFFSET` past the MMIO base. Each event must be triggered when the
-    /// value being written equals the index of the event in this list.
+    /// Gets the list of queue events that must be triggered whenever the VM
+    /// writes to `virtio::NOTIFY_REG_OFFSET` past the MMIO base. Each event
+    /// must be triggered when the value being written equals the index of
+    /// the event in this list.
     fn queue_evts(&self) -> &[EventFd] {
         self.queue_evts.as_slice()
     }
 
     fn is_driver_ready(&self) -> bool {
-        let ready_bits =
-            (DEVICE_ACKNOWLEDGE | DEVICE_DRIVER | DEVICE_DRIVER_OK | DEVICE_FEATURES_OK) as u8;
-        let driver_status = self.common_config.driver_status.load(Ordering::SeqCst);
-        driver_status == ready_bits && (driver_status & DEVICE_FAILED as u8) == 0
+        let ready_bits = (DEVICE_ACKNOWLEDGE
+            | DEVICE_DRIVER
+            | DEVICE_DRIVER_OK
+            | DEVICE_FEATURES_OK) as u8;
+        let driver_status =
+            self.common_config.driver_status.load(Ordering::SeqCst);
+        driver_status == ready_bits
+            && (driver_status & DEVICE_FAILED as u8) == 0
     }
 
-    /// Determines if the driver has requested the device (re)init / reset itself
+    /// Determines if the driver has requested the device (re)init / reset
+    /// itself
     fn is_driver_init(&self) -> bool {
-        self.common_config.driver_status.load(Ordering::SeqCst) == DEVICE_INIT as u8
+        self.common_config.driver_status.load(Ordering::SeqCst)
+            == DEVICE_INIT as u8
     }
 
     fn add_pci_capabilities(
         &mut self,
         device_config_size: u64,
     ) -> result::Result<(), PciDeviceError> {
-        // Add pointers to the different configuration structures from the PCI capabilities.
+        // Add pointers to the different configuration structures from the PCI
+        // capabilities.
         let common_cap = VirtioPciCap::new(
             PciCapabilityType::Common,
             VIRTIO_CONFIG_BAR_INDEX as u8,
@@ -759,7 +862,8 @@ impl VirtioPciDevice {
         let cap_hdr_size = size_of::<VirtioPciCap>();
         if offset < cap_hdr_size {
             let hdr_len = cmp::min(data_len, cap_hdr_size - offset);
-            data[..hdr_len].copy_from_slice(&cap_slice[offset..offset + hdr_len]);
+            data[..hdr_len]
+                .copy_from_slice(&cap_slice[offset..offset + hdr_len]);
 
             if data_len > hdr_len {
                 let bar_data = &mut data[hdr_len..];
@@ -768,7 +872,11 @@ impl VirtioPciDevice {
                     .cap
                     .bar_access_params(0, bar_data.len());
                 if access_len > 0 {
-                    self.read_bar(bar_idx, bar_offset, &mut bar_data[..access_len]);
+                    self.read_bar(
+                        bar_idx,
+                        bar_offset,
+                        &mut bar_data[..access_len],
+                    );
                 }
             }
         } else {
@@ -783,7 +891,11 @@ impl VirtioPciDevice {
         }
     }
 
-    fn write_cap_pci_cfg(&mut self, offset: usize, data: &[u8]) -> Option<Arc<Barrier>> {
+    fn write_cap_pci_cfg(
+        &mut self,
+        offset: usize,
+        data: &[u8],
+    ) -> Option<Arc<Barrier>> {
         let cap_slice = self.cap_pci_cfg_info.cap.as_mut_bytes();
         let data_len = data.len();
         let cap_len = cap_slice.len();
@@ -795,17 +907,23 @@ impl VirtioPciDevice {
         let cap_hdr_size = size_of::<VirtioPciCap>();
         if offset < cap_hdr_size {
             let hdr_len = cmp::min(data_len, cap_hdr_size - offset);
-            cap_slice[offset..offset + hdr_len].copy_from_slice(&data[..hdr_len]);
+            cap_slice[offset..offset + hdr_len]
+                .copy_from_slice(&data[..hdr_len]);
 
             if data_len > hdr_len {
-                let bar_idx = usize::from(self.cap_pci_cfg_info.cap.cap.pci_bar);
+                let bar_idx =
+                    usize::from(self.cap_pci_cfg_info.cap.cap.pci_bar);
                 let bar_data = &data[hdr_len..];
                 let (bar_offset, access_len) = self
                     .cap_pci_cfg_info
                     .cap
                     .bar_access_params(0, bar_data.len());
                 if access_len > 0 {
-                    return self.write_bar(bar_idx, bar_offset, &bar_data[..access_len]);
+                    return self.write_bar(
+                        bar_idx,
+                        bar_offset,
+                        &bar_data[..access_len],
+                    );
                 }
             }
             None
@@ -830,9 +948,11 @@ impl VirtioPciDevice {
 
     fn write_common_config(&mut self, offset: u64, data: &[u8]) {
         let data = match (offset, data) {
-            (VIRTIO_PCI_COMMON_MSIX_CONFIG | VIRTIO_PCI_COMMON_QUEUE_MSIX_VECTOR, [low, high])
-                if u16::from_le_bytes([*low, *high]) >= self.msix_num =>
-            {
+            (
+                VIRTIO_PCI_COMMON_MSIX_CONFIG
+                | VIRTIO_PCI_COMMON_QUEUE_MSIX_VECTOR,
+                [low, high],
+            ) if u16::from_le_bytes([*low, *high]) >= self.msix_num => {
                 &const { VIRTQ_MSI_NO_VECTOR.to_le_bytes() }
             }
             _ => data,
@@ -930,7 +1050,9 @@ impl VirtioInterrupt for VirtioInterruptMsix {
         }
 
         let vector = match int_type {
-            VirtioInterruptType::Config => self.config_vector.load(Ordering::Acquire),
+            VirtioInterruptType::Config => {
+                self.config_vector.load(Ordering::Acquire)
+            }
             VirtioInterruptType::Queue(queue_index) => {
                 self.queues_vectors.lock().unwrap()[queue_index as usize]
             }
@@ -961,9 +1083,14 @@ impl VirtioInterrupt for VirtioInterruptMsix {
             .trigger(vector as InterruptIndex)
     }
 
-    fn notifier(&self, int_type: VirtioInterruptType) -> io::Result<Option<EventFd>> {
+    fn notifier(
+        &self,
+        int_type: VirtioInterruptType,
+    ) -> io::Result<Option<EventFd>> {
         let vector = match int_type {
-            VirtioInterruptType::Config => self.config_vector.load(Ordering::Acquire),
+            VirtioInterruptType::Config => {
+                self.config_vector.load(Ordering::Acquire)
+            }
             VirtioInterruptType::Queue(queue_index) => {
                 self.queues_vectors.lock().unwrap()[queue_index as usize]
             }
@@ -996,7 +1123,8 @@ impl PciDevice for VirtioPciDevice {
         let base = reg_idx * 4;
         if base + offset as usize >= self.cap_pci_cfg_info.offset
             && base + offset as usize + data.len()
-                <= self.cap_pci_cfg_info.offset + self.cap_pci_cfg_info.cap.bytes().len()
+                <= self.cap_pci_cfg_info.offset
+                    + self.cap_pci_cfg_info.cap.bytes().len()
         {
             let offset = base + offset as usize - self.cap_pci_cfg_info.offset;
             self.write_cap_pci_cfg(offset, data)
@@ -1013,7 +1141,9 @@ impl PciDevice for VirtioPciDevice {
         // guest to access other capabilities without mapping the PCI BAR.
         let base = reg_idx * 4;
         if base >= self.cap_pci_cfg_info.offset
-            && base + 4 <= self.cap_pci_cfg_info.offset + self.cap_pci_cfg_info.cap.bytes().len()
+            && base + 4
+                <= self.cap_pci_cfg_info.offset
+                    + self.cap_pci_cfg_info.cap.bytes().len()
         {
             let offset = base - self.cap_pci_cfg_info.offset;
             let mut data = [0u8; 4];
@@ -1054,7 +1184,9 @@ impl PciDevice for VirtioPciDevice {
                     settings_bar_address = Some(base);
                     use_64bit_bar = match type_ {
                         PciBarType::Io => {
-                            return Err(PciDeviceError::InvalidResource(resource));
+                            return Err(PciDeviceError::InvalidResource(
+                                resource,
+                            ));
                         }
                         PciBarType::Mmio32 => false,
                         PciBarType::Mmio64 => true,
@@ -1062,12 +1194,15 @@ impl PciDevice for VirtioPciDevice {
                 }
             }
             if settings_bar_address.is_none() {
-                return Err(PciDeviceError::MissingResource(VIRTIO_CONFIG_BAR_INDEX));
+                return Err(PciDeviceError::MissingResource(
+                    VIRTIO_CONFIG_BAR_INDEX,
+                ));
             }
         }
 
         // See http://docs.oasis-open.org/virtio/virtio/v1.0/cs04/virtio-v1.0-cs04.html#x1-740004
-        let settings_bar_address = settings_bar_address.unwrap_or(UNASSIGNED_BAR_ADDRESS);
+        let settings_bar_address =
+            settings_bar_address.unwrap_or(UNASSIGNED_BAR_ADDRESS);
         let region_type = if use_64bit_bar {
             PciBarRegionType::Memory64BitRegion
         } else {
@@ -1081,11 +1216,12 @@ impl PciDevice for VirtioPciDevice {
             .set_region_type(region_type);
 
         if !restoring {
-            self.configuration
-                .add_pci_bar(&bar)
-                .map_err(|e| PciDeviceError::IoRegistrationFailed(settings_bar_address, e))?;
+            self.configuration.add_pci_bar(&bar).map_err(|e| {
+                PciDeviceError::IoRegistrationFailed(settings_bar_address, e)
+            })?;
 
-            let device_config_size = device.config_size().unwrap_or(DEVICE_CONFIG_SIZE);
+            let device_config_size =
+                device.config_size().unwrap_or(DEVICE_CONFIG_SIZE);
             self.add_pci_capabilities(device_config_size)?;
         }
 
@@ -1093,7 +1229,9 @@ impl PciDevice for VirtioPciDevice {
 
         if let Some(shm_list) = device.get_shm_regions() {
             let shm_bar_address = if restoring {
-                shm_bar_address.ok_or(PciDeviceError::MissingResource(VIRTIO_SHM_BAR_INDEX))?
+                shm_bar_address.ok_or(PciDeviceError::MissingResource(
+                    VIRTIO_SHM_BAR_INDEX,
+                ))?
             } else {
                 UNASSIGNED_BAR_ADDRESS
             };
@@ -1104,9 +1242,9 @@ impl PciDevice for VirtioPciDevice {
                 .set_size(size.next_power_of_two());
 
             if !restoring {
-                self.configuration
-                    .add_pci_bar(&bar)
-                    .map_err(|e| PciDeviceError::IoRegistrationFailed(shm_bar_address, e))?;
+                self.configuration.add_pci_bar(&bar).map_err(|e| {
+                    PciDeviceError::IoRegistrationFailed(shm_bar_address, e)
+                })?;
 
                 for (idx, shm) in shm_list.region_list.iter().enumerate() {
                     let shm_cap = VirtioPciCap64::new(
@@ -1128,7 +1266,11 @@ impl PciDevice for VirtioPciDevice {
         Ok(bars)
     }
 
-    fn ioeventfds(&self, bar_idx: usize, base: u64) -> Vec<(&EventFd, IoEventAddress)> {
+    fn ioeventfds(
+        &self,
+        bar_idx: usize,
+        base: u64,
+    ) -> Vec<(&EventFd, IoEventAddress)> {
         if bar_idx != VIRTIO_CONFIG_BAR_INDEX {
             return Vec::new();
         }
@@ -1139,7 +1281,10 @@ impl PciDevice for VirtioPciDevice {
             .map(|(i, event)| {
                 (
                     event,
-                    IoEventAddress::Mmio(notify_base + i as u64 * u64::from(NOTIFY_OFF_MULTIPLIER)),
+                    IoEventAddress::Mmio(
+                        notify_base
+                            + i as u64 * u64::from(NOTIFY_OFF_MULTIPLIER),
+                    ),
                 )
             })
             .collect()
@@ -1147,7 +1292,8 @@ impl PciDevice for VirtioPciDevice {
 
     fn move_bar(&mut self, bar_idx: usize, new_base: u64) -> io::Result<()> {
         if bar_idx == VIRTIO_SHM_BAR_INDEX
-            && let Some(shm_list) = self.device.lock().unwrap().get_shm_regions()
+            && let Some(shm_list) =
+                self.device.lock().unwrap().get_shm_regions()
         {
             let mut mapping = shm_list.mapping.lock().unwrap();
             if new_base == UNASSIGNED_BAR_ADDRESS {
@@ -1168,34 +1314,47 @@ impl PciDevice for VirtioPciDevice {
         }
         match offset {
             o if o < COMMON_CONFIG_BAR_OFFSET + COMMON_CONFIG_SIZE => {
-                self.common_config
-                    .read(o - COMMON_CONFIG_BAR_OFFSET, data, &self.queues);
+                self.common_config.read(
+                    o - COMMON_CONFIG_BAR_OFFSET,
+                    data,
+                    &self.queues,
+                );
             }
-            o if (ISR_CONFIG_BAR_OFFSET..ISR_CONFIG_BAR_OFFSET + ISR_CONFIG_SIZE).contains(&o) => {
+            o if (ISR_CONFIG_BAR_OFFSET
+                ..ISR_CONFIG_BAR_OFFSET + ISR_CONFIG_SIZE)
+                .contains(&o) =>
+            {
                 if let Some(v) = data.get_mut(0) {
                     // Reading this register resets it to 0.
                     *v = self.interrupt_status.swap(0, Ordering::AcqRel) as u8;
                 }
             }
-            o if (DEVICE_CONFIG_BAR_OFFSET..DEVICE_CONFIG_BAR_OFFSET + DEVICE_CONFIG_SIZE)
+            o if (DEVICE_CONFIG_BAR_OFFSET
+                ..DEVICE_CONFIG_BAR_OFFSET + DEVICE_CONFIG_SIZE)
                 .contains(&o) =>
             {
                 self.common_config.consume_config_change();
                 let device = self.device.lock().unwrap();
                 device.read_config(o - DEVICE_CONFIG_BAR_OFFSET, data);
             }
-            o if (NOTIFICATION_BAR_OFFSET..NOTIFICATION_BAR_OFFSET + NOTIFICATION_SIZE)
+            o if (NOTIFICATION_BAR_OFFSET
+                ..NOTIFICATION_BAR_OFFSET + NOTIFICATION_SIZE)
                 .contains(&o) =>
             {
                 // Handled with ioeventfds.
             }
-            o if (MSIX_TABLE_BAR_OFFSET..MSIX_TABLE_BAR_OFFSET + MSIX_TABLE_SIZE).contains(&o) => {
+            o if (MSIX_TABLE_BAR_OFFSET
+                ..MSIX_TABLE_BAR_OFFSET + MSIX_TABLE_SIZE)
+                .contains(&o) =>
+            {
                 self.msix_config
                     .lock()
                     .unwrap()
                     .read_table(o - MSIX_TABLE_BAR_OFFSET, data);
             }
-            o if (MSIX_PBA_BAR_OFFSET..MSIX_PBA_BAR_OFFSET + MSIX_PBA_SIZE).contains(&o) => {
+            o if (MSIX_PBA_BAR_OFFSET..MSIX_PBA_BAR_OFFSET + MSIX_PBA_SIZE)
+                .contains(&o) =>
+            {
                 self.msix_config
                     .lock()
                     .unwrap()
@@ -1205,7 +1364,12 @@ impl PciDevice for VirtioPciDevice {
         }
     }
 
-    fn write_bar(&mut self, bar_idx: usize, offset: u64, data: &[u8]) -> Option<Arc<Barrier>> {
+    fn write_bar(
+        &mut self,
+        bar_idx: usize,
+        offset: u64,
+        data: &[u8],
+    ) -> Option<Arc<Barrier>> {
         if bar_idx != VIRTIO_CONFIG_BAR_INDEX {
             return None;
         }
@@ -1214,50 +1378,67 @@ impl PciDevice for VirtioPciDevice {
             o if o < COMMON_CONFIG_BAR_OFFSET + COMMON_CONFIG_SIZE => {
                 self.write_common_config(o - COMMON_CONFIG_BAR_OFFSET, data);
             }
-            o if (ISR_CONFIG_BAR_OFFSET..ISR_CONFIG_BAR_OFFSET + ISR_CONFIG_SIZE).contains(&o) => {
+            o if (ISR_CONFIG_BAR_OFFSET
+                ..ISR_CONFIG_BAR_OFFSET + ISR_CONFIG_SIZE)
+                .contains(&o) =>
+            {
                 if let Some(v) = data.first() {
                     self.interrupt_status
                         .fetch_and(!(*v as usize), Ordering::AcqRel);
                 }
             }
-            o if (DEVICE_CONFIG_BAR_OFFSET..DEVICE_CONFIG_BAR_OFFSET + DEVICE_CONFIG_SIZE)
+            o if (DEVICE_CONFIG_BAR_OFFSET
+                ..DEVICE_CONFIG_BAR_OFFSET + DEVICE_CONFIG_SIZE)
                 .contains(&o) =>
             {
                 let mut device = self.device.lock().unwrap();
                 device.write_config(o - DEVICE_CONFIG_BAR_OFFSET, data);
             }
-            o if (NOTIFICATION_BAR_OFFSET..NOTIFICATION_BAR_OFFSET + NOTIFICATION_SIZE)
+            o if (NOTIFICATION_BAR_OFFSET
+                ..NOTIFICATION_BAR_OFFSET + NOTIFICATION_SIZE)
                 .contains(&o) =>
             {
-                // A queue notification (doorbell) is normally delivered to the device through an
-                // ioeventfd registered on the notify address, so a plain MMIO write to the notify
+                // A queue notification (doorbell) is normally delivered to the
+                // device through an ioeventfd registered on the
+                // notify address, so a plain MMIO write to the notify
                 // register never reaches this function.
                 //
-                // It *does* reach here when the driver rings the doorbell through the
-                // VIRTIO_PCI_CAP_PCI_CFG window (write_cap_pci_cfg -> write_bar) instead of
-                // through a mapped BAR, or on backends that deliver the write to the VMM (e.g.
-                // SEV-SNP).
+                // It *does* reach here when the driver rings the doorbell
+                // through the VIRTIO_PCI_CAP_PCI_CFG window
+                // (write_cap_pci_cfg -> write_bar) instead of
+                // through a mapped BAR, or on backends that deliver the write
+                // to the VMM (e.g. SEV-SNP).
                 //
-                // In those cases we must signal the matching queue eventfd ourselves. The virtio
-                // spec explicitly allows driving the device purely through the PCI_CFG window, so
+                // In those cases we must signal the matching queue eventfd
+                // ourselves. The virtio spec explicitly allows
+                // driving the device purely through the PCI_CFG window, so
                 // honour a doorbell that arrives this way.
                 let notify_offset = o - NOTIFICATION_BAR_OFFSET;
-                let queue_idx = (notify_offset / u64::from(NOTIFY_OFF_MULTIPLIER)) as usize;
-                if notify_offset.is_multiple_of(u64::from(NOTIFY_OFF_MULTIPLIER))
+                let queue_idx =
+                    (notify_offset / u64::from(NOTIFY_OFF_MULTIPLIER)) as usize;
+                if notify_offset
+                    .is_multiple_of(u64::from(NOTIFY_OFF_MULTIPLIER))
                     && let Some(event) = self.queue_evts.get(queue_idx)
                 {
                     event.write(1).ok();
                 } else {
-                    debug!("Notification BAR write matched no queue: offset = 0x{o:x}");
+                    debug!(
+                        "Notification BAR write matched no queue: offset = 0x{o:x}"
+                    );
                 }
             }
-            o if (MSIX_TABLE_BAR_OFFSET..MSIX_TABLE_BAR_OFFSET + MSIX_TABLE_SIZE).contains(&o) => {
+            o if (MSIX_TABLE_BAR_OFFSET
+                ..MSIX_TABLE_BAR_OFFSET + MSIX_TABLE_SIZE)
+                .contains(&o) =>
+            {
                 self.msix_config
                     .lock()
                     .unwrap()
                     .write_table(o - MSIX_TABLE_BAR_OFFSET, data);
             }
-            o if (MSIX_PBA_BAR_OFFSET..MSIX_PBA_BAR_OFFSET + MSIX_PBA_SIZE).contains(&o) => {
+            o if (MSIX_PBA_BAR_OFFSET..MSIX_PBA_BAR_OFFSET + MSIX_PBA_SIZE)
+                .contains(&o) =>
+            {
                 self.msix_config
                     .lock()
                     .unwrap()
@@ -1266,10 +1447,12 @@ impl PciDevice for VirtioPciDevice {
             _ => (),
         }
 
-        // Try and activate the device if the driver status has changed (from unready to ready)
+        // Try and activate the device if the driver status has changed (from
+        // unready to ready)
         if !initial_ready && self.needs_activation() {
             let barrier = Arc::new(Barrier::new(2));
-            let activator = self.prepare_activator(Some(Arc::clone(&barrier)), false);
+            let activator =
+                self.prepare_activator(Some(Arc::clone(&barrier)), false);
             self.pending_activations.lock().unwrap().push(activator);
             info!(
                 "{}: Needs activation; writing to activate event fd",
@@ -1330,20 +1513,26 @@ impl Snapshottable for VirtioPciDevice {
     }
 
     fn snapshot(&mut self) -> result::Result<Snapshot, ComponentError> {
-        let mut virtio_pci_dev_snapshot = Snapshot::new_from_state(&self.state())?;
+        let mut virtio_pci_dev_snapshot =
+            Snapshot::new_from_state(&self.state())?;
 
         // Snapshot PciConfiguration
-        virtio_pci_dev_snapshot
-            .add_snapshot(self.configuration.id(), self.configuration.snapshot()?);
+        virtio_pci_dev_snapshot.add_snapshot(
+            self.configuration.id(),
+            self.configuration.snapshot()?,
+        );
 
         // Snapshot VirtioPciCommonConfig
-        virtio_pci_dev_snapshot
-            .add_snapshot(self.common_config.id(), self.common_config.snapshot()?);
+        virtio_pci_dev_snapshot.add_snapshot(
+            self.common_config.id(),
+            self.common_config.snapshot()?,
+        );
 
         // Snapshot MSI-X
         {
             let mut msix_config = self.msix_config.lock().unwrap();
-            virtio_pci_dev_snapshot.add_snapshot(msix_config.id(), msix_config.snapshot()?);
+            virtio_pci_dev_snapshot
+                .add_snapshot(msix_config.id(), msix_config.snapshot()?);
         }
 
         Ok(virtio_pci_dev_snapshot)
@@ -1353,15 +1542,17 @@ impl Migratable for VirtioPciDevice {}
 
 #[cfg(test)]
 mod tests {
-    use std::{assert_matches, thread};
+    use std::assert_matches;
+    use std::thread;
 
     use vm_device::interrupt::InterruptSourceConfig;
 
     use super::*;
-    use crate::transport::pci_common_config::{
-        VIRTIO_PCI_COMMON_DEVICE_STATUS, VIRTIO_PCI_COMMON_QUEUE_SELECT,
-    };
-    use crate::{ActivateError, DEVICE_NEEDS_RESET, GuestMemory};
+    use crate::ActivateError;
+    use crate::DEVICE_NEEDS_RESET;
+    use crate::GuestMemory;
+    use crate::transport::pci_common_config::VIRTIO_PCI_COMMON_DEVICE_STATUS;
+    use crate::transport::pci_common_config::VIRTIO_PCI_COMMON_QUEUE_SELECT;
 
     struct TestInterruptSourceGroup {
         event_fd: EventFd,
@@ -1371,7 +1562,10 @@ mod tests {
         fn trigger(&self, _index: InterruptIndex) -> io::Result<()> {
             self.event_fd.write(1)
         }
-        fn notifier(&self, _index: InterruptIndex) -> io::Result<Option<EventFd>> {
+        fn notifier(
+            &self,
+            _index: InterruptIndex,
+        ) -> io::Result<Option<EventFd>> {
             self.event_fd.try_clone().map(Some)
         }
         fn update(
@@ -1389,9 +1583,10 @@ mod tests {
     }
 
     fn make_msix_interrupt(num_vectors: u16) -> VirtioInterruptMsix {
-        let isg: Arc<dyn InterruptSourceGroup> = Arc::new(TestInterruptSourceGroup {
-            event_fd: EventFd::new(0).unwrap(),
-        });
+        let isg: Arc<dyn InterruptSourceGroup> =
+            Arc::new(TestInterruptSourceGroup {
+                event_fd: EventFd::new(0).unwrap(),
+            });
         let msix_config = Arc::new(Mutex::new(
             MsixConfig::new(num_vectors, Arc::clone(&isg), 0, None).unwrap(),
         ));
@@ -1484,7 +1679,8 @@ mod tests {
     #[test]
     fn pci_cfg_cap_len_includes_data_window() {
         let cap = VirtioPciCfgCap::new();
-        let expected = (size_of::<VirtioPciCfgCap>() as u8) + VIRTIO_PCI_CAP_LEN_OFFSET;
+        let expected =
+            (size_of::<VirtioPciCfgCap>() as u8) + VIRTIO_PCI_CAP_LEN_OFFSET;
         assert_eq!(cap.cap.cap_len, expected);
         assert_eq!(cap.cap.cap_len, 20);
     }
@@ -1498,13 +1694,20 @@ mod tests {
 
     #[test]
     fn compound_caps_size_cap_len_from_own_type() {
-        let notify = VirtioPciNotifyCap::new(PciCapabilityType::Notify, 0, 0, 0, Le32::from(0));
+        let notify = VirtioPciNotifyCap::new(
+            PciCapabilityType::Notify,
+            0,
+            0,
+            0,
+            Le32::from(0),
+        );
         assert_eq!(
             notify.cap.cap_len,
             (size_of::<VirtioPciNotifyCap>() as u8) + VIRTIO_PCI_CAP_LEN_OFFSET
         );
 
-        let cap64 = VirtioPciCap64::new(PciCapabilityType::SharedMemory, 0, 0, 0, 0);
+        let cap64 =
+            VirtioPciCap64::new(PciCapabilityType::SharedMemory, 0, 0, 0, 0);
         assert_eq!(
             cap64.cap.cap_len,
             (size_of::<VirtioPciCap64>() as u8) + VIRTIO_PCI_CAP_LEN_OFFSET
@@ -1517,7 +1720,9 @@ mod tests {
         let slice = cap.as_mut_bytes();
 
         // Program cap.offset = 0x14, cap.length = 1 (byte access)
-        slice[6..10].copy_from_slice(&(VIRTIO_PCI_COMMON_DEVICE_STATUS as u32).to_le_bytes());
+        slice[6..10].copy_from_slice(
+            &(VIRTIO_PCI_COMMON_DEVICE_STATUS as u32).to_le_bytes(),
+        );
         slice[10..14].copy_from_slice(&1u32.to_le_bytes());
 
         // PCI config reads always produce 4 bytes, but cap.length = 1
@@ -1546,7 +1751,9 @@ mod tests {
         let slice = cap.as_mut_bytes();
 
         // Program cap.offset = 0x14, cap.length = 4
-        slice[6..10].copy_from_slice(&(VIRTIO_PCI_COMMON_DEVICE_STATUS as u32).to_le_bytes());
+        slice[6..10].copy_from_slice(
+            &(VIRTIO_PCI_COMMON_DEVICE_STATUS as u32).to_le_bytes(),
+        );
         slice[10..14].copy_from_slice(&4u32.to_le_bytes());
 
         // 2-byte access at window_offset = 2 targets 0x16 with length 2
@@ -1604,7 +1811,8 @@ mod tests {
         let device = Arc::new(Mutex::new(TestVirtioDevice {
             result: Mutex::new(Some(result)),
         }));
-        let memory = GuestMemory::from_ranges(&[(GuestAddress(0), 0x1000)]).unwrap();
+        let memory =
+            GuestMemory::from_ranges(&[(GuestAddress(0), 0x1000)]).unwrap();
         let barrier = Arc::new(Barrier::new(2));
         let interrupt_cb = Arc::clone(&interrupt) as Arc<dyn VirtioInterrupt>;
         let activator = VirtioPciDeviceActivator {
@@ -1649,7 +1857,8 @@ mod tests {
 
     #[test]
     fn activate_success_sets_activated_and_does_not_signal_reset() {
-        let (activator, status, device_activated, interrupt, barrier) = make_activator(Ok(()));
+        let (activator, status, device_activated, interrupt, barrier) =
+            make_activator(Ok(()));
         let initial_status = status.load(Ordering::SeqCst);
 
         let waiter = thread::spawn(move || barrier.wait());
@@ -1684,7 +1893,8 @@ mod tests {
     }
 
     fn make_virtio_pci_device() -> VirtioPciDevice {
-        let memory = GuestMemory::from_ranges(&[(GuestAddress(0), 0x1000)]).unwrap();
+        let memory =
+            GuestMemory::from_ranges(&[(GuestAddress(0), 0x1000)]).unwrap();
         let device = Arc::new(Mutex::new(TestVirtioDevice {
             result: Mutex::new(None),
         }));
@@ -1708,7 +1918,9 @@ mod tests {
         let mut ptr = (cfg.read_reg(0x34 / 4) & 0xFF) as usize;
         while ptr != 0 {
             let dword = cfg.read_reg(ptr / 4);
-            if dword & 0xFF == 0x09 && (dword >> 24) & 0xFF == PciCapabilityType::Device as u32 {
+            if dword & 0xFF == 0x09
+                && (dword >> 24) & 0xFF == PciCapabilityType::Device as u32
+            {
                 return true;
             }
             ptr = ((dword >> 8) & 0xFF) as usize;
@@ -1767,7 +1979,8 @@ mod tests {
     }
 
     fn make_virtio_pci_device_with_queues(num_queues: u16) -> VirtioPciDevice {
-        let memory = GuestMemory::from_ranges(&[(GuestAddress(0), 0x1000)]).unwrap();
+        let memory =
+            GuestMemory::from_ranges(&[(GuestAddress(0), 0x1000)]).unwrap();
         let device = Arc::new(Mutex::new(QueuedTestDevice {
             queue_sizes: vec![256; num_queues as usize],
         }));
@@ -1810,7 +2023,11 @@ mod tests {
                 (VIRTQ_MSI_NO_VECTOR, VIRTQ_MSI_NO_VECTOR),
                 (1, 1),
             ] {
-                dev.write_bar(VIRTIO_CONFIG_BAR_INDEX, offset, &vector.to_le_bytes());
+                dev.write_bar(
+                    VIRTIO_CONFIG_BAR_INDEX,
+                    offset,
+                    &vector.to_le_bytes(),
+                );
                 let mut read_back = [0; 2];
                 dev.read_bar(VIRTIO_CONFIG_BAR_INDEX, offset, &mut read_back);
                 assert_eq!(
@@ -1861,7 +2078,8 @@ mod tests {
         // - 0x14 (1B): device_status
         // - 0x15 (1B): config_generation
         // - 0x16 (2B): queue_select
-        dev.cap_pci_cfg_info.cap.cap.offset = Le32::from(VIRTIO_PCI_COMMON_DEVICE_STATUS as u32);
+        dev.cap_pci_cfg_info.cap.cap.offset =
+            Le32::from(VIRTIO_PCI_COMMON_DEVICE_STATUS as u32);
         dev.cap_pci_cfg_info.cap.cap.length = Le32::from(4);
 
         let hdr_size = size_of::<VirtioPciCap>();
@@ -1883,7 +2101,8 @@ mod tests {
         dev.common_config.driver_status.store(1, Ordering::Relaxed);
 
         // Target queue_select (2-byte RW register at common config 0x16).
-        dev.cap_pci_cfg_info.cap.cap.offset = Le32::from(VIRTIO_PCI_COMMON_QUEUE_SELECT as u32);
+        dev.cap_pci_cfg_info.cap.cap.offset =
+            Le32::from(VIRTIO_PCI_COMMON_QUEUE_SELECT as u32);
         dev.cap_pci_cfg_info.cap.cap.length = Le32::from(2);
 
         // 4-byte write at offset 12 crosses the 14-byte VirtioPciCap header:

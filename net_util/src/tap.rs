@@ -5,22 +5,36 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the THIRD-PARTY file.
 
-use std::ffi::{CStr, CString};
+use std::ffi::CStr;
+use std::ffi::CString;
 use std::fs::File;
-use std::io::{Error as IoError, Read, Result as IoResult, Write};
-use std::net::{IpAddr, Ipv6Addr};
+use std::io::Error as IoError;
+use std::io::Read;
+use std::io::Result as IoResult;
+use std::io::Write;
+use std::net::IpAddr;
+use std::net::Ipv6Addr;
 use std::os::raw::*;
-use std::os::unix::io::{AsRawFd, FromRawFd, RawFd};
-use std::{result, str};
+use std::os::unix::io::AsRawFd;
+use std::os::unix::io::FromRawFd;
+use std::os::unix::io::RawFd;
+use std::result;
+use std::str;
 
-use libc::{__c_anonymous_ifr_ifru, IFNAMSIZ, ifreq};
+use libc::__c_anonymous_ifr_ifru;
+use libc::IFNAMSIZ;
+use libc::ifreq;
 use thiserror::Error;
-use vmm_sys_util::ioctl::{ioctl_with_mut_ref, ioctl_with_ref, ioctl_with_val};
+use vmm_sys_util::ioctl::ioctl_with_mut_ref;
+use vmm_sys_util::ioctl::ioctl_with_ref;
+use vmm_sys_util::ioctl::ioctl_with_val;
 
-use super::{
-    Error as NetUtilError, MacAddr, create_inet_socket, create_sockaddr, create_unix_socket,
-    vnet_hdr_len,
-};
+use super::Error as NetUtilError;
+use super::MacAddr;
+use super::create_inet_socket;
+use super::create_sockaddr;
+use super::create_unix_socket;
+use super::vnet_hdr_len;
 use crate::mac::MAC_ADDR_LEN;
 
 #[derive(Error, Debug)]
@@ -114,7 +128,11 @@ impl Tap {
     /// # Safety
     /// The caller should ensure to pass a valid file descriptor and valid
     /// arguments for the `ioctl()` syscall.
-    unsafe fn ioctl_with_mut_ref<F: AsRawFd, T>(fd: &F, req: c_ulong, arg: &mut T) -> Result<()> {
+    unsafe fn ioctl_with_mut_ref<F: AsRawFd, T>(
+        fd: &F,
+        req: c_ulong,
+        arg: &mut T,
+    ) -> Result<()> {
         // SAFETY: file descriptor is valid and return value is checked
         let ret = unsafe { ioctl_with_mut_ref(fd, req, arg) };
         if ret < 0 {
@@ -127,7 +145,11 @@ impl Tap {
     /// # Safety
     /// The caller should ensure to pass a valid file descriptor and valid
     /// arguments for the `ioctl()` syscall.
-    unsafe fn ioctl_with_ref<F: AsRawFd, T>(fd: &F, req: c_ulong, arg: &T) -> Result<()> {
+    unsafe fn ioctl_with_ref<F: AsRawFd, T>(
+        fd: &F,
+        req: c_ulong,
+        arg: &T,
+    ) -> Result<()> {
         // SAFETY: file descriptor is valid and return value is checked
         let ret = unsafe { ioctl_with_ref(fd, req, arg) };
         if ret < 0 {
@@ -140,7 +162,11 @@ impl Tap {
     /// # Safety
     /// The caller should ensure to pass a valid file descriptor and valid
     /// arguments for the `ioctl()` syscall.
-    unsafe fn ioctl_with_val<F: AsRawFd>(fd: &F, req: c_ulong, arg: c_ulong) -> Result<()> {
+    unsafe fn ioctl_with_val<F: AsRawFd>(
+        fd: &F,
+        req: c_ulong,
+        arg: c_ulong,
+    ) -> Result<()> {
         // SAFETY: file descriptor is valid and return value is checked
         let ret = unsafe { ioctl_with_val(fd, req, arg) };
         if ret < 0 {
@@ -150,13 +176,17 @@ impl Tap {
         Ok(())
     }
 
-    pub fn open_named(if_name: &str, num_queue_pairs: usize, flags: Option<i32>) -> Result<Tap> {
+    pub fn open_named(
+        if_name: &str,
+        num_queue_pairs: usize,
+        flags: Option<i32>,
+    ) -> Result<Tap> {
         if if_name.len() > IFNAMSIZ - 1 {
             return Err(Error::IfnameTooLong(if_name.to_string()));
         }
 
-        let terminated_if_name =
-            CString::new(if_name).map_err(|_| Error::IfnameContainsNUL(if_name.to_string()))?;
+        let terminated_if_name = CString::new(if_name)
+            .map_err(|_| Error::IfnameContainsNUL(if_name.to_string()))?;
 
         // SAFETY: FFI call
         let fd = unsafe {
@@ -164,7 +194,9 @@ impl Tap {
             // string and verify the result.
             libc::open(
                 c"/dev/net/tun".as_ptr().cast(),
-                flags.unwrap_or(libc::O_RDWR | libc::O_NONBLOCK | libc::O_CLOEXEC),
+                flags.unwrap_or(
+                    libc::O_RDWR | libc::O_NONBLOCK | libc::O_CLOEXEC,
+                ),
             )
         };
         if fd < 0 {
@@ -175,12 +207,17 @@ impl Tap {
         let tuntap = unsafe { File::from_raw_fd(fd) };
 
         // Let's validate some features before going any further.
-        // ioctl is safe since we call it with a valid tap fd and check the return
-        // value.
+        // ioctl is safe since we call it with a valid tap fd and check the
+        // return value.
         let mut features = 0;
         // SAFETY: IOCTL with correct arguments
-        let ret =
-            unsafe { ioctl_with_mut_ref(&tuntap, libc::TUNGETFEATURES as c_ulong, &mut features) };
+        let ret = unsafe {
+            ioctl_with_mut_ref(
+                &tuntap,
+                libc::TUNGETFEATURES as c_ulong,
+                &mut features,
+            )
+        };
         if ret < 0 {
             return Err(Error::GetFeatures(IoError::last_os_error()));
         }
@@ -190,7 +227,8 @@ impl Tap {
             return Err(Error::MultiQueueKernelSupport);
         }
 
-        let mut ifru_flags = (libc::IFF_TAP | libc::IFF_NO_PI | libc::IFF_VNET_HDR) as c_short;
+        let mut ifru_flags =
+            (libc::IFF_TAP | libc::IFF_NO_PI | libc::IFF_VNET_HDR) as c_short;
         if num_queue_pairs > 1 {
             ifru_flags |= libc::IFF_MULTI_QUEUE as c_short;
         }
@@ -201,8 +239,8 @@ impl Tap {
         };
 
         // Convert and copy bytes to `ifr_name` buffer.
-        // `terminated_if_name` will fit into `ifr_name` since we enforce the length limit
-        // above.
+        // `terminated_if_name` will fit into `ifr_name` since we enforce the
+        // length limit above.
         ifreq
             .ifr_name
             .iter_mut()
@@ -211,10 +249,11 @@ impl Tap {
                 *ifr_name_char = *terminated_if_name_byte as c_char;
             });
 
-        // SAFETY: ioctl is safe since we call it with a valid tap fd and check the return
-        // value.
-        let mut ret =
-            unsafe { ioctl_with_mut_ref(&tuntap, libc::TUNSETIFF as c_ulong, &mut ifreq) };
+        // SAFETY: ioctl is safe since we call it with a valid tap fd and check
+        // the return value.
+        let mut ret = unsafe {
+            ioctl_with_mut_ref(&tuntap, libc::TUNSETIFF as c_ulong, &mut ifreq)
+        };
         if ret < 0
             && num_queue_pairs == 1
             && IoError::last_os_error().raw_os_error() == Some(libc::EINVAL)
@@ -227,15 +266,23 @@ impl Tap {
             }
             // SAFETY: ioctl is safe since we call it with a valid tap fd and
             // check the return value.
-            ret = unsafe { ioctl_with_mut_ref(&tuntap, libc::TUNSETIFF as c_ulong, &mut ifreq) };
+            ret = unsafe {
+                ioctl_with_mut_ref(
+                    &tuntap,
+                    libc::TUNSETIFF as c_ulong,
+                    &mut ifreq,
+                )
+            };
         }
         if ret < 0 {
             return Err(Error::ConfigureTap(IoError::last_os_error()));
         }
 
-        // SAFETY: `ifreq.ifr_name` is set by the `ioctl_with_mut_ref` call and we checked the
-        // return code, so the name must be a valid `CStr`.
-        let if_name = unsafe { CStr::from_ptr(ifreq.ifr_name.as_ptr()) }.to_owned();
+        // SAFETY: `ifreq.ifr_name` is set by the `ioctl_with_mut_ref` call and
+        // we checked the return code, so the name must be a valid
+        // `CStr`.
+        let if_name =
+            unsafe { CStr::from_ptr(ifreq.ifr_name.as_ptr()) }.to_owned();
         Ok(Tap {
             tap_file: tuntap,
             if_name,
@@ -268,30 +315,47 @@ impl Tap {
 
         // Get current config including name
         // SAFETY: IOCTL with correct arguments
-        unsafe { Self::ioctl_with_mut_ref(&tap_file, libc::TUNGETIFF as c_ulong, &mut ifreq)? };
+        unsafe {
+            Self::ioctl_with_mut_ref(
+                &tap_file,
+                libc::TUNGETIFF as c_ulong,
+                &mut ifreq,
+            )?
+        };
 
         let if_name = {
             let ifr_ptr = ifreq.ifr_name.as_ptr();
-            // SAFETY: The `ifr_name` field of the union is a valid, nul-terminated C string since it
-            // was just set by the ioctl call, and we checked for errors.
-            // We immediately convert the `CStr` to the owned `CString, so the memory of the union field
-            // is not accessed or mutated during the lifetime of the `Cstr`.
+            // SAFETY: The `ifr_name` field of the union is a valid,
+            // nul-terminated C string since it was just set by the
+            // ioctl call, and we checked for errors. We immediately
+            // convert the `CStr` to the owned `CString, so the memory of the
+            // union field is not accessed or mutated during the
+            // lifetime of the `Cstr`.
             unsafe { CStr::from_ptr(ifr_ptr).to_owned() }
         };
 
         // Try and update flags. Depending on how the tap was created (macvtap
-        // or via open_named()) this might return -EEXIST so we just ignore that.
-        // SAFETY: access union fields
+        // or via open_named()) this might return -EEXIST so we just ignore
+        // that. SAFETY: access union fields
         unsafe {
             ifreq.ifr_ifru.ifru_flags =
-                (libc::IFF_TAP | libc::IFF_NO_PI | libc::IFF_VNET_HDR) as c_short;
+                (libc::IFF_TAP | libc::IFF_NO_PI | libc::IFF_VNET_HDR)
+                    as c_short;
             if num_queue_pairs > 1 {
                 ifreq.ifr_ifru.ifru_flags |= libc::IFF_MULTI_QUEUE as c_short;
             }
         }
         // SAFETY: IOCTL with correct arguments
-        let ret = unsafe { ioctl_with_mut_ref(&tap_file, libc::TUNSETIFF as c_ulong, &mut ifreq) };
-        if ret < 0 && IoError::last_os_error().raw_os_error().unwrap() != libc::EEXIST {
+        let ret = unsafe {
+            ioctl_with_mut_ref(
+                &tap_file,
+                libc::TUNSETIFF as c_ulong,
+                &mut ifreq,
+            )
+        };
+        if ret < 0
+            && IoError::last_os_error().raw_os_error().unwrap() != libc::EEXIST
+        {
             return Err(Error::ConfigureTap(IoError::last_os_error()));
         }
 
@@ -303,7 +367,11 @@ impl Tap {
     }
 
     /// Set the host-side IP address for the tap interface.
-    pub fn set_ip_addr(&self, ip_addr: IpAddr, netmask: Option<IpAddr>) -> Result<()> {
+    pub fn set_ip_addr(
+        &self,
+        ip_addr: IpAddr,
+        netmask: Option<IpAddr>,
+    ) -> Result<()> {
         let sock = create_inet_socket(ip_addr).map_err(Error::NetUtil)?;
 
         let mut ifreq = self.get_ifreq();
@@ -314,17 +382,27 @@ impl Tap {
 
                 ifreq.ifr_ifru.ifru_addr = addr;
 
-                // SAFETY: ioctl is safe. Called with a valid sock fd, and we check the return.
+                // SAFETY: ioctl is safe. Called with a valid sock fd, and we
+                // check the return.
                 unsafe {
-                    Self::ioctl_with_ref(&sock, libc::SIOCSIFADDR as c_ulong, &ifreq)?;
+                    Self::ioctl_with_ref(
+                        &sock,
+                        libc::SIOCSIFADDR as c_ulong,
+                        &ifreq,
+                    )?;
                 }
 
                 if let Some(IpAddr::V4(mask)) = netmask {
                     ifreq.ifr_ifru.ifru_netmask = create_sockaddr(mask);
 
-                    // SAFETY: ioctl is safe. Called with a valid sock fd, and we check the return.
+                    // SAFETY: ioctl is safe. Called with a valid sock fd, and
+                    // we check the return.
                     unsafe {
-                        Self::ioctl_with_ref(&sock, libc::SIOCSIFNETMASK as c_ulong, &ifreq)?;
+                        Self::ioctl_with_ref(
+                            &sock,
+                            libc::SIOCSIFNETMASK as c_ulong,
+                            &ifreq,
+                        )?;
                     }
                 }
 
@@ -332,16 +410,23 @@ impl Tap {
             }
             IpAddr::V6(addr) => {
                 let ifindex = {
-                    // SAFETY: ioctl is safe. Called with a valid sock fd, and we check the return.
+                    // SAFETY: ioctl is safe. Called with a valid sock fd, and
+                    // we check the return.
                     unsafe {
-                        Self::ioctl_with_ref(&sock, libc::SIOCGIFINDEX as c_ulong, &ifreq)?;
+                        Self::ioctl_with_ref(
+                            &sock,
+                            libc::SIOCGIFINDEX as c_ulong,
+                            &ifreq,
+                        )?;
                     }
 
-                    // SAFETY: ifru_ivalue contains the ifindex and is set by the previous ioctl
+                    // SAFETY: ifru_ivalue contains the ifindex and is set by
+                    // the previous ioctl
                     unsafe {
                         match ifreq.ifr_ifru.ifru_ifindex {
                             0 => {
-                                let name = self.if_name.to_string_lossy().to_string();
+                                let name =
+                                    self.if_name.to_string_lossy().to_string();
                                 return Err(Error::InvalidIfname(name));
                             }
                             i => i,
@@ -363,8 +448,15 @@ impl Tap {
                     ifr6_ifindex: ifindex,
                 };
 
-                // SAFETY: ioctl is safe. Called with a valid sock fd, and we check the return.
-                unsafe { Self::ioctl_with_ref(&sock, libc::SIOCSIFADDR as c_ulong, &ifreq) }
+                // SAFETY: ioctl is safe. Called with a valid sock fd, and we
+                // check the return.
+                unsafe {
+                    Self::ioctl_with_ref(
+                        &sock,
+                        libc::SIOCSIFADDR as c_ulong,
+                        &ifreq,
+                    )
+                }
             }
         }
     }
@@ -384,8 +476,11 @@ impl Tap {
 
         let mut ifreq = self.get_ifreq();
 
-        // SAFETY: ioctl is safe. Called with a valid sock fd, and we check the return.
-        unsafe { Self::ioctl_with_ref(&sock, libc::SIOCGIFHWADDR as c_ulong, &ifreq)? };
+        // SAFETY: ioctl is safe. Called with a valid sock fd, and we check the
+        // return.
+        unsafe {
+            Self::ioctl_with_ref(&sock, libc::SIOCGIFHWADDR as c_ulong, &ifreq)?
+        };
 
         // SAFETY: We only access one field of the ifru union
         unsafe {
@@ -395,8 +490,11 @@ impl Tap {
             }
         }
 
-        // SAFETY: ioctl is safe. Called with a valid sock fd, and we check the return.
-        unsafe { Self::ioctl_with_ref(&sock, libc::SIOCSIFHWADDR as c_ulong, &ifreq) }
+        // SAFETY: ioctl is safe. Called with a valid sock fd, and we check the
+        // return.
+        unsafe {
+            Self::ioctl_with_ref(&sock, libc::SIOCSIFHWADDR as c_ulong, &ifreq)
+        }
     }
 
     /// Get mac addr for tap interface.
@@ -405,8 +503,11 @@ impl Tap {
 
         let ifreq = self.get_ifreq();
 
-        // SAFETY: ioctl is safe. Called with a valid sock fd, and we check the return.
-        unsafe { Self::ioctl_with_ref(&sock, libc::SIOCGIFHWADDR as c_ulong, &ifreq)? };
+        // SAFETY: ioctl is safe. Called with a valid sock fd, and we check the
+        // return.
+        unsafe {
+            Self::ioctl_with_ref(&sock, libc::SIOCGIFHWADDR as c_ulong, &ifreq)?
+        };
 
         let addr = {
             let bytes: Vec<u8> =
@@ -431,8 +532,11 @@ impl Tap {
 
         let ifreq = self.get_ifreq();
 
-        // SAFETY: ioctl is safe. Called with a valid sock fd, and we check the return.
-        unsafe { Self::ioctl_with_ref(&sock, libc::SIOCGIFMTU as c_ulong, &ifreq)? };
+        // SAFETY: ioctl is safe. Called with a valid sock fd, and we check the
+        // return.
+        unsafe {
+            Self::ioctl_with_ref(&sock, libc::SIOCGIFMTU as c_ulong, &ifreq)?
+        };
 
         // SAFETY: access a union field
         let mtu = unsafe { ifreq.ifr_ifru.ifru_mtu };
@@ -452,13 +556,17 @@ impl Tap {
         let mut ifreq = self.get_ifreq();
         ifreq.ifr_ifru.ifru_mtu = mtu;
 
-        // SAFETY: ioctl is safe. Called with a valid sock fd, and we check the return.
-        unsafe { Self::ioctl_with_ref(&sock, libc::SIOCSIFMTU as c_ulong, &ifreq) }
+        // SAFETY: ioctl is safe. Called with a valid sock fd, and we check the
+        // return.
+        unsafe {
+            Self::ioctl_with_ref(&sock, libc::SIOCSIFMTU as c_ulong, &ifreq)
+        }
     }
 
     /// Set the offload flags for the tap interface.
     pub fn set_offload(&self, flags: c_uint) -> Result<()> {
-        // SAFETY: ioctl is safe. Called with a valid tap fd, and we check the return.
+        // SAFETY: ioctl is safe. Called with a valid tap fd, and we check the
+        // return.
         unsafe {
             Self::ioctl_with_val(
                 &self.tap_file,
@@ -475,7 +583,9 @@ impl Tap {
         let mut ifreq = self.get_ifreq();
 
         // SAFETY: IOCTL with correct arguments
-        unsafe { Self::ioctl_with_ref(&sock, libc::SIOCGIFFLAGS as c_ulong, &ifreq)? };
+        unsafe {
+            Self::ioctl_with_ref(&sock, libc::SIOCGIFFLAGS as c_ulong, &ifreq)?
+        };
 
         // If TAP device is already up don't try and enable it
         // SAFETY: access a union field
@@ -486,27 +596,48 @@ impl Tap {
 
         ifreq.ifr_ifru.ifru_flags = libc::IFF_UP as i16;
 
-        // SAFETY: ioctl is safe. Called with a valid sock fd, and we check the return.
-        unsafe { Self::ioctl_with_ref(&sock, libc::SIOCSIFFLAGS as c_ulong, &ifreq) }
+        // SAFETY: ioctl is safe. Called with a valid sock fd, and we check the
+        // return.
+        unsafe {
+            Self::ioctl_with_ref(&sock, libc::SIOCSIFFLAGS as c_ulong, &ifreq)
+        }
     }
 
-    // Both tun and macvtap answer EINVAL for a queue already in the requested state.
+    // Both tun and macvtap answer EINVAL for a queue already in the requested
+    // state.
     fn set_queue(&self, flag: c_short) -> Result<()> {
         let mut ifreq = self.get_ifreq();
         ifreq.ifr_ifru.ifru_flags = flag;
 
-        // SAFETY: ioctl is safe. Called with a valid tap fd, and we check the return.
-        match unsafe { Self::ioctl_with_ref(&self.tap_file, libc::TUNSETQUEUE as c_ulong, &ifreq) }
-        {
-            Err(Error::IoctlError(_, e)) if e.raw_os_error() == Some(libc::EINVAL) => Ok(()),
+        // SAFETY: ioctl is safe. Called with a valid tap fd, and we check the
+        // return.
+        match unsafe {
+            Self::ioctl_with_ref(
+                &self.tap_file,
+                libc::TUNSETQUEUE as c_ulong,
+                &ifreq,
+            )
+        } {
+            Err(Error::IoctlError(_, e))
+                if e.raw_os_error() == Some(libc::EINVAL) =>
+            {
+                Ok(())
+            }
             result => result,
         }
     }
 
     /// Set the size of the vnet hdr.
     pub fn set_vnet_hdr_size(&self, size: c_int) -> Result<()> {
-        // SAFETY: ioctl is safe. Called with a valid tap fd, and we check the return.
-        unsafe { Self::ioctl_with_ref(&self.tap_file, libc::TUNSETVNETHDRSZ as c_ulong, &size) }
+        // SAFETY: ioctl is safe. Called with a valid tap fd, and we check the
+        // return.
+        unsafe {
+            Self::ioctl_with_ref(
+                &self.tap_file,
+                libc::TUNSETVNETHDRSZ as c_ulong,
+                &size,
+            )
+        }
     }
 
     fn get_ifreq(&self) -> libc::ifreq {
@@ -516,7 +647,8 @@ impl Tap {
         };
 
         // Convert and copy bytes to `ifr_name` buffer.
-        // `self.if_name` will fit into `ifr_name` since we enforce the length when setting it.
+        // `self.if_name` will fit into `ifr_name` since we enforce the length
+        // when setting it.
         ifreq
             .ifr_name
             .iter_mut()
@@ -539,14 +671,17 @@ impl Tap {
     /// also always created from Rust strings, thus valid UTF-8.
     pub fn if_name_as_str(&self) -> &str {
         // Panicking here is fine, see function documentation.
-        str::from_utf8(self.if_name.as_bytes()).expect("Tap interface name should be valid UTF-8")
+        str::from_utf8(self.if_name.as_bytes())
+            .expect("Tap interface name should be valid UTF-8")
     }
 
     #[cfg(any(fuzzing, test))]
     pub fn new_for_fuzzing(tap_file: File, if_name: &str) -> Self {
         #[expect(clippy::panic, reason = "fuzzing and test helper")]
         if if_name.len() > IFNAMSIZ - 1 {
-            panic!("provided name longer than `IFNAMSIZ` without NULL terminator")
+            panic!(
+                "provided name longer than `IFNAMSIZ` without NULL terminator"
+            )
         }
 
         let if_name = CString::new(if_name)
@@ -596,36 +731,49 @@ impl AsRawFd for Tap {
 #[cfg(test)]
 #[cfg(devcli_testenv)] // we need special permissions in the ENV to create Tap devices
 mod tests {
+    use std::fs;
     use std::net::Ipv4Addr;
-    use std::sync::{LazyLock, Mutex, mpsc};
+    use std::str;
+    use std::sync::LazyLock;
+    use std::sync::Mutex;
+    use std::sync::mpsc;
+    use std::thread;
     use std::time::Duration;
-    use std::{fs, str, thread};
 
-    use pnet::packet::ethernet::{EtherTypes, EthernetPacket, MutableEthernetPacket};
+    use pnet::packet::MutablePacket;
+    use pnet::packet::Packet;
+    use pnet::packet::ethernet::EtherTypes;
+    use pnet::packet::ethernet::EthernetPacket;
+    use pnet::packet::ethernet::MutableEthernetPacket;
     use pnet::packet::ip::IpNextHeaderProtocols;
-    use pnet::packet::ipv4::{Ipv4Packet, MutableIpv4Packet};
-    use pnet::packet::udp::{MutableUdpPacket, UdpPacket};
-    use pnet::packet::{MutablePacket, Packet};
+    use pnet::packet::ipv4::Ipv4Packet;
+    use pnet::packet::ipv4::MutableIpv4Packet;
+    use pnet::packet::udp::MutableUdpPacket;
+    use pnet::packet::udp::UdpPacket;
     use pnet::util::MacAddr;
     use pnet_datalink::Channel::Ethernet;
-    use pnet_datalink::{DataLinkReceiver, DataLinkSender, NetworkInterface};
+    use pnet_datalink::DataLinkReceiver;
+    use pnet_datalink::DataLinkSender;
+    use pnet_datalink::NetworkInterface;
 
     use super::*;
 
     static DATA_STRING: &str = "test for tap";
     static SUBNET_MASK: &str = "255.255.255.0";
 
-    // We needed to have a mutex as a global variable, so we use a once cell for testing. The main
-    // potential problem, caused by tests being run in parallel by cargo, is creating different
-    // TAPs and trying to associate the same address, so we hide the IP address &str behind this
-    // mutex, more as a convention to remember to lock it at the very beginning of each function
-    // susceptible to this issue. Another variant is to use a different IP address per function,
-    // but we must remember to pick an unique one each time.
+    // We needed to have a mutex as a global variable, so we use a once cell for
+    // testing. The main potential problem, caused by tests being run in
+    // parallel by cargo, is creating different TAPs and trying to associate
+    // the same address, so we hide the IP address &str behind this
+    // mutex, more as a convention to remember to lock it at the very beginning
+    // of each function susceptible to this issue. Another variant is to use
+    // a different IP address per function, but we must remember to pick an
+    // unique one each time.
     static TAP_IP_LOCK: LazyLock<Mutex<&'static str>> =
         LazyLock::new(|| Mutex::new("192.168.241.1"));
 
-    // Describes the outcomes we are currently interested in when parsing a packet (we use
-    // an UDP packet for testing).
+    // Describes the outcomes we are currently interested in when parsing a
+    // packet (we use an UDP packet for testing).
     struct ParsedPkt<'a> {
         eth: EthernetPacket<'a>,
         ipv4: Option<Ipv4Packet<'a>>,
@@ -645,10 +793,13 @@ mod tests {
                 // Hiding the old ipv4 variable for the rest of this block.
                 let ipv4 = Ipv4Packet::new(eth.payload()).unwrap();
 
-                if ipv4.get_next_level_protocol() == IpNextHeaderProtocols::Udp {
-                    // The value in header_length indicates the number of 32 bit words
-                    // that make up the header, not the actual length in bytes.
-                    let udp_start = ipv4_start + ipv4.get_header_length() as usize * 4;
+                if ipv4.get_next_level_protocol() == IpNextHeaderProtocols::Udp
+                {
+                    // The value in header_length indicates the number of 32 bit
+                    // words that make up the header, not
+                    // the actual length in bytes.
+                    let udp_start =
+                        ipv4_start + ipv4.get_header_length() as usize * 4;
                     udp = Some(UdpPacket::new(&buf[udp_start..]).unwrap());
                 }
             }
@@ -683,8 +834,8 @@ mod tests {
         }
     }
 
-    // Given a buffer of appropriate size, this fills in the relevant fields based on the
-    // provided information. Payload refers to the UDP payload.
+    // Given a buffer of appropriate size, this fills in the relevant fields
+    // based on the provided information. Payload refers to the UDP payload.
     fn pnet_build_packet(buf: &mut [u8], dst_mac: MacAddr, payload: &[u8]) {
         let mut eth = MutableEthernetPacket::new(buf).unwrap();
         eth.set_source(MacAddr::new(0x06, 0, 0, 0, 0, 0));
@@ -723,19 +874,24 @@ mod tests {
         res.unwrap().unwrap();
     }
 
-    // For a given interface name, this returns a tuple that contains the MAC address of the
-    // interface, an object that can be used to send Ethernet frames, and a receiver of
-    // Ethernet frames arriving at the specified interface.
+    // For a given interface name, this returns a tuple that contains the MAC
+    // address of the interface, an object that can be used to send Ethernet
+    // frames, and a receiver of Ethernet frames arriving at the specified
+    // interface.
     fn pnet_get_mac_tx_rx(
         ifname: &str,
     ) -> (MacAddr, Box<dyn DataLinkSender>, Box<dyn DataLinkReceiver>) {
-        let interface_name_matches = |iface: &NetworkInterface| iface.name == ifname;
+        let interface_name_matches =
+            |iface: &NetworkInterface| iface.name == ifname;
 
         // Find the network interface with the provided name.
         let interfaces = pnet_datalink::interfaces();
-        let interface = interfaces.into_iter().find(interface_name_matches).unwrap();
+        let interface =
+            interfaces.into_iter().find(interface_name_matches).unwrap();
 
-        if let Ok(Ethernet(tx, rx)) = pnet_datalink::channel(&interface, Default::default()) {
+        if let Ok(Ethernet(tx, rx)) =
+            pnet_datalink::channel(&interface, Default::default())
+        {
             (interface.mac.unwrap(), tx, rx)
         } else {
             panic!("datalink channel error or unhandled channel type");
@@ -745,7 +901,8 @@ mod tests {
     #[test]
     fn test_from_file_error_closes_only_the_passed_file() {
         use std::fs::File;
-        use std::io::{ErrorKind, Read};
+        use std::io::ErrorKind;
+        use std::io::Read;
         use std::os::fd::OwnedFd;
         use std::os::unix::net::UnixStream;
 
@@ -772,9 +929,10 @@ mod tests {
 
     #[test]
     fn test_tap_configure() {
-        // This should be the first thing to be called inside the function, so everything else
-        // is torn down by the time the mutex is automatically released. Also, we should
-        // explicitly bind the MutexGuard to a variable via let, the make sure it lives until
+        // This should be the first thing to be called inside the function, so
+        // everything else is torn down by the time the mutex is
+        // automatically released. Also, we should explicitly bind the
+        // MutexGuard to a variable via let, the make sure it lives until
         // the end of the function.
         let tap_ip_guard = TAP_IP_LOCK.lock().unwrap();
 
@@ -787,7 +945,8 @@ mod tests {
 
     #[test]
     fn test_tap_configure_ipv6() {
-        let tap_ip6_lock: Mutex<&'static str> = Mutex::new("2001:db8:85a3::8a2e:370:7334");
+        let tap_ip6_lock: Mutex<&'static str> =
+            Mutex::new("2001:db8:85a3::8a2e:370:7334");
         let tap_ip6_guard = tap_ip6_lock.lock().unwrap();
 
         let tap = Tap::new(1).unwrap();
@@ -801,7 +960,8 @@ mod tests {
     fn test_set_options() {
         let _tap_ip_guard = TAP_IP_LOCK.lock().unwrap();
 
-        // This line will fail to provide an initialized FD if the test is not run as root.
+        // This line will fail to provide an initialized FD if the test is not
+        // run as root.
         let tap = Tap::new(1).unwrap();
         tap.set_vnet_hdr_size(16).unwrap();
         tap.set_offload(0).unwrap();
@@ -825,20 +985,23 @@ mod tests {
         tap.set_ip_addr(ip_addr, Some(netmask)).unwrap();
         tap.enable().unwrap();
 
-        // Send a packet to the interface. We expect to be able to receive it on the associated fd.
+        // Send a packet to the interface. We expect to be able to receive it on
+        // the associated fd.
         pnet_send_packet(tap.if_name_as_str());
 
         let mut buf = [0u8; 4096];
 
         let mut found_packet_sz = None;
 
-        // In theory, this could actually loop forever if something keeps sending data through the
-        // tap interface, but it's highly unlikely.
+        // In theory, this could actually loop forever if something keeps
+        // sending data through the tap interface, but it's highly
+        // unlikely.
         while found_packet_sz.is_none() {
             let size = tap.read(&mut buf).unwrap();
 
-            // We skip the first 10 bytes because the IFF_VNET_HDR flag is set when the interface
-            // is created, and the legacy header is 10 bytes long without a certain flag which
+            // We skip the first 10 bytes because the IFF_VNET_HDR flag is set
+            // when the interface is created, and the legacy header
+            // is 10 bytes long without a certain flag which
             // is not set in Tap::new().
             let eth_bytes = &buf[10..size];
 
@@ -851,7 +1014,8 @@ mod tests {
             let ipv4_bytes = &eth_bytes[14..];
             let packet = Ipv4Packet::new(ipv4_bytes).unwrap();
 
-            // Our packet should carry an UDP payload, and not contain IP options.
+            // Our packet should carry an UDP payload, and not contain IP
+            // options.
             if packet.get_next_level_protocol() != IpNextHeaderProtocols::Udp
                 && packet.get_header_length() != 5
             {
@@ -860,7 +1024,8 @@ mod tests {
 
             let udp_bytes = &ipv4_bytes[20..];
 
-            let udp_len = UdpPacket::new(udp_bytes).unwrap().get_length() as usize;
+            let udp_len =
+                UdpPacket::new(udp_bytes).unwrap().get_length() as usize;
 
             // Skip the header bytes.
             let inner_string = str::from_utf8(&udp_bytes[8..udp_len]).unwrap();
@@ -900,8 +1065,9 @@ mod tests {
 
         let (channel_tx, channel_rx) = mpsc::channel();
 
-        // We use a separate thread to wait for the test packet because the API exposed by pnet is
-        // blocking. This thread will be killed when the main thread exits.
+        // We use a separate thread to wait for the test packet because the API
+        // exposed by pnet is blocking. This thread will be killed when
+        // the main thread exits.
         let _handle = thread::spawn(move || {
             loop {
                 let buf = rx.next().unwrap();
@@ -917,8 +1083,8 @@ mod tests {
             }
         });
 
-        // We wait for at most SLEEP_MILLIS * SLEEP_ITERS milliseconds for the reception of the
-        // test packet to be detected.
+        // We wait for at most SLEEP_MILLIS * SLEEP_ITERS milliseconds for the
+        // reception of the test packet to be detected.
         static SLEEP_MILLIS: u64 = 500;
         static SLEEP_ITERS: u32 = 6;
 

@@ -5,17 +5,25 @@
 // SPDX-License-Identifier: Apache-2.0 AND BSD-3-Clause
 
 use std::any::Any;
-use std::sync::{Arc, Barrier};
-use std::{io, result};
+use std::io;
+use std::result;
+use std::sync::Arc;
+use std::sync::Barrier;
 
 use hypervisor::IoEventAddress;
 use thiserror::Error;
-use vm_allocator::{GuestRegion, GuestRegionError};
+use vm_allocator::GuestRegion;
+use vm_allocator::GuestRegionError;
 use vm_device::Resource;
-use vm_memory::{Address, GuestAddress, GuestMemoryRegion, GuestUsize};
+use vm_memory::Address;
+use vm_memory::GuestAddress;
+use vm_memory::GuestMemoryRegion;
+use vm_memory::GuestUsize;
 use vmm_sys_util::eventfd::EventFd;
 
-use crate::{PciBarConfiguration, PciBdf, configuration};
+use crate::PciBarConfiguration;
+use crate::PciBdf;
+use crate::configuration;
 
 #[derive(Error, Debug)]
 pub enum Error {
@@ -64,16 +72,29 @@ pub trait PciDevice: Send {
     /// Reads from BAR `bar_idx` at `offset`.
     fn read_bar(&mut self, _bar_idx: usize, _offset: u64, _data: &mut [u8]) {}
     /// Writes to BAR `bar_idx` at `offset`.
-    fn write_bar(&mut self, _bar_idx: usize, _offset: u64, _data: &[u8]) -> Option<Arc<Barrier>> {
+    fn write_bar(
+        &mut self,
+        _bar_idx: usize,
+        _offset: u64,
+        _data: &[u8],
+    ) -> Option<Arc<Barrier>> {
         None
     }
     /// Returns the eventfds to signal for guest writes to BAR `bar_idx` when
     /// it is at `base`, with the address of each.
-    fn ioeventfds(&self, _bar_idx: usize, _base: u64) -> Vec<(&EventFd, IoEventAddress)> {
+    fn ioeventfds(
+        &self,
+        _bar_idx: usize,
+        _base: u64,
+    ) -> Vec<(&EventFd, IoEventAddress)> {
         Vec::new()
     }
     /// Relocates the BAR to a different address in guest address space.
-    fn move_bar(&mut self, _bar_idx: usize, _new_base: u64) -> result::Result<(), io::Error> {
+    fn move_bar(
+        &mut self,
+        _bar_idx: usize,
+        _new_base: u64,
+    ) -> result::Result<(), io::Error> {
         Ok(())
     }
     /// Provides a mutable reference to the Any trait. This is useful to let
@@ -161,13 +182,18 @@ impl PciBarRegion {
     }
 
     /// Map the region at `bar_address + bar_offset`.
-    pub fn assign(&mut self, bar_address: GuestAddress) -> result::Result<(), GuestRegionError> {
+    pub fn assign(
+        &mut self,
+        bar_address: GuestAddress,
+    ) -> result::Result<(), GuestRegionError> {
         if self.bar_address() == Some(bar_address) {
             return Err(GuestRegionError::AlreadyRegistered);
         }
         let new_guest_address = bar_address
             .checked_add(self.bar_offset)
-            .filter(|address| address.raw_value().checked_add(self.region.len()).is_some())
+            .filter(|address| {
+                address.raw_value().checked_add(self.region.len()).is_some()
+            })
             .ok_or(GuestRegionError::InvalidGuestAddress(
                 bar_address.raw_value(),
             ))?;
@@ -240,7 +266,10 @@ mod tests {
 
         assert_eq!(region.bar_address(), None);
         assert_eq!(region.guest_address(), None);
-        assert_matches!(region.unassign(), Err(GuestRegionError::NotRegistered));
+        assert_matches!(
+            region.unassign(),
+            Err(GuestRegionError::NotRegistered)
+        );
 
         for base in [16 * page_size, 32 * page_size] {
             region.assign(GuestAddress(base)).unwrap();
@@ -258,7 +287,10 @@ mod tests {
         }
 
         region.unassign().unwrap();
-        assert_matches!(region.unassign(), Err(GuestRegionError::NotRegistered));
+        assert_matches!(
+            region.unassign(),
+            Err(GuestRegionError::NotRegistered)
+        );
         assert_eq!(region.bar_address(), None);
         assert_eq!(region.guest_address(), None);
         assert_eq!(region.as_ptr(), host_ptr);
@@ -283,7 +315,8 @@ mod tests {
         let mut region = make_bar_region(&vm, &slot_allocator, 2 * page_size);
         let host_ptr = region.as_ptr();
 
-        // Overflow in bar_address + bar_offset and in guest_address + len while unassigned.
+        // Overflow in bar_address + bar_offset and in guest_address + len while
+        // unassigned.
         assert!(region.assign(GuestAddress(u64::MAX)).is_err());
         assert!(
             region

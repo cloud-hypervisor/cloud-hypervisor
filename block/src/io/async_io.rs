@@ -3,7 +3,9 @@
 // SPDX-License-Identifier: Apache-2.0 AND BSD-3-Clause
 
 use std::marker::PhantomData;
-use std::os::fd::{AsRawFd, OwnedFd, RawFd};
+use std::os::fd::AsRawFd;
+use std::os::fd::OwnedFd;
+use std::os::fd::RawFd;
 mod aio_data_io;
 mod common;
 mod completion;
@@ -13,7 +15,8 @@ mod owned_io_buffer;
 #[cfg(feature = "io_uring")]
 mod uring_data_io;
 
-use std::{io, result};
+use std::io;
+use std::result;
 
 pub use aio_data_io::AioDataIo;
 pub use completion::AsyncIoCompletion;
@@ -48,8 +51,8 @@ pub enum DiskFileError {
 
 /// A wrapper for [`RawFd`] capturing the lifetime of a corresponding disk file.
 ///
-/// This fulfills the same role as [`BorrowedFd`] but is tailored to the limitations
-/// by some disk implementations, which wrap the effective [`File`]
+/// This fulfills the same role as [`BorrowedFd`] but is tailored to the
+/// limitations by some disk implementations, which wrap the effective [`File`]
 /// in an `Arc<Mutex<T>>`, making the use of [`BorrowedFd`] impossible.
 ///
 /// [`BorrowedFd`]: std::os::fd::BorrowedFd
@@ -106,7 +109,10 @@ pub trait AsyncIo: Send {
     /// Takes ownership of `op`.
     /// Implementations that complete asynchronously must retain it until its
     /// completion is returned.
-    fn submit_data_operation(&mut self, op: AsyncIoOperation) -> AsyncIoResult<()>;
+    fn submit_data_operation(
+        &mut self,
+        op: AsyncIoOperation,
+    ) -> AsyncIoResult<()>;
 
     /// Submits a read from `offset` into guest memory.
     fn read_to_memory(
@@ -115,7 +121,9 @@ pub trait AsyncIo: Send {
         target: GuestMemoryTarget,
         user_data: u64,
     ) -> AsyncIoResult<()> {
-        self.submit_data_operation(AsyncIoOperation::read_to_memory(offset, target, user_data))
+        self.submit_data_operation(AsyncIoOperation::read_to_memory(
+            offset, target, user_data,
+        ))
     }
 
     /// Submits a write to `offset` from guest memory.
@@ -137,7 +145,9 @@ pub trait AsyncIo: Send {
         buffer: OwnedIoBuffer,
         user_data: u64,
     ) -> AsyncIoResult<()> {
-        self.submit_data_operation(AsyncIoOperation::read_to_vec(offset, buffer, user_data))
+        self.submit_data_operation(AsyncIoOperation::read_to_vec(
+            offset, buffer, user_data,
+        ))
     }
 
     /// Submits a write to `offset` from an owned host-memory buffer.
@@ -147,12 +157,24 @@ pub trait AsyncIo: Send {
         buffer: OwnedIoBuffer,
         user_data: u64,
     ) -> AsyncIoResult<()> {
-        self.submit_data_operation(AsyncIoOperation::write_from_vec(offset, buffer, user_data))
+        self.submit_data_operation(AsyncIoOperation::write_from_vec(
+            offset, buffer, user_data,
+        ))
     }
 
     fn fsync(&mut self, user_data: Option<u64>) -> AsyncIoResult<()>;
-    fn punch_hole(&mut self, offset: u64, length: u64, user_data: u64) -> AsyncIoResult<()>;
-    fn write_zeroes(&mut self, offset: u64, length: u64, user_data: u64) -> AsyncIoResult<()>;
+    fn punch_hole(
+        &mut self,
+        offset: u64,
+        length: u64,
+        user_data: u64,
+    ) -> AsyncIoResult<()>;
+    fn write_zeroes(
+        &mut self,
+        offset: u64,
+        length: u64,
+        user_data: u64,
+    ) -> AsyncIoResult<()>;
 
     /// Returns the next owned completion, if one is available.
     ///
@@ -167,7 +189,10 @@ pub trait AsyncIo: Send {
     ///
     /// Backends either accept the whole batch for eventual completion or return
     /// an error before taking ownership of any operation.
-    fn submit_batch_requests(&mut self, batch_request: Vec<AsyncIoOperation>) -> AsyncIoResult<()> {
+    fn submit_batch_requests(
+        &mut self,
+        batch_request: Vec<AsyncIoOperation>,
+    ) -> AsyncIoResult<()> {
         if batch_request.is_empty() {
             Ok(())
         } else {

@@ -8,35 +8,54 @@
 //! This module wraps `rustls` to provide a blocking [`TlsStream`] for migration
 //! traffic. [`TlsStream::new_client`] authenticates the server against
 //! `ca-cert.pem` and the expected hostname, and presents `client-cert.pem` and
-//! `client-key.pem` for mutual TLS (mTLS) authentication. [`TlsServerConfig`] loads
-//! `server-cert.pem` and `server-key.pem`, trusts client certificates issued by
-//! the CA in `ca-cert.pem`, and [`TlsStream::new_server`] uses that
+//! `client-key.pem` for mutual TLS (mTLS) authentication. [`TlsServerConfig`]
+//! loads `server-cert.pem` and `server-key.pem`, trusts client certificates
+//! issued by the CA in `ca-cert.pem`, and [`TlsStream::new_server`] uses that
 //! configuration to establish the server side of the connection.
 //!
 //! [`TlsStream`] implements [`Read`], [`Write`], [`ReadVolatile`],
-//! [`WriteVolatile`], and [`AsFd`] so it can be used by the transport layer like
-//! other migration streams. All data must pass through rustls; direct I/O on the
-//! underlying socket would bypass TLS processing and break the connection.
+//! [`WriteVolatile`], and [`AsFd`] so it can be used by the transport layer
+//! like other migration streams. All data must pass through rustls; direct I/O
+//! on the underlying socket would bypass TLS processing and break the
+//! connection.
 
-use std::fs::{self, File};
-use std::io::{self, BufRead, Read, Write};
+use std::fs::File;
+use std::fs::{self};
+use std::io::BufRead;
+use std::io::Read;
+use std::io::Write;
+use std::io::{self};
 use std::net::TcpStream;
-use std::os::fd::{AsFd, BorrowedFd};
-use std::path::{Path, PathBuf};
+use std::os::fd::AsFd;
+use std::os::fd::BorrowedFd;
+use std::path::Path;
+use std::path::PathBuf;
 use std::result;
 use std::sync::Arc;
 
-use log::{info, warn};
-use rustls::pki_types::pem::{self, PemObject};
-use rustls::pki_types::{CertificateDer, InvalidDnsNameError, PrivateKeyDer, ServerName};
-use rustls::server::{VerifierBuilderError, WebPkiClientVerifier};
-use rustls::{
-    ClientConfig, ClientConnection, CommonState, RootCertStore, ServerConfig, ServerConnection,
-    StreamOwned,
-};
+use log::info;
+use log::warn;
+use rustls::ClientConfig;
+use rustls::ClientConnection;
+use rustls::CommonState;
+use rustls::RootCertStore;
+use rustls::ServerConfig;
+use rustls::ServerConnection;
+use rustls::StreamOwned;
+use rustls::pki_types::CertificateDer;
+use rustls::pki_types::InvalidDnsNameError;
+use rustls::pki_types::PrivateKeyDer;
+use rustls::pki_types::ServerName;
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::pem::{self};
+use rustls::server::VerifierBuilderError;
+use rustls::server::WebPkiClientVerifier;
 use thiserror::Error;
+use vm_memory::ReadVolatile;
+use vm_memory::VolatileMemoryError;
+use vm_memory::VolatileSlice;
+use vm_memory::WriteVolatile;
 use vm_memory::bitmap::BitmapSlice;
-use vm_memory::{ReadVolatile, VolatileMemoryError, VolatileSlice, WriteVolatile};
 
 const CA_CERT_FILE: &str = "ca-cert.pem";
 const CLIENT_CERT_FILE: &str = "client-cert.pem";
@@ -117,9 +136,11 @@ pub fn validate_tls_dir(
     cert_dir: &Path,
     endpoint: TlsEndpoint,
 ) -> result::Result<(), TlsConfigError> {
-    let metadata = fs::metadata(cert_dir).map_err(|source| TlsConfigError::DirectoryMetadata {
-        path: cert_dir.to_path_buf(),
-        source,
+    let metadata = fs::metadata(cert_dir).map_err(|source| {
+        TlsConfigError::DirectoryMetadata {
+            path: cert_dir.to_path_buf(),
+            source,
+        }
     })?;
 
     if !metadata.is_dir() {
@@ -187,7 +208,9 @@ pub enum TlsError {
     #[error("Rustls protocol IO error")]
     RustlsIoError(#[from] io::Error),
 
-    #[error("TLS handshake stalled: no read/write progress while handshake is still in progress")]
+    #[error(
+        "TLS handshake stalled: no read/write progress while handshake is still in progress"
+    )]
     HandshakeError,
 
     #[error("Error loading PEM file {path:?}")]
@@ -219,8 +242,8 @@ pub struct TlsStream {
 }
 
 impl TlsStream {
-    /// The maximum size of [`TlsStream::write_buf`]. This keeps the reusable buffer
-    /// from growing without bound.
+    /// The maximum size of [`TlsStream::write_buf`]. This keeps the reusable
+    /// buffer from growing without bound.
     const BUF_SIZE: usize = 64 /* KiB */ << 10;
 
     /// Returns a reference to the underlying [`TcpStream`].
@@ -253,11 +276,14 @@ impl TlsStream {
         let config = Arc::new(config);
 
         let server_name =
-            ServerName::try_from(hostname.to_string()).map_err(|e| TlsError::InvalidDnsName {
-                hostname: hostname.to_string(),
-                source: e,
+            ServerName::try_from(hostname.to_string()).map_err(|e| {
+                TlsError::InvalidDnsName {
+                    hostname: hostname.to_string(),
+                    source: e,
+                }
             })?;
-        let conn = ClientConnection::new(config, server_name).map_err(TlsError::RustlsError)?;
+        let conn = ClientConnection::new(config, server_name)
+            .map_err(TlsError::RustlsError)?;
 
         let mut tls = StreamOwned::new(conn, socket);
         while tls.conn.is_handshaking() {
@@ -265,8 +291,8 @@ impl TlsStream {
                 .conn
                 .complete_io(&mut tls.sock)
                 .map_err(TlsError::RustlsIoError)?;
-            // No handshake progress on a connection that should be handshaking, we treat
-            // that as a failure.
+            // No handshake progress on a connection that should be handshaking,
+            // we treat that as a failure.
             if rd == 0 && wr == 0 {
                 return Err(TlsError::HandshakeError);
             }
@@ -287,8 +313,8 @@ impl TlsStream {
         socket: TcpStream,
         config: &TlsServerConfig,
     ) -> result::Result<Self, TlsError> {
-        let conn =
-            ServerConnection::new(Arc::clone(&config.config)).map_err(TlsError::RustlsError)?;
+        let conn = ServerConnection::new(Arc::clone(&config.config))
+            .map_err(TlsError::RustlsError)?;
 
         let mut tls = StreamOwned::new(conn, socket);
         while tls.conn.is_handshaking() {
@@ -296,8 +322,8 @@ impl TlsStream {
                 .conn
                 .complete_io(&mut tls.sock)
                 .map_err(TlsError::RustlsIoError)?;
-            // No handshake progress on a connection that should be handshaking, we treat
-            // that as a failure.
+            // No handshake progress on a connection that should be handshaking,
+            // we treat that as a failure.
             if rd == 0 && wr == 0 {
                 return Err(TlsError::HandshakeError);
             }
@@ -428,8 +454,8 @@ impl WriteVolatile for TlsStream {
     }
 }
 
-/// Carries a TLS server configuration. Intended to be turned into a [`TlsStream`]
-/// when paired with a [`TcpStream`].
+/// Carries a TLS server configuration. Intended to be turned into a
+/// [`TlsStream`] when paired with a [`TcpStream`].
 #[derive(Debug, Clone)]
 pub struct TlsServerConfig {
     /// This config is shared between all server connections.
@@ -441,13 +467,14 @@ impl TlsServerConfig {
     /// `server-cert.pem`, the private key in `server-key.pem`, and the client
     /// trust anchors in `ca-cert.pem`.
     ///
-    /// Client certificates presented during the TLS handshake must chain to a CA in
-    /// `ca-cert.pem`.
+    /// Client certificates presented during the TLS handshake must chain to a
+    /// CA in `ca-cert.pem`.
     pub fn new(cert_dir: &Path) -> result::Result<Self, TlsError> {
         let server_certs = load_cert_chain(&cert_dir.join(SERVER_CERT_FILE))?;
         let server_key = load_private_key(&cert_dir.join(SERVER_KEY_FILE))?;
         // Trust anchors used to verify client certificates for mTLS.
-        let client_roots = Arc::new(load_root_store(&cert_dir.join(CA_CERT_FILE))?);
+        let client_roots =
+            Arc::new(load_root_store(&cert_dir.join(CA_CERT_FILE))?);
 
         let client_verifier = WebPkiClientVerifier::builder(client_roots)
             .build()
@@ -462,13 +489,17 @@ impl TlsServerConfig {
     }
 }
 
-/// Loads trusted CA certificates into a root store, i.e. the set of trust anchors
-/// used to verify the peer's certificate chain.
-fn load_root_store(cert_path: &Path) -> result::Result<RootCertStore, TlsError> {
+/// Loads trusted CA certificates into a root store, i.e. the set of trust
+/// anchors used to verify the peer's certificate chain.
+fn load_root_store(
+    cert_path: &Path,
+) -> result::Result<RootCertStore, TlsError> {
     let mut root_store = RootCertStore::empty();
     let (_, ignored) = root_store.add_parsable_certificates(
         CertificateDer::pem_file_iter(cert_path)
-            .and_then(Iterator::collect::<Result<Vec<CertificateDer<'static>>, _>>)
+            .and_then(
+                Iterator::collect::<Result<Vec<CertificateDer<'static>>, _>>,
+            )
             .map_err(|e| TlsError::RustlsPemError {
                 path: cert_path.to_path_buf(),
                 source: e,
@@ -486,7 +517,9 @@ fn load_root_store(cert_path: &Path) -> result::Result<RootCertStore, TlsError> 
 }
 
 /// Loads a certificate chain to present during the TLS handshake.
-fn load_cert_chain(cert_path: &Path) -> result::Result<Vec<CertificateDer<'static>>, TlsError> {
+fn load_cert_chain(
+    cert_path: &Path,
+) -> result::Result<Vec<CertificateDer<'static>>, TlsError> {
     CertificateDer::pem_file_iter(cert_path)
         .and_then(Iterator::collect::<Result<Vec<CertificateDer<'static>>, _>>)
         .map_err(|e| TlsError::RustlsPemError {
@@ -495,19 +528,27 @@ fn load_cert_chain(cert_path: &Path) -> result::Result<Vec<CertificateDer<'stati
         })
 }
 
-/// Loads the private key that proves ownership of the presented certificate chain.
-fn load_private_key(key_path: &Path) -> result::Result<PrivateKeyDer<'static>, TlsError> {
-    PrivateKeyDer::from_pem_file(key_path).map_err(|e| TlsError::RustlsPemError {
-        path: key_path.to_path_buf(),
-        source: e,
+/// Loads the private key that proves ownership of the presented certificate
+/// chain.
+fn load_private_key(
+    key_path: &Path,
+) -> result::Result<PrivateKeyDer<'static>, TlsError> {
+    PrivateKeyDer::from_pem_file(key_path).map_err(|e| {
+        TlsError::RustlsPemError {
+            path: key_path.to_path_buf(),
+            source: e,
+        }
     })
 }
 
 #[cfg(test)]
 mod tests {
+    use std::env;
+    use std::fs;
     use std::path::PathBuf;
-    use std::time::{SystemTime, UNIX_EPOCH};
-    use std::{env, fs, process};
+    use std::process;
+    use std::time::SystemTime;
+    use std::time::UNIX_EPOCH;
 
     use super::*;
 

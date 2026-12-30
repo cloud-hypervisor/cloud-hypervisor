@@ -12,12 +12,20 @@ use std::os::unix::io::AsRawFd;
 
 use vmm_sys_util::eventfd::EventFd;
 
-use crate::async_io::{
-    AioDataIo, AsyncIo, AsyncIoCompletion, AsyncIoError, AsyncIoOperation, AsyncIoResult,
-};
-use crate::error::{BlockError, BlockErrorKind, BlockResult};
-use crate::sparse::{punch_hole, write_zeroes};
-use crate::{SECTOR_SIZE, is_block_device, probe_direct_alignment};
+use crate::SECTOR_SIZE;
+use crate::async_io::AioDataIo;
+use crate::async_io::AsyncIo;
+use crate::async_io::AsyncIoCompletion;
+use crate::async_io::AsyncIoError;
+use crate::async_io::AsyncIoOperation;
+use crate::async_io::AsyncIoResult;
+use crate::error::BlockError;
+use crate::error::BlockErrorKind;
+use crate::error::BlockResult;
+use crate::is_block_device;
+use crate::probe_direct_alignment;
+use crate::sparse::punch_hole;
+use crate::sparse::write_zeroes;
 
 pub(super) struct RawAio {
     raw_file: File,
@@ -27,9 +35,13 @@ pub(super) struct RawAio {
 }
 
 impl RawAio {
-    pub(super) fn new(raw_file: File, direct: bool, queue_depth: u32) -> BlockResult<Self> {
-        let data_io =
-            AioDataIo::new(queue_depth).map_err(|e| BlockError::new(BlockErrorKind::Io, e))?;
+    pub(super) fn new(
+        raw_file: File,
+        direct: bool,
+        queue_depth: u32,
+    ) -> BlockResult<Self> {
+        let data_io = AioDataIo::new(queue_depth)
+            .map_err(|e| BlockError::new(BlockErrorKind::Io, e))?;
         let is_block_device = is_block_device(&raw_file);
         let alignment = if direct {
             Some(probe_direct_alignment(&raw_file).unwrap_or(SECTOR_SIZE))
@@ -55,7 +67,10 @@ impl AsyncIo for RawAio {
         self.alignment
     }
 
-    fn submit_data_operation(&mut self, op: AsyncIoOperation) -> AsyncIoResult<()> {
+    fn submit_data_operation(
+        &mut self,
+        op: AsyncIoOperation,
+    ) -> AsyncIoResult<()> {
         let is_read = op.is_read();
 
         let fd = self.raw_file.as_raw_fd();
@@ -89,13 +104,21 @@ impl AsyncIo for RawAio {
         true
     }
 
-    fn submit_batch_requests(&mut self, batch_request: Vec<AsyncIoOperation>) -> AsyncIoResult<()> {
+    fn submit_batch_requests(
+        &mut self,
+        batch_request: Vec<AsyncIoOperation>,
+    ) -> AsyncIoResult<()> {
         self.data_io
             .submit_batch(self.raw_file.as_raw_fd(), batch_request)
             .map_err(AsyncIoError::SubmitBatchRequests)
     }
 
-    fn punch_hole(&mut self, offset: u64, length: u64, user_data: u64) -> AsyncIoResult<()> {
+    fn punch_hole(
+        &mut self,
+        offset: u64,
+        length: u64,
+        user_data: u64,
+    ) -> AsyncIoResult<()> {
         // Linux AIO has no IOCB command for fallocate, so perform the
         // operation synchronously and signal completion via the completion
         // list, matching the pattern used by the sync backend (RawSync).
@@ -107,7 +130,12 @@ impl AsyncIo for RawAio {
         Ok(())
     }
 
-    fn write_zeroes(&mut self, offset: u64, length: u64, user_data: u64) -> AsyncIoResult<()> {
+    fn write_zeroes(
+        &mut self,
+        offset: u64,
+        length: u64,
+        user_data: u64,
+    ) -> AsyncIoResult<()> {
         // Same as punch_hole().
         write_zeroes(&mut self.raw_file, self.is_block_device, offset, length)
             .map_err(AsyncIoError::WriteZeroes)?;
@@ -129,7 +157,8 @@ mod tests {
     fn test_punch_hole() {
         let temp_file = TempFile::new().unwrap();
         let mut file = temp_file.into_file();
-        let mut async_io = RawAio::new(file.try_clone().unwrap(), false, 128).unwrap();
+        let mut async_io =
+            RawAio::new(file.try_clone().unwrap(), false, 128).unwrap();
         test_helpers::test_punch_hole(&mut async_io, &mut file);
     }
 
@@ -137,7 +166,8 @@ mod tests {
     fn test_write_zeroes() {
         let temp_file = TempFile::new().unwrap();
         let mut file = temp_file.into_file();
-        let mut async_io = RawAio::new(file.try_clone().unwrap(), false, 128).unwrap();
+        let mut async_io =
+            RawAio::new(file.try_clone().unwrap(), false, 128).unwrap();
         test_helpers::test_write_zeroes(&mut async_io, &mut file);
     }
 
@@ -145,13 +175,19 @@ mod tests {
     fn test_punch_hole_multiple_operations() {
         let temp_file = TempFile::new().unwrap();
         let mut file = temp_file.into_file();
-        let mut async_io = RawAio::new(file.try_clone().unwrap(), false, 128).unwrap();
-        test_helpers::test_punch_hole_multiple_operations(&mut async_io, &mut file);
+        let mut async_io =
+            RawAio::new(file.try_clone().unwrap(), false, 128).unwrap();
+        test_helpers::test_punch_hole_multiple_operations(
+            &mut async_io,
+            &mut file,
+        );
     }
 
     #[test]
     fn test_batch_requests_write_and_read_back() {
-        use std::io::{Read, Seek, SeekFrom};
+        use std::io::Read;
+        use std::io::Seek;
+        use std::io::SeekFrom;
         use std::thread::sleep;
         use std::time::Duration;
 
@@ -160,14 +196,19 @@ mod tests {
         let temp_file = TempFile::new().unwrap();
         let mut file = temp_file.into_file();
         file.set_len(4096).unwrap();
-        let mut async_io = RawAio::new(file.try_clone().unwrap(), false, 128).unwrap();
+        let mut async_io =
+            RawAio::new(file.try_clone().unwrap(), false, 128).unwrap();
         assert!(async_io.batch_requests_enabled());
 
         let batch = (0..4u64)
             .map(|i| {
                 let mut buf = OwnedIoBuffer::new(512, 512).unwrap();
                 buf.as_mut_slice().fill((0x10 + i) as u8);
-                AsyncIoOperation::write_from_vec((i * 512) as libc::off_t, buf, i + 1)
+                AsyncIoOperation::write_from_vec(
+                    (i * 512) as libc::off_t,
+                    buf,
+                    i + 1,
+                )
             })
             .collect();
         async_io.submit_batch_requests(batch).unwrap();

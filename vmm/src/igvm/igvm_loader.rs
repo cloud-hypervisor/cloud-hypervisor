@@ -5,28 +5,41 @@
 #[cfg(all(feature = "kvm", feature = "sev_snp"))]
 use std::cmp;
 use std::collections::HashMap;
+use std::ffi;
 use std::ffi::CString;
+use std::io;
 #[cfg(all(feature = "kvm", feature = "sev_snp"))]
 use std::iter;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
-use std::{ffi, io};
+use std::sync::Arc;
+use std::sync::Mutex;
 
 use hypervisor::HypervisorType;
 #[cfg(feature = "kvm")]
-use hypervisor::kvm::kvm_bindings::{
-    KVM_SEV_SNP_PAGE_TYPE_CPUID, KVM_SEV_SNP_PAGE_TYPE_NORMAL, KVM_SEV_SNP_PAGE_TYPE_SECRETS,
-    KVM_SEV_SNP_PAGE_TYPE_UNMEASURED, KVM_SEV_SNP_PAGE_TYPE_ZERO,
-};
+use hypervisor::kvm::kvm_bindings::KVM_SEV_SNP_PAGE_TYPE_CPUID;
+#[cfg(feature = "kvm")]
+use hypervisor::kvm::kvm_bindings::KVM_SEV_SNP_PAGE_TYPE_NORMAL;
+#[cfg(feature = "kvm")]
+use hypervisor::kvm::kvm_bindings::KVM_SEV_SNP_PAGE_TYPE_SECRETS;
+#[cfg(feature = "kvm")]
+use hypervisor::kvm::kvm_bindings::KVM_SEV_SNP_PAGE_TYPE_UNMEASURED;
+#[cfg(feature = "kvm")]
+use hypervisor::kvm::kvm_bindings::KVM_SEV_SNP_PAGE_TYPE_ZERO;
+use igvm::IgvmDirectiveHeader;
+use igvm::IgvmFile;
 #[cfg(feature = "sev_snp")]
 use igvm::IgvmInitializationHeader;
+use igvm::IgvmPlatformHeader;
+use igvm::IsolationType;
 use igvm::snp_defs::SevVmsa;
-use igvm::{IgvmDirectiveHeader, IgvmFile, IgvmPlatformHeader, IsolationType};
 #[cfg(feature = "sev_snp")]
-use igvm_defs::{IGVM_VHS_MEMORY_MAP_ENTRY, MemoryMapEntryType};
-use igvm_defs::{
-    IGVM_VHS_PARAMETER, IGVM_VHS_PARAMETER_INSERT, IgvmPageDataType, IgvmPlatformType,
-};
+use igvm_defs::IGVM_VHS_MEMORY_MAP_ENTRY;
+use igvm_defs::IGVM_VHS_PARAMETER;
+use igvm_defs::IGVM_VHS_PARAMETER_INSERT;
+use igvm_defs::IgvmPageDataType;
+use igvm_defs::IgvmPlatformType;
+#[cfg(feature = "sev_snp")]
+use igvm_defs::MemoryMapEntryType;
 use log::debug;
 #[cfg(feature = "sev_snp")]
 use log::info;
@@ -38,22 +51,37 @@ use thiserror::Error;
 #[cfg(all(feature = "kvm", feature = "sev_snp"))]
 use vm_memory::Bytes;
 #[cfg(feature = "sev_snp")]
-use vm_memory::{GuestAddress, GuestAddressSpace, GuestMemoryBackend};
+use vm_memory::GuestAddress;
+#[cfg(feature = "sev_snp")]
+use vm_memory::GuestAddressSpace;
+#[cfg(feature = "sev_snp")]
+use vm_memory::GuestMemoryBackend;
 #[cfg(all(feature = "kvm", feature = "sev_snp"))]
 use vm_migration::Snapshottable;
 #[cfg(all(feature = "kvm", feature = "sev_snp", feature = "fw_cfg"))]
 use vmm_sys_util::errno;
-use zerocopy::IntoBytes;
 #[cfg(all(feature = "kvm", feature = "sev_snp"))]
-use zerocopy::{FromBytes, FromZeros};
+use zerocopy::FromBytes;
+#[cfg(all(feature = "kvm", feature = "sev_snp"))]
+use zerocopy::FromZeros;
+use zerocopy::IntoBytes;
 
 use crate::cpu;
 use crate::cpu::CpuManager;
 #[cfg(all(feature = "kvm", feature = "sev_snp", feature = "fw_cfg"))]
-use crate::cvm::sev_snp::{MeasuredBootInfo, SEV_HASH_BLOCK_ADDRESS, SEV_HASH_BLOCK_SIZE};
+use crate::cvm::sev_snp::MeasuredBootInfo;
+#[cfg(all(feature = "kvm", feature = "sev_snp", feature = "fw_cfg"))]
+use crate::cvm::sev_snp::SEV_HASH_BLOCK_ADDRESS;
+#[cfg(all(feature = "kvm", feature = "sev_snp", feature = "fw_cfg"))]
+use crate::cvm::sev_snp::SEV_HASH_BLOCK_SIZE;
+use crate::igvm::BootPageAcceptance;
+use crate::igvm::HV_PAGE_SIZE;
+use crate::igvm::IgvmLoadedInfo;
+use crate::igvm::StartupMemoryType;
+use crate::igvm::loader;
 use crate::igvm::loader::Loader;
-use crate::igvm::{BootPageAcceptance, HV_PAGE_SIZE, IgvmLoadedInfo, StartupMemoryType, loader};
-use crate::memory_manager::{Error as MemoryManagerError, MemoryManager};
+use crate::memory_manager::Error as MemoryManagerError;
+use crate::memory_manager::MemoryManager;
 
 #[cfg(feature = "sev_snp")]
 const ISOLATED_PAGE_SHIFT: u32 = 12;
@@ -97,7 +125,9 @@ pub enum Error {
     },
     #[error("Invalid IGVM file")]
     InvalidIgvmFile(#[source] igvm::Error),
-    #[error("Unsupported IGVM isolation type {0:?}: IGVM requires --platform vm_type=sev_snp")]
+    #[error(
+        "Unsupported IGVM isolation type {0:?}: IGVM requires --platform vm_type=sev_snp"
+    )]
     UnsupportedIgvmIsolationType(IsolationType),
     #[error("Missing IGVM platform header for {0:?}")]
     MissingIgvmPlatformHeader(IgvmPlatformType),
@@ -170,7 +200,9 @@ enum ParameterAreaState {
 }
 
 #[cfg(feature = "sev_snp")]
-fn igvm_memmap_from_ram_range(ram_range: (u64, u64)) -> IGVM_VHS_MEMORY_MAP_ENTRY {
+fn igvm_memmap_from_ram_range(
+    ram_range: (u64, u64),
+) -> IGVM_VHS_MEMORY_MAP_ENTRY {
     assert!(ram_range.0.is_multiple_of(HV_PAGE_SIZE));
     assert!((ram_range.1 - ram_range.0).is_multiple_of(HV_PAGE_SIZE));
 
@@ -190,7 +222,8 @@ fn generate_memory_map<M: GuestMemoryBackend>(
     let mut memory_map = Vec::new();
 
     // Get usable physical memory ranges
-    let ram_ranges = arch::generate_ram_ranges(guest_mem).map_err(Error::InvalidGuestMemmap)?;
+    let ram_ranges = arch::generate_ram_ranges(guest_mem)
+        .map_err(Error::InvalidGuestMemmap)?;
 
     for ram_range in ram_ranges {
         memory_map.push(igvm_memmap_from_ram_range(ram_range));
@@ -231,7 +264,9 @@ fn import_parameter(
 
 /// Extract guest policy from the IGVM initialization headers.
 #[cfg(feature = "sev_snp")]
-pub(crate) fn extract_guest_policy(igvm_file: &IgvmFile) -> Option<igvm_defs::SnpPolicy> {
+pub(crate) fn extract_guest_policy(
+    igvm_file: &IgvmFile,
+) -> Option<igvm_defs::SnpPolicy> {
     for header in igvm_file.initializations() {
         if let IgvmInitializationHeader::GuestPolicy { policy, .. } = header
             && *policy != 0
@@ -256,9 +291,8 @@ pub(crate) fn load_igvm(
     memory_manager: Arc<Mutex<MemoryManager>>,
     cpu_manager: Arc<Mutex<CpuManager>>,
     cmdline: &str,
-    #[cfg(all(feature = "kvm", feature = "sev_snp", feature = "fw_cfg"))] measured_boot: Option<
-        MeasuredBootInfo,
-    >,
+    #[cfg(all(feature = "kvm", feature = "sev_snp", feature = "fw_cfg"))]
+    measured_boot: Option<MeasuredBootInfo>,
     #[cfg(feature = "sev_snp")] host_data: &Option<String>,
 ) -> Result<Box<IgvmLoadedInfo>, Error> {
     let hypervisor_type = cpu_manager.lock().unwrap().hypervisor_type();
@@ -287,7 +321,8 @@ pub(crate) fn load_igvm(
     };
 
     let mut loaded_info: Box<IgvmLoadedInfo> = Box::default();
-    let command_line = CString::new(cmdline).map_err(Error::InvalidCommandLine)?;
+    let command_line =
+        CString::new(cmdline).map_err(Error::InvalidCommandLine)?;
     let memory = memory_manager.lock().as_ref().unwrap().guest_memory();
     let mut gpas: Vec<GpaPages> = Vec::new();
     let proc_count = cpu_manager.lock().unwrap().boot_vcpus();
@@ -296,8 +331,11 @@ pub(crate) fn load_igvm(
     let mut host_data_contents = [0; 32];
     #[cfg(feature = "sev_snp")]
     if let Some(host_data_str) = host_data {
-        hex::decode_to_slice(host_data_str, &mut host_data_contents as &mut [u8])
-            .map_err(Error::FailedToDecodeHostData)?;
+        hex::decode_to_slice(
+            host_data_str,
+            &mut host_data_contents as &mut [u8],
+        )
+        .map_err(Error::FailedToDecodeHostData)?;
     }
 
     #[cfg(feature = "sev_snp")]
@@ -328,12 +366,16 @@ pub(crate) fn load_igvm(
     #[cfg(all(feature = "kvm", feature = "sev_snp", feature = "fw_cfg"))]
     let measured_boot_hash_page_base = SEV_HASH_BLOCK_ADDRESS / HV_PAGE_SIZE;
     #[cfg(all(feature = "kvm", feature = "sev_snp", feature = "fw_cfg"))]
-    let measured_boot_hash_offset = (SEV_HASH_BLOCK_ADDRESS % HV_PAGE_SIZE) as usize;
+    let measured_boot_hash_offset =
+        (SEV_HASH_BLOCK_ADDRESS % HV_PAGE_SIZE) as usize;
     #[cfg(all(feature = "kvm", feature = "sev_snp", feature = "fw_cfg"))]
-    let mut measured_boot_hash_block_inserted = measured_boot_hash_block.is_none();
+    let mut measured_boot_hash_block_inserted =
+        measured_boot_hash_block.is_none();
 
     for header in igvm_file.directives() {
-        debug_assert!(header.compatibility_mask().unwrap_or(mask) & mask == mask);
+        debug_assert!(
+            header.compatibility_mask().unwrap_or(mask) & mask == mask
+        );
 
         match header {
             IgvmDirectiveHeader::PageData {
@@ -343,8 +385,8 @@ pub(crate) fn load_igvm(
                 data_type,
                 data,
             } => {
-                // With the "mshv" feature enabled, `data` is modified via pointer, so `data` needs
-                // to be mutable.
+                // With the "mshv" feature enabled, `data` is modified via
+                // pointer, so `data` needs to be mutable.
                 #[cfg(feature = "mshv")]
                 let mut data = data.clone();
 
@@ -365,7 +407,9 @@ pub(crate) fn load_igvm(
                         } else {
                             let page_type = match hypervisor_type {
                                 #[cfg(feature = "kvm")]
-                                HypervisorType::Kvm if data.is_empty() => page_types.zero,
+                                HypervisorType::Kvm if data.is_empty() => {
+                                    page_types.zero
+                                }
                                 _ => page_types.normal,
                             };
                             gpas.push(GpaPages {
@@ -392,17 +436,24 @@ pub(crate) fn load_igvm(
                             if data.len() < size_of::<hv_psp_cpuid_page>() {
                                 return Err(Error::InvalidCpuidPage(*gpa));
                             }
-                            // SAFETY: `data` is an owned buffer holding at least
-                            // size_of::<hv_psp_cpuid_page>() bytes, checked above.
-                            // hv_psp_cpuid_page is packed, so it has no alignment
-                            // requirement, and any bit pattern is a valid value.
+                            // SAFETY: `data` is an owned buffer holding at
+                            // least
+                            // size_of::<hv_psp_cpuid_page>() bytes, checked
+                            // above.
+                            // hv_psp_cpuid_page is packed, so it has no
+                            // alignment
+                            // requirement, and any bit pattern is a valid
+                            // value.
                             let cpuid_page: &mut hv_psp_cpuid_page =
                                 unsafe { &mut *data.as_mut_ptr().cast() };
-                            if cpuid_page.count as usize > cpuid_page.cpuid_leaf_info.len() {
+                            if cpuid_page.count as usize
+                                > cpuid_page.cpuid_leaf_info.len()
+                            {
                                 return Err(Error::InvalidCpuidPage(*gpa));
                             }
                             for i in 0..cpuid_page.count {
-                                let leaf = cpuid_page.cpuid_leaf_info[i as usize];
+                                let leaf =
+                                    cpuid_page.cpuid_leaf_info[i as usize];
                                 let mut in_leaf = cpu_manager
                                     .lock()
                                     .unwrap()
@@ -417,10 +468,14 @@ pub(crate) fn load_igvm(
                                 if leaf.eax_in == 1 {
                                     in_leaf[2] &= 0x7FFFFFFF;
                                 }
-                                cpuid_page.cpuid_leaf_info[i as usize].eax_out = in_leaf[0];
-                                cpuid_page.cpuid_leaf_info[i as usize].ebx_out = in_leaf[1];
-                                cpuid_page.cpuid_leaf_info[i as usize].ecx_out = in_leaf[2];
-                                cpuid_page.cpuid_leaf_info[i as usize].edx_out = in_leaf[3];
+                                cpuid_page.cpuid_leaf_info[i as usize]
+                                    .eax_out = in_leaf[0];
+                                cpuid_page.cpuid_leaf_info[i as usize]
+                                    .ebx_out = in_leaf[1];
+                                cpuid_page.cpuid_leaf_info[i as usize]
+                                    .ecx_out = in_leaf[2];
+                                cpuid_page.cpuid_leaf_info[i as usize]
+                                    .edx_out = in_leaf[3];
                             }
                         }
                         gpas.push(GpaPages {
@@ -443,9 +498,11 @@ pub(crate) fn load_igvm(
                     let mut new_cp = SnpCpuidInfo::new_zeroed();
 
                     let entries = cpu_manager.lock().unwrap().common_cpuid();
-                    let cp_count = cmp::min(SNP_CPUID_LIMIT as usize, entries.len());
+                    let cp_count =
+                        cmp::min(SNP_CPUID_LIMIT as usize, entries.len());
                     // TODO: Filter cpuid rather than truncate
-                    for (i, entry) in entries.iter().enumerate().take(cp_count) {
+                    for (i, entry) in entries.iter().enumerate().take(cp_count)
+                    {
                         new_cp.entries[i].eax_in = entry.function;
                         new_cp.entries[i].ecx_in = entry.index;
                         new_cp.entries[i].eax = entry.eax;
@@ -453,23 +510,30 @@ pub(crate) fn load_igvm(
                         new_cp.entries[i].ecx = entry.ecx;
                         new_cp.entries[i].edx = entry.edx;
                         /*
-                         * Guest kernels will calculate EBX themselves using the 0xD
-                         * subfunctions corresponding to the individual XSAVE areas, so only
-                         * encode the base XSAVE size in the initial leaves, corresponding
+                         * Guest kernels will calculate EBX themselves using
+                         * the 0xD subfunctions
+                         * corresponding to the individual XSAVE areas, so
+                         * only encode the base XSAVE
+                         * size in the initial leaves, corresponding
                          * to the initial XCR0=1 state.
                          */
                         if new_cp.entries[i].eax_in == 0xd
-                            && (new_cp.entries[i].ecx_in == 0x0 || new_cp.entries[i].ecx_in == 0x1)
+                            && (new_cp.entries[i].ecx_in == 0x0
+                                || new_cp.entries[i].ecx_in == 0x1)
                         {
                             new_cp.entries[i].ebx = 0x240;
                             new_cp.entries[i].xcr0_in = 1;
                             new_cp.entries[i].xss_in = 0;
                         }
 
-                        // KVM SNP launch may reject a CPUID page with bits it intends
-                        // to sanitize internally. Pre-clearing the known unsafe bits keeps
+                        // KVM SNP launch may reject a CPUID page with bits it
+                        // intends to sanitize
+                        // internally. Pre-clearing the known unsafe bits keeps
                         // the CPUID page stable across launch updates.
-                        match (new_cp.entries[i].eax_in, new_cp.entries[i].ecx_in) {
+                        match (
+                            new_cp.entries[i].eax_in,
+                            new_cp.entries[i].ecx_in,
+                        ) {
                             (0x1, 0x0) => {
                                 new_cp.entries[i].ecx &= !(1 << 24);
                             }
@@ -488,14 +552,27 @@ pub(crate) fn load_igvm(
                     }
                     new_cp.count = cp_count as u32;
                     loader
-                        .import_pages(gpa / HV_PAGE_SIZE, 1, acceptance, new_cp.as_mut_bytes())
+                        .import_pages(
+                            gpa / HV_PAGE_SIZE,
+                            1,
+                            acceptance,
+                            new_cp.as_mut_bytes(),
+                        )
                         .map_err(Error::Loader)?;
                     imported_page = true;
                 }
-                #[cfg(all(feature = "kvm", feature = "sev_snp", feature = "fw_cfg"))]
-                if let Some(hash_block) = measured_boot_hash_block.as_ref().filter(|_| {
-                    !imported_page && gpa / HV_PAGE_SIZE == measured_boot_hash_page_base
-                }) {
+                #[cfg(all(
+                    feature = "kvm",
+                    feature = "sev_snp",
+                    feature = "fw_cfg"
+                ))]
+                if let Some(hash_block) =
+                    measured_boot_hash_block.as_ref().filter(|_| {
+                        !imported_page
+                            && gpa / HV_PAGE_SIZE
+                                == measured_boot_hash_page_base
+                    })
+                {
                     let mut page = if data.is_empty() {
                         vec![0; HV_PAGE_SIZE as usize]
                     } else {
@@ -504,8 +581,8 @@ pub(crate) fn load_igvm(
                         page
                     };
                     // If a data page from the bootloader contains this range,
-                    // we need to ensure that the measured boot table is injected
-                    // prior to importing the pages
+                    // we need to ensure that the measured boot table is
+                    // injected prior to importing the pages
                     page[measured_boot_hash_offset
                         ..measured_boot_hash_offset + SEV_HASH_BLOCK_SIZE]
                         .copy_from_slice(&hash_block[..SEV_HASH_BLOCK_SIZE]);
@@ -521,7 +598,12 @@ pub(crate) fn load_igvm(
                 }
                 if !imported_page {
                     loader
-                        .import_pages(gpa / HV_PAGE_SIZE, 1, acceptance, data.as_ref())
+                        .import_pages(
+                            gpa / HV_PAGE_SIZE,
+                            1,
+                            acceptance,
+                            data.as_ref(),
+                        )
                         .map_err(Error::Loader)?;
                 }
             }
@@ -533,7 +615,8 @@ pub(crate) fn load_igvm(
             } => {
                 debug_assert!(number_of_bytes.is_multiple_of(HV_PAGE_SIZE));
                 debug_assert!(
-                    initial_data.is_empty() || initial_data.len() as u64 == *number_of_bytes
+                    initial_data.is_empty()
+                        || initial_data.len() as u64 == *number_of_bytes
                 );
 
                 // Allocate a new parameter area. It must not be already used.
@@ -551,7 +634,11 @@ pub(crate) fn load_igvm(
                 }
             }
             IgvmDirectiveHeader::VpCount(info) => {
-                import_parameter(&mut parameter_areas, info, proc_count.as_bytes())?;
+                import_parameter(
+                    &mut parameter_areas,
+                    info,
+                    proc_count.as_bytes(),
+                )?;
             }
             IgvmDirectiveHeader::MmioRanges(_info) => {
                 todo!("unsupported IgvmPageDataType");
@@ -560,15 +647,24 @@ pub(crate) fn load_igvm(
             {
                 #[cfg(feature = "sev_snp")]
                 if sev_snp_enabled {
-                    let guest_mem = memory_manager.lock().unwrap().boot_guest_memory();
+                    let guest_mem =
+                        memory_manager.lock().unwrap().boot_guest_memory();
                     let memory_map = generate_memory_map(&guest_mem)?;
-                    import_parameter(&mut parameter_areas, _info, memory_map.as_bytes())?;
+                    import_parameter(
+                        &mut parameter_areas,
+                        _info,
+                        memory_map.as_bytes(),
+                    )?;
                 } else {
                     todo!("Not implemented");
                 }
             }
             IgvmDirectiveHeader::CommandLine(info) => {
-                import_parameter(&mut parameter_areas, info, command_line.as_bytes_with_nul())?;
+                import_parameter(
+                    &mut parameter_areas,
+                    info,
+                    command_line.as_bytes_with_nul(),
+                )?;
             }
             IgvmDirectiveHeader::RequiredMemory {
                 gpa,
@@ -593,7 +689,8 @@ pub(crate) fn load_igvm(
                 vmsa,
             } => {
                 assert_eq!(gpa % HV_PAGE_SIZE, 0);
-                let mut data: [u8; HV_PAGE_SIZE as usize] = [0; HV_PAGE_SIZE as usize];
+                let mut data: [u8; HV_PAGE_SIZE as usize] =
+                    [0; HV_PAGE_SIZE as usize];
                 let len = size_of::<SevVmsa>();
                 loaded_info.vmsa_gpa = *gpa;
                 loaded_info.vmsa = **vmsa;
@@ -601,11 +698,17 @@ pub(crate) fn load_igvm(
                 if *vp_index == 0 {
                     data[..len].copy_from_slice(vmsa.as_bytes());
                     loader
-                        .import_pages(gpa / HV_PAGE_SIZE, 1, BootPageAcceptance::VpContext, &data)
+                        .import_pages(
+                            gpa / HV_PAGE_SIZE,
+                            1,
+                            BootPageAcceptance::VpContext,
+                            &data,
+                        )
                         .map_err(Error::Loader)?;
                 }
 
-                // Set vCPU initial register state from VMSA before SNP_LAUNCH_FINISH
+                // Set vCPU initial register state from VMSA before
+                // SNP_LAUNCH_FINISH
                 #[cfg(all(feature = "kvm", feature = "sev_snp"))]
                 if hypervisor_type == HypervisorType::Kvm {
                     let (vcpus, nested) = {
@@ -650,8 +753,10 @@ pub(crate) fn load_igvm(
                 if loaded_info.has_snp_id_block {
                     return Err(Error::DuplicateSnpIdBlock);
                 }
-                loaded_info.snp_id_block.compatibility_mask = *compatibility_mask;
-                loaded_info.snp_id_block.author_key_enabled = *author_key_enabled;
+                loaded_info.snp_id_block.compatibility_mask =
+                    *compatibility_mask;
+                loaded_info.snp_id_block.author_key_enabled =
+                    *author_key_enabled;
                 loaded_info.snp_id_block.reserved = *reserved;
                 loaded_info.snp_id_block.ld = *ld;
                 loaded_info.snp_id_block.family_id = *family_id;
@@ -659,11 +764,14 @@ pub(crate) fn load_igvm(
                 loaded_info.snp_id_block.version = *version;
                 loaded_info.snp_id_block.guest_svn = *guest_svn;
                 loaded_info.snp_id_block.id_key_algorithm = *id_key_algorithm;
-                loaded_info.snp_id_block.author_key_algorithm = *author_key_algorithm;
+                loaded_info.snp_id_block.author_key_algorithm =
+                    *author_key_algorithm;
                 loaded_info.snp_id_block.id_key_signature = **id_key_signature;
                 loaded_info.snp_id_block.id_public_key = **id_public_key;
-                loaded_info.snp_id_block.author_key_signature = **author_key_signature;
-                loaded_info.snp_id_block.author_public_key = **author_public_key;
+                loaded_info.snp_id_block.author_key_signature =
+                    **author_key_signature;
+                loaded_info.snp_id_block.author_public_key =
+                    **author_public_key;
                 loaded_info.has_snp_id_block = true;
             }
             IgvmDirectiveHeader::X64VbsVpContext {
@@ -676,11 +784,13 @@ pub(crate) fn load_igvm(
             IgvmDirectiveHeader::VbsMeasurement { .. } => {
                 todo!("VbsMeasurement not supported")
             }
-            IgvmDirectiveHeader::ParameterInsert(IGVM_VHS_PARAMETER_INSERT {
-                gpa,
-                compatibility_mask: _,
-                parameter_area_index,
-            }) => {
+            IgvmDirectiveHeader::ParameterInsert(
+                IGVM_VHS_PARAMETER_INSERT {
+                    gpa,
+                    compatibility_mask: _,
+                    parameter_area_index,
+                },
+            ) => {
                 debug_assert!(gpa.is_multiple_of(HV_PAGE_SIZE));
 
                 let area = parameter_areas
@@ -688,19 +798,32 @@ pub(crate) fn load_igvm(
                     .expect("igvmfile should be valid");
                 #[cfg(feature = "kvm")]
                 let page_count = match area {
-                    ParameterAreaState::Allocated { max_size, .. } => *max_size / HV_PAGE_SIZE,
+                    ParameterAreaState::Allocated { max_size, .. } => {
+                        *max_size / HV_PAGE_SIZE
+                    }
                     #[expect(clippy::panic, reason = "invalid IGVM file")]
-                    ParameterAreaState::Inserted => panic!("igvmfile is invalid, multiple insert"),
+                    ParameterAreaState::Inserted => {
+                        panic!("igvmfile is invalid, multiple insert")
+                    }
                 };
                 match area {
                     ParameterAreaState::Allocated { data, max_size } => {
-                        #[cfg(all(feature = "kvm", feature = "sev_snp", feature = "fw_cfg"))]
+                        #[cfg(all(
+                            feature = "kvm",
+                            feature = "sev_snp",
+                            feature = "fw_cfg"
+                        ))]
                         if measured_boot_hash_block.is_some() {
                             let region_end = *gpa + *max_size;
-                            let hash_end = SEV_HASH_BLOCK_ADDRESS + SEV_HASH_BLOCK_SIZE as u64;
-                            if *gpa <= SEV_HASH_BLOCK_ADDRESS && hash_end <= region_end {
-                                // In the case of parameter being inserted where the kernel hashes table lies,
-                                // we should reject the igvmfile since it would interfere with the launch digest
+                            let hash_end = SEV_HASH_BLOCK_ADDRESS
+                                + SEV_HASH_BLOCK_SIZE as u64;
+                            if *gpa <= SEV_HASH_BLOCK_ADDRESS
+                                && hash_end <= region_end
+                            {
+                                // In the case of parameter being inserted where
+                                // the kernel hashes table lies,
+                                // we should reject the igvmfile since it would
+                                // interfere with the launch digest
                                 return Err(Error::MeasuredBootHashOverlap {
                                     region_start: *gpa,
                                     region_end,
@@ -720,7 +843,9 @@ pub(crate) fn load_igvm(
                             .map_err(Error::Loader)?;
                     }
                     #[expect(clippy::panic, reason = "invalid IGVM file")]
-                    ParameterAreaState::Inserted => panic!("igvmfile is invalid, multiple insert"),
+                    ParameterAreaState::Inserted => {
+                        panic!("igvmfile is invalid, multiple insert")
+                    }
                 }
                 *area = ParameterAreaState::Inserted;
                 #[cfg(feature = "kvm")]
@@ -755,9 +880,11 @@ pub(crate) fn load_igvm(
     if let Some(hash_block) = measured_boot_hash_block.as_ref()
         && !measured_boot_hash_block_inserted
     {
-        // Fallback to adding kernel hashes after importing if the page data wasn't found previously
+        // Fallback to adding kernel hashes after importing if the page data
+        // wasn't found previously
         let mut page = vec![0u8; HV_PAGE_SIZE as usize];
-        page[measured_boot_hash_offset..measured_boot_hash_offset + SEV_HASH_BLOCK_SIZE]
+        page[measured_boot_hash_offset
+            ..measured_boot_hash_offset + SEV_HASH_BLOCK_SIZE]
             .copy_from_slice(&hash_block[..SEV_HASH_BLOCK_SIZE]);
         loader
             .import_pages(
@@ -787,33 +914,34 @@ pub(crate) fn load_igvm(
 
         #[cfg(feature = "mshv")]
         {
-            // KVM preserves original IGVM ordering because the SNP launch digest
-            // is order-sensitive. MSHV sorts by GPA for fewer hypercalls.
+            // KVM preserves original IGVM ordering because the SNP launch
+            // digest is order-sensitive. MSHV sorts by GPA for
+            // fewer hypercalls.
             if hypervisor_type == HypervisorType::Mshv {
                 gpas.sort_by_key(|a| a.gpa);
             }
         }
 
-        let gpas_grouped = gpas
-            .iter()
-            .fold(Vec::<Vec<GpaPages>>::new(), |mut acc, gpa| {
-                #[cfg(feature = "kvm")]
-                let same_page_size = hypervisor_type != HypervisorType::Kvm
-                    || acc
-                        .last()
-                        .is_some_and(|last_vec| last_vec[0].page_size == gpa.page_size);
-                #[cfg(not(feature = "kvm"))]
-                let same_page_size = true;
-                if let Some(last_vec) = acc.last_mut()
-                    && last_vec[0].page_type == gpa.page_type
-                    && same_page_size
-                {
-                    last_vec.push(*gpa);
-                    return acc;
-                }
-                acc.push(vec![*gpa]);
-                acc
-            });
+        let gpas_grouped =
+            gpas.iter()
+                .fold(Vec::<Vec<GpaPages>>::new(), |mut acc, gpa| {
+                    #[cfg(feature = "kvm")]
+                    let same_page_size = hypervisor_type != HypervisorType::Kvm
+                        || acc.last().is_some_and(|last_vec| {
+                            last_vec[0].page_size == gpa.page_size
+                        });
+                    #[cfg(not(feature = "kvm"))]
+                    let same_page_size = true;
+                    if let Some(last_vec) = acc.last_mut()
+                        && last_vec[0].page_type == gpa.page_type
+                        && same_page_size
+                    {
+                        last_vec.push(*gpa);
+                        return acc;
+                    }
+                    acc.push(vec![*gpa]);
+                    acc
+                });
 
         // Import pages as groups of PFNs to reduce hypercalls.
         for group in gpas_grouped.iter() {
@@ -828,12 +956,15 @@ pub(crate) fn load_igvm(
                 .iter()
                 .map(|gpa| gpa.gpa >> ISOLATED_PAGE_SHIFT)
                 .collect();
-            let guest_memory = memory_manager.lock().unwrap().guest_memory().memory();
+            let guest_memory =
+                memory_manager.lock().unwrap().guest_memory().memory();
             let uaddrs: Vec<_> = group
                 .iter()
                 .map(|gpa| {
-                    let guest_region_mmap = guest_memory.to_region_addr(GuestAddress(gpa.gpa));
-                    let uaddr_base = guest_region_mmap.unwrap().0.as_ptr() as u64;
+                    let guest_region_mmap =
+                        guest_memory.to_region_addr(GuestAddress(gpa.gpa));
+                    let uaddr_base =
+                        guest_region_mmap.unwrap().0.as_ptr() as u64;
                     let uaddr_offset: u64 = guest_region_mmap.unwrap().1.0;
                     uaddr_base + uaddr_offset
                 })
@@ -844,7 +975,8 @@ pub(crate) fn load_igvm(
             let mut new_cp = SnpCpuidInfo::new_zeroed();
             #[cfg(feature = "kvm")]
             if hypervisor_type == HypervisorType::Kvm {
-                let _ = guest_memory.read(new_cp.as_mut_bytes(), GuestAddress(group[0].gpa));
+                let _ = guest_memory
+                    .read(new_cp.as_mut_bytes(), GuestAddress(group[0].gpa));
             }
             let import_result = memory_manager
                 .lock()
@@ -862,14 +994,21 @@ pub(crate) fn load_igvm(
                 && import_result.is_err()
                 && page_type == page_types.cpuid
             {
-                // When we import the CPUID page, the firmware will change any cpuid fns that
-                // could lead to an insecure guest, we must then make sure to import the updated cpuid
-                // https://elixir.bootlin.com/linux/v6.11/source/arch/x86/kvm/svm/sev.c#L2322
+                // When we import the CPUID page, the firmware will change any
+                // cpuid fns that could lead to an insecure
+                // guest, we must then make sure to import the updated cpuid https://elixir.bootlin.com/linux/v6.11/source/arch/x86/kvm/svm/sev.c#L2322
                 let mut updated_cp = SnpCpuidInfo::new_zeroed();
-                let _ = guest_memory.read(updated_cp.as_mut_bytes(), GuestAddress(group[0].gpa));
-                for (set, got) in iter::zip(new_cp.entries.iter(), updated_cp.entries.iter()) {
+                let _ = guest_memory.read(
+                    updated_cp.as_mut_bytes(),
+                    GuestAddress(group[0].gpa),
+                );
+                for (set, got) in
+                    iter::zip(new_cp.entries.iter(), updated_cp.entries.iter())
+                {
                     if set != got {
-                        warn!("Set cpuid fn: {set:#x?}, but firmware expects: {got:#x?}");
+                        warn!(
+                            "Set cpuid fn: {set:#x?}, but firmware expects: {got:#x?}"
+                        );
                     }
                 }
                 memory_manager
@@ -913,7 +1052,8 @@ pub(crate) fn load_igvm(
         let auth_key_enabled = loaded_info.snp_id_block.author_key_enabled;
 
         now = Instant::now();
-        // Call Complete Isolated Import since we are done importing isolated pages
+        // Call Complete Isolated Import since we are done importing isolated
+        // pages
         memory_manager
             .lock()
             .unwrap()

@@ -14,13 +14,20 @@ use std::sync::Arc;
 
 use vmm_sys_util::eventfd::EventFd;
 
-use super::common::{cow_write_sync, deallocate_range_result, scatter_read_sync};
+use super::common::cow_write_sync;
+use super::common::deallocate_range_result;
+use super::common::scatter_read_sync;
 use super::decoder::Decoder;
-use super::metadata::{BackingRead, ClusterReadMapping, QcowMetadata};
+use super::metadata::BackingRead;
+use super::metadata::ClusterReadMapping;
+use super::metadata::QcowMetadata;
 use super::qcow_raw_file::QcowRawFile;
-use crate::async_io::{
-    AsyncIo, AsyncIoCompletion, AsyncIoError, AsyncIoOperation, AsyncIoResult, UringDataIo,
-};
+use crate::async_io::AsyncIo;
+use crate::async_io::AsyncIoCompletion;
+use crate::async_io::AsyncIoError;
+use crate::async_io::AsyncIoOperation;
+use crate::async_io::AsyncIoResult;
+use crate::async_io::UringDataIo;
 
 /// Per queue QCOW2 I/O worker using io_uring.
 ///
@@ -34,7 +41,8 @@ use crate::async_io::{
 /// before the host offset is known.
 pub(super) struct QcowAsync {
     metadata: Arc<QcowMetadata>,
-    // Drop before data_file so pending SQEs can be submitted while fd is valid.
+    // Drop before data_file so pending SQEs can be submitted while fd is
+    // valid.
     data_io: UringDataIo,
     data_file: QcowRawFile,
     backing_file: Option<Arc<dyn BackingRead>>,
@@ -74,7 +82,11 @@ impl QcowAsync {
         -io_error.raw_os_error().unwrap_or(libc::EIO)
     }
 
-    fn inject_operation_completion(&mut self, op: AsyncIoOperation, result: i32) {
+    fn inject_operation_completion(
+        &mut self,
+        op: AsyncIoOperation,
+        result: i32,
+    ) {
         self.data_io
             .inject_completion(AsyncIoCompletion::from_operation(op, result));
     }
@@ -82,7 +94,8 @@ impl QcowAsync {
     fn prepare_read_operation(
         &mut self,
         mut op: AsyncIoOperation,
-    ) -> Result<Option<AsyncIoOperation>, Box<(AsyncIoOperation, AsyncIoError)>> {
+    ) -> Result<Option<AsyncIoOperation>, Box<(AsyncIoOperation, AsyncIoError)>>
+    {
         let total_len = op.total_len();
         let host_offset = match Self::resolve_read(
             &self.metadata,
@@ -137,7 +150,10 @@ impl AsyncIo for QcowAsync {
         self.data_io.notifier()
     }
 
-    fn submit_data_operation(&mut self, op: AsyncIoOperation) -> AsyncIoResult<()> {
+    fn submit_data_operation(
+        &mut self,
+        op: AsyncIoOperation,
+    ) -> AsyncIoResult<()> {
         if op.is_read() {
             match self.prepare_read_operation(op) {
                 Ok(Some(op)) => {
@@ -167,7 +183,12 @@ impl AsyncIo for QcowAsync {
         self.data_io.next_completion()
     }
 
-    fn punch_hole(&mut self, offset: u64, length: u64, user_data: u64) -> AsyncIoResult<()> {
+    fn punch_hole(
+        &mut self,
+        offset: u64,
+        length: u64,
+        user_data: u64,
+    ) -> AsyncIoResult<()> {
         let result = deallocate_range_result(
             &self.metadata,
             &mut self.data_file,
@@ -182,7 +203,12 @@ impl AsyncIo for QcowAsync {
         Ok(())
     }
 
-    fn write_zeroes(&mut self, offset: u64, length: u64, user_data: u64) -> AsyncIoResult<()> {
+    fn write_zeroes(
+        &mut self,
+        offset: u64,
+        length: u64,
+        user_data: u64,
+    ) -> AsyncIoResult<()> {
         let result = deallocate_range_result(
             &self.metadata,
             &mut self.data_file,
@@ -201,7 +227,10 @@ impl AsyncIo for QcowAsync {
         true
     }
 
-    fn submit_batch_requests(&mut self, batch_request: Vec<AsyncIoOperation>) -> AsyncIoResult<()> {
+    fn submit_batch_requests(
+        &mut self,
+        batch_request: Vec<AsyncIoOperation>,
+    ) -> AsyncIoResult<()> {
         let mut async_reads = Vec::new();
 
         for op in batch_request {
@@ -213,8 +242,9 @@ impl AsyncIo for QcowAsync {
                         let (op, e) = *boxed;
                         // The operation was not submitted to the kernel. Accept
                         // it at the qcow layer and surface the failure through
-                        // the common completion path so batch acceptance remains
-                        // all-or-none for the virtqueue.
+                        // the common completion path so batch acceptance
+                        // remains all-or-none for the
+                        // virtqueue.
                         let result = Self::async_error_result(&e);
                         self.inject_operation_completion(op, result);
                     }
@@ -239,11 +269,15 @@ impl AsyncIo for QcowAsync {
 impl QcowAsync {
     /// Returns the host offset of a read whose clusters are all allocated in
     /// this image and adjacent in the file, so that one host read serves it.
-    fn contiguous_host_offset(mappings: &[ClusterReadMapping], total_len: usize) -> Option<u64> {
+    fn contiguous_host_offset(
+        mappings: &[ClusterReadMapping],
+        total_len: usize,
+    ) -> Option<u64> {
         let mut start = None;
         let mut end = 0;
         for mapping in mappings {
-            let ClusterReadMapping::Allocated { offset, length } = mapping else {
+            let ClusterReadMapping::Allocated { offset, length } = mapping
+            else {
                 return None;
             };
             if start.is_some() && *offset != end {
@@ -285,30 +319,49 @@ impl QcowAsync {
         // 4096 byte sector device), so O_DIRECT reads fall through to the
         // alignment aware synchronous path instead.
         if !data_file.file().is_direct()
-            && let Some(host_offset) = Self::contiguous_host_offset(&mappings, total_len)
+            && let Some(host_offset) =
+                Self::contiguous_host_offset(&mappings, total_len)
         {
             return Ok(Some(host_offset));
         }
 
-        scatter_read_sync(mappings, op, data_file, backing_file, cluster_size, decoder)?;
+        scatter_read_sync(
+            mappings,
+            op,
+            data_file,
+            backing_file,
+            cluster_size,
+            decoder,
+        )?;
         Ok(None)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::io::{ErrorKind, Write};
+    use std::assert_matches;
+    use std::io::ErrorKind;
+    use std::io::Write;
+    use std::mem;
     use std::sync::Arc;
-    use std::{assert_matches, mem, thread};
+    use std::thread;
 
-    use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
+    use vm_memory::Bytes;
+    use vm_memory::GuestAddress;
+    use vm_memory::GuestMemoryMmap;
     use vmm_sys_util::tempfile::TempFile;
 
     use super::*;
-    use crate::async_io::{AsyncIoCompletion, AsyncIoOperation, GuestMemoryTarget, OwnedIoBuffer};
+    use crate::async_io::AsyncIoCompletion;
+    use crate::async_io::AsyncIoOperation;
+    use crate::async_io::GuestMemoryTarget;
+    use crate::async_io::OwnedIoBuffer;
     use crate::disk_file::AsyncDiskFile;
+    use crate::formats::qcow::BackingFileConfig;
+    use crate::formats::qcow::ImageType;
+    use crate::formats::qcow::QcowDisk;
+    use crate::formats::qcow::QcowTempDisk;
     use crate::formats::qcow::test_util::compress_allocated_clusters;
-    use crate::formats::qcow::{BackingFileConfig, ImageType, QcowDisk, QcowTempDisk};
     use crate::test_util::require_direct_io;
 
     fn create_disk_with_data(
@@ -322,7 +375,9 @@ mod tests {
                 .unwrap()
                 .into_tempfile()
         } else {
-            let tmp_disk = QcowTempDisk::new(file_size, None, false, sparse, true).unwrap();
+            let tmp_disk =
+                QcowTempDisk::new(file_size, None, false, sparse, true)
+                    .unwrap();
             tmp_disk.disk().write_all_at(offset, data);
             tmp_disk.into_tempfile()
         };
@@ -351,9 +406,15 @@ mod tests {
             path: backing_path,
             format: Some(ImageType::Raw),
         };
-        let overlay_temp = QcowTempDisk::new(file_size, Some(&backing_config), false, true, false)
-            .unwrap()
-            .into_tempfile();
+        let overlay_temp = QcowTempDisk::new(
+            file_size,
+            Some(&backing_config),
+            false,
+            true,
+            false,
+        )
+        .unwrap()
+        .into_tempfile();
 
         let disk = QcowDisk::new(
             overlay_temp.as_file().try_clone().unwrap(),
@@ -429,7 +490,8 @@ mod tests {
     fn test_qcow_async_punch_hole_completion() {
         let data = vec![0xDD; 128 * 1024];
         let offset = 0u64;
-        let (_temp, disk) = create_disk_with_data(100 * 1024 * 1024, &data, offset, true);
+        let (_temp, disk) =
+            create_disk_with_data(100 * 1024 * 1024, &data, offset, true);
 
         let mut async_io = disk.create_async_io(1).unwrap();
         async_io.punch_hole(offset, data.len() as u64, 100).unwrap();
@@ -450,7 +512,8 @@ mod tests {
     fn test_qcow_async_write_zeroes_completion() {
         let data = vec![0xAA; 128 * 1024];
         let offset = 0u64;
-        let (_temp, disk) = create_disk_with_data(100 * 1024 * 1024, &data, offset, true);
+        let (_temp, disk) =
+            create_disk_with_data(100 * 1024 * 1024, &data, offset, true);
 
         let mut async_io = disk.create_async_io(1).unwrap();
         async_io
@@ -470,7 +533,8 @@ mod tests {
     }
 
     #[test]
-    fn test_qcow_async_write_zeroes_unallocated_overlay_with_backing_must_read_zero() {
+    fn test_qcow_async_write_zeroes_unallocated_overlay_with_backing_must_read_zero()
+     {
         let cluster_size = 1u64 << 16;
         let file_size = cluster_size * 4;
         let offset = cluster_size;
@@ -507,7 +571,8 @@ mod tests {
         )
         .unwrap();
 
-        let pattern: Vec<u8> = (0..128 * 1024).map(|i| (i % 251) as u8).collect();
+        let pattern: Vec<u8> =
+            (0..128 * 1024).map(|i| (i % 251) as u8).collect();
         let offset = 64 * 1024;
 
         async_write(&disk, offset, &pattern);
@@ -523,10 +588,12 @@ mod tests {
         // Write distinct patterns into two adjacent clusters.
         let pattern_a = vec![0xAA; cluster_size as usize];
         let pattern_b = vec![0xBB; cluster_size as usize];
-        let (_temp, disk) = create_disk_with_data(file_size, &pattern_a, 0, true);
+        let (_temp, disk) =
+            create_disk_with_data(file_size, &pattern_a, 0, true);
         async_write(&disk, cluster_size, &pattern_b);
 
-        // Read across the boundary: last 4K of cluster 0 + first 4K of cluster 1.
+        // Read across the boundary: last 4K of cluster 0 + first 4K of cluster
+        // 1.
         let read_offset = cluster_size - 4096;
         let read_len = 8192;
         let buf = async_read(&disk, read_offset, read_len);
@@ -545,12 +612,18 @@ mod tests {
     fn test_qcow_async_sync_read_to_guest_memory() {
         let cluster_size = 65536usize;
         let file_size = 100 * 1024 * 1024;
-        let data: Vec<u8> = (0..cluster_size * 2).map(|i| (i % 251) as u8).collect();
+        let data: Vec<u8> =
+            (0..cluster_size * 2).map(|i| (i % 251) as u8).collect();
         let (_temp, disk) = create_disk_with_data(file_size, &data, 0, true);
         let mem = Arc::new(
-            GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0x1000), 0x4000)]).unwrap(),
+            GuestMemoryMmap::<()>::from_ranges(&[(
+                GuestAddress(0x1000),
+                0x4000,
+            )])
+            .unwrap(),
         );
-        let ranges = [(GuestAddress(0x1000), 2048), (GuestAddress(0x2000), 2048)];
+        let ranges =
+            [(GuestAddress(0x1000), 2048), (GuestAddress(0x2000), 2048)];
         let target = GuestMemoryTarget::new(Arc::clone(&mem), &ranges).unwrap();
         let read_offset = cluster_size as u64 - 2048;
 
@@ -588,13 +661,18 @@ mod tests {
         )
         .unwrap();
         let mem = Arc::new(
-            GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0x1000), 0x4000)]).unwrap(),
+            GuestMemoryMmap::<()>::from_ranges(&[(
+                GuestAddress(0x1000),
+                0x4000,
+            )])
+            .unwrap(),
         );
         let first = vec![0x5a; 2048];
         let second = vec![0xc3; 2048];
         mem.write_slice(&first, GuestAddress(0x1000)).unwrap();
         mem.write_slice(&second, GuestAddress(0x2000)).unwrap();
-        let ranges = [(GuestAddress(0x1000), 2048), (GuestAddress(0x2000), 2048)];
+        let ranges =
+            [(GuestAddress(0x1000), 2048), (GuestAddress(0x2000), 2048)];
         let target = GuestMemoryTarget::new(Arc::clone(&mem), &ranges).unwrap();
 
         let mut async_io = disk.create_async_io(1).unwrap();
@@ -761,7 +839,8 @@ mod tests {
     fn test_qcow_async_write_after_punch_hole() {
         let data = vec![0xAA; 64 * 1024];
         let offset = 0u64;
-        let (_temp, disk) = create_disk_with_data(100 * 1024 * 1024, &data, offset, true);
+        let (_temp, disk) =
+            create_disk_with_data(100 * 1024 * 1024, &data, offset, true);
 
         let buf = async_read(&disk, offset, data.len());
         assert!(buf.iter().all(|&b| b == 0xAA));
@@ -797,7 +876,8 @@ mod tests {
             chunk.fill((i + 1) as u8);
         }
 
-        let (_temp, disk) = create_disk_with_data(100 * 1024 * 1024, &data, offset, true);
+        let (_temp, disk) =
+            create_disk_with_data(100 * 1024 * 1024, &data, offset, true);
 
         let buf = async_read(&disk, offset, total_len);
         assert_eq!(buf.len(), total_len);
@@ -812,7 +892,9 @@ mod tests {
     #[test]
     fn test_qcow_async_sub_sector_read_with_direct_io() {
         require_direct_io!();
-        let tmp_disk = QcowTempDisk::new(100 * 1024 * 1024, None, true, true, true).unwrap();
+        let tmp_disk =
+            QcowTempDisk::new(100 * 1024 * 1024, None, true, true, true)
+                .unwrap();
 
         let pattern = vec![0xAB; 65536];
         async_write(tmp_disk.disk(), 0, &pattern);
@@ -827,9 +909,12 @@ mod tests {
     #[test]
     fn test_qcow_async_direct_io_write_read_roundtrip() {
         require_direct_io!();
-        let tmp_disk = QcowTempDisk::new(100 * 1024 * 1024, None, true, true, true).unwrap();
+        let tmp_disk =
+            QcowTempDisk::new(100 * 1024 * 1024, None, true, true, true)
+                .unwrap();
 
-        let pattern: Vec<u8> = (0..128 * 1024).map(|i| (i % 251) as u8).collect();
+        let pattern: Vec<u8> =
+            (0..128 * 1024).map(|i| (i % 251) as u8).collect();
         async_write(tmp_disk.disk(), 0, &pattern);
 
         let buf = async_read(tmp_disk.disk(), 0, pattern.len());
@@ -840,7 +925,8 @@ mod tests {
     fn test_compressed_read_multi_queue() {
         let cluster_size = 65536usize;
         let data: Vec<u8> = (0..=255).cycle().take(cluster_size).collect();
-        let (temp, disk) = create_disk_with_data(100 * 1024 * 1024, &data, 0, false);
+        let (temp, disk) =
+            create_disk_with_data(100 * 1024 * 1024, &data, 0, false);
         drop(disk);
 
         compress_allocated_clusters(&mut temp.as_file().try_clone().unwrap());
@@ -863,14 +949,20 @@ mod tests {
                 thread::spawn(move || {
                     let mut async_io = disk.create_async_io(1).unwrap();
                     async_io
-                        .read_to_vec(0, OwnedIoBuffer::from_vec(vec![0xFF; cluster_size]), 1)
+                        .read_to_vec(
+                            0,
+                            OwnedIoBuffer::from_vec(vec![0xFF; cluster_size]),
+                            1,
+                        )
                         .unwrap();
                     let mut completion = wait_for_completion(async_io.as_mut());
                     let result = completion.result;
                     assert_eq!(result as usize, cluster_size);
                     let buf = match completion.buffer.take() {
                         Some(buffer) => buffer.as_slice().to_vec(),
-                        other => panic!("unexpected read completion: {other:?}"),
+                        other => {
+                            panic!("unexpected read completion: {other:?}")
+                        }
                     };
                     assert_eq!(buf, expected);
                 })
@@ -885,7 +977,8 @@ mod tests {
     #[test]
     fn test_contiguous_host_offset() {
         const CLUSTER: u64 = 1 << 16;
-        let allocated = |offset, length| ClusterReadMapping::Allocated { offset, length };
+        let allocated =
+            |offset, length| ClusterReadMapping::Allocated { offset, length };
         let offset = |mappings: &[ClusterReadMapping], total_len: u64| {
             QcowAsync::contiguous_host_offset(mappings, total_len as usize)
         };
@@ -958,9 +1051,14 @@ mod tests {
         let data: Vec<u8> = (0..3 * cluster_size as usize)
             .map(|i| (i % 251) as u8)
             .collect();
-        let (_temp, disk) = create_disk_with_data(100 * 1024 * 1024, &data, 0, true);
+        let (_temp, disk) =
+            create_disk_with_data(100 * 1024 * 1024, &data, 0, true);
         // Leaves cluster 3 unallocated.
-        async_write(&disk, 4 * cluster_size, &vec![0xCC; cluster_size as usize]);
+        async_write(
+            &disk,
+            4 * cluster_size,
+            &vec![0xCC; cluster_size as usize],
+        );
 
         let decoder = disk.metadata().decoder();
         let resolve = |address: u64, len: usize| {
@@ -995,10 +1093,12 @@ mod tests {
         );
 
         // The hole at cluster 3 takes the synchronous path.
-        let (host_offset, op) = resolve(2 * cluster_size, 3 * cluster_size as usize);
+        let (host_offset, op) =
+            resolve(2 * cluster_size, 3 * cluster_size as usize);
         assert_eq!(host_offset, None);
         let buffer = op.into_completion_buffer().unwrap();
-        let (cluster2, rest) = buffer.as_slice().split_at(cluster_size as usize);
+        let (cluster2, rest) =
+            buffer.as_slice().split_at(cluster_size as usize);
         let (cluster3, cluster4) = rest.split_at(cluster_size as usize);
         assert_eq!(cluster2, &data[2 * cluster_size as usize..]);
         assert!(cluster3.iter().all(|&b| b == 0));

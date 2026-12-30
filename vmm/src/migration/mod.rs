@@ -3,17 +3,21 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::fs::File;
-use std::io::{self, Read};
+use std::io::Read;
+use std::io::{self};
 use std::path::PathBuf;
 use std::result;
 
-use log::{info, warn};
+use log::info;
+use log::warn;
 use thiserror::Error;
-use vm_migration::{ComponentError, Snapshot};
+use vm_migration::ComponentError;
+use vm_migration::Snapshot;
 
 #[cfg(all(target_arch = "x86_64", feature = "guest_debug"))]
 use crate::coredump::GuestDebuggableError;
-use crate::vm::{SnapshotMetadata, VmSnapshot};
+use crate::vm::SnapshotMetadata;
+use crate::vm::VmSnapshot;
 use crate::vm_config::VmConfig;
 
 pub(crate) mod error;
@@ -120,10 +124,14 @@ pub enum SnapshotError {
     #[error("Invalid Cloud Hypervisor version {0:?} in the VM state")]
     InvalidStateVersion(String),
 
-    #[error("VM state was created on architecture {state:?} and cannot be restored on {host}")]
+    #[error(
+        "VM state was created on architecture {state:?} and cannot be restored on {host}"
+    )]
     StateArchitectureMismatch { state: String, host: String },
 
-    #[error("VM state was created with hypervisor {state:?} and cannot be restored with {host}")]
+    #[error(
+        "VM state was created with hypervisor {state:?} and cannot be restored with {host}"
+    )]
     StateHypervisorMismatch { state: String, host: String },
 }
 
@@ -145,7 +153,9 @@ fn version_compat(source_major: Option<u32>, vmm_major: u32) -> VersionCompat {
     let Some(source_major) = source_major else {
         // State without a version comes from a release before
         // FIRST_VERSIONED_RELEASE.
-        return if vmm_major >= FIRST_VERSIONED_RELEASE + GUARANTEED_PREVIOUS_RELEASES {
+        return if vmm_major
+            >= FIRST_VERSIONED_RELEASE + GUARANTEED_PREVIOUS_RELEASES
+        {
             VersionCompat::TooOld
         } else {
             VersionCompat::Missing
@@ -160,24 +170,34 @@ fn version_compat(source_major: Option<u32>, vmm_major: u32) -> VersionCompat {
     }
 }
 
-/// Logs where restored VM state comes from, and warns about or rejects unsuitable
-/// state.
+/// Logs where restored VM state comes from, and warns about or rejects
+/// unsuitable state.
 pub(crate) fn check_vm_state_origin(
     source_metadata: Option<&SnapshotMetadata>,
     target_metadata: &SnapshotMetadata,
 ) -> result::Result<(), SnapshotError> {
-    let major_version = |version: &str| -> Option<u32> { version.split('.').next()?.parse().ok() };
+    let major_version = |version: &str| -> Option<u32> {
+        version.split('.').next()?.parse().ok()
+    };
     let target_major = major_version(&target_metadata.compat.version)
         .expect("should be a valid Cargo package version");
     let source_major = source_metadata
         .map(|source| {
-            major_version(&source.compat.version)
-                .ok_or_else(|| SnapshotError::InvalidStateVersion(source.compat.version.clone()))
+            major_version(&source.compat.version).ok_or_else(|| {
+                SnapshotError::InvalidStateVersion(
+                    source.compat.version.clone(),
+                )
+            })
         })
         .transpose()?;
 
     let source = source_metadata.map_or_else(
-        || format!("Cloud Hypervisor v{} or older", FIRST_VERSIONED_RELEASE - 1),
+        || {
+            format!(
+                "Cloud Hypervisor v{} or older",
+                FIRST_VERSIONED_RELEASE - 1
+            )
+        },
         |source| {
             format!(
                 "Cloud Hypervisor v{} (build {})",
@@ -254,29 +274,34 @@ pub fn url_to_file(url: &str) -> result::Result<PathBuf, GuestDebuggableError> {
     Ok(file)
 }
 
-pub fn recv_vm_config(source_url: &str) -> result::Result<VmConfig, SnapshotError> {
+pub fn recv_vm_config(
+    source_url: &str,
+) -> result::Result<VmConfig, SnapshotError> {
     let mut vm_config_path = url_to_path(source_url)?;
 
     vm_config_path.push(SNAPSHOT_CONFIG_FILE);
 
     // Try opening the snapshot file
-    let mut vm_config_file =
-        File::open(&vm_config_path).map_err(|source| SnapshotError::OpenConfig {
+    let mut vm_config_file = File::open(&vm_config_path).map_err(|source| {
+        SnapshotError::OpenConfig {
             path: vm_config_path.clone(),
             source,
-        })?;
+        }
+    })?;
     let mut bytes = Vec::new();
-    vm_config_file
-        .read_to_end(&mut bytes)
-        .map_err(|source| SnapshotError::ReadConfig {
+    vm_config_file.read_to_end(&mut bytes).map_err(|source| {
+        SnapshotError::ReadConfig {
             path: vm_config_path.clone(),
             source,
-        })?;
+        }
+    })?;
 
     let mut config: VmConfig =
-        serde_json::from_slice(&bytes).map_err(|source| SnapshotError::DeserializeConfig {
-            path: vm_config_path.clone(),
-            source,
+        serde_json::from_slice(&bytes).map_err(|source| {
+            SnapshotError::DeserializeConfig {
+                path: vm_config_path.clone(),
+                source,
+            }
         })?;
     // Device paths are invalid on the target host.
     config
@@ -286,32 +311,39 @@ pub fn recv_vm_config(source_url: &str) -> result::Result<VmConfig, SnapshotErro
     Ok(config)
 }
 
-pub fn recv_vm_state(source_url: &str) -> result::Result<Snapshot, SnapshotError> {
+pub fn recv_vm_state(
+    source_url: &str,
+) -> result::Result<Snapshot, SnapshotError> {
     let mut vm_state_path = url_to_path(source_url)?;
 
     vm_state_path.push(SNAPSHOT_STATE_FILE);
 
     // Try opening the snapshot file
-    let mut vm_state_file =
-        File::open(&vm_state_path).map_err(|source| SnapshotError::OpenState {
+    let mut vm_state_file = File::open(&vm_state_path).map_err(|source| {
+        SnapshotError::OpenState {
             path: vm_state_path.clone(),
             source,
-        })?;
+        }
+    })?;
     let mut bytes = Vec::new();
-    vm_state_file
-        .read_to_end(&mut bytes)
-        .map_err(|source| SnapshotError::ReadState {
+    vm_state_file.read_to_end(&mut bytes).map_err(|source| {
+        SnapshotError::ReadState {
             path: vm_state_path.clone(),
             source,
-        })?;
+        }
+    })?;
 
-    serde_json::from_slice(&bytes).map_err(|source| SnapshotError::DeserializeState {
-        path: vm_state_path,
-        source,
+    serde_json::from_slice(&bytes).map_err(|source| {
+        SnapshotError::DeserializeState {
+            path: vm_state_path,
+            source,
+        }
     })
 }
 
-pub fn get_vm_snapshot(snapshot: &Snapshot) -> result::Result<VmSnapshot, SnapshotError> {
+pub fn get_vm_snapshot(
+    snapshot: &Snapshot,
+) -> result::Result<VmSnapshot, SnapshotError> {
     snapshot
         .snapshot_data
         .as_ref()
@@ -324,10 +356,14 @@ pub fn get_vm_snapshot(snapshot: &Snapshot) -> result::Result<VmSnapshot, Snapsh
 mod tests {
     use std::fs;
 
-    use super::{VersionCompat, check_vm_state_origin, version_compat};
+    use super::VersionCompat;
+    use super::check_vm_state_origin;
+    use super::version_compat;
     use crate::tests::create_dummy_vm_config;
-    use crate::vm::{SnapshotCompat, SnapshotMetadata};
-    use crate::vm_config::{DeviceConfig, PciDeviceCommonConfig};
+    use crate::vm::SnapshotCompat;
+    use crate::vm::SnapshotMetadata;
+    use crate::vm_config::DeviceConfig;
+    use crate::vm_config::PciDeviceCommonConfig;
 
     #[test]
     fn version_compat_follows_n_minus_2() {
@@ -369,7 +405,8 @@ mod tests {
             check_vm_state_origin(Some(&metadata(version)), &target)
                 .expect("should accept a valid version");
         }
-        check_vm_state_origin(None, &target).expect("should accept state from v55 and older");
+        check_vm_state_origin(None, &target)
+            .expect("should accept state from v55 and older");
         check_vm_state_origin(Some(&metadata("v56.0.0")), &target)
             .expect_err("should reject an invalid version");
     }
@@ -379,7 +416,8 @@ mod tests {
         let target = metadata("56.0.0");
         let mut source = metadata("56.0.0");
         source.compat.arch = "aarch64".to_owned();
-        check_vm_state_origin(Some(&source), &target).expect_err("should reject another arch");
+        check_vm_state_origin(Some(&source), &target)
+            .expect_err("should reject another arch");
         let mut source = metadata("56.0.0");
         source.compat.hypervisor = "MSHV".to_owned();
         check_vm_state_origin(Some(&source), &target)
@@ -409,8 +447,11 @@ mod tests {
         )
         .unwrap();
 
-        let config =
-            super::recv_vm_config(&format!("file://{}", directory.path().display())).unwrap();
+        let config = super::recv_vm_config(&format!(
+            "file://{}",
+            directory.path().display()
+        ))
+        .unwrap();
         assert_eq!(config.vm_type(), Some(hypervisor::VmType::Default));
         let json = serde_json::to_value(&config).unwrap();
         assert_eq!(json["platform"]["vm_type"], "Default");
@@ -442,8 +483,11 @@ mod tests {
         )
         .unwrap();
 
-        let received =
-            super::recv_vm_config(&format!("file://{}", directory.path().display())).unwrap();
+        let received = super::recv_vm_config(&format!(
+            "file://{}",
+            directory.path().display()
+        ))
+        .unwrap();
         let devices = &received.devices;
         assert_eq!(devices.len(), 2);
         for (device, original) in devices.iter().zip(&config.devices) {

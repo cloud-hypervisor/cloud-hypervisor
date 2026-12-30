@@ -11,7 +11,10 @@
 //! only the constructor differing.
 
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::Read;
+use std::io::Seek;
+use std::io::SeekFrom;
+use std::io::Write;
 
 use crate::async_io::AsyncIo;
 
@@ -114,7 +117,10 @@ pub(crate) fn test_write_zeroes(async_io: &mut dyn AsyncIo, file: &mut File) {
 
 /// Tests punching multiple holes in an 8 MB file and verifying each hole
 /// independently reads as zeroes.
-pub(crate) fn test_punch_hole_multiple_operations(async_io: &mut dyn AsyncIo, file: &mut File) {
+pub(crate) fn test_punch_hole_multiple_operations(
+    async_io: &mut dyn AsyncIo,
+    file: &mut File,
+) {
     // Write 8MB of data
     let data = vec![0xCC; 8 * 1024 * 1024];
     file.write_all(&data).unwrap();

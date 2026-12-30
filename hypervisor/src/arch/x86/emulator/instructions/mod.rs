@@ -6,8 +6,11 @@
 
 use iced_x86::*;
 
-use crate::arch::emulator::{EmulationError, PlatformEmulator, PlatformError};
-use crate::arch::x86::emulator::{CpuStateManager, Error};
+use crate::arch::emulator::EmulationError;
+use crate::arch::emulator::PlatformEmulator;
+use crate::arch::emulator::PlatformError;
+use crate::arch::x86::emulator::CpuStateManager;
+use crate::arch::x86::emulator::Error;
 use crate::arch::x86::regs::DF;
 
 pub(super) mod cmp;

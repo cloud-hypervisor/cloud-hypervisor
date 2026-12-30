@@ -97,13 +97,19 @@
 //! [start-command]: [`Command::Start`]
 
 use std::cmp::max;
-use std::io::{self, Read, Write};
+use std::io::Read;
+use std::io::Write;
+use std::io::{self};
 use std::iter;
 use std::ops::RangeInclusive;
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
+use serde::Serialize;
 use thiserror::Error;
-use zerocopy::{FromBytes, Immutable, IntoBytes, TryFromBytes};
+use zerocopy::FromBytes;
+use zerocopy::Immutable;
+use zerocopy::IntoBytes;
+use zerocopy::TryFromBytes;
 
 use crate::bitpos_iterator::BitposIteratorExt;
 
@@ -155,7 +161,17 @@ pub enum ProtocolError {
 ///
 /// [live-migration protocol]: super::protocol
 #[repr(u16)]
-#[derive(Debug, Copy, Clone, Default, PartialEq, Eq, TryFromBytes, IntoBytes, Immutable)]
+#[derive(
+    Debug,
+    Copy,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    TryFromBytes,
+    IntoBytes,
+    Immutable,
+)]
 pub enum Command {
     #[default]
     Invalid = 0,
@@ -195,7 +211,9 @@ impl ConnectionRole {
             .map_err(ProtocolError::Socket)
     }
 
-    pub fn read_from(fd: &mut dyn Read) -> Result<ConnectionRole, ProtocolError> {
+    pub fn read_from(
+        fd: &mut dyn Read,
+    ) -> Result<ConnectionRole, ProtocolError> {
         let mut buf = [0u8; 2];
         fd.read_exact(&mut buf).map_err(ProtocolError::Socket)?;
         ConnectionRole::try_from(u16::from_le_bytes(buf))
@@ -218,7 +236,8 @@ impl TryFrom<u16> for ConnectionRole {
 /// Newest migration protocol version sent by this implementation.
 pub const CURRENT_PROTOCOL_VERSION: u16 = 0;
 
-/// Returns the current migration protocol version and the previous version, if any.
+/// Returns the current migration protocol version and the previous version, if
+/// any.
 fn supported_protocol_versions() -> RangeInclusive<u16> {
     CURRENT_PROTOCOL_VERSION.saturating_sub(1)..=CURRENT_PROTOCOL_VERSION
 }
@@ -235,7 +254,8 @@ pub struct Request {
 impl Request {
     fn encode_sender_version(version: u16) -> [u8; 6] {
         let mut command_headers = [0; 6];
-        command_headers[..size_of::<u16>()].copy_from_slice(&version.to_le_bytes());
+        command_headers[..size_of::<u16>()]
+            .copy_from_slice(&version.to_le_bytes());
         command_headers
     }
 
@@ -250,7 +270,9 @@ impl Request {
     pub fn start() -> Self {
         Self {
             command: Command::Start,
-            command_headers: Self::encode_sender_version(CURRENT_PROTOCOL_VERSION),
+            command_headers: Self::encode_sender_version(
+                CURRENT_PROTOCOL_VERSION,
+            ),
             length: 0,
         }
     }
@@ -298,7 +320,8 @@ impl Request {
         &self.command_headers
     }
 
-    /// Returns the sender protocol version from a `Start` request if it is supported.
+    /// Returns the sender protocol version from a `Start` request if it is
+    /// supported.
     pub fn sender_protocol_version(&self) -> Result<u16, ProtocolError> {
         assert_eq!(
             self.command(),
@@ -306,9 +329,15 @@ impl Request {
             "sender_protocol_version() must only be called for Start requests",
         );
 
-        // The protocol version is stored in the first two header bytes, the remaining bytes are ignored.
-        let sender_version = u16::from_le_bytes([self.command_headers[0], self.command_headers[1]]);
-        if !supported_protocol_versions().any(|version| version == sender_version) {
+        // The protocol version is stored in the first two header bytes, the
+        // remaining bytes are ignored.
+        let sender_version = u16::from_le_bytes([
+            self.command_headers[0],
+            self.command_headers[1],
+        ]);
+        if !supported_protocol_versions()
+            .any(|version| version == sender_version)
+        {
             let supported_versions = supported_protocol_versions()
                 .map(|version| version.to_string())
                 .collect::<Vec<_>>()
@@ -327,8 +356,9 @@ impl Request {
         fd.read_exact(&mut buf).map_err(ProtocolError::Socket)?;
 
         // The command is the only field with invalid values.
-        Request::try_read_from_bytes(&buf)
-            .map_err(|_| ProtocolError::UnknownCommand(u16::from_ne_bytes([buf[0], buf[1]])))
+        Request::try_read_from_bytes(&buf).map_err(|_| {
+            ProtocolError::UnknownCommand(u16::from_ne_bytes([buf[0], buf[1]]))
+        })
     }
 
     pub fn write_to(&self, fd: &mut dyn Write) -> Result<(), ProtocolError> {
@@ -337,7 +367,17 @@ impl Request {
 }
 
 #[repr(u16)]
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Default, TryFromBytes, IntoBytes, Immutable)]
+#[derive(
+    Copy,
+    Clone,
+    Debug,
+    PartialEq,
+    Eq,
+    Default,
+    TryFromBytes,
+    IntoBytes,
+    Immutable,
+)]
 pub enum Status {
     #[default]
     Invalid,
@@ -383,15 +423,19 @@ impl Response {
         fd.read_exact(&mut buf).map_err(ProtocolError::Socket)?;
 
         // The status is the only field with invalid values.
-        Response::try_read_from_bytes(&buf)
-            .map_err(|_| ProtocolError::UnknownStatus(u16::from_ne_bytes([buf[0], buf[1]])))
+        Response::try_read_from_bytes(&buf).map_err(|_| {
+            ProtocolError::UnknownStatus(u16::from_ne_bytes([buf[0], buf[1]]))
+        })
     }
 
     /// Return the response if its status is `Ok`.
     ///
     /// Otherwise, returns an error saying that the receiving VMM responded
     /// with an error to the `command` request, which aborts the migration.
-    pub fn ok_or_fatal_error(self, command: Command) -> Result<Response, ProtocolError> {
+    pub fn ok_or_fatal_error(
+        self,
+        command: Command,
+    ) -> Result<Response, ProtocolError> {
         if self.status != Status::Ok {
             // The receiver's actual error is unknown to the sender VMM.
             return Err(ProtocolError::ReceiverReportedError(command));
@@ -444,12 +488,16 @@ pub struct MemoryRangeTable {
 
 impl MemoryRangeTable {
     /// Partitions the table into chunks of at most `chunk_size` bytes.
-    pub fn partition(self, chunk_size: u64) -> impl Iterator<Item = MemoryRangeTable> {
+    pub fn partition(
+        self,
+        chunk_size: u64,
+    ) -> impl Iterator<Item = MemoryRangeTable> {
         MemoryRangeTableIterator::new(self, chunk_size)
     }
 
     /// Converts an iterator over a dirty bitmap into an iterator of dirty
-    /// [`MemoryRange`]s, merging consecutive dirty pages into contiguous ranges.
+    /// [`MemoryRange`]s, merging consecutive dirty pages into contiguous
+    /// ranges.
     ///
     /// A memory page (i.e., a range) is marked dirty when its corresponding bit
     /// is set.
@@ -511,7 +559,10 @@ impl MemoryRangeTable {
         self.data.push(range);
     }
 
-    pub fn read_from(fd: &mut dyn Read, length: u64) -> Result<MemoryRangeTable, ProtocolError> {
+    pub fn read_from(
+        fd: &mut dyn Read,
+        length: u64,
+    ) -> Result<MemoryRangeTable, ProtocolError> {
         if !(length as usize).is_multiple_of(size_of::<MemoryRange>()) {
             return Err(ProtocolError::UnalignedMemoryRangeTable {
                 length,
@@ -519,8 +570,11 @@ impl MemoryRangeTable {
             });
         }
 
-        let mut data: Vec<MemoryRange> =
-            vec![MemoryRange::default(); length as usize / size_of::<MemoryRange>()];
+        let mut data: Vec<MemoryRange> = vec![
+            MemoryRange::default();
+            length as usize
+                / size_of::<MemoryRange>()
+        ];
 
         fd.read_exact(data.as_mut_bytes())
             .map_err(ProtocolError::Socket)?;
@@ -626,9 +680,12 @@ impl Iterator for MemoryRangeTableIterator {
             }
 
             if let Some(range) = self.data.pop() {
-                let next_range: MemoryRange = if ranges_size + range.length > self.chunk_size {
+                let next_range: MemoryRange = if ranges_size + range.length
+                    > self.chunk_size
+                {
                     // How many bytes we need to put back into the table.
-                    let leftover_bytes = ranges_size + range.length - self.chunk_size;
+                    let leftover_bytes =
+                        ranges_size + range.length - self.chunk_size;
                     assert!(leftover_bytes <= range.length);
                     let returned_bytes = range.length - leftover_bytes;
                     assert!(returned_bytes <= range.length);
@@ -663,9 +720,12 @@ impl Iterator for MemoryRangeTableIterator {
 mod tests {
     use std::io::Cursor;
 
-    use crate::protocol::{
-        CURRENT_PROTOCOL_VERSION, Command, ConnectionRole, MemoryRange, MemoryRangeTable, Request,
-    };
+    use crate::protocol::CURRENT_PROTOCOL_VERSION;
+    use crate::protocol::Command;
+    use crate::protocol::ConnectionRole;
+    use crate::protocol::MemoryRange;
+    use crate::protocol::MemoryRangeTable;
+    use crate::protocol::Request;
 
     #[test]
     fn test_memory_range_table_incorrect_length() {
@@ -690,7 +750,10 @@ mod tests {
         };
 
         assert_eq!(
-            u16::from_le_bytes([request.command_headers()[0], request.command_headers()[1]]),
+            u16::from_le_bytes([
+                request.command_headers()[0],
+                request.command_headers()[1]
+            ]),
             1
         );
     }
@@ -756,7 +819,9 @@ mod tests {
 
         let start_gpa = 0x10000;
         for page_size in [4096, 16384, 65536] {
-            let range = MemoryRangeTable::from_dirty_bitmap(input, start_gpa, page_size);
+            let range = MemoryRangeTable::from_dirty_bitmap(
+                input, start_gpa, page_size,
+            );
             assert_eq!(
                 range.ranges(),
                 &[
@@ -783,12 +848,22 @@ mod tests {
         let start_gpa = 0x10000;
 
         // Without dirty pages there must be no range, not even an empty one.
-        assert!(MemoryRangeTable::from_dirty_bitmap([], start_gpa, page_size).is_empty());
-        assert!(MemoryRangeTable::from_dirty_bitmap([0, 0], start_gpa, page_size).is_empty());
+        assert!(
+            MemoryRangeTable::from_dirty_bitmap([], start_gpa, page_size)
+                .is_empty()
+        );
+        assert!(
+            MemoryRangeTable::from_dirty_bitmap([0, 0], start_gpa, page_size)
+                .is_empty()
+        );
 
         // The run only ends with the bitmap, so the last range must still be
         // emitted, and as one range across the u64 boundary.
-        let full = MemoryRangeTable::from_dirty_bitmap([u64::MAX, u64::MAX], start_gpa, page_size);
+        let full = MemoryRangeTable::from_dirty_bitmap(
+            [u64::MAX, u64::MAX],
+            start_gpa,
+            page_size,
+        );
         assert_eq!(
             full.ranges(),
             &[MemoryRange {
@@ -798,7 +873,11 @@ mod tests {
         );
         // The last bit of the first u64 and the first bit of the second are
         // the adjacent pages 63 and 64, so they form one range.
-        let straddling = MemoryRangeTable::from_dirty_bitmap([1 << 63, 1], start_gpa, page_size);
+        let straddling = MemoryRangeTable::from_dirty_bitmap(
+            [1 << 63, 1],
+            start_gpa,
+            page_size,
+        );
         assert_eq!(
             straddling.ranges(),
             &[MemoryRange {
@@ -846,14 +925,15 @@ mod tests {
 
     #[test]
     fn test_memory_range_table_partition() {
-        // We start the test similar as the one above, but with a input that is simpler to parse for
-        // developers.
+        // We start the test similar as the one above, but with a input that is
+        // simpler to parse for developers.
         let input = [0b11_0011_0011_0011];
 
         let start_gpa = 0x1000;
         let page_size = 0x1000;
 
-        let table = MemoryRangeTable::from_dirty_bitmap(input, start_gpa, page_size);
+        let table =
+            MemoryRangeTable::from_dirty_bitmap(input, start_gpa, page_size);
         let expected_regions = [
             MemoryRange {
                 gpa: start_gpa,
@@ -874,8 +954,8 @@ mod tests {
         ];
         assert_eq!(table.ranges(), &expected_regions);
 
-        // In the first test, we expect to see the exact same result as above, as we use the length
-        // of every region (which is fixed!).
+        // In the first test, we expect to see the exact same result as above,
+        // as we use the length of every region (which is fixed!).
         {
             let chunks = table
                 .clone()
@@ -997,7 +1077,8 @@ mod tests {
         let start_gpa = 0x1000;
         let page_size = 0x1000;
 
-        let table = MemoryRangeTable::from_dirty_bitmap(input, start_gpa, page_size);
+        let table =
+            MemoryRangeTable::from_dirty_bitmap(input, start_gpa, page_size);
 
         let chunks = table
             .partition(page_size * 2)

@@ -106,13 +106,15 @@ use vm_memory::GuestAddress;
 pub const UEFI_START: GuestAddress = GuestAddress(0);
 pub const UEFI_SIZE: u64 = 0x040_0000;
 
-/// Below this address will reside the GIC, above this address will reside the MMIO devices.
+/// Below this address will reside the GIC, above this address will reside the
+/// MMIO devices.
 const MAPPED_IO_START: GuestAddress = GuestAddress(0x0800_0000);
 
-/// See kernel file arch/arm64/include/uapi/asm/kvm.h for the GIC related definitions.
-/// 0x07ff_0000 ~ 0x0800_0000 is reserved for GICv3 Distributor
+/// See kernel file arch/arm64/include/uapi/asm/kvm.h for the GIC related
+/// definitions. 0x07ff_0000 ~ 0x0800_0000 is reserved for GICv3 Distributor
 pub const GIC_V3_DIST_SIZE: u64 = 0x01_0000;
-pub const GIC_V3_DIST_START: GuestAddress = GuestAddress(MAPPED_IO_START.0 - GIC_V3_DIST_SIZE);
+pub const GIC_V3_DIST_START: GuestAddress =
+    GuestAddress(MAPPED_IO_START.0 - GIC_V3_DIST_SIZE);
 /// Below 0x07ff_0000 is reserved for GICv3 Redistributor.
 /// The size defined here is for each vcpu.
 /// The total size is 'number_of_vcpu * GIC_V3_REDIST_SIZE'
@@ -121,28 +123,34 @@ pub const GIC_V3_REDIST_SIZE: u64 = 0x02_0000;
 pub const GIC_V3_ITS_SIZE: u64 = 0x02_0000;
 /// The most vCPUs whose Redistributors + ITS stay above the UEFI flash.
 pub const GIC_V3_LAYOUT_MAX_VCPUS: u64 =
-    (GIC_V3_DIST_START.0 - (UEFI_START.0 + UEFI_SIZE) - GIC_V3_ITS_SIZE) / GIC_V3_REDIST_SIZE;
+    (GIC_V3_DIST_START.0 - (UEFI_START.0 + UEFI_SIZE) - GIC_V3_ITS_SIZE)
+        / GIC_V3_REDIST_SIZE;
 
 /// Space 0x0800_0000 ~ 0x0810_0000 (1 MiB) is reserved for the ACPI IORT RMR
-/// MSI IOVA doorbell window (matching the Linux kernel ARM SMMUv3 MSI_IOVA_BASE).
+/// MSI IOVA doorbell window (matching the Linux kernel ARM SMMUv3
+/// MSI_IOVA_BASE).
 pub const ACPI_IORT_RMR_MSI_IOVA_BASE: GuestAddress = MAPPED_IO_START;
 pub const ACPI_IORT_RMR_MSI_IOVA_LENGTH: u64 = 0x0010_0000;
 
 /// Legacy GICv3 Distributor start address (0x08ff_0000 ~ 0x0900_0000), used as
 /// a fallback when restoring snapshots that do not record the start address.
-pub const LEGACY_GIC_V3_DIST_START: GuestAddress = GuestAddress(0x0900_0000 - GIC_V3_DIST_SIZE);
+pub const LEGACY_GIC_V3_DIST_START: GuestAddress =
+    GuestAddress(0x0900_0000 - GIC_V3_DIST_SIZE);
 
 /// Space 0x0900_0000 ~ 0x0905_0000 is reserved for legacy devices.
-pub const LEGACY_SERIAL_MAPPED_IO_START: GuestAddress = GuestAddress(0x0900_0000);
+pub const LEGACY_SERIAL_MAPPED_IO_START: GuestAddress =
+    GuestAddress(0x0900_0000);
 pub const LEGACY_RTC_MAPPED_IO_START: GuestAddress = GuestAddress(0x0901_0000);
 pub const LEGACY_GPIO_MAPPED_IO_START: GuestAddress = GuestAddress(0x0902_0000);
-pub const LEGACY_ACPI_TAD_MAPPED_IO_START: GuestAddress = GuestAddress(0x0904_0000);
+pub const LEGACY_ACPI_TAD_MAPPED_IO_START: GuestAddress =
+    GuestAddress(0x0904_0000);
 
 /// Space 0x0905_0000 ~ 0x0906_0000 is reserved for pcie io address
 pub const MEM_PCI_IO_START: GuestAddress = GuestAddress(0x0905_0000);
 pub const MEM_PCI_IO_SIZE: u64 = 0x10000;
 
-/// Starting from 0x1000_0000 (256MiB) to 0x3000_0000 (768MiB) is used for PCIE MMIO
+/// Starting from 0x1000_0000 (256MiB) to 0x3000_0000 (768MiB) is used for PCIE
+/// MMIO
 pub const MEM_32BIT_DEVICES_START: GuestAddress = GuestAddress(0x1000_0000);
 pub const MEM_32BIT_DEVICES_SIZE: u64 = 0x2000_0000;
 
@@ -180,18 +188,22 @@ pub const FDT_MAX_SIZE: u64 = 0x20_0000;
 
 /// Put ACPI table above dtb
 pub const ACPI_START: GuestAddress = GuestAddress(RAM_START.0 + FDT_MAX_SIZE);
-pub const ACPI_MAX_SIZE: u64 = 0x20_0000 - EFI_TABLES_MAX_SIZE - SMBIOS_MAX_SIZE;
+pub const ACPI_MAX_SIZE: u64 =
+    0x20_0000 - EFI_TABLES_MAX_SIZE - SMBIOS_MAX_SIZE;
 pub const RSDP_POINTER: GuestAddress = ACPI_START;
 
-pub const EFI_TABLES_START: GuestAddress = GuestAddress(ACPI_START.0 + ACPI_MAX_SIZE);
+pub const EFI_TABLES_START: GuestAddress =
+    GuestAddress(ACPI_START.0 + ACPI_MAX_SIZE);
 pub const EFI_TABLES_MAX_SIZE: u64 = 0x1_0000;
 
 /// Put SMBIOS table above EFI tables and below the kernel
-pub const SMBIOS_START: GuestAddress = GuestAddress(EFI_TABLES_START.0 + EFI_TABLES_MAX_SIZE);
+pub const SMBIOS_START: GuestAddress =
+    GuestAddress(EFI_TABLES_START.0 + EFI_TABLES_MAX_SIZE);
 pub const SMBIOS_MAX_SIZE: u64 = 0x1_0000;
 
 /// Kernel start after the above
-pub const KERNEL_START: GuestAddress = GuestAddress(SMBIOS_START.0 + SMBIOS_MAX_SIZE);
+pub const KERNEL_START: GuestAddress =
+    GuestAddress(SMBIOS_START.0 + SMBIOS_MAX_SIZE);
 
 /// Pci high memory base
 pub const PCI_HIGH_BASE: GuestAddress = GuestAddress(0x2_0000_0000);
@@ -201,7 +213,8 @@ pub const PCI_HIGH_BASE: GuestAddress = GuestAddress(0x2_0000_0000);
 // * bigger than 32
 // * less than 1023 and
 // * a multiple of 32.
-// We are setting up our interrupt controller to support a maximum of 256 interrupts.
+// We are setting up our interrupt controller to support a maximum of 256
+// interrupts.
 /// First usable interrupt on aarch64
 pub const IRQ_BASE: u32 = 32;
 

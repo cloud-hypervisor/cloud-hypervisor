@@ -5,7 +5,9 @@
 // found in the LICENSE-BSD-3-Clause file.
 use std::os::raw;
 
-use zerocopy::{FromBytes, Immutable, IntoBytes};
+use zerocopy::FromBytes;
+use zerocopy::Immutable;
+use zerocopy::IntoBytes;
 
 pub(super) const MP_PROCESSOR: raw::c_uint = 0;
 pub(super) const MP_BUS: raw::c_uint = 1;
@@ -51,7 +53,9 @@ pub(super) struct mpc_table {
 }
 
 const _: () = {
-    assert!(size_of::<mpc_table>() == 4 + 2 + 1 + 1 + 8 + 12 + 4 + 2 + 2 + 4 + 4);
+    assert!(
+        size_of::<mpc_table>() == 4 + 2 + 1 + 1 + 8 + 12 + 4 + 2 + 2 + 4 + 4
+    );
     assert!(size_of::<raw::c_uint>() == 4);
     assert!(size_of::<raw::c_ushort>() == 2);
     assert!(size_of::<raw::c_uchar>() == 1);

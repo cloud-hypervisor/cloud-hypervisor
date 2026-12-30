@@ -2,8 +2,9 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+use std::io;
 use std::os::unix::fs::FileExt;
-use std::{io, result};
+use std::result;
 
 use thiserror::Error;
 
@@ -53,7 +54,9 @@ impl BatEntry {
             disk_spec.virtual_disk_size,
             disk_spec.chunk_ratio,
         );
-        if entry_count as usize > (bat_entry.length as usize / size_of::<BatEntry>()) {
+        if entry_count as usize
+            > (bat_entry.length as usize / size_of::<BatEntry>())
+        {
             return Err(VhdxBatError::InvalidEntryCount);
         }
 
@@ -65,7 +68,8 @@ impl BatEntry {
                 .map_err(VhdxBatError::ReadBat)?;
             let raw_entry = u64::from_le_bytes(entry);
             if raw_entry & BAT_STATE_BIT_MASK == PAYLOAD_BLOCK_FULLY_PRESENT
-                && (raw_entry & BAT_FILE_OFF_MASK).saturating_add(disk_spec.block_size as u64)
+                && (raw_entry & BAT_FILE_OFF_MASK)
+                    .saturating_add(disk_spec.block_size as u64)
                     > disk_spec.image_size
             {
                 return Err(VhdxBatError::PayloadPastEnd);
@@ -77,7 +81,11 @@ impl BatEntry {
     }
 
     // Calculate the number of entries in the BAT
-    fn calculate_entries(block_size: u32, virtual_disk_size: u64, chunk_ratio: u64) -> u64 {
+    fn calculate_entries(
+        block_size: u32,
+        virtual_disk_size: u64,
+        chunk_ratio: u64,
+    ) -> u64 {
         let data_blocks_count = virtual_disk_size.div_ceil(block_size as u64);
         data_blocks_count + (data_blocks_count - 1) / chunk_ratio
     }

@@ -5,15 +5,19 @@
 // SPDX-License-Identifier: Apache-2.0 AND BSD-3-Clause
 
 use std::collections::HashSet;
-use std::{io, result};
+use std::io;
+use std::result;
 
 use libc::EINVAL;
 use thiserror::Error;
 
-use super::metadata::{ClusterOffsets, MetadataLayout};
+use super::metadata::ClusterOffsets;
+use super::metadata::MetadataLayout;
 use super::qcow_raw_file::QcowRawFile;
 use super::util::cluster_addr_is_valid;
-use super::vec_cache::{CacheMap, Cacheable, VecCache};
+use super::vec_cache::CacheMap;
+use super::vec_cache::Cacheable;
+use super::vec_cache::VecCache;
 
 fn refblock_addr_is_valid(
     addr: u64,
@@ -63,16 +67,19 @@ pub enum Error {
     RefblockUnaligned(u64),
     #[error("Invalid refcount block offset {0:#x}")]
     InvalidRefblockOffset(u64),
-    /// `NeedCluster` - Handle this error by reading the cluster and calling the function again.
+    /// `NeedCluster` - Handle this error by reading the cluster and calling the
+    /// function again.
     #[error("Cluster with addr={0} needs to be read")]
     NeedCluster(u64),
-    /// `NeedNewCluster` - Handle this error by allocating a cluster and calling the function again.
+    /// `NeedNewCluster` - Handle this error by allocating a cluster and calling
+    /// the function again.
     #[error("New cluster needs to be allocated for refcounts")]
     NeedNewCluster,
     /// `ReadingRefCounts` - Error reading the file into the refcount cache.
     #[error("Failed to read the file into the refcount cache")]
     ReadingRefCounts(#[source] io::Error),
-    /// `RefcountOverflow` - Refcount value exceeds maximum for the refcount width.
+    /// `RefcountOverflow` - Refcount value exceeds maximum for the refcount
+    /// width.
     #[error("Refcount value {value} exceeds {refcount_bits}-bit max ({max})")]
     RefcountOverflow {
         value: u64,
@@ -96,16 +103,19 @@ pub(super) struct RefCount {
     refcount_block_entries: u64, // number of refcounts in a cluster.
     cluster_size: u64,
     max_valid_cluster_offset: u64,
-    max_refcount: u64,  // maximum refcount value for this image's refcount_order
+    max_refcount: u64, /* maximum refcount value for this image's
+                        * refcount_order */
     refcount_bits: u64, // number of bits per refcount entry
 }
 
 impl RefCount {
-    /// Creates a `RefCount` from `file`, reading the refcount table from `refcount_table_offset`.
-    /// `refcount_table_entries` specifies the number of refcount blocks used by this image.
-    /// `refcount_block_entries` indicates the number of refcounts in each refcount block.
-    /// `refcount_bits` is the number of bits per refcount (1, 2, 4, 8, 16, 32, or 64).
-    /// Each refcount table entry points to a refcount block.
+    /// Creates a `RefCount` from `file`, reading the refcount table from
+    /// `refcount_table_offset`. `refcount_table_entries` specifies the
+    /// number of refcount blocks used by this image.
+    /// `refcount_block_entries` indicates the number of refcounts in each
+    /// refcount block. `refcount_bits` is the number of bits per refcount
+    /// (1, 2, 4, 8, 16, 32, or 64). Each refcount table entry points to a
+    /// refcount block.
     pub(super) fn new(
         raw_file: &mut QcowRawFile,
         refcount_table_offset: u64,
@@ -155,7 +165,8 @@ impl RefCount {
         self.refcount_block_entries
     }
 
-    /// Returns the maximum valid cluster offset in the raw file for this refcount table.
+    /// Returns the maximum valid cluster offset in the raw file for this
+    /// refcount table.
     pub(super) fn max_valid_cluster_offset(&self) -> u64 {
         self.max_valid_cluster_offset
     }
@@ -173,11 +184,12 @@ impl RefCount {
         self.ref_table[index] = addr;
     }
 
-    /// Returns `NeedNewCluster` if a new cluster needs to be allocated for refcounts. If an
-    /// existing cluster needs to be read, `NeedCluster(addr)` is returned. The Caller should
-    /// allocate a cluster or read the required one and call this function again with the cluster.
-    /// On success, an optional address of a dropped cluster is returned. The dropped cluster can
-    /// be reused for other purposes.
+    /// Returns `NeedNewCluster` if a new cluster needs to be allocated for
+    /// refcounts. If an existing cluster needs to be read,
+    /// `NeedCluster(addr)` is returned. The Caller should allocate a
+    /// cluster or read the required one and call this function again with the
+    /// cluster. On success, an optional address of a dropped cluster is
+    /// returned. The dropped cluster can be reused for other purposes.
     pub(super) fn set_cluster_refcount(
         &mut self,
         raw_file: &mut QcowRawFile,
@@ -194,9 +206,11 @@ impl RefCount {
             });
         }
 
-        let (table_index, block_index) = self.get_refcount_index(cluster_address);
+        let (table_index, block_index) =
+            self.get_refcount_index(cluster_address);
 
-        let block_addr_disk = *self.ref_table.get(table_index).ok_or(Error::InvalidIndex)?;
+        let block_addr_disk =
+            *self.ref_table.get(table_index).ok_or(Error::InvalidIndex)?;
         if block_addr_disk != 0
             && !refblock_addr_is_valid(
                 block_addr_disk,
@@ -232,7 +246,9 @@ impl RefCount {
                 self.refblock_cache
                     .insert(table_index, table, |index, evicted| {
                         let addr = ref_table[index];
-                        write_refcount_block(raw_file, addr, evicted, max_valid, offsets, layout)
+                        write_refcount_block(
+                            raw_file, addr, evicted, max_valid, offsets, layout,
+                        )
                     })
                     .map_err(Error::EvictingRefCounts)?;
                 self.set_block_addr(table_index, addr);
@@ -247,33 +263,38 @@ impl RefCount {
         // A block the table on disk does not point to is modified in place,
         // also when it was evicted and read back clean.
         // Unwrap is safe here as the entry was filled directly above.
-        let dropped_cluster = if self.refblock_cache.get(table_index).unwrap().dirty()
-            || self.unflushed_entries.contains(&table_index)
-        {
-            None
-        } else {
-            // Free the previously used block and use a new one. Writing modified counts to new
-            // blocks keeps the on-disk state consistent even if it's out of date.
-            if let Some((addr, _)) = new_cluster.take() {
-                self.set_block_addr(table_index, addr);
-                Some(block_addr_disk)
+        let dropped_cluster =
+            if self.refblock_cache.get(table_index).unwrap().dirty()
+                || self.unflushed_entries.contains(&table_index)
+            {
+                None
             } else {
-                return Err(Error::NeedNewCluster);
-            }
-        };
+                // Free the previously used block and use a new one. Writing
+                // modified counts to new blocks keeps the
+                // on-disk state consistent even if it's out of date.
+                if let Some((addr, _)) = new_cluster.take() {
+                    self.set_block_addr(table_index, addr);
+                    Some(block_addr_disk)
+                } else {
+                    return Err(Error::NeedNewCluster);
+                }
+            };
 
-        self.refblock_cache.get_mut(table_index).unwrap()[block_index] = refcount;
+        self.refblock_cache.get_mut(table_index).unwrap()[block_index] =
+            refcount;
         Ok(dropped_cluster)
     }
 
-    /// Flush the dirty refcount blocks. This must be done before flushing the table that points to
-    /// the blocks.
+    /// Flush the dirty refcount blocks. This must be done before flushing the
+    /// table that points to the blocks.
     pub(super) fn flush_blocks(
         &mut self,
         raw_file: &mut QcowRawFile,
         layout: MetadataLayout<'_>,
     ) -> io::Result<()> {
-        for (table_index, block) in self.refblock_cache.iter_mut().filter(|(_k, v)| v.dirty()) {
+        for (table_index, block) in
+            self.refblock_cache.iter_mut().filter(|(_k, v)| v.dirty())
+        {
             write_refcount_block(
                 raw_file,
                 self.ref_table[*table_index],
@@ -288,13 +309,20 @@ impl RefCount {
     }
 
     /// Flush the refcount table that keeps the address of the refcounts blocks.
-    /// Returns true if the table changed since the previous `flush_table()` call.
-    pub(super) fn flush_table(&mut self, raw_file: &mut QcowRawFile) -> io::Result<bool> {
+    /// Returns true if the table changed since the previous `flush_table()`
+    /// call.
+    pub(super) fn flush_table(
+        &mut self,
+        raw_file: &mut QcowRawFile,
+    ) -> io::Result<bool> {
         if self.ref_table.dirty() {
-            // A write that fails may already have put some of the entries on disk.
+            // A write that fails may already have put some of the entries on
+            // disk.
             self.unflushed_entries.clear();
-            raw_file
-                .write_pointer_table_direct(self.refcount_table_offset, self.ref_table.iter())?;
+            raw_file.write_pointer_table_direct(
+                self.refcount_table_offset,
+                self.ref_table.iter(),
+            )?;
             self.ref_table.mark_clean();
             Ok(true)
         } else {
@@ -310,7 +338,8 @@ impl RefCount {
         layout: MetadataLayout<'_>,
     ) -> Result<u64> {
         let (table_index, block_index) = self.get_refcount_index(address);
-        let block_addr_disk = *self.ref_table.get(table_index).ok_or(Error::InvalidIndex)?;
+        let block_addr_disk =
+            *self.ref_table.get(table_index).ok_or(Error::InvalidIndex)?;
         if block_addr_disk == 0 {
             return Ok(0);
         }
@@ -339,28 +368,37 @@ impl RefCount {
             self.refblock_cache
                 .insert(table_index, table, |index, evicted| {
                     let addr = ref_table[index];
-                    write_refcount_block(raw_file, addr, evicted, max_valid, offsets, layout)
+                    write_refcount_block(
+                        raw_file, addr, evicted, max_valid, offsets, layout,
+                    )
                 })
                 .map_err(Error::EvictingRefCounts)?;
         }
         Ok(self.refblock_cache.get(table_index).unwrap()[block_index])
     }
 
-    // Gets the address of the refcount block and the index into the block for the given address.
+    // Gets the address of the refcount block and the index into the block for
+    // the given address.
     fn get_refcount_index(&self, address: u64) -> (usize, usize) {
-        let block_index = (address / self.cluster_size) % self.refcount_block_entries;
-        let refcount_table_index = (address / self.cluster_size) / self.refcount_block_entries;
+        let block_index =
+            (address / self.cluster_size) % self.refcount_block_entries;
+        let refcount_table_index =
+            (address / self.cluster_size) / self.refcount_block_entries;
         (refcount_table_index as usize, block_index as usize)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{assert_matches, io};
+    use std::assert_matches;
+    use std::io;
 
     use super::super::qcow_raw_file::QcowRawFile;
-    use super::super::test_util::{TestImage, WritebackPath, dirty_table_cache};
-    use super::{Cacheable, RefCount};
+    use super::super::test_util::TestImage;
+    use super::super::test_util::WritebackPath;
+    use super::super::test_util::dirty_table_cache;
+    use super::Cacheable;
+    use super::RefCount;
 
     struct RefcountFixture {
         image: TestImage,
@@ -403,7 +441,8 @@ mod tests {
 
     #[test]
     fn invalid_refcount_writeback_targets_are_rejected() {
-        use super::super::metadata::{ClusterOffsets, MetadataLayout};
+        use super::super::metadata::ClusterOffsets;
+        use super::super::metadata::MetadataLayout;
         use super::super::vec_cache::VecCache;
 
         let cluster_size = 512;
@@ -430,31 +469,47 @@ mod tests {
                 refs.set_block_addr(0, addr);
                 refs.set_block_addr(1, 3 * cluster_size);
                 refs.set_block_addr(2, 6 * cluster_size);
-                refs.refblock_cache = dirty_table_cache(0, block_entries as usize);
+                refs.refblock_cache =
+                    dirty_table_cache(0, block_entries as usize);
                 let before = temp.snapshot();
 
                 let err = match path {
-                    WritebackPath::Flush => refs.flush_blocks(&mut raw_file, layout).unwrap_err(),
-                    WritebackPath::ReadEviction => match refs.get_cluster_refcount(
-                        &mut raw_file,
-                        block_entries * cluster_size,
-                        layout,
-                    ) {
+                    WritebackPath::Flush => {
+                        refs.flush_blocks(&mut raw_file, layout).unwrap_err()
+                    }
+                    WritebackPath::ReadEviction => match refs
+                        .get_cluster_refcount(
+                            &mut raw_file,
+                            block_entries * cluster_size,
+                            layout,
+                        ) {
                         Err(super::Error::EvictingRefCounts(err)) => err,
-                        result => panic!("expected eviction error, got {result:?}"),
+                        result => {
+                            panic!("expected eviction error, got {result:?}")
+                        }
                     },
-                    WritebackPath::WriteEviction => match refs.set_cluster_refcount(
-                        &mut raw_file,
-                        block_entries * cluster_size,
-                        1,
-                        Some((7 * cluster_size, VecCache::new(block_entries as usize))),
-                        layout,
-                    ) {
+                    WritebackPath::WriteEviction => match refs
+                        .set_cluster_refcount(
+                            &mut raw_file,
+                            block_entries * cluster_size,
+                            1,
+                            Some((
+                                7 * cluster_size,
+                                VecCache::new(block_entries as usize),
+                            )),
+                            layout,
+                        ) {
                         Err(super::Error::EvictingRefCounts(err)) => err,
-                        result => panic!("expected eviction error, got {result:?}"),
+                        result => {
+                            panic!("expected eviction error, got {result:?}")
+                        }
                     },
                 };
-                assert_eq!(err.raw_os_error(), Some(libc::EINVAL), "{target}, {path:?}");
+                assert_eq!(
+                    err.raw_os_error(),
+                    Some(libc::EINVAL),
+                    "{target}, {path:?}"
+                );
                 assert_eq!(refs.ref_table[1], 3 * cluster_size);
                 assert!(refs.refblock_cache.get(0).unwrap().dirty());
                 assert!(!refs.refblock_cache.contains_key(1));
@@ -465,7 +520,8 @@ mod tests {
 
     #[test]
     fn invalid_refcount_blocks_are_rejected_before_loading_or_relocation() {
-        use super::super::metadata::{ClusterOffsets, MetadataLayout};
+        use super::super::metadata::ClusterOffsets;
+        use super::super::metadata::MetadataLayout;
         use super::super::vec_cache::VecCache;
 
         let cluster_size = 512;
@@ -490,7 +546,8 @@ mod tests {
                 Err(super::Error::InvalidRefblockOffset(a)) if a == addr,
                 "{target}: {result:?}"
             );
-            let result = refs.set_cluster_refcount(&mut raw, 0, 1, None, layout);
+            let result =
+                refs.set_cluster_refcount(&mut raw, 0, 1, None, layout);
             assert_matches!(
                 result,
                 Err(super::Error::InvalidRefblockOffset(a)) if a == addr,
@@ -516,8 +573,10 @@ mod tests {
 
     #[test]
     fn evicted_refcount_block_moves_once_per_table_flush() {
-        use super::super::metadata::{ClusterOffsets, MetadataLayout};
-        use super::super::vec_cache::{CacheMap, VecCache};
+        use super::super::metadata::ClusterOffsets;
+        use super::super::metadata::MetadataLayout;
+        use super::super::vec_cache::CacheMap;
+        use super::super::vec_cache::VecCache;
 
         let cluster_size = 512;
         let block_entries = cluster_size * 8 / 16;
@@ -535,8 +594,12 @@ mod tests {
         // With one slot, updating either block evicts the other.
         refs.refblock_cache = CacheMap::new(1);
 
-        // Sets a refcount in `block` and returns whether the block moved to `spare`.
-        let update = |refs: &mut RefCount, raw_file: &mut QcowRawFile, block: u64, spare: u64| {
+        // Sets a refcount in `block` and returns whether the block moved to
+        // `spare`.
+        let update = |refs: &mut RefCount,
+                      raw_file: &mut QcowRawFile,
+                      block: u64,
+                      spare: u64| {
             let mut new_cluster = None;
             let mut moved = false;
             loop {
@@ -549,12 +612,16 @@ mod tests {
                 ) {
                     Ok(_) => return moved,
                     Err(super::Error::NeedCluster(addr)) => {
-                        let counts = raw_file.read_refcount_block(addr).unwrap();
+                        let counts =
+                            raw_file.read_refcount_block(addr).unwrap();
                         new_cluster = Some((addr, VecCache::from_vec(counts)));
                     }
                     Err(super::Error::NeedNewCluster) => {
                         moved = true;
-                        new_cluster = Some((spare, VecCache::new(block_entries as usize)));
+                        new_cluster = Some((
+                            spare,
+                            VecCache::new(block_entries as usize),
+                        ));
                     }
                     Err(e) => panic!("{e}"),
                 }

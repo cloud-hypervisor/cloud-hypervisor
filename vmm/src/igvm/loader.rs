@@ -3,12 +3,19 @@
 // Copyright © 2023, Microsoft Corporation
 //
 use log::debug;
-use range_map_vec::{Entry, RangeMap};
+use range_map_vec::Entry;
+use range_map_vec::RangeMap;
 use thiserror::Error;
-use vm_memory::{Bytes, GuestAddress, GuestAddressSpace, GuestMemoryBackend, GuestMemoryRegion};
+use vm_memory::Bytes;
+use vm_memory::GuestAddress;
+use vm_memory::GuestAddressSpace;
+use vm_memory::GuestMemoryBackend;
+use vm_memory::GuestMemoryRegion;
 
 use crate::GuestMemory;
-use crate::igvm::{BootPageAcceptance, HV_PAGE_SIZE, StartupMemoryType};
+use crate::igvm::BootPageAcceptance;
+use crate::igvm::HV_PAGE_SIZE;
+use crate::igvm::StartupMemoryType;
 
 /// Structure to hold the guest memory info/layout to check
 /// the if the memory is accepted within the layout.
@@ -47,7 +54,8 @@ impl Loader {
         }
     }
 
-    /// Accept a new page range with a given acceptance into the map of accepted ranges.
+    /// Accept a new page range with a given acceptance into the map of accepted
+    /// ranges.
     pub(super) fn accept_new_range(
         &mut self,
         page_base: u64,
@@ -57,7 +65,8 @@ impl Loader {
         let page_end = page_base + page_count - 1;
         match self.accepted_ranges.entry(page_base..=page_end) {
             Entry::Overlapping(entry) => {
-                let &(overlap_start, overlap_end, overlap_acceptance) = entry.get();
+                let &(overlap_start, overlap_end, overlap_acceptance) =
+                    entry.get();
 
                 Err(Error::OverlapsExistingRegion(ImportRegion {
                     page_base: overlap_start,
@@ -106,9 +115,10 @@ impl Loader {
             })?;
 
         // A page could be partially filled and the rest of the content is zero.
-        // Our IGVM generation tool only fills data here if there is some data without zeros.
-        // Rest of them are padded. We only write data without padding and compare whether we
-        // complete writing the buffer content. Still it's a full page and update the variable
+        // Our IGVM generation tool only fills data here if there is some data
+        // without zeros. Rest of them are padded. We only write data
+        // without padding and compare whether we complete writing the
+        // buffer content. Still it's a full page and update the variable
         // with length of the page.
         if bytes_written != data.len() {
             return Err(Error::ImportPagesFailed);
@@ -130,12 +140,15 @@ impl Loader {
         let mut memory_found = false;
 
         for range in self.memory.memory().iter() {
-            // Today, the memory layout only describes normal ram and mmio. Thus the memory
-            // request must live completely within a single range, since any gaps are mmio.
+            // Today, the memory layout only describes normal ram and mmio. Thus
+            // the memory request must live completely within a
+            // single range, since any gaps are mmio.
             let base_address = page_base * HV_PAGE_SIZE;
             let end_address = base_address + (page_count * HV_PAGE_SIZE) - 1;
 
-            if base_address >= range.start_addr().0 && base_address < range.last_addr().0 {
+            if base_address >= range.start_addr().0
+                && base_address < range.last_addr().0
+            {
                 if end_address > range.last_addr().0 {
                     debug!("startup memory end bigger than the current range");
                     return Err(Error::MemoryUnavailable);

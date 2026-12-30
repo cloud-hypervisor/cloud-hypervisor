@@ -6,20 +6,30 @@
 //! This module implements an ARM PrimeCell UART(PL011).
 
 use std::collections::VecDeque;
-use std::sync::{Arc, Barrier};
+use std::io;
+use std::result;
+use std::sync::Arc;
+use std::sync::Barrier;
 use std::time::Instant;
-use std::{io, result};
 
-use log::{debug, error, warn};
-use serde::{Deserialize, Serialize};
+use log::debug;
+use log::error;
+use log::warn;
+use serde::Deserialize;
+use serde::Serialize;
 use thiserror::Error;
 use vm_device::BusDevice;
 use vm_device::interrupt::InterruptSourceGroup;
-use vm_migration::{ComponentError, Migratable, Pausable, Snapshot, Snapshottable};
+use vm_migration::ComponentError;
+use vm_migration::Migratable;
+use vm_migration::Pausable;
+use vm_migration::Snapshot;
+use vm_migration::Snapshottable;
 use vmm_sys_util::errno;
 use vmm_sys_util::eventfd::EventFd;
 
-use crate::{read_le_u32, write_le_u32};
+use crate::read_le_u32;
+use crate::write_le_u32;
 
 const PL011_FIFO_SIZE: usize = 16;
 
@@ -229,8 +239,8 @@ impl Pl011 {
         PL011_FIFO_SIZE.saturating_sub(self.read_fifo.len())
     }
 
-    /// Queues raw bytes for the guest to read and signals the interrupt. Bytes beyond
-    /// `fifo_free_space()` are dropped.
+    /// Queues raw bytes for the guest to read and signals the interrupt. Bytes
+    /// beyond `fifo_free_space()` are dropped.
     pub fn queue_input_bytes(&mut self, c: &[u8]) -> errno::Result<()> {
         let c = &c[..c.len().min(self.fifo_free_space())];
         self.read_fifo.extend(c);
@@ -315,7 +325,9 @@ impl Pl011 {
                     if let Some(evt) = self.in_buffer_empty_evt.as_ref()
                         && let Err(e) = evt.write(1)
                     {
-                        error!("Failed to signal PL011 input buffer empty: {e}");
+                        error!(
+                            "Failed to signal PL011 input buffer empty: {e}"
+                        );
                     }
                 }
                 self.lcr = val;
@@ -407,7 +419,9 @@ impl BusDevice for Pl011 {
                         && let Some(evt) = self.in_buffer_empty_evt.as_ref()
                         && let Err(e) = evt.write(1)
                     {
-                        error!("Failed to signal PL011 input buffer empty: {e}");
+                        error!(
+                            "Failed to signal PL011 input buffer empty: {e}"
+                        );
                     }
                     let c: u32 = popped.unwrap_or_default().into();
                     if self.read_count > 0 {
@@ -453,7 +467,12 @@ impl BusDevice for Pl011 {
         }
     }
 
-    fn write(&mut self, _base: u64, offset: u64, data: &[u8]) -> Option<Arc<Barrier>> {
+    fn write(
+        &mut self,
+        _base: u64,
+        offset: u64,
+        data: &[u8],
+    ) -> Option<Arc<Barrier>> {
         if data.len() <= 4 {
             let v = read_le_u32(data);
             if let Err(e) = self.handle_write(offset, v) {
@@ -487,8 +506,10 @@ impl Migratable for Pl011 {}
 mod tests {
     use std::sync::Mutex;
 
-    use vm_device::interrupt::{InterruptIndex, InterruptSourceConfig};
-    use vmm_sys_util::eventfd::{EFD_NONBLOCK, EventFd};
+    use vm_device::interrupt::InterruptIndex;
+    use vm_device::interrupt::InterruptSourceConfig;
+    use vmm_sys_util::eventfd::EFD_NONBLOCK;
+    use vmm_sys_util::eventfd::EventFd;
 
     use super::*;
 
@@ -514,7 +535,10 @@ mod tests {
         fn set_gsi(&self) -> io::Result<()> {
             Ok(())
         }
-        fn notifier(&self, _index: InterruptIndex) -> io::Result<Option<EventFd>> {
+        fn notifier(
+            &self,
+            _index: InterruptIndex,
+        ) -> io::Result<Option<EventFd>> {
             self.event_fd.try_clone().map(Some)
         }
     }
@@ -578,8 +602,8 @@ mod tests {
             None,
         );
 
-        // write 1 to the interrupt event fd, so that read doesn't block in case the event fd
-        // counter doesn't change (for 0 it blocks)
+        // write 1 to the interrupt event fd, so that read doesn't block in case
+        // the event fd counter doesn't change (for 0 it blocks)
         intr_evt.write(1).unwrap();
         pl011.queue_input_bytes(b"abc").unwrap();
 

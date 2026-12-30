@@ -10,9 +10,12 @@ use log::debug;
 use mshv_bindings::*;
 
 use self::backend::EmulatorVcpu;
-use crate::arch::emulator::{PlatformEmulator, PlatformError};
-use crate::arch::x86::emulator::{CpuStateManager, EmulatorCpuState};
-use crate::mshv::{Error, MshvVcpu};
+use crate::arch::emulator::PlatformEmulator;
+use crate::arch::emulator::PlatformError;
+use crate::arch::x86::emulator::CpuStateManager;
+use crate::arch::x86::emulator::EmulatorCpuState;
+use crate::mshv::Error;
+use crate::mshv::MshvVcpu;
 
 mod backend;
 #[cfg(fuzzing)]
@@ -76,7 +79,9 @@ fn cached_gpa(
     let page_base = !page_offset_mask;
 
     let (cached_gva, cached_gpa) = mapping?;
-    if (cached_gva & page_base) != (gva & page_base) || flags & !mapping_flags != 0 {
+    if (cached_gva & page_base) != (gva & page_base)
+        || flags & !mapping_flags != 0
+    {
         return None;
     }
 
@@ -85,13 +90,15 @@ fn cached_gpa(
 
 pub struct MshvEmulatorContext<'a, V = MshvVcpu> {
     pub vcpu: &'a V,
-    /// Initial (GVA, GPA) mapping provided by the hypervisor if the hypervisor provided a
-    /// valid mapping. Used as a fast path in [`MshvEmulatorContext::translate`] to avoid a
-    /// translate hypercall. `None` when the hypervisor did not provide a valid mapping.
+    /// Initial (GVA, GPA) mapping provided by the hypervisor if the hypervisor
+    /// provided a valid mapping. Used as a fast path in
+    /// [`MshvEmulatorContext::translate`] to avoid a translate hypercall.
+    /// `None` when the hypervisor did not provide a valid mapping.
     pub mapping: Option<(u64, u64)>,
-    /// `HV_TRANSLATE_GVA_VALIDATE_*` checks the intercepted access passed for `mapping`,
-    /// see [`intercept_translate_flags`]. Accesses needing any other check, such as a
-    /// write through a mapping obtained from a read, are translated by the hypervisor.
+    /// `HV_TRANSLATE_GVA_VALIDATE_*` checks the intercepted access passed for
+    /// `mapping`, see [`intercept_translate_flags`]. Accesses needing any
+    /// other check, such as a write through a mapping obtained from a
+    /// read, are translated by the hypervisor.
     pub mapping_flags: u32,
 }
 
@@ -105,7 +112,9 @@ impl<V: EmulatorVcpu> MshvEmulatorContext<'_, V> {
         let page_offset = gva & page_offset_mask;
         let page_base = !page_offset_mask;
 
-        if let Some(gpa) = cached_gpa(self.mapping, self.mapping_flags, gva, flags) {
+        if let Some(gpa) =
+            cached_gpa(self.mapping, self.mapping_flags, gva, flags)
+        {
             return Ok(gpa);
         }
 
@@ -124,7 +133,12 @@ impl<V: EmulatorVcpu> MshvEmulatorContext<'_, V> {
         }
     }
 
-    fn r(&self, gva: u64, data: &mut [u8], flags: u32) -> Result<(), PlatformError> {
+    fn r(
+        &self,
+        gva: u64,
+        data: &mut [u8],
+        flags: u32,
+    ) -> Result<(), PlatformError> {
         let gpa = self.translate(gva, flags)?;
         debug!(
             "mshv emulator: memory read {} bytes from [{:#x} -> {:#x}]",
@@ -133,10 +147,9 @@ impl<V: EmulatorVcpu> MshvEmulatorContext<'_, V> {
             gpa
         );
 
-        let vm_ops = self
-            .vcpu
-            .vm_ops()
-            .ok_or_else(|| PlatformError::MemoryReadFailure(Error::MissingEmulatorVmOps.into()))?;
+        let vm_ops = self.vcpu.vm_ops().ok_or_else(|| {
+            PlatformError::MemoryReadFailure(Error::MissingEmulatorVmOps.into())
+        })?;
         if vm_ops.guest_mem_read(gpa, data).is_err() {
             vm_ops
                 .mmio_read(gpa, data)
@@ -175,10 +188,11 @@ impl<V: EmulatorVcpu> MshvEmulatorContext<'_, V> {
             gpa
         );
 
-        let vm_ops = self
-            .vcpu
-            .vm_ops()
-            .ok_or_else(|| PlatformError::MemoryWriteFailure(Error::MissingEmulatorVmOps.into()))?;
+        let vm_ops = self.vcpu.vm_ops().ok_or_else(|| {
+            PlatformError::MemoryWriteFailure(
+                Error::MissingEmulatorVmOps.into(),
+            )
+        })?;
         if vm_ops.guest_mem_write(gpa, data).is_err() {
             vm_ops
                 .mmio_write(gpa, data)
@@ -216,14 +230,21 @@ impl<V: EmulatorVcpu> MshvEmulatorContext<'_, V> {
             // idt, cr*, efer, etc.) that emulation never modifies.
             if let Some(vp_reg_page) = self.vcpu.vp_reg_page() {
                 let sregs: SpecialRegisters = new_state.sregs.into();
-                // SAFETY: EmulatorVcpu guarantees exclusive access to a valid page.
+                // SAFETY: EmulatorVcpu guarantees exclusive access to a valid
+                // page.
                 unsafe {
-                    (*vp_reg_page).__bindgen_anon_3.__bindgen_anon_1.cs = sregs.cs.into();
-                    (*vp_reg_page).__bindgen_anon_3.__bindgen_anon_1.ds = sregs.ds.into();
-                    (*vp_reg_page).__bindgen_anon_3.__bindgen_anon_1.es = sregs.es.into();
-                    (*vp_reg_page).__bindgen_anon_3.__bindgen_anon_1.fs = sregs.fs.into();
-                    (*vp_reg_page).__bindgen_anon_3.__bindgen_anon_1.gs = sregs.gs.into();
-                    (*vp_reg_page).__bindgen_anon_3.__bindgen_anon_1.ss = sregs.ss.into();
+                    (*vp_reg_page).__bindgen_anon_3.__bindgen_anon_1.cs =
+                        sregs.cs.into();
+                    (*vp_reg_page).__bindgen_anon_3.__bindgen_anon_1.ds =
+                        sregs.ds.into();
+                    (*vp_reg_page).__bindgen_anon_3.__bindgen_anon_1.es =
+                        sregs.es.into();
+                    (*vp_reg_page).__bindgen_anon_3.__bindgen_anon_1.fs =
+                        sregs.fs.into();
+                    (*vp_reg_page).__bindgen_anon_3.__bindgen_anon_1.gs =
+                        sregs.gs.into();
+                    (*vp_reg_page).__bindgen_anon_3.__bindgen_anon_1.ss =
+                        sregs.ss.into();
                     (*vp_reg_page).dirty |= 1 << HV_X64_REGISTER_CLASS_SEGMENT;
                 }
             } else {
@@ -242,11 +263,19 @@ impl<V: EmulatorVcpu> MshvEmulatorContext<'_, V> {
 impl<V: EmulatorVcpu> PlatformEmulator for MshvEmulatorContext<'_, V> {
     type CpuState = EmulatorCpuState;
 
-    fn read_memory(&self, gva: u64, data: &mut [u8]) -> Result<(), PlatformError> {
+    fn read_memory(
+        &self,
+        gva: u64,
+        data: &mut [u8],
+    ) -> Result<(), PlatformError> {
         self.read_memory_flags(gva, data, HV_TRANSLATE_GVA_VALIDATE_READ)
     }
 
-    fn write_memory(&mut self, gva: u64, data: &[u8]) -> Result<(), PlatformError> {
+    fn write_memory(
+        &mut self,
+        gva: u64,
+        data: &[u8],
+    ) -> Result<(), PlatformError> {
         let len = first_page_len(gva, data.len())?;
         if data.is_empty() {
             return Ok(());
@@ -261,7 +290,10 @@ impl<V: EmulatorVcpu> PlatformEmulator for MshvEmulatorContext<'_, V> {
         Ok(())
     }
 
-    fn cpu_state(&self, cpu_id: usize) -> Result<Self::CpuState, PlatformError> {
+    fn cpu_state(
+        &self,
+        cpu_id: usize,
+    ) -> Result<Self::CpuState, PlatformError> {
         let vp_index = self.vcpu.vp_index();
         if cpu_id != vp_index as usize {
             return Err(PlatformError::GetCpuStateFailure(
@@ -282,12 +314,18 @@ impl<V: EmulatorVcpu> PlatformEmulator for MshvEmulatorContext<'_, V> {
             let mut mshv_sregs = SpecialRegisters::default();
             // SAFETY: EmulatorVcpu guarantees exclusive access to a valid page.
             unsafe {
-                mshv_sregs.cs = (*vp_reg_page).__bindgen_anon_3.__bindgen_anon_1.cs.into();
-                mshv_sregs.ds = (*vp_reg_page).__bindgen_anon_3.__bindgen_anon_1.ds.into();
-                mshv_sregs.es = (*vp_reg_page).__bindgen_anon_3.__bindgen_anon_1.es.into();
-                mshv_sregs.fs = (*vp_reg_page).__bindgen_anon_3.__bindgen_anon_1.fs.into();
-                mshv_sregs.gs = (*vp_reg_page).__bindgen_anon_3.__bindgen_anon_1.gs.into();
-                mshv_sregs.ss = (*vp_reg_page).__bindgen_anon_3.__bindgen_anon_1.ss.into();
+                mshv_sregs.cs =
+                    (*vp_reg_page).__bindgen_anon_3.__bindgen_anon_1.cs.into();
+                mshv_sregs.ds =
+                    (*vp_reg_page).__bindgen_anon_3.__bindgen_anon_1.ds.into();
+                mshv_sregs.es =
+                    (*vp_reg_page).__bindgen_anon_3.__bindgen_anon_1.es.into();
+                mshv_sregs.fs =
+                    (*vp_reg_page).__bindgen_anon_3.__bindgen_anon_1.fs.into();
+                mshv_sregs.gs =
+                    (*vp_reg_page).__bindgen_anon_3.__bindgen_anon_1.gs.into();
+                mshv_sregs.ss =
+                    (*vp_reg_page).__bindgen_anon_3.__bindgen_anon_1.ss.into();
                 mshv_sregs.cr0 = (*vp_reg_page).cr0;
                 mshv_sregs.efer = (*vp_reg_page).efer;
             }
@@ -304,7 +342,11 @@ impl<V: EmulatorVcpu> PlatformEmulator for MshvEmulatorContext<'_, V> {
         Ok(EmulatorCpuState { regs, sregs })
     }
 
-    fn set_cpu_state(&self, cpu_id: usize, state: Self::CpuState) -> Result<(), PlatformError> {
+    fn set_cpu_state(
+        &self,
+        cpu_id: usize,
+        state: Self::CpuState,
+    ) -> Result<(), PlatformError> {
         let vp_index = self.vcpu.vp_index();
         if cpu_id != vp_index as usize {
             return Err(PlatformError::SetCpuStateFailure(
@@ -323,10 +365,16 @@ impl<V: EmulatorVcpu> PlatformEmulator for MshvEmulatorContext<'_, V> {
             .map_err(|e| PlatformError::SetCpuStateFailure(e.into()))
     }
 
-    fn fetch(&self, ip: u64, instruction_bytes: &mut [u8]) -> Result<(), PlatformError> {
-        let rip =
-            self.cpu_state(self.vcpu.vp_index() as usize)?
-                .linearize(Register::CS, ip, false)?;
+    fn fetch(
+        &self,
+        ip: u64,
+        instruction_bytes: &mut [u8],
+    ) -> Result<(), PlatformError> {
+        let rip = self.cpu_state(self.vcpu.vp_index() as usize)?.linearize(
+            Register::CS,
+            ip,
+            false,
+        )?;
         self.read_memory_flags(
             rip,
             instruction_bytes,
@@ -374,32 +422,59 @@ mod tests {
         let mapping = Some((0x7000_1010, 0xd000_0010));
         let read = intercept_translate_flags(HV_INTERCEPT_ACCESS_READ as u8);
         let write = intercept_translate_flags(HV_INTERCEPT_ACCESS_WRITE as u8);
-        let fetch = HV_TRANSLATE_GVA_VALIDATE_READ | HV_TRANSLATE_GVA_VALIDATE_EXECUTE;
+        let fetch =
+            HV_TRANSLATE_GVA_VALIDATE_READ | HV_TRANSLATE_GVA_VALIDATE_EXECUTE;
 
         // A read intercept only vouches for reads of that page.
         assert_eq!(
-            cached_gpa(mapping, read, 0x7000_1020, HV_TRANSLATE_GVA_VALIDATE_READ),
+            cached_gpa(
+                mapping,
+                read,
+                0x7000_1020,
+                HV_TRANSLATE_GVA_VALIDATE_READ
+            ),
             Some(0xd000_0020)
         );
         assert_eq!(
-            cached_gpa(mapping, read, 0x7000_1020, HV_TRANSLATE_GVA_VALIDATE_WRITE),
+            cached_gpa(
+                mapping,
+                read,
+                0x7000_1020,
+                HV_TRANSLATE_GVA_VALIDATE_WRITE
+            ),
             None
         );
         assert_eq!(cached_gpa(mapping, read, 0x7000_1020, fetch), None);
 
         // A write intercept vouches for reads and writes of that page.
         assert_eq!(
-            cached_gpa(mapping, write, 0x7000_1020, HV_TRANSLATE_GVA_VALIDATE_READ),
+            cached_gpa(
+                mapping,
+                write,
+                0x7000_1020,
+                HV_TRANSLATE_GVA_VALIDATE_READ
+            ),
             Some(0xd000_0020)
         );
         assert_eq!(
-            cached_gpa(mapping, write, 0x7000_1020, HV_TRANSLATE_GVA_VALIDATE_WRITE),
+            cached_gpa(
+                mapping,
+                write,
+                0x7000_1020,
+                HV_TRANSLATE_GVA_VALIDATE_WRITE
+            ),
             Some(0xd000_0020)
         );
 
-        // Other pages, other intercept types and missing mappings are never cached.
+        // Other pages, other intercept types and missing mappings are never
+        // cached.
         assert_eq!(
-            cached_gpa(mapping, write, 0x7000_2000, HV_TRANSLATE_GVA_VALIDATE_READ),
+            cached_gpa(
+                mapping,
+                write,
+                0x7000_2000,
+                HV_TRANSLATE_GVA_VALIDATE_READ
+            ),
             None
         );
         assert_eq!(
@@ -412,7 +487,12 @@ mod tests {
             None
         );
         assert_eq!(
-            cached_gpa(None, write, 0x7000_1020, HV_TRANSLATE_GVA_VALIDATE_READ),
+            cached_gpa(
+                None,
+                write,
+                0x7000_1020,
+                HV_TRANSLATE_GVA_VALIDATE_READ
+            ),
             None
         );
     }

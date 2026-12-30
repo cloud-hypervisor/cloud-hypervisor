@@ -7,23 +7,35 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the THIRD-PARTY file.
 
+use std::cmp;
 use std::collections::HashMap;
 use std::ffi::CStr;
 use std::fmt::Debug;
-use std::sync::{Arc, Mutex};
-use std::{cmp, result, str};
+use std::result;
+use std::str;
+use std::sync::Arc;
+use std::sync::Mutex;
 
 use hypervisor::arch::riscv64::aia::Vaia;
 use log::debug;
 use thiserror::Error;
-use vm_fdt::{FdtWriter, FdtWriterResult};
-use vm_memory::{Address, Bytes, GuestMemoryBackend, GuestMemoryError, GuestMemoryRegion};
+use vm_fdt::FdtWriter;
+use vm_fdt::FdtWriterResult;
+use vm_memory::Address;
+use vm_memory::Bytes;
+use vm_memory::GuestMemoryBackend;
+use vm_memory::GuestMemoryError;
+use vm_memory::GuestMemoryRegion;
 
-use super::super::{DeviceType, InitramfsConfig};
-use super::layout::{
-    IRQ_BASE, MEM_32BIT_DEVICES_SIZE, MEM_32BIT_DEVICES_START, MEM_PCI_IO_SIZE, MEM_PCI_IO_START,
-    PCI_HIGH_BASE, PCI_MMIO_CONFIG_SIZE_PER_SEGMENT,
-};
+use super::super::DeviceType;
+use super::super::InitramfsConfig;
+use super::layout::IRQ_BASE;
+use super::layout::MEM_32BIT_DEVICES_SIZE;
+use super::layout::MEM_32BIT_DEVICES_START;
+use super::layout::MEM_PCI_IO_SIZE;
+use super::layout::MEM_PCI_IO_START;
+use super::layout::PCI_HIGH_BASE;
+use super::layout::PCI_MMIO_CONFIG_SIZE_PER_SEGMENT;
 use crate::PciSpaceInfo;
 
 const AIA_APLIC_PHANDLE: u32 = 1;
@@ -79,8 +91,8 @@ pub fn create_fdt<
     // Allocate stuff necessary for the holding the blob.
     let mut fdt = FdtWriter::new()?;
 
-    // For an explanation why these nodes were introduced in the blob take a look at
-    // https://github.com/devicetree-org/devicetree-specification/releases/tag/v0.4
+    // For an explanation why these nodes were introduced in the blob take a
+    // look at https://github.com/devicetree-org/devicetree-specification/releases/tag/v0.4
     // In chapter 3.
 
     // Header or the root node as per above mentioned documentation.
@@ -105,7 +117,10 @@ pub fn create_fdt<
     Ok(fdt_final)
 }
 
-pub fn write_fdt_to_memory<M: GuestMemoryBackend>(fdt_final: &[u8], guest_mem: &M) -> Result<()> {
+pub fn write_fdt_to_memory<M: GuestMemoryBackend>(
+    fdt_final: &[u8],
+    guest_mem: &M,
+) -> Result<()> {
     // Write FDT to memory.
     guest_mem
         .write_slice(fdt_final, super::layout::FDT_START)
@@ -113,7 +128,8 @@ pub fn write_fdt_to_memory<M: GuestMemoryBackend>(fdt_final: &[u8], guest_mem: &
     Ok(())
 }
 
-// Following are the auxiliary function for creating the different nodes that we append to our FDT.
+// Following are the auxiliary function for creating the different nodes that we
+// append to our FDT.
 fn create_cpu_nodes(
     fdt: &mut FdtWriter,
     num_cpus: u32,
@@ -157,7 +173,8 @@ fn create_memory_node<M: GuestMemoryBackend>(
     fdt: &mut FdtWriter,
     guest_mem: &M,
 ) -> FdtWriterResult<()> {
-    // Note: memory regions from "GuestMemoryBackend" are sorted and non-zero sized.
+    // Note: memory regions from "GuestMemoryBackend" are sorted and non-zero
+    // sized.
     let ram_regions = {
         let mut ram_regions = Vec::new();
         let mut current_start = guest_mem
@@ -215,7 +232,8 @@ fn create_chosen_node(
 
     if let Some(initrd_config) = initrd {
         let initrd_start = initrd_config.address.raw_value();
-        let initrd_end = initrd_config.address.raw_value() + initrd_config.size as u64;
+        let initrd_end =
+            initrd_config.address.raw_value() + initrd_config.size as u64;
         fdt.property_u64("linux,initrd-start", initrd_start)?;
         fdt.property_u64("linux,initrd-end", initrd_end)?;
     }
@@ -225,7 +243,10 @@ fn create_chosen_node(
     Ok(())
 }
 
-fn create_aia_node(fdt: &mut FdtWriter, aia_device: &Arc<Mutex<dyn Vaia>>) -> FdtWriterResult<()> {
+fn create_aia_node(
+    fdt: &mut FdtWriter,
+    aia_device: &Arc<Mutex<dyn Vaia>>,
+) -> FdtWriterResult<()> {
     let aia_device = aia_device.lock().unwrap();
 
     // IMSIC
@@ -282,7 +303,8 @@ fn create_serial_node<T: DeviceInfoForFdt + Clone + Debug>(
     let serial_reg_prop = [dev_info.addr(), dev_info.length()];
     let irq = [dev_info.irq() - IRQ_BASE, IRQ_TYPE_LEVEL_HI];
 
-    let serial_node = fdt.begin_node(&format!("serial@{:x}", dev_info.addr()))?;
+    let serial_node =
+        fdt.begin_node(&format!("serial@{:x}", dev_info.addr()))?;
     fdt.property_string("compatible", "ns16550a")?;
     fdt.property_array_u64("reg", &serial_reg_prop)?;
     fdt.property_u32("clock-frequency", 3686400)?;
@@ -293,7 +315,10 @@ fn create_serial_node<T: DeviceInfoForFdt + Clone + Debug>(
     Ok(())
 }
 
-fn create_devices_node<T: DeviceInfoForFdt + Clone + Debug, S: ::std::hash::BuildHasher>(
+fn create_devices_node<
+    T: DeviceInfoForFdt + Clone + Debug,
+    S: ::std::hash::BuildHasher,
+>(
     fdt: &mut FdtWriter,
     dev_info: &HashMap<(DeviceType, String), T, S>,
 ) -> FdtWriterResult<()> {
@@ -307,23 +332,29 @@ fn create_devices_node<T: DeviceInfoForFdt + Clone + Debug, S: ::std::hash::Buil
     Ok(())
 }
 
-fn create_pci_nodes(fdt: &mut FdtWriter, pci_device_info: &[PciSpaceInfo]) -> FdtWriterResult<()> {
+fn create_pci_nodes(
+    fdt: &mut FdtWriter,
+    pci_device_info: &[PciSpaceInfo],
+) -> FdtWriterResult<()> {
     // Add node for PCIe controller.
-    // See Documentation/devicetree/bindings/pci/host-generic-pci.txt in the kernel
-    // and https://elinux.org/Device_Tree_Usage.
+    // See Documentation/devicetree/bindings/pci/host-generic-pci.txt in the
+    // kernel and https://elinux.org/Device_Tree_Usage.
     // In multiple PCI segments setup, each PCI segment needs a PCI node.
     for pci_device_info_elem in pci_device_info.iter() {
         // EDK2 requires the PCIe high space above 4G address.
-        // The actual space in CLH follows the RAM. If the RAM space is small, the PCIe high space
-        // could fall below 4G.
-        // Here we cut off PCI device space below 8G in FDT to workaround the EDK2 check.
-        // But the address written in ACPI is not impacted.
+        // The actual space in CLH follows the RAM. If the RAM space is small,
+        // the PCIe high space could fall below 4G.
+        // Here we cut off PCI device space below 8G in FDT to workaround the
+        // EDK2 check. But the address written in ACPI is not impacted.
         let (pci_device_base_64bit, pci_device_size_64bit) =
-            if pci_device_info_elem.pci_device_space_start < PCI_HIGH_BASE.raw_value() {
+            if pci_device_info_elem.pci_device_space_start
+                < PCI_HIGH_BASE.raw_value()
+            {
                 (
                     PCI_HIGH_BASE.raw_value(),
                     pci_device_info_elem.pci_device_space_size
-                        - (PCI_HIGH_BASE.raw_value() - pci_device_info_elem.pci_device_space_start),
+                        - (PCI_HIGH_BASE.raw_value()
+                            - pci_device_info_elem.pci_device_space_start),
                 )
             } else {
                 (
@@ -333,10 +364,12 @@ fn create_pci_nodes(fdt: &mut FdtWriter, pci_device_info: &[PciSpaceInfo]) -> Fd
             };
         // There is no specific requirement of the 32bit MMIO range, and
         // therefore at least we can make these ranges 4K aligned.
-        let pci_device_size_32bit: u64 =
-            MEM_32BIT_DEVICES_SIZE / ((1 << 12) * pci_device_info.len() as u64) * (1 << 12);
+        let pci_device_size_32bit: u64 = MEM_32BIT_DEVICES_SIZE
+            / ((1 << 12) * pci_device_info.len() as u64)
+            * (1 << 12);
         let pci_device_base_32bit: u64 = MEM_32BIT_DEVICES_START.0
-            + pci_device_size_32bit * pci_device_info_elem.pci_segment_id as u64;
+            + pci_device_size_32bit
+                * pci_device_info_elem.pci_segment_id as u64;
 
         let ranges = [
             // io addresses. Since AArch64 will not use IO address,
@@ -349,7 +382,7 @@ fn create_pci_nodes(fdt: &mut FdtWriter, pci_device_info: &[PciSpaceInfo]) -> Fd
             (MEM_PCI_IO_SIZE >> 32) as u32,
             MEM_PCI_IO_SIZE as u32,
             // mmio addresses
-            0x2000000,                            // (ss = 10: 32-bit memory space)
+            0x2000000, // (ss = 10: 32-bit memory space)
             (pci_device_base_32bit >> 32) as u32, // PCI address
             pci_device_base_32bit as u32,
             (pci_device_base_32bit >> 32) as u32, // CPU address
@@ -357,7 +390,7 @@ fn create_pci_nodes(fdt: &mut FdtWriter, pci_device_info: &[PciSpaceInfo]) -> Fd
             (pci_device_size_32bit >> 32) as u32, // size
             pci_device_size_32bit as u32,
             // device addresses
-            0x3000000,                            // (ss = 11: 64-bit memory space)
+            0x3000000, // (ss = 11: 64-bit memory space)
             (pci_device_base_64bit >> 32) as u32, // PCI address
             pci_device_base_64bit as u32,
             (pci_device_base_64bit >> 32) as u32, // CPU address
@@ -372,19 +405,21 @@ fn create_pci_nodes(fdt: &mut FdtWriter, pci_device_info: &[PciSpaceInfo]) -> Fd
         ];
         // See kernel document Documentation/devicetree/bindings/pci/pci-msi.txt
         let msi_map = [
-            // rid-base: A single cell describing the first RID matched by the entry.
+            // rid-base: A single cell describing the first RID matched by the
+            // entry.
             0x0,
             // msi-controller: A single phandle to an MSI controller.
             AIA_IMSIC_PHANDLE,
-            // msi-base: An msi-specifier describing the msi-specifier produced for the
-            // first RID matched by the entry.
+            // msi-base: An msi-specifier describing the msi-specifier produced
+            // for the first RID matched by the entry.
             (pci_device_info_elem.pci_segment_id as u32) << 8,
-            // length: A single cell describing how many consecutive RIDs are matched
-            // following the rid-base.
+            // length: A single cell describing how many consecutive RIDs are
+            // matched following the rid-base.
             0x100,
         ];
 
-        let pci_node_name = format!("pci@{:x}", pci_device_info_elem.mmio_config_address);
+        let pci_node_name =
+            format!("pci@{:x}", pci_device_info_elem.mmio_config_address);
         let pci_node = fdt.begin_node(&pci_node_name)?;
 
         fdt.property_string("compatible", "pci-host-ecam-generic")?;
@@ -433,7 +468,8 @@ fn print_node(node: fdt_parser::node::FdtNode<'_, '_>, n_spaces: usize) {
 
         // If the property is 'compatible', its value requires special handling.
         // The u8 array could contain multiple null-terminated strings.
-        // We copy the original array and simply replace all 'null' characters with spaces.
+        // We copy the original array and simply replace all 'null' characters
+        // with spaces.
         let value = if name == "compatible" {
             let mut compatible = vec![0u8; 256];
             let handled_value = property
@@ -470,7 +506,8 @@ fn print_node(node: fdt_parser::node::FdtNode<'_, '_>, n_spaces: usize) {
             );
         } else {
             let (chunks, _) = value.as_chunks::<4>();
-            let array: Vec<u32> = chunks.iter().map(|c| u32::from_be_bytes(*c)).collect();
+            let array: Vec<u32> =
+                chunks.iter().map(|c| u32::from_be_bytes(*c)).collect();
             debug!(
                 "{:indent$}{} : {:X?}",
                 "",

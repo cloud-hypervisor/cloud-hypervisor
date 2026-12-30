@@ -1,42 +1,73 @@
 // Copyright 2019 Intel Corporation. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-use std::fs::{File, remove_file};
+use std::fs::File;
+use std::fs::remove_file;
+use std::io;
 use std::io::ErrorKind;
+use std::mem;
 use std::ops::Deref;
-use std::os::unix::io::{AsRawFd, OwnedFd};
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex};
+use std::os::unix::io::AsRawFd;
+use std::os::unix::io::OwnedFd;
+use std::process;
+use std::result;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicU8;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
-use std::{io, mem, process, result};
 
 use event_monitor::event;
-use log::{error, info, warn};
+use log::error;
+use log::info;
+use log::warn;
 use seccompiler::SeccompAction;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
+use serde::Serialize;
 use thiserror::Error;
 use util::flatten_error_chain_to_string;
 use vhost::Error as VhostError;
-use vhost::vhost_user::message::{VhostUserInflight, VhostUserProtocolFeatures};
-use vhost::vhost_user::{Error as VhostUserError, FrontendReqHandler, VhostUserFrontendReqHandler};
-use virtio_queue::{Error as QueueError, Queue, QueueT};
+use vhost::vhost_user::Error as VhostUserError;
+use vhost::vhost_user::FrontendReqHandler;
+use vhost::vhost_user::VhostUserFrontendReqHandler;
+use vhost::vhost_user::message::VhostUserInflight;
+use vhost::vhost_user::message::VhostUserProtocolFeatures;
+use virtio_queue::Error as QueueError;
+use virtio_queue::Queue;
+use virtio_queue::QueueT;
 use vm_allocator::GuestMemoryNotification;
+use vm_memory::Address;
+use vm_memory::GuestAddressSpace;
+use vm_memory::GuestMemoryBackend;
 use vm_memory::mmap::MmapRegionError;
-use vm_memory::{Address, GuestAddressSpace, GuestMemoryBackend};
+use vm_migration::ComponentError;
+use vm_migration::Pausable;
+use vm_migration::Snapshot;
 use vm_migration::protocol::MemoryRangeTable;
-use vm_migration::{ComponentError, Pausable, Snapshot};
 use vmm_sys_util::eventfd::EventFd;
 use vu_common_ctrl::VhostUserHandle;
 
-use crate::epoll_helper::{EPOLL_HELPER_EVENT_KILL, EPOLL_HELPER_EVENT_PAUSE};
+use crate::ActivateError;
+use crate::EPOLL_HELPER_EVENT_LAST;
+use crate::EpollHelper;
+use crate::EpollHelperError;
+use crate::EpollHelperHandler;
+use crate::GuestMemory;
+use crate::GuestRegion;
+use crate::HostAddressRangeError;
+use crate::VIRTIO_F_IN_ORDER;
+use crate::VIRTIO_F_NOTIFICATION_DATA;
+use crate::VIRTIO_F_ORDER_PLATFORM;
+use crate::VIRTIO_F_RING_EVENT_IDX;
+use crate::VIRTIO_F_RING_INDIRECT_DESC;
+use crate::VIRTIO_F_VERSION_1;
+use crate::VirtioCommon;
+use crate::VirtioInterrupt;
+use crate::epoll_helper::EPOLL_HELPER_EVENT_KILL;
+use crate::epoll_helper::EPOLL_HELPER_EVENT_PAUSE;
 use crate::seccomp_filters::Thread;
 use crate::thread_helper::PauseCommon;
-use crate::{
-    ActivateError, EPOLL_HELPER_EVENT_LAST, EpollHelper, EpollHelperError, EpollHelperHandler,
-    GuestMemory, GuestRegion, HostAddressRangeError, VIRTIO_F_IN_ORDER, VIRTIO_F_NOTIFICATION_DATA,
-    VIRTIO_F_ORDER_PLATFORM, VIRTIO_F_RING_EVENT_IDX, VIRTIO_F_RING_INDIRECT_DESC,
-    VIRTIO_F_VERSION_1, VirtioCommon, VirtioInterrupt,
-};
 
 pub mod blk;
 pub mod fs;
@@ -82,7 +113,9 @@ pub enum Error {
     AvailAddress(#[source] HostAddressRangeError),
     #[error("Queue number is not correct")]
     BadQueueNum,
-    #[error("Requested {requested} queues but the backend supports only {supported}")]
+    #[error(
+        "Requested {requested} queues but the backend supports only {supported}"
+    )]
     TooManyQueues { requested: u16, supported: u64 },
     #[error("Failed binding vhost-user socket {path:?}")]
     BindSocket {
@@ -204,7 +237,9 @@ pub enum Error {
     SaveRestoreBackendState(#[source] io::Error),
     #[error("Vring bases count ({0}) does not match queue count ({1})")]
     VringBasesCountMismatch(usize, u16),
-    #[error("Backend state and vring bases must both be present or both be absent")]
+    #[error(
+        "Backend state and vring bases must both be present or both be absent"
+    )]
     InconsistentBackendState,
     #[error("Failed to create timerfd")]
     TimerFdCreate(#[source] io::Error),
@@ -220,7 +255,9 @@ pub enum Error {
     EpollWait(#[source] io::Error),
     #[error("Aborted vhost-user connect: kill event received")]
     ConnectKilled,
-    #[error("Timed out after {timeout:?} waiting for vhost-user connection on socket {path:?}")]
+    #[error(
+        "Timed out after {timeout:?} waiting for vhost-user connection on socket {path:?}"
+    )]
     VhostUserConnectTimeout { path: String, timeout: Duration },
     #[error("Failed to reconnect vhost-user backend for socket {path:?}")]
     Reconnect {
@@ -277,7 +314,9 @@ fn vhost_user_error_is_transport_lost(error: &VhostUserError) -> bool {
 
 fn vhost_error_is_transport_lost(error: &VhostError) -> bool {
     match error {
-        VhostError::VhostUserProtocol(e) => vhost_user_error_is_transport_lost(e),
+        VhostError::VhostUserProtocol(e) => {
+            vhost_user_error_is_transport_lost(e)
+        }
         VhostError::IOError(e) => io_error_is_connection_lost(e),
         _ => false,
     }
@@ -313,8 +352,12 @@ impl Error {
             | Error::VhostUserSetInflight(e)
             | Error::VhostUserSetLogBase(e)
             | Error::VhostUserSetDeviceStateFd(e)
-            | Error::VhostUserCheckDeviceState(e) => vhost_error_is_transport_lost(e),
-            Error::FrontendReqHandlerCreation(e) => vhost_user_error_is_transport_lost(e),
+            | Error::VhostUserCheckDeviceState(e) => {
+                vhost_error_is_transport_lost(e)
+            }
+            Error::FrontendReqHandlerCreation(e) => {
+                vhost_user_error_is_transport_lost(e)
+            }
             _ => false,
         }
     }
@@ -351,7 +394,8 @@ pub struct VhostUserEpollHandler<S: VhostUserFrontendReqHandler> {
     pub server: bool,
     pub backend_req_handler: Option<FrontendReqHandler<S>>,
     pub inflight: Option<Inflight>,
-    /// Flag set by the worker when the vhost-user backend is no longer reachable.
+    /// Flag set by the worker when the vhost-user backend is no longer
+    /// reachable.
     pub disconnected: Arc<AtomicBool>,
     pub resume_evt: EventFd,
     vu_num_queues: u16,
@@ -359,7 +403,10 @@ pub struct VhostUserEpollHandler<S: VhostUserFrontendReqHandler> {
 }
 
 impl<S: VhostUserFrontendReqHandler> VhostUserEpollHandler<S> {
-    pub fn run(&mut self, pause_common: &PauseCommon) -> result::Result<(), EpollHelperError> {
+    pub fn run(
+        &mut self,
+        pause_common: &PauseCommon,
+    ) -> result::Result<(), EpollHelperError> {
         let mut helper = EpollHelper::new(&self.kill_evt, &self.pause_evt)?;
         helper.add_event_custom(
             self.vu.lock().unwrap().socket_handle().as_raw_fd(),
@@ -368,12 +415,17 @@ impl<S: VhostUserFrontendReqHandler> VhostUserEpollHandler<S> {
         )?;
 
         if let Some(backend_req_handler) = &self.backend_req_handler {
-            helper.add_event(backend_req_handler.as_raw_fd(), BACKEND_REQ_EVENT)?;
+            helper.add_event(
+                backend_req_handler.as_raw_fd(),
+                BACKEND_REQ_EVENT,
+            )?;
         }
 
         helper.add_event(self.resume_evt.as_raw_fd(), RESUME_EVENT)?;
 
-        if let Some(postcopy_handler) = self.vu.lock().unwrap().postcopy_handler() {
+        if let Some(postcopy_handler) =
+            self.vu.lock().unwrap().postcopy_handler()
+        {
             // Shared with the other backends, so it's never read and only
             // fires once.
             helper.add_event_custom(
@@ -388,10 +440,14 @@ impl<S: VhostUserFrontendReqHandler> VhostUserEpollHandler<S> {
         Ok(())
     }
 
-    fn reconnect(&mut self, helper: &mut EpollHelper) -> result::Result<(), EpollHelperError> {
+    fn reconnect(
+        &mut self,
+        helper: &mut EpollHelper,
+    ) -> result::Result<(), EpollHelperError> {
         let result = self.reconnect_inner(helper);
         if result.is_err() {
-            // If reconnect fails, mark disconnected to avoid repeated failed socket calls.
+            // If reconnect fails, mark disconnected to avoid repeated failed
+            // socket calls.
             self.disconnected.store(true, Ordering::Relaxed);
         }
         result
@@ -423,7 +479,9 @@ impl<S: VhostUserFrontendReqHandler> VhostUserEpollHandler<S> {
         let queues = self
             .queues
             .iter()
-            .map(|(i, q, e)| (*i, vm_virtio::clone_queue(q), e.try_clone().unwrap()))
+            .map(|(i, q, e)| {
+                (*i, vm_virtio::clone_queue(q), e.try_clone().unwrap())
+            })
             .collect::<Vec<_>>();
 
         self.disconnected.store(true, Ordering::Relaxed);
@@ -435,8 +493,9 @@ impl<S: VhostUserFrontendReqHandler> VhostUserEpollHandler<S> {
             &self.kill_evt,
             &self.pause_common,
             |vhost_user| {
-                // Hold the handle lock from sampling memory until the new backend
-                // takes over, so concurrent notifications reach the right connection.
+                // Hold the handle lock from sampling memory until the new
+                // backend takes over, so concurrent
+                // notifications reach the right connection.
                 let mut current = self.vu.lock().unwrap();
                 vhost_user.reinitialize(
                     self.mem.memory().deref(),
@@ -474,7 +533,9 @@ impl<S: VhostUserFrontendReqHandler> VhostUserEpollHandler<S> {
     }
 }
 
-impl<S: VhostUserFrontendReqHandler> EpollHelperHandler for VhostUserEpollHandler<S> {
+impl<S: VhostUserFrontendReqHandler> EpollHelperHandler
+    for VhostUserEpollHandler<S>
+{
     fn event_list(
         &mut self,
         _helper: &mut EpollHelper,
@@ -514,7 +575,9 @@ impl<S: VhostUserFrontendReqHandler> EpollHelperHandler for VhostUserEpollHandle
                     .map_err(|e| EpollHelperError::HandleEvent(e.into()))
             }
             BACKEND_REQ_EVENT => {
-                if let Some(backend_req_handler) = self.backend_req_handler.as_mut() {
+                if let Some(backend_req_handler) =
+                    self.backend_req_handler.as_mut()
+                {
                     match backend_req_handler.handle_request() {
                         Ok(_) => Ok(()),
                         Err(VhostUserError::ReqHandlerError(e)) => {
@@ -606,7 +669,9 @@ impl VhostUserMemoryNotifier {
         if self.disconnected.load(Ordering::Relaxed) {
             return;
         }
-        if let Err(e) = vu.update_memory_region(&self.memory, region, added, self.features) {
+        if let Err(e) =
+            vu.update_memory_region(&self.memory, region, added, self.features)
+        {
             if e.is_transport_lost() {
                 warn!(
                     "Lost vhost-user backend {} during memory update: {e}",
@@ -645,7 +710,8 @@ pub struct VhostUserCommon {
     pub migration_started: bool,
     pub server: bool,
     pub vring_bases: Option<Vec<u64>>,
-    /// Indicates that the backend is no longer reachable. Shared with EPollHandler.
+    /// Indicates that the backend is no longer reachable. Shared with
+    /// EPollHandler.
     pub disconnected: Arc<AtomicBool>,
     memory_notifier: Option<Arc<VhostUserMemoryNotifier>>,
     saved_dirty_log: Option<MemoryRangeTable>,
@@ -693,21 +759,27 @@ impl VhostUserCommon {
             });
         }
 
-        let mut inflight: Option<Inflight> =
-            if self.acked_protocol_features & VhostUserProtocolFeatures::INFLIGHT_SHMFD.bits() != 0
-            {
-                let queue_size = queues
-                    .iter()
-                    .map(|(_, queue, _)| queue.size())
-                    .max()
-                    .ok_or(ActivateError::VhostUserSetup(Error::BadQueueNum))?;
-                Some(Inflight {
-                    info: VhostUserInflight::new(0, 0, self.vu_num_queues, queue_size),
-                    fd: None,
-                })
-            } else {
-                None
-            };
+        let mut inflight: Option<Inflight> = if self.acked_protocol_features
+            & VhostUserProtocolFeatures::INFLIGHT_SHMFD.bits()
+            != 0
+        {
+            let queue_size = queues
+                .iter()
+                .map(|(_, queue, _)| queue.size())
+                .max()
+                .ok_or(ActivateError::VhostUserSetup(Error::BadQueueNum))?;
+            Some(Inflight {
+                info: VhostUserInflight::new(
+                    0,
+                    0,
+                    self.vu_num_queues,
+                    queue_size,
+                ),
+                fd: None,
+            })
+        } else {
+            None
+        };
 
         let Some(vu) = self.vu.as_ref() else {
             return Err(ActivateError::MissingVhostUserHandle {
@@ -728,7 +800,9 @@ impl VhostUserCommon {
         }
         let queues = queues
             .iter()
-            .map(|(i, q, e)| (*i, vm_virtio::clone_queue(q), e.try_clone().unwrap()))
+            .map(|(i, q, e)| {
+                (*i, vm_virtio::clone_queue(q), e.try_clone().unwrap())
+            })
             .collect::<Vec<_>>();
         let vring_bases = if restoring {
             self.vring_bases.take()
@@ -748,7 +822,8 @@ impl VhostUserCommon {
             )
             .map_err(ActivateError::VhostUserSetup)?;
 
-        let resume_evt = EventFd::new(libc::EFD_NONBLOCK).map_err(ActivateError::CreateEventFd)?;
+        let resume_evt = EventFd::new(libc::EFD_NONBLOCK)
+            .map_err(ActivateError::CreateEventFd)?;
         self.resume_evt = Some(
             resume_evt
                 .try_clone()
@@ -789,7 +864,9 @@ impl VhostUserCommon {
         f: F,
     ) -> result::Result<(), ActivateError>
     where
-        F: FnOnce(&PauseCommon) -> result::Result<(), EpollHelperError> + Send + 'static,
+        F: FnOnce(&PauseCommon) -> result::Result<(), EpollHelperError>
+            + Send
+            + 'static,
     {
         if let Err(e) = self.virtio_common.spawn_worker(
             id,
@@ -867,7 +944,9 @@ impl VhostUserCommon {
             self.virtio_common.pause()?;
         }
         if self.disconnected.load(Ordering::Relaxed) {
-            return Err(ComponentError::DeviceDisconnected(self.socket_path.clone()));
+            return Err(ComponentError::DeviceDisconnected(
+                self.socket_path.clone(),
+            ));
         }
 
         if let Some(vu) = &self.vu
@@ -875,7 +954,9 @@ impl VhostUserCommon {
         {
             if e.is_transport_lost() {
                 self.disconnected.store(true, Ordering::Relaxed);
-                return Err(ComponentError::DeviceDisconnected(self.socket_path.clone()));
+                return Err(ComponentError::DeviceDisconnected(
+                    self.socket_path.clone(),
+                ));
             }
 
             return Err(ComponentError::Pause(
@@ -894,7 +975,9 @@ impl VhostUserCommon {
 
     fn resume_internal(&mut self) -> result::Result<(), ComponentError> {
         if self.disconnected.load(Ordering::Relaxed) {
-            return Err(ComponentError::DeviceDisconnected(self.socket_path.clone()));
+            return Err(ComponentError::DeviceDisconnected(
+                self.socket_path.clone(),
+            ));
         }
 
         let Some(evt) = &self.resume_evt else {
@@ -943,7 +1026,9 @@ impl VhostUserCommon {
                     .map_err(|e| ComponentError::Snapshot(e.into()))?;
                 state.backend_state = Some(backend_state);
                 state.vring_bases = Some(vring_bases);
-            } else if self.migration_started && self.virtio_common.workers.is_some() {
+            } else if self.migration_started
+                && self.virtio_common.workers.is_some()
+            {
                 vu_locked
                     .stop_vrings()
                     .map_err(|e| ComponentError::Snapshot(e.into()))?;
@@ -953,7 +1038,10 @@ impl VhostUserCommon {
         Ok(state)
     }
 
-    pub fn snapshot<T>(&mut self, state: &T) -> result::Result<Snapshot, ComponentError>
+    pub fn snapshot<T>(
+        &mut self,
+        state: &T,
+    ) -> result::Result<Snapshot, ComponentError>
     where
         T: Serialize,
     {
@@ -968,11 +1056,20 @@ impl VhostUserCommon {
                 && self.virtio_common.workers.is_some()
             {
                 let mut vu = vu.lock().unwrap();
-                // Leave the worker parked with a pending socket hangup. On migration
-                // failure it resumes and reconnects as it would after a backend restart.
+                // Leave the worker parked with a pending socket hangup. On
+                // migration failure it resumes and reconnects
+                // as it would after a backend restart.
                 // SAFETY: vu owns the socket throughout shutdown.
-                if unsafe { libc::shutdown(vu.socket_handle().as_raw_fd(), libc::SHUT_RDWR) } < 0 {
-                    return Err(ComponentError::Snapshot(io::Error::last_os_error().into()));
+                if unsafe {
+                    libc::shutdown(
+                        vu.socket_handle().as_raw_fd(),
+                        libc::SHUT_RDWR,
+                    )
+                } < 0
+                {
+                    return Err(ComponentError::Snapshot(
+                        io::Error::last_os_error().into(),
+                    ));
                 }
                 vu.reconnect = false;
                 self.disconnected.store(true, Ordering::Relaxed);
@@ -993,7 +1090,8 @@ impl VhostUserCommon {
     pub fn start_dirty_log(&mut self) -> result::Result<(), ComponentError> {
         if let Some(vu) = &self.vu {
             if let Some(guest_memory) = &self.guest_memory {
-                let last_ram_addr = guest_memory.memory().last_addr().raw_value();
+                let last_ram_addr =
+                    guest_memory.memory().last_addr().raw_value();
                 vu.lock()
                     .unwrap()
                     .start_dirty_log(last_ram_addr)
@@ -1024,13 +1122,16 @@ impl VhostUserCommon {
         Ok(())
     }
 
-    pub fn dirty_log(&mut self) -> result::Result<MemoryRangeTable, ComponentError> {
+    pub fn dirty_log(
+        &mut self,
+    ) -> result::Result<MemoryRangeTable, ComponentError> {
         if let Some(log) = self.saved_dirty_log.take() {
             return Ok(log);
         }
         if let Some(vu) = &self.vu {
             if let Some(guest_memory) = &self.guest_memory {
-                let last_ram_addr = guest_memory.memory().last_addr().raw_value();
+                let last_ram_addr =
+                    guest_memory.memory().last_addr().raw_value();
                 vu.lock()
                     .unwrap()
                     .dirty_log(last_ram_addr)
@@ -1043,12 +1144,16 @@ impl VhostUserCommon {
         }
     }
 
-    pub fn notify_started_migration(&mut self) -> result::Result<(), ComponentError> {
+    pub fn notify_started_migration(
+        &mut self,
+    ) -> result::Result<(), ComponentError> {
         self.migration_started = true;
         Ok(())
     }
 
-    pub fn notify_failed_migration(&mut self) -> result::Result<(), ComponentError> {
+    pub fn notify_failed_migration(
+        &mut self,
+    ) -> result::Result<(), ComponentError> {
         self.migration_started = false;
         self.saved_dirty_log = None;
         if let Some(vu) = &self.vu {
@@ -1057,7 +1162,9 @@ impl VhostUserCommon {
         Ok(())
     }
 
-    pub fn notify_completed_migration(&mut self) -> result::Result<(), ComponentError> {
+    pub fn notify_completed_migration(
+        &mut self,
+    ) -> result::Result<(), ComponentError> {
         self.migration_started = false;
         self.dirty_logging = false;
 
@@ -1081,28 +1188,41 @@ impl VhostUserCommon {
 
 #[cfg(test)]
 mod tests {
-    use std::io::{Read, Write};
-    use std::os::unix::net::{UnixListener, UnixStream};
-    use std::{assert_matches, thread};
+    use std::assert_matches;
+    use std::io::Read;
+    use std::io::Write;
+    use std::os::unix::net::UnixListener;
+    use std::os::unix::net::UnixStream;
+    use std::thread;
 
-    use vhost::vhost_user::message::{FrontendReq, VhostUserHeaderFlag, VhostUserVirtioFeatures};
+    use vhost::vhost_user::message::FrontendReq;
+    use vhost::vhost_user::message::VhostUserHeaderFlag;
+    use vhost::vhost_user::message::VhostUserVirtioFeatures;
     use virtio_queue::QueueT;
-    use vm_memory::{FileOffset, GuestAddress};
+    use vm_memory::FileOffset;
+    use vm_memory::GuestAddress;
     use vm_migration::Snapshottable;
     use vmm_sys_util::tempdir::TempDir;
 
     use super::*;
+    use crate::GuestMemory;
+    use crate::MmapRegion;
+    use crate::VIRTIO_F_ACCESS_PLATFORM;
+    use crate::VirtioDevice;
     use crate::vsock::tests::NoopVirtioInterrupt;
-    use crate::{GuestMemory, MmapRegion, VIRTIO_F_ACCESS_PLATFORM, VirtioDevice};
 
-    fn read_request(stream: &mut UnixStream, expected_request: FrontendReq) -> Vec<u8> {
+    fn read_request(
+        stream: &mut UnixStream,
+        expected_request: FrontendReq,
+    ) -> Vec<u8> {
         let mut header = [0u8; 12];
         stream.read_exact(&mut header).unwrap();
         assert_eq!(
             u32::from_ne_bytes(*header[0..4].as_array().unwrap()),
             u32::from(expected_request)
         );
-        let size = u32::from_ne_bytes(*header[8..12].as_array().unwrap()) as usize;
+        let size =
+            u32::from_ne_bytes(*header[8..12].as_array().unwrap()) as usize;
         let mut payload = vec![0; size];
         stream.read_exact(&mut payload).unwrap();
         payload
@@ -1111,7 +1231,9 @@ mod tests {
     fn write_reply(stream: &mut UnixStream, request: FrontendReq, value: u64) {
         let mut reply = Vec::with_capacity(20);
         reply.extend_from_slice(&u32::from(request).to_ne_bytes());
-        reply.extend_from_slice(&(VhostUserHeaderFlag::REPLY.bits() | 1).to_ne_bytes());
+        reply.extend_from_slice(
+            &(VhostUserHeaderFlag::REPLY.bits() | 1).to_ne_bytes(),
+        );
         reply.extend_from_slice(&8u32.to_ne_bytes());
         reply.extend_from_slice(&value.to_ne_bytes());
         stream.write_all(&reply).unwrap();
@@ -1119,13 +1241,18 @@ mod tests {
 
     // Connects a handle to a fake backend that offers the given features.
     fn connect_handle(features: u64) -> (VhostUserHandle, UnixStream) {
-        let temp_dir = TempDir::new_with_prefix("/tmp/vhost-user-handle-").unwrap();
+        let temp_dir =
+            TempDir::new_with_prefix("/tmp/vhost-user-handle-").unwrap();
         let socket_path = temp_dir.as_path().join("backend.sock");
         let listener = UnixListener::bind(&socket_path).unwrap();
         let backend = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            assert!(read_request(&mut stream, FrontendReq::SET_OWNER).is_empty());
-            assert!(read_request(&mut stream, FrontendReq::GET_FEATURES).is_empty());
+            assert!(
+                read_request(&mut stream, FrontendReq::SET_OWNER).is_empty()
+            );
+            assert!(
+                read_request(&mut stream, FrontendReq::GET_FEATURES).is_empty()
+            );
             write_reply(&mut stream, FrontendReq::GET_FEATURES, features);
             stream
         });
@@ -1146,22 +1273,35 @@ mod tests {
 
     #[test]
     fn connect_retries_get_features_disconnect_with_fresh_socket() {
-        let temp_dir = TempDir::new_with_prefix("/tmp/vhost-user-reconnect-").unwrap();
+        let temp_dir =
+            TempDir::new_with_prefix("/tmp/vhost-user-reconnect-").unwrap();
         let socket_path = temp_dir.as_path().join("backend.sock");
         let listener = UnixListener::bind(&socket_path).unwrap();
         let backend = thread::spawn(move || {
             let (mut first, _) = listener.accept().unwrap();
-            assert!(read_request(&mut first, FrontendReq::SET_OWNER).is_empty());
-            assert!(read_request(&mut first, FrontendReq::GET_FEATURES).is_empty());
+            assert!(
+                read_request(&mut first, FrontendReq::SET_OWNER).is_empty()
+            );
+            assert!(
+                read_request(&mut first, FrontendReq::GET_FEATURES).is_empty()
+            );
             drop(first);
 
             let (mut second, _) = listener.accept().unwrap();
-            assert!(read_request(&mut second, FrontendReq::SET_OWNER).is_empty());
-            assert!(read_request(&mut second, FrontendReq::GET_FEATURES).is_empty());
+            assert!(
+                read_request(&mut second, FrontendReq::SET_OWNER).is_empty()
+            );
+            assert!(
+                read_request(&mut second, FrontendReq::GET_FEATURES).is_empty()
+            );
 
             let mut reply = Vec::with_capacity(20);
-            reply.extend_from_slice(&u32::from(FrontendReq::GET_FEATURES).to_ne_bytes());
-            reply.extend_from_slice(&(VhostUserHeaderFlag::REPLY.bits() | 1).to_ne_bytes());
+            reply.extend_from_slice(
+                &u32::from(FrontendReq::GET_FEATURES).to_ne_bytes(),
+            );
+            reply.extend_from_slice(
+                &(VhostUserHeaderFlag::REPLY.bits() | 1).to_ne_bytes(),
+            );
             reply.extend_from_slice(&8u32.to_ne_bytes());
             reply.extend_from_slice(
                 &VhostUserVirtioFeatures::PROTOCOL_FEATURES
@@ -1188,16 +1328,27 @@ mod tests {
     #[test]
     fn access_platform_is_preserved_in_guest_features() {
         let access_platform = 1u64 << VIRTIO_F_ACCESS_PLATFORM;
-        let protocol_features = VhostUserVirtioFeatures::PROTOCOL_FEATURES.bits();
+        let protocol_features =
+            VhostUserVirtioFeatures::PROTOCOL_FEATURES.bits();
         for enabled in [false, true] {
-            for backend_features in [protocol_features, protocol_features | access_platform] {
-                let temp_dir = TempDir::new_with_prefix("/tmp/vhost-user-features-").unwrap();
+            for backend_features in
+                [protocol_features, protocol_features | access_platform]
+            {
+                let temp_dir =
+                    TempDir::new_with_prefix("/tmp/vhost-user-features-")
+                        .unwrap();
                 let socket_path = temp_dir.as_path().join("backend.sock");
                 let listener = UnixListener::bind(&socket_path).unwrap();
                 let backend = thread::spawn(move || {
                     let (mut stream, _) = listener.accept().unwrap();
-                    assert!(read_request(&mut stream, FrontendReq::SET_OWNER).is_empty());
-                    assert!(read_request(&mut stream, FrontendReq::GET_FEATURES).is_empty());
+                    assert!(
+                        read_request(&mut stream, FrontendReq::SET_OWNER)
+                            .is_empty()
+                    );
+                    assert!(
+                        read_request(&mut stream, FrontendReq::GET_FEATURES)
+                            .is_empty()
+                    );
                     for value in [
                         u32::from(FrontendReq::GET_FEATURES),
                         VhostUserHeaderFlag::REPLY.bits() | 1,
@@ -1207,11 +1358,22 @@ mod tests {
                     }
                     stream.write_all(&backend_features.to_ne_bytes()).unwrap();
                     assert!(
-                        read_request(&mut stream, FrontendReq::GET_PROTOCOL_FEATURES).is_empty()
+                        read_request(
+                            &mut stream,
+                            FrontendReq::GET_PROTOCOL_FEATURES
+                        )
+                        .is_empty()
                     );
-                    write_reply(&mut stream, FrontendReq::GET_PROTOCOL_FEATURES, 0);
+                    write_reply(
+                        &mut stream,
+                        FrontendReq::GET_PROTOCOL_FEATURES,
+                        0,
+                    );
                     assert_eq!(
-                        read_request(&mut stream, FrontendReq::SET_PROTOCOL_FEATURES),
+                        read_request(
+                            &mut stream,
+                            FrontendReq::SET_PROTOCOL_FEATURES
+                        ),
                         0u64.to_ne_bytes()
                     );
                 });
@@ -1231,15 +1393,23 @@ mod tests {
                 .unwrap();
                 assert_eq!(device.features() & access_platform != 0, enabled);
                 device.ack_features(access_platform);
-                let state: VhostUserState<()> = device.snapshot().unwrap().to_state().unwrap();
+                let state: VhostUserState<()> =
+                    device.snapshot().unwrap().to_state().unwrap();
                 assert_eq!(state.avail_features, device.features());
-                assert_eq!(state.acked_features & access_platform != 0, enabled);
+                assert_eq!(
+                    state.acked_features & access_platform != 0,
+                    enabled
+                );
                 backend.join().unwrap();
             }
         }
     }
 
-    fn activated_vring_base(avail_idx: u16, restoring: bool, saved_bases: Option<Vec<u64>>) -> u32 {
+    fn activated_vring_base(
+        avail_idx: u16,
+        restoring: bool,
+        saved_bases: Option<Vec<u64>>,
+    ) -> u32 {
         use vm_memory::Bytes;
         use vmm_sys_util::tempfile::TempFile;
 
@@ -1269,8 +1439,10 @@ mod tests {
         let event = || EventFd::new(libc::EFD_NONBLOCK).unwrap();
         let queues = [(0, queue, event())];
 
-        let (vu, mut backend) = connect_handle(VhostUserVirtioFeatures::PROTOCOL_FEATURES.bits());
-        let mut common = VhostUserCommon::new(VirtioCommon::new(restoring).unwrap());
+        let (vu, mut backend) =
+            connect_handle(VhostUserVirtioFeatures::PROTOCOL_FEATURES.bits());
+        let mut common =
+            VhostUserCommon::new(VirtioCommon::new(restoring).unwrap());
         common.vu = Some(Arc::new(Mutex::new(vu)));
         common.vring_bases = saved_bases;
         common
@@ -1311,15 +1483,20 @@ mod tests {
 
     #[test]
     fn setup_notifies_every_vring() {
-        let temp_dir = TempDir::new_with_prefix("/tmp/vhost-user-kick-").unwrap();
+        let temp_dir =
+            TempDir::new_with_prefix("/tmp/vhost-user-kick-").unwrap();
         let socket_path = temp_dir.as_path().join("backend.sock");
         let listener = UnixListener::bind(&socket_path).unwrap();
-        let features =
-            (1u64 << VIRTIO_F_VERSION_1) | VhostUserVirtioFeatures::PROTOCOL_FEATURES.bits();
+        let features = (1u64 << VIRTIO_F_VERSION_1)
+            | VhostUserVirtioFeatures::PROTOCOL_FEATURES.bits();
         let backend = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            assert!(read_request(&mut stream, FrontendReq::SET_OWNER).is_empty());
-            assert!(read_request(&mut stream, FrontendReq::GET_FEATURES).is_empty());
+            assert!(
+                read_request(&mut stream, FrontendReq::SET_OWNER).is_empty()
+            );
+            assert!(
+                read_request(&mut stream, FrontendReq::GET_FEATURES).is_empty()
+            );
             write_reply(&mut stream, FrontendReq::GET_FEATURES, features);
             for request in [
                 FrontendReq::SET_FEATURES,
@@ -1385,13 +1562,18 @@ mod tests {
 
     #[test]
     fn access_platform_is_not_sent_to_backend() {
-        let temp_dir = TempDir::new_with_prefix("/tmp/vhost-user-features-").unwrap();
+        let temp_dir =
+            TempDir::new_with_prefix("/tmp/vhost-user-features-").unwrap();
         let socket_path = temp_dir.as_path().join("backend.sock");
         let listener = UnixListener::bind(&socket_path).unwrap();
         let backend = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            assert!(read_request(&mut stream, FrontendReq::SET_OWNER).is_empty());
-            assert!(read_request(&mut stream, FrontendReq::GET_FEATURES).is_empty());
+            assert!(
+                read_request(&mut stream, FrontendReq::SET_OWNER).is_empty()
+            );
+            assert!(
+                read_request(&mut stream, FrontendReq::GET_FEATURES).is_empty()
+            );
             for value in [
                 u32::from(FrontendReq::GET_FEATURES),
                 VhostUserHeaderFlag::REPLY.bits() | 1,
@@ -1405,8 +1587,9 @@ mod tests {
             stream.write_all(&features.to_ne_bytes()).unwrap();
             assert_eq!(
                 read_request(&mut stream, FrontendReq::SET_FEATURES),
-                ((1u64 << VIRTIO_F_VERSION_1) | VhostUserVirtioFeatures::PROTOCOL_FEATURES.bits())
-                    .to_ne_bytes()
+                ((1u64 << VIRTIO_F_VERSION_1)
+                    | VhostUserVirtioFeatures::PROTOCOL_FEATURES.bits())
+                .to_ne_bytes()
             );
             assert_eq!(
                 read_request(&mut stream, FrontendReq::SET_MEM_TABLE).len(),
@@ -1454,30 +1637,44 @@ mod tests {
 
     #[test]
     fn restored_protocol_features_must_be_supported() {
-        let protocol_features = VhostUserVirtioFeatures::PROTOCOL_FEATURES.bits();
+        let protocol_features =
+            VhostUserVirtioFeatures::PROTOCOL_FEATURES.bits();
         let mq = VhostUserProtocolFeatures::MQ.bits();
         let config = VhostUserProtocolFeatures::CONFIG.bits();
-        for (saved, available) in [(mq, mq | config), (mq, config), (1u64 << 63, mq)] {
+        for (saved, available) in
+            [(mq, mq | config), (mq, config), (1u64 << 63, mq)]
+        {
             let missing = saved & !available;
-            let temp_dir = TempDir::new_with_prefix("/tmp/vhost-user-protocol-").unwrap();
+            let temp_dir =
+                TempDir::new_with_prefix("/tmp/vhost-user-protocol-").unwrap();
             let socket_path = temp_dir.as_path().join("backend.sock");
             let listener = UnixListener::bind(&socket_path).unwrap();
             let backend = thread::spawn(move || {
                 let (mut stream, _) = listener.accept().unwrap();
-                assert!(read_request(&mut stream, FrontendReq::SET_OWNER).is_empty());
+                assert!(
+                    read_request(&mut stream, FrontendReq::SET_OWNER)
+                        .is_empty()
+                );
                 for (request, value) in [
                     (FrontendReq::GET_FEATURES, protocol_features),
                     (FrontendReq::GET_PROTOCOL_FEATURES, available),
                 ] {
                     assert!(read_request(&mut stream, request).is_empty());
-                    for field in [u32::from(request), VhostUserHeaderFlag::REPLY.bits() | 1, 8] {
+                    for field in [
+                        u32::from(request),
+                        VhostUserHeaderFlag::REPLY.bits() | 1,
+                        8,
+                    ] {
                         stream.write_all(&field.to_ne_bytes()).unwrap();
                     }
                     stream.write_all(&value.to_ne_bytes()).unwrap();
                 }
                 if missing == 0 {
                     assert_eq!(
-                        read_request(&mut stream, FrontendReq::SET_PROTOCOL_FEATURES),
+                        read_request(
+                            &mut stream,
+                            FrontendReq::SET_PROTOCOL_FEATURES
+                        ),
                         saved.to_ne_bytes()
                     );
                 }
@@ -1512,13 +1709,18 @@ mod tests {
 
     #[test]
     fn connect_rejects_backend_without_protocol_features() {
-        let temp_dir = TempDir::new_with_prefix("/tmp/vhost-user-protocol-").unwrap();
+        let temp_dir =
+            TempDir::new_with_prefix("/tmp/vhost-user-protocol-").unwrap();
         let socket_path = temp_dir.as_path().join("backend.sock");
         let listener = UnixListener::bind(&socket_path).unwrap();
         let backend = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            assert!(read_request(&mut stream, FrontendReq::SET_OWNER).is_empty());
-            assert!(read_request(&mut stream, FrontendReq::GET_FEATURES).is_empty());
+            assert!(
+                read_request(&mut stream, FrontendReq::SET_OWNER).is_empty()
+            );
+            assert!(
+                read_request(&mut stream, FrontendReq::GET_FEATURES).is_empty()
+            );
             write_reply(&mut stream, FrontendReq::GET_FEATURES, 0);
             assert_eq!(stream.read(&mut [0u8; 1]).unwrap(), 0);
         });
@@ -1538,11 +1740,13 @@ mod tests {
 
     #[test]
     fn add_memory_region_skips_disconnected_device() {
-        let (vu, _backend) = connect_handle(VhostUserVirtioFeatures::PROTOCOL_FEATURES.bits());
+        let (vu, _backend) =
+            connect_handle(VhostUserVirtioFeatures::PROTOCOL_FEATURES.bits());
         let notifier = VhostUserMemoryNotifier {
             vu: Arc::new(Mutex::new(vu)),
             features: VhostUserProtocolFeatures::CONFIGURE_MEM_SLOTS.bits(),
-            memory: GuestMemory::from_ranges(&[(GuestAddress(0), 4096)]).unwrap(),
+            memory: GuestMemory::from_ranges(&[(GuestAddress(0), 4096)])
+                .unwrap(),
             socket_path: String::new(),
             disconnected: Arc::new(AtomicBool::new(true)),
         };

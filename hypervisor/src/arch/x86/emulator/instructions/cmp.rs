@@ -16,8 +16,9 @@ use crate::arch::x86::regs::*;
 // CMP affects OF, SF, ZF, AF, PF and CF
 const FLAGS_MASK: u64 = CF | PF | AF | ZF | SF | OF;
 
-// TODO: Switch to inline asm when that's stable. Executing CMP (or any arithmetic instructions)
-// natively and extracting RFLAGS will be much faster and make the code simpler.
+// TODO: Switch to inline asm when that's stable. Executing CMP (or any
+// arithmetic instructions) natively and extracting RFLAGS will be much faster
+// and make the code simpler.
 fn calc_rflags_cpazso(op0: u64, op1: u64, op_size: usize) -> u64 {
     let op_bits = op_size * 8;
     let msb_shift = op_bits - 1;
@@ -29,8 +30,8 @@ fn calc_rflags_cpazso(op0: u64, op1: u64, op_size: usize) -> u64 {
 
     let cf = ((cout >> msb_shift) & 0x1) << CF_SHIFT;
 
-    // PF only needs the least significant byte. XOR its higher 4 bits with its lower 4 bits then
-    // use the value directly.
+    // PF only needs the least significant byte. XOR its higher 4 bits with its
+    // lower 4 bits then use the value directly.
     let pf = ((0x9669 >> ((result ^ (result >> 4)) & 0xf)) & 0x1) << PF_SHIFT;
 
     // AF cares about the lowest 4 bits (nibble). msb_shift is 3 in this case.
@@ -40,7 +41,8 @@ fn calc_rflags_cpazso(op0: u64, op1: u64, op_size: usize) -> u64 {
 
     let sf = ((result >> msb_shift) & 0x1) << SF_SHIFT;
 
-    // Overflow happens when two operands have the same sign but the result has a different sign.
+    // Overflow happens when two operands have the same sign but the result has
+    // a different sign.
     let of = ((((op0 ^ op1) & (op0 ^ result)) >> msb_shift) & 0x1) << OF_SHIFT;
 
     cf | pf | af | zf | sf | of
@@ -54,12 +56,15 @@ macro_rules! cmp_rm_r {
             state: &mut T,
             platform: &mut dyn PlatformEmulator<CpuState = T>,
         ) -> Result<(), EmulationError> {
-            let op0_value = get_op(&insn, 0, size_of::<$bound>(), state, platform)
-                .map_err(EmulationError::PlatformEmulationError)?;
-            let op1_value = get_op(&insn, 1, size_of::<$bound>(), state, platform)
-                .map_err(EmulationError::PlatformEmulationError)?;
+            let op0_value =
+                get_op(&insn, 0, size_of::<$bound>(), state, platform)
+                    .map_err(EmulationError::PlatformEmulationError)?;
+            let op1_value =
+                get_op(&insn, 1, size_of::<$bound>(), state, platform)
+                    .map_err(EmulationError::PlatformEmulationError)?;
 
-            let cpazso = calc_rflags_cpazso(op0_value, op1_value, size_of::<$bound>());
+            let cpazso =
+                calc_rflags_cpazso(op0_value, op1_value, size_of::<$bound>());
 
             state.set_flags((state.flags() & !FLAGS_MASK) | cpazso);
 
@@ -76,12 +81,15 @@ macro_rules! cmp_r_rm {
             state: &mut T,
             platform: &mut dyn PlatformEmulator<CpuState = T>,
         ) -> Result<(), EmulationError> {
-            let op0_value = get_op(&insn, 0, size_of::<$bound>(), state, platform)
-                .map_err(EmulationError::PlatformEmulationError)?;
-            let op1_value = get_op(&insn, 1, size_of::<$bound>(), state, platform)
-                .map_err(EmulationError::PlatformEmulationError)?;
+            let op0_value =
+                get_op(&insn, 0, size_of::<$bound>(), state, platform)
+                    .map_err(EmulationError::PlatformEmulationError)?;
+            let op1_value =
+                get_op(&insn, 1, size_of::<$bound>(), state, platform)
+                    .map_err(EmulationError::PlatformEmulationError)?;
 
-            let cpazso = calc_rflags_cpazso(op0_value, op1_value, size_of::<$bound>());
+            let cpazso =
+                calc_rflags_cpazso(op0_value, op1_value, size_of::<$bound>());
 
             state.set_flags((state.flags() & !FLAGS_MASK) | cpazso);
 
@@ -98,12 +106,15 @@ macro_rules! cmp_rm_imm {
             state: &mut T,
             platform: &mut dyn PlatformEmulator<CpuState = T>,
         ) -> Result<(), EmulationError> {
-            let op0_value = get_op(&insn, 0, size_of::<$bound>(), state, platform)
-                .map_err(EmulationError::PlatformEmulationError)?;
-            let op1_value = get_op(&insn, 1, size_of::<$imm>(), state, platform)
-                .map_err(EmulationError::PlatformEmulationError)?;
+            let op0_value =
+                get_op(&insn, 0, size_of::<$bound>(), state, platform)
+                    .map_err(EmulationError::PlatformEmulationError)?;
+            let op1_value =
+                get_op(&insn, 1, size_of::<$imm>(), state, platform)
+                    .map_err(EmulationError::PlatformEmulationError)?;
 
-            let cpazso = calc_rflags_cpazso(op0_value, op1_value, size_of::<$bound>());
+            let cpazso =
+                calc_rflags_cpazso(op0_value, op1_value, size_of::<$bound>());
 
             state.set_flags((state.flags() & !FLAGS_MASK) | cpazso);
 
@@ -262,7 +273,11 @@ mod tests {
         let ip: u64 = 0x1000;
         let cpu_id = 0;
         let insn = [0x48, 0x39, 0xd8, 0x00, 0xc3]; // cmp rax,rbx + two bytes garbage
-        let mut vmm = MockVmm::new(ip, vec![(Register::RAX, rax), (Register::RBX, rbx)], None);
+        let mut vmm = MockVmm::new(
+            ip,
+            vec![(Register::RAX, rax), (Register::RBX, rbx)],
+            None,
+        );
         vmm.emulate_first_insn(cpu_id, &insn).unwrap();
 
         let rflags: u64 = vmm.cpu_state(cpu_id).unwrap().flags() & FLAGS_MASK;
@@ -302,10 +317,13 @@ mod tests {
         let data = [
             (0xabcdef, 0x1234, 0b100),
             (0x0, 0x101, 0b1001_0101),
-            (0x0, 0x8000_0000_0000_0000, 0b100_0100), // Same as cmp 0,0 due to truncation
+            (0x0, 0x8000_0000_0000_0000, 0b100_0100), /* Same as cmp 0,0 due
+                                                       * to truncation */
             (0x1234abcd, 0x1234abcd, 0b100_0100),
             (0x1234abcd, 0xdeadbeef, 0b1_0101),
-            (0xffff_ffff_ffff_ffff, 0xdeadbeef, 0b0), // Same as cmp 0xffffffff,0xdeadbeef
+            (0xffff_ffff_ffff_ffff, 0xdeadbeef, 0b0), /* Same as cmp
+                                                       * 0xffffffff,
+                                                       * 0xdeadbeef */
             (0xffff_ffff, 0x0, 0b1000_0100),
         ];
 

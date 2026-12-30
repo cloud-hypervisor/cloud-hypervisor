@@ -6,12 +6,15 @@ use std::result;
 
 use thiserror::Error;
 
-use crate::{AiaState, HypervisorDeviceError, HypervisorVmError};
+use crate::AiaState;
+use crate::HypervisorDeviceError;
+use crate::HypervisorVmError;
 
 /// Errors thrown while setting up the VAIA.
 #[derive(Debug, Error)]
 pub enum Error {
-    /// Error while calling KVM ioctl for setting up the global interrupt controller.
+    /// Error while calling KVM ioctl for setting up the global interrupt
+    /// controller.
     #[error("Failed creating AIA device")]
     CreateAia(#[source] HypervisorVmError),
     /// Error while setting device attributes for the AIA.

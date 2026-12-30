@@ -20,13 +20,17 @@ const fn ioctl_ioc(dir: u64, typ: u64, nr: u64, size: u64) -> u64 {
 const IOC_READ: u64 = 2;
 const IOC_READWRITE: u64 = 3;
 const _: () = assert!(UFFDIO_API == ioctl_ioc(IOC_READWRITE, 0xAA, 0x3F, 24));
-const _: () = assert!(UFFDIO_REGISTER == ioctl_ioc(IOC_READWRITE, 0xAA, 0x00, 32));
+const _: () =
+    assert!(UFFDIO_REGISTER == ioctl_ioc(IOC_READWRITE, 0xAA, 0x00, 32));
 const _: () = assert!(UFFDIO_UNREGISTER == ioctl_ioc(IOC_READ, 0xAA, 0x01, 16));
 const _: () = assert!(UFFDIO_COPY == ioctl_ioc(IOC_READWRITE, 0xAA, 0x03, 40));
 const _: () = assert!(UFFDIO_WAKE == ioctl_ioc(IOC_READ, 0xAA, 0x02, 16));
-const _: () = assert!(UFFDIO_ZEROPAGE == ioctl_ioc(IOC_READWRITE, 0xAA, 0x04, 32));
-const _: () = assert!(UFFDIO_CONTINUE == ioctl_ioc(IOC_READWRITE, 0xAA, 0x07, 32));
-const _: () = assert!(UFFDIO_POISON == ioctl_ioc(IOC_READWRITE, 0xAA, 0x08, 32));
+const _: () =
+    assert!(UFFDIO_ZEROPAGE == ioctl_ioc(IOC_READWRITE, 0xAA, 0x04, 32));
+const _: () =
+    assert!(UFFDIO_CONTINUE == ioctl_ioc(IOC_READWRITE, 0xAA, 0x07, 32));
+const _: () =
+    assert!(UFFDIO_POISON == ioctl_ioc(IOC_READWRITE, 0xAA, 0x08, 32));
 
 // Seccomp compares these as Dword (u32); ensure they fit.
 const _: () = assert!(UFFDIO_API <= u32::MAX as u64);
@@ -56,6 +60,7 @@ pub(crate) const UFFD_FEATURE_MINOR_SHMEM: u64 = 1 << 10;
 const _UFFDIO_COPY: u64 = 0x03;
 const _UFFDIO_WAKE: u64 = 0x02;
 const _UFFDIO_CONTINUE: u64 = 0x07;
-pub(crate) const UFFD_API_RANGE_IOCTLS_BASIC: u64 = (1 << _UFFDIO_WAKE) | (1 << _UFFDIO_COPY);
+pub(crate) const UFFD_API_RANGE_IOCTLS_BASIC: u64 =
+    (1 << _UFFDIO_WAKE) | (1 << _UFFDIO_COPY);
 pub(crate) const UFFD_API_RANGE_IOCTLS_MINOR: u64 =
     UFFD_API_RANGE_IOCTLS_BASIC | (1 << _UFFDIO_CONTINUE);

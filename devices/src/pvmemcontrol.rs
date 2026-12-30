@@ -6,26 +6,50 @@
 use std::any::Any;
 use std::collections::HashMap;
 use std::ffi::CString;
+use std::fmt;
+use std::io;
+use std::mem;
 use std::os::unix::io::AsRawFd;
-use std::sync::{Arc, Barrier};
-use std::{fmt, io, mem, ptr, result};
+use std::ptr;
+use std::result;
+use std::sync::Arc;
+use std::sync::Barrier;
 
-use log::{debug, warn};
-use pci::{
-    PCI_CONFIGURATION_ID, PciBarConfiguration, PciBarPrefetchable, PciBarRegionType, PciBdf,
-    PciClassCode, PciConfiguration, PciDevice, PciDeviceError, PciSubclass, UNASSIGNED_BAR_ADDRESS,
-};
+use log::debug;
+use log::warn;
+use pci::PCI_CONFIGURATION_ID;
+use pci::PciBarConfiguration;
+use pci::PciBarPrefetchable;
+use pci::PciBarRegionType;
+use pci::PciBdf;
+use pci::PciClassCode;
+use pci::PciConfiguration;
+use pci::PciDevice;
+use pci::PciDeviceError;
+use pci::PciSubclass;
+use pci::UNASSIGNED_BAR_ADDRESS;
 use thiserror::Error;
 use vm_allocator::GuestMemory;
 use vm_allocator::page_size::get_page_size;
 use vm_device::Resource;
-use vm_memory::{
-    Bytes, GuestAddress, GuestAddressSpace, GuestMemoryBackend, GuestMemoryError,
-    GuestMemoryRegion, VolatileMemory,
-};
-use vm_migration::{ComponentError, Migratable, Pausable, Snapshot, Snapshottable};
-use zerocopy::little_endian::{U32 as Le32, U64 as Le64};
-use zerocopy::{FromBytes, FromZeros, Immutable, IntoBytes};
+use vm_memory::Bytes;
+use vm_memory::GuestAddress;
+use vm_memory::GuestAddressSpace;
+use vm_memory::GuestMemoryBackend;
+use vm_memory::GuestMemoryError;
+use vm_memory::GuestMemoryRegion;
+use vm_memory::VolatileMemory;
+use vm_migration::ComponentError;
+use vm_migration::Migratable;
+use vm_migration::Pausable;
+use vm_migration::Snapshot;
+use vm_migration::Snapshottable;
+use zerocopy::FromBytes;
+use zerocopy::FromZeros;
+use zerocopy::Immutable;
+use zerocopy::IntoBytes;
+use zerocopy::little_endian::U32 as Le32;
+use zerocopy::little_endian::U64 as Le64;
 
 const PVMEMCONTROL_VENDOR_ID: u16 = 0x1ae0;
 const PVMEMCONTROL_DEVICE_ID: u16 = 0x0087;
@@ -115,7 +139,8 @@ struct PvmemcontrolTransport {
     _padding: u32,
 }
 
-const PVMEMCONTROL_DEVICE_MMIO_SIZE: u64 = size_of::<PvmemcontrolTransport>() as u64;
+const PVMEMCONTROL_DEVICE_MMIO_SIZE: u64 =
+    size_of::<PvmemcontrolTransport>() as u64;
 
 impl PvmemcontrolTransport {
     fn ack() -> Self {
@@ -324,8 +349,9 @@ impl PvmemcontrolDevice {
         mem: GuestMemory,
         snapshot: Option<&Snapshot>,
     ) -> Result<Self, Error> {
-        let pci_configuration_state = vm_migration::state_from_id(snapshot, PCI_CONFIGURATION_ID)
-            .map_err(Error::RetrievePciConfigurationState)?;
+        let pci_configuration_state =
+            vm_migration::state_from_id(snapshot, PCI_CONFIGURATION_ID)
+                .map_err(Error::RetrievePciConfigurationState)?;
 
         let configuration = PciConfiguration::new(
             PVMEMCONTROL_VENDOR_ID,
@@ -413,7 +439,11 @@ impl PvmemcontrolDevice {
             PvmemcontrolTransportCommand::Reset => Self::reset_state(),
             PvmemcontrolTransportCommand::Register => {
                 if let PvmemcontrolState::PercpuInit(state) = state {
-                    Self::register_percpu_buf(&self.mem, state, self.transport.as_register())
+                    Self::register_percpu_buf(
+                        &self.mem,
+                        state,
+                        self.transport.as_register(),
+                    )
                 } else {
                     debug!("received register without reset");
                     Self::error_state()
@@ -470,19 +500,25 @@ impl PvmemcontrolDevice {
 
     /// f is called with the host address of `range_base` and only when
     /// [`range_base`, `range_base` + `range_len`) is present in the guest
-    fn operate_on_memory_range<F>(&self, addr: u64, length: u64, f: F) -> result::Result<(), Error>
+    fn operate_on_memory_range<F>(
+        &self,
+        addr: u64,
+        length: u64,
+        f: F,
+    ) -> result::Result<(), Error>
     where
         F: FnOnce(*mut libc::c_void, usize) -> libc::c_int,
     {
         let memory = self.mem.memory();
         let range_base = GuestAddress(addr);
-        let range_len = usize::try_from(length).map_err(|_| Error::InvalidRequest)?;
+        let range_len =
+            usize::try_from(length).map_err(|_| Error::InvalidRequest)?;
 
         // assume guest memory is not interleaved with vmm memory on the host.
         let Ok(slice) = memory.get_slice(range_base, range_len) else {
-            return Err(Error::GuestMemory(GuestMemoryError::InvalidGuestAddress(
-                range_base,
-            )));
+            return Err(Error::GuestMemory(
+                GuestMemoryError::InvalidGuestAddress(range_base),
+            ));
         };
         assert!(slice.len() >= range_len);
         let res = f(slice.ptr_guard_mut().as_ptr().cast(), slice.len());
@@ -492,27 +528,36 @@ impl PvmemcontrolDevice {
         Ok(())
     }
 
-    fn madvise(&self, addr: u64, length: u64, advice: libc::c_int) -> result::Result<(), Error> {
+    fn madvise(
+        &self,
+        addr: u64,
+        length: u64,
+        advice: libc::c_int,
+    ) -> result::Result<(), Error> {
         if length == 0 {
             return Ok(());
         }
 
-        // If discarding and backed by a file (shared=on / memfd), punch hole via fallocate
-        if advice == libc::MADV_DONTNEED || advice == libc::MADV_DONTNEED_LOCKED {
+        // If discarding and backed by a file (shared=on / memfd), punch hole
+        // via fallocate
+        if advice == libc::MADV_DONTNEED || advice == libc::MADV_DONTNEED_LOCKED
+        {
             let memory = self.mem.memory();
             let range_base = GuestAddress(addr);
-            let range_len = usize::try_from(length).map_err(|_| Error::InvalidRequest)?;
+            let range_len =
+                usize::try_from(length).map_err(|_| Error::InvalidRequest)?;
 
-            let region = memory.find_region(range_base).ok_or(Error::GuestMemory(
-                GuestMemoryError::InvalidGuestAddress(range_base),
-            ))?;
+            let region =
+                memory.find_region(range_base).ok_or(Error::GuestMemory(
+                    GuestMemoryError::InvalidGuestAddress(range_base),
+                ))?;
             // `find_region` guarantees range_base lies in the region.
             let offset = range_base.0 - region.start_addr().0;
             // Keep the hole inside this region's part of the backing file.
             if length > region.len() - offset {
-                return Err(Error::GuestMemory(GuestMemoryError::InvalidGuestAddress(
-                    range_base,
-                )));
+                return Err(Error::GuestMemory(
+                    GuestMemoryError::InvalidGuestAddress(range_base),
+                ));
             }
             if let Some(f_off) = region.file_offset() {
                 // SAFETY: FFI call with valid arguments
@@ -538,16 +583,21 @@ impl PvmemcontrolDevice {
 
     // Issues `MADV_DONTNEED_LOCKED` on each memory range in the
     // `PvmemcontrolIovec` array at GPA `addr` with `length` entries.
-    fn madvise_dontneed_locked_batch(&self, addr: u64, length: u64) -> result::Result<(), Error> {
+    fn madvise_dontneed_locked_batch(
+        &self,
+        addr: u64,
+        length: u64,
+    ) -> result::Result<(), Error> {
         if length == 0 {
             return Ok(());
         }
 
         let memory = self.mem.memory();
         let range_base = GuestAddress(addr);
-        let region = memory.find_region(range_base).ok_or(Error::GuestMemory(
-            GuestMemoryError::InvalidGuestAddress(range_base),
-        ))?;
+        let region =
+            memory.find_region(range_base).ok_or(Error::GuestMemory(
+                GuestMemoryError::InvalidGuestAddress(range_base),
+            ))?;
         let offset = (range_base.0 - region.start_addr().0) as usize;
         let array_ref = region
             .get_array_ref::<[u64; 2]>(offset, length as usize)
@@ -555,7 +605,8 @@ impl PvmemcontrolDevice {
 
         for i in 0..array_ref.len() {
             let bytes = array_ref.load(i);
-            let entry = PvmemcontrolIovec::read_from_bytes(bytes.as_bytes()).unwrap();
+            let entry =
+                PvmemcontrolIovec::read_from_bytes(bytes.as_bytes()).unwrap();
             self.madvise(
                 entry.iov_base.get(),
                 entry.iov_len.get(),
@@ -565,10 +616,19 @@ impl PvmemcontrolDevice {
         Ok(())
     }
 
-    fn mlock(&self, addr: u64, length: u64, on_fault: bool) -> result::Result<(), Error> {
+    fn mlock(
+        &self,
+        addr: u64,
+        length: u64,
+        on_fault: bool,
+    ) -> result::Result<(), Error> {
         // SAFETY: [`base`, `base` + `len`) is guest memory
         self.operate_on_memory_range(addr, length, |base, len| unsafe {
-            libc::mlock2(base, len, if on_fault { libc::MLOCK_ONFAULT } else { 0 })
+            libc::mlock2(
+                base,
+                len,
+                if on_fault { libc::MLOCK_ONFAULT } else { 0 },
+            )
         })
     }
 
@@ -591,8 +651,14 @@ impl PvmemcontrolDevice {
         })
     }
 
-    fn set_vma_anon_name(&self, addr: u64, length: u64, name: u64) -> result::Result<(), Error> {
-        let name = (name != 0).then(|| CString::new(format!("pvmemcontrol-{name}")).unwrap());
+    fn set_vma_anon_name(
+        &self,
+        addr: u64,
+        length: u64,
+        name: u64,
+    ) -> result::Result<(), Error> {
+        let name = (name != 0)
+            .then(|| CString::new(format!("pvmemcontrol-{name}")).unwrap());
         let name_ptr = if let Some(name) = &name {
             name.as_ptr()
         } else {
@@ -629,29 +695,57 @@ impl PvmemcontrolDevice {
                     arg1: MINOR_VERSION.into(),
                 });
             }
-            FunctionCode::Dontneed => self.madvise(addr, length, libc::MADV_DONTNEED),
-            FunctionCode::Remove => self.madvise(addr, length, libc::MADV_REMOVE),
+            FunctionCode::Dontneed => {
+                self.madvise(addr, length, libc::MADV_DONTNEED)
+            }
+            FunctionCode::Remove => {
+                self.madvise(addr, length, libc::MADV_REMOVE)
+            }
             FunctionCode::Free => self.madvise(addr, length, libc::MADV_FREE),
-            FunctionCode::Pageout => self.madvise(addr, length, libc::MADV_PAGEOUT),
-            FunctionCode::Dontdump => self.madvise(addr, length, libc::MADV_DONTDUMP),
-            FunctionCode::SetVMAAnonName => self.set_vma_anon_name(addr, length, arg),
+            FunctionCode::Pageout => {
+                self.madvise(addr, length, libc::MADV_PAGEOUT)
+            }
+            FunctionCode::Dontdump => {
+                self.madvise(addr, length, libc::MADV_DONTDUMP)
+            }
+            FunctionCode::SetVMAAnonName => {
+                self.set_vma_anon_name(addr, length, arg)
+            }
             FunctionCode::Mlock => {
                 let onfault = (arg as libc::c_uint) & libc::MLOCK_ONFAULT != 0;
                 self.mlock(addr, length, onfault)
             }
             FunctionCode::Munlock => self.munlock(addr, length),
-            FunctionCode::MprotectNone => self.mprotect(addr, length, libc::PROT_NONE),
-            FunctionCode::MprotectR => self.mprotect(addr, length, libc::PROT_READ),
-            FunctionCode::MprotectW => self.mprotect(addr, length, libc::PROT_WRITE),
+            FunctionCode::MprotectNone => {
+                self.mprotect(addr, length, libc::PROT_NONE)
+            }
+            FunctionCode::MprotectR => {
+                self.mprotect(addr, length, libc::PROT_READ)
+            }
+            FunctionCode::MprotectW => {
+                self.mprotect(addr, length, libc::PROT_WRITE)
+            }
             FunctionCode::MprotectRW => {
                 self.mprotect(addr, length, libc::PROT_READ | libc::PROT_WRITE)
             }
-            FunctionCode::Mergeable => self.madvise(addr, length, libc::MADV_MERGEABLE),
-            FunctionCode::Unmergeable => self.madvise(addr, length, libc::MADV_UNMERGEABLE),
-            FunctionCode::Hugepage => self.madvise(addr, length, libc::MADV_HUGEPAGE),
-            FunctionCode::NoHugepage => self.madvise(addr, length, libc::MADV_NOHUGEPAGE),
-            FunctionCode::DontneedLockedBatch => self.madvise_dontneed_locked_batch(addr, length),
-            FunctionCode::DontneedLocked => self.madvise(addr, length, libc::MADV_DONTNEED_LOCKED),
+            FunctionCode::Mergeable => {
+                self.madvise(addr, length, libc::MADV_MERGEABLE)
+            }
+            FunctionCode::Unmergeable => {
+                self.madvise(addr, length, libc::MADV_UNMERGEABLE)
+            }
+            FunctionCode::Hugepage => {
+                self.madvise(addr, length, libc::MADV_HUGEPAGE)
+            }
+            FunctionCode::NoHugepage => {
+                self.madvise(addr, length, libc::MADV_NOHUGEPAGE)
+            }
+            FunctionCode::DontneedLockedBatch => {
+                self.madvise_dontneed_locked_batch(addr, length)
+            }
+            FunctionCode::DontneedLocked => {
+                self.madvise(addr, length, libc::MADV_DONTNEED_LOCKED)
+            }
         };
         result.map(|_| PvmemcontrolResp::default())
     }
@@ -665,17 +759,22 @@ impl PvmemcontrolDevice {
             arg,
         }: PvmemcontrolReq,
     ) -> Result<PvmemcontrolResp, Error> {
-        let (func_code, addr, length, arg) = (func_code.get(), addr.get(), length.get(), arg.get());
+        let (func_code, addr, length, arg) =
+            (func_code.get(), addr.get(), length.get(), arg.get());
 
         let resp_or_err = FunctionCode::try_from(func_code)
             .map_err(|_| Error::UnknownFunctionCode(func_code))
-            .and_then(|func_code| self.process_request(func_code, addr, length, arg));
+            .and_then(|func_code| {
+                self.process_request(func_code, addr, length, arg)
+            });
 
         let resp = match resp_or_err {
             Ok(resp) => resp,
             Err(e) => match e {
                 Error::LibcFail(err) => PvmemcontrolResp {
-                    ret_errno: (err.raw_os_error().unwrap_or(libc::EFAULT) as u32).into(),
+                    ret_errno: (err.raw_os_error().unwrap_or(libc::EFAULT)
+                        as u32)
+                        .into(),
                     ret_code: 0u32.into(),
                     ..Default::default()
                 },
@@ -796,7 +895,12 @@ impl PciDevice for PvmemcontrolDevice {
         self.handle_guest_read(offset, data);
     }
 
-    fn write_bar(&mut self, _bar_idx: usize, offset: u64, data: &[u8]) -> Option<Arc<Barrier>> {
+    fn write_bar(
+        &mut self,
+        _bar_idx: usize,
+        offset: u64,
+        data: &[u8],
+    ) -> Option<Arc<Barrier>> {
         self.handle_guest_write(offset, data);
         None
     }
@@ -847,9 +951,9 @@ impl PciDevice for PvmemcontrolDevice {
             .set_prefetchable(PciBarPrefetchable::NotPrefetchable);
 
         if !restoring {
-            self.configuration
-                .add_pci_bar(&bar)
-                .map_err(|e| PciDeviceError::IoRegistrationFailed(bar_address, e))?;
+            self.configuration.add_pci_bar(&bar).map_err(|e| {
+                PciDeviceError::IoRegistrationFailed(bar_address, e)
+            })?;
         }
 
         bars.push(bar);
@@ -876,7 +980,10 @@ impl Snapshottable for PvmemcontrolDevice {
         let mut snapshot = Snapshot::new_from_state(&())?;
 
         // Snapshot PciConfiguration
-        snapshot.add_snapshot(self.configuration.id(), self.configuration.snapshot()?);
+        snapshot.add_snapshot(
+            self.configuration.id(),
+            self.configuration.snapshot()?,
+        );
 
         Ok(snapshot)
     }
@@ -912,7 +1019,10 @@ mod tests {
 
         let last = FunctionCode::DontneedLocked as u64;
         for code in 0..=last {
-            assert_eq!(FunctionCode::try_from(code).map(|f| f as u64), Ok(code));
+            assert_eq!(
+                FunctionCode::try_from(code).map(|f| f as u64),
+                Ok(code)
+            );
         }
         assert_eq!(FunctionCode::try_from(last + 1).map(|f| f as u64), Err(()));
     }
@@ -934,11 +1044,18 @@ mod tests {
             Some(FileOffset::new(file.try_clone().unwrap(), 0)),
         )])
         .unwrap();
-        let dev = PvmemcontrolDevice::new("test".to_string(), 0.into(), mem, None).unwrap();
+        let dev =
+            PvmemcontrolDevice::new("test".to_string(), 0.into(), mem, None)
+                .unwrap();
 
         // A range starting in guest RAM but running past the region end.
-        dev.process_request(FunctionCode::Dontneed, 0, 2 * REGION_SIZE as u64, 0)
-            .unwrap_err();
+        dev.process_request(
+            FunctionCode::Dontneed,
+            0,
+            2 * REGION_SIZE as u64,
+            0,
+        )
+        .unwrap_err();
 
         let mut buf = vec![0_u8; REGION_SIZE];
         file.read_exact_at(&mut buf, REGION_SIZE as u64).unwrap();
@@ -949,11 +1066,19 @@ mod tests {
     // carries no payload must read back as zeros around the command word.
     #[test]
     fn empty_transport_reads_back_zeroed() {
-        let mem = GuestMemory::from_ranges(&[(GuestAddress(0), 0x1000)]).unwrap();
-        let mut reset_dev =
-            PvmemcontrolDevice::new("test".to_string(), 0.into(), mem.clone(), None).unwrap();
+        let mem =
+            GuestMemory::from_ranges(&[(GuestAddress(0), 0x1000)]).unwrap();
+        let mut reset_dev = PvmemcontrolDevice::new(
+            "test".to_string(),
+            0.into(),
+            mem.clone(),
+            None,
+        )
+        .unwrap();
         reset_dev.run_command(PvmemcontrolTransportCommand::Reset);
-        let error_dev = PvmemcontrolDevice::new("test".to_string(), 0.into(), mem, None).unwrap();
+        let error_dev =
+            PvmemcontrolDevice::new("test".to_string(), 0.into(), mem, None)
+                .unwrap();
 
         for dev in [reset_dev, error_dev] {
             let mut data = [0xffu8; PVMEMCONTROL_DEVICE_MMIO_SIZE as usize];
@@ -970,9 +1095,15 @@ mod tests {
 
     #[test]
     fn snapshot_restores_pci_configuration() {
-        let mem = GuestMemory::from_ranges(&[(GuestAddress(0), 0x1000)]).unwrap();
-        let mut dev =
-            PvmemcontrolDevice::new("test".to_string(), 0.into(), mem.clone(), None).unwrap();
+        let mem =
+            GuestMemory::from_ranges(&[(GuestAddress(0), 0x1000)]).unwrap();
+        let mut dev = PvmemcontrolDevice::new(
+            "test".to_string(),
+            0.into(),
+            mem.clone(),
+            None,
+        )
+        .unwrap();
         dev.configure_bars(None).unwrap();
 
         let bar_addr: u32 = 0xd000_0000;
@@ -981,8 +1112,13 @@ mod tests {
 
         let snapshot = dev.snapshot().unwrap();
 
-        let mut restored =
-            PvmemcontrolDevice::new("test".to_string(), 0.into(), mem, Some(&snapshot)).unwrap();
+        let mut restored = PvmemcontrolDevice::new(
+            "test".to_string(),
+            0.into(),
+            mem,
+            Some(&snapshot),
+        )
+        .unwrap();
         let restored_resources = vec![Resource::PciBar {
             index: 0,
             base: UNASSIGNED_BAR_ADDRESS,

@@ -1,15 +1,19 @@
 // Copyright 2018 Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 //
-//! This module implements our vsock connection state machine. The heavy lifting is done by
-//! `connection::VsockConnection`, while this file only defines some constants and helper structs.
+//! This module implements our vsock connection state machine. The heavy lifting
+//! is done by `connection::VsockConnection`, while this file only defines some
+//! constants and helper structs.
 
 use std::ffi::CString;
+use std::io;
 use std::mem::offset_of;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::AsRawFd;
+use std::os::fd::FromRawFd;
+use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
-use std::{io, result};
+use std::result;
 
 use thiserror::Error;
 
@@ -29,7 +33,8 @@ fn new_socket(socket_type: SocketType) -> io::Result<OwnedFd> {
         SocketType::Stream => libc::SOCK_STREAM,
         SocketType::SeqPacket => libc::SOCK_SEQPACKET,
     };
-    // SAFETY: socket takes only integer arguments and returns a new owned descriptor.
+    // SAFETY: socket takes only integer arguments and returns a new owned
+    // descriptor.
     let fd = unsafe {
         libc::socket(
             libc::AF_UNIX,
@@ -44,12 +49,14 @@ fn new_socket(socket_type: SocketType) -> io::Result<OwnedFd> {
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
-fn path_to_sock_addr(path: &Path) -> io::Result<(libc::sockaddr_un, libc::socklen_t)> {
+fn path_to_sock_addr(
+    path: &Path,
+) -> io::Result<(libc::sockaddr_un, libc::socklen_t)> {
     if path.as_os_str().is_empty() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let path =
-        CString::new(path.as_os_str().as_bytes()).map_err(|_| io::ErrorKind::InvalidInput)?;
+    let path = CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| io::ErrorKind::InvalidInput)?;
     let mut address = libc::sockaddr_un {
         sun_family: libc::AF_UNIX as libc::sa_family_t,
         sun_path: [0; _],
@@ -70,7 +77,8 @@ fn path_to_sock_addr(path: &Path) -> io::Result<(libc::sockaddr_un, libc::sockle
 
 fn connect(socket: &impl AsRawFd, path: &Path) -> io::Result<()> {
     let (address, length) = path_to_sock_addr(path)?;
-    // SAFETY: address is initialized and length covers its family and terminated path.
+    // SAFETY: address is initialized and length covers its family and
+    // terminated path.
     if unsafe {
         libc::connect(
             socket.as_raw_fd(),
@@ -88,8 +96,8 @@ pub(super) mod defs {
     /// Vsock connection TX buffer capacity.
     pub(crate) const CONN_TX_BUF_SIZE: u32 = 64 * 1024;
 
-    /// When the guest thinks we have less than this amount of free buffer space,
-    /// we will send them a credit update packet.
+    /// When the guest thinks we have less than this amount of free buffer
+    /// space, we will send them a credit update packet.
     pub(crate) const CONN_CREDIT_UPDATE_THRESHOLD: u32 = 4 * 1024;
 
     /// Connection request timeout, in millis.
@@ -104,10 +112,12 @@ pub(super) enum Error {
     /// Attempted to push data to a full TX buffer.
     #[error("TX buffer full")]
     TxBufFull,
-    /// An I/O error occurred, when attempting to flush the connection TX buffer.
+    /// An I/O error occurred, when attempting to flush the connection TX
+    /// buffer.
     #[error("Error flushing TX buffer")]
     TxBufFlush(#[source] io::Error),
-    /// An I/O error occurred, when attempting to write data to the host-side stream.
+    /// An I/O error occurred, when attempting to write data to the host-side
+    /// stream.
     #[error("Error writing to host side stream")]
     StreamWrite(#[source] io::Error),
     /// An I/O error occurred, when reading packet data.
@@ -120,42 +130,50 @@ type Result<T> = result::Result<T, Error>;
 /// A vsock connection state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ConnState {
-    /// The connection has been initiated by the host end, but is yet to be confirmed by the guest.
+    /// The connection has been initiated by the host end, but is yet to be
+    /// confirmed by the guest.
     LocalInit,
-    /// The connection has been initiated by the guest, but we are yet to confirm it, by sending
-    /// a response packet (VSOCK_OP_RESPONSE).
+    /// The connection has been initiated by the guest, but we are yet to
+    /// confirm it, by sending a response packet (VSOCK_OP_RESPONSE).
     PeerInit,
-    /// The connection handshake has been performed successfully, and data can now be exchanged.
+    /// The connection handshake has been performed successfully, and data can
+    /// now be exchanged.
     Established,
-    /// The host (AF_UNIX) socket has been (partially) shut down. The tuple represents the host
-    /// R/W indication: (will_not_recv_anymore_data, will_not_send_anymore_data).
+    /// The host (AF_UNIX) socket has been (partially) shut down. The tuple
+    /// represents the host R/W indication: (will_not_recv_anymore_data,
+    /// will_not_send_anymore_data).
     LocalClosed(bool, bool),
-    /// A VSOCK_OP_SHUTDOWN packet was received from the guest. The tuple represents the guest R/W
-    /// indication: (will_not_recv_anymore_data, will_not_send_anymore_data).
+    /// A VSOCK_OP_SHUTDOWN packet was received from the guest. The tuple
+    /// represents the guest R/W indication: (will_not_recv_anymore_data,
+    /// will_not_send_anymore_data).
     PeerClosed(bool, bool),
-    /// The connection is scheduled to be forcefully terminated as soon as possible.
+    /// The connection is scheduled to be forcefully terminated as soon as
+    /// possible.
     Killed,
 }
 
-/// An RX indication, used by `VsockConnection` to schedule future `recv_pkt()` responses.
-/// For instance, after being notified that there is available data to be read from the host stream
-/// (via `notify()`), the connection will store a `PendingRx::Rw` to be later inspected by
-/// `recv_pkt()`.
+/// An RX indication, used by `VsockConnection` to schedule future `recv_pkt()`
+/// responses. For instance, after being notified that there is available data
+/// to be read from the host stream (via `notify()`), the connection will store
+/// a `PendingRx::Rw` to be later inspected by `recv_pkt()`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PendingRx {
     /// We need to yield a connection request packet (VSOCK_OP_REQUEST).
     Request = 0,
     /// We need to yield a connection response packet (VSOCK_OP_RESPONSE).
     Response = 1,
-    /// We need to yield a forceful connection termination packet (VSOCK_OP_RST).
+    /// We need to yield a forceful connection termination packet
+    /// (VSOCK_OP_RST).
     Rst = 2,
-    /// We need to yield a data packet (VSOCK_OP_RW), by reading from the AF_UNIX socket.
+    /// We need to yield a data packet (VSOCK_OP_RW), by reading from the
+    /// AF_UNIX socket.
     Rw = 3,
     /// We need to yield a credit update packet (VSOCK_OP_CREDIT_UPDATE).
     CreditUpdate = 4,
 }
 impl PendingRx {
-    /// Transform the enum value into a bitmask, that can be used for set operations.
+    /// Transform the enum value into a bitmask, that can be used for set
+    /// operations.
     fn into_mask(self) -> u16 {
         1u16 << (self as u16)
     }

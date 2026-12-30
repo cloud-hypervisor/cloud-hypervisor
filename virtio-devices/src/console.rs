@@ -1,41 +1,72 @@
 // Copyright 2019 Intel Corporation. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+use std::cmp;
 use std::collections::VecDeque;
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io;
+use std::io::Read;
+use std::io::Write;
 use std::net::TcpListener;
 use std::num::Wrapping;
-use std::os::unix::io::{AsRawFd, RawFd};
+use std::os::unix::io::AsRawFd;
+use std::os::unix::io::RawFd;
 use std::os::unix::net::UnixListener;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-use std::{cmp, io, result};
+use std::result;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 
 use event_monitor::event;
-use libc::{EFD_NONBLOCK, TIOCGWINSZ};
-use log::{info, warn};
+use libc::EFD_NONBLOCK;
+use libc::TIOCGWINSZ;
+use log::info;
+use log::warn;
 use seccompiler::SeccompAction;
-use serde::{Deserialize, Serialize};
-use serial_buffer::{SerialBuffer, SocketConsole, TeeWriter};
+use serde::Deserialize;
+use serde::Serialize;
+use serial_buffer::SerialBuffer;
+use serial_buffer::SocketConsole;
+use serial_buffer::TeeWriter;
 use thiserror::Error;
-use virtio_queue::{Queue, QueueT};
-use vm_memory::{Bytes, GuestAddressSpace};
-use vm_migration::{ComponentError, Migratable, Pausable, Snapshot, Snapshottable};
+use virtio_queue::Queue;
+use virtio_queue::QueueT;
+use vm_memory::Bytes;
+use vm_memory::GuestAddressSpace;
+use vm_migration::ComponentError;
+use vm_migration::Migratable;
+use vm_migration::Pausable;
+use vm_migration::Snapshot;
+use vm_migration::Snapshottable;
+use vm_virtio::AccessPlatform;
+use vm_virtio::AccessType;
 use vm_virtio::checked_descriptor::QueueExt;
-use vm_virtio::{AccessPlatform, AccessType};
 use vmm_sys_util::eventfd::EventFd;
-use zerocopy::{FromBytes, Immutable, IntoBytes};
+use zerocopy::FromBytes;
+use zerocopy::Immutable;
+use zerocopy::IntoBytes;
 
-use super::{
-    ActivateError, ActivateResult, EPOLL_HELPER_EVENT_LAST, EpollHelper, EpollHelperError,
-    EpollHelperHandler, Error as DeviceError, FeatureResult, VIRTIO_F_ACCESS_PLATFORM,
-    VIRTIO_F_VERSION_1, VirtioCommon, VirtioDevice, VirtioDeviceType, VirtioInterruptType,
-};
+use super::ActivateError;
+use super::ActivateResult;
+use super::EPOLL_HELPER_EVENT_LAST;
+use super::EpollHelper;
+use super::EpollHelperError;
+use super::EpollHelperHandler;
+use super::Error as DeviceError;
+use super::FeatureResult;
+use super::VIRTIO_F_ACCESS_PLATFORM;
+use super::VIRTIO_F_VERSION_1;
+use super::VirtioCommon;
+use super::VirtioDevice;
+use super::VirtioDeviceType;
+use super::VirtioInterruptType;
+use crate::GuestMemory;
+use crate::VirtioInterrupt;
 use crate::device::ActivationContext;
 use crate::seccomp_filters::Thread;
 use crate::thread_helper::PauseCommon;
-use crate::{GuestMemory, VirtioInterrupt};
 
 const QUEUE_SIZE: u16 = 256;
 const NUM_QUEUES: u16 = 2;
@@ -78,7 +109,9 @@ enum Error {
     FlushPty(#[source] io::Error),
 }
 
-#[derive(Copy, Clone, Debug, Serialize, Deserialize, FromBytes, Immutable, IntoBytes)]
+#[derive(
+    Copy, Clone, Debug, Serialize, Deserialize, FromBytes, Immutable, IntoBytes,
+)]
 #[repr(C, packed)]
 struct VirtioConsoleConfig {
     cols: u16,
@@ -259,7 +292,9 @@ impl ConsoleEpollHandler {
             {
                 let len = cmp::min(desc.len() as usize, in_buffer.len());
                 let source: Vec<u8> = in_buffer.range(..len).copied().collect();
-                if let Err(e) = desc_chain.memory().write_slice(&source, desc.addr()) {
+                if let Err(e) =
+                    desc_chain.memory().write_slice(&source, desc.addr())
+                {
                     warn!("Failed to write to receiveq descriptor: {e}");
                     break;
                 }
@@ -268,7 +303,11 @@ impl ConsoleEpollHandler {
             }
 
             recv_queue
-                .add_used(desc_chain.memory(), desc_chain.head_index(), total_len)
+                .add_used(
+                    desc_chain.memory(),
+                    desc_chain.head_index(),
+                    total_len,
+                )
                 .map_err(Error::InputQueueAddUsed)?;
             used_descs = true;
 
@@ -328,16 +367,24 @@ impl ConsoleEpollHandler {
         Ok(used_descs)
     }
 
-    fn signal_used_queue(&self, queue_index: u16) -> result::Result<(), DeviceError> {
+    fn signal_used_queue(
+        &self,
+        queue_index: u16,
+    ) -> result::Result<(), DeviceError> {
         self.interrupt_cb
             .trigger(VirtioInterruptType::Queue(queue_index))
             .map_err(DeviceError::FailedSignalingUsedQueue)
     }
 
-    fn run(&mut self, pause_common: &PauseCommon) -> result::Result<(), EpollHelperError> {
+    fn run(
+        &mut self,
+        pause_common: &PauseCommon,
+    ) -> result::Result<(), EpollHelperError> {
         let mut helper = EpollHelper::new(&self.kill_evt, &self.pause_evt)?;
-        helper.add_event(self.input_queue_evt.as_raw_fd(), INPUT_QUEUE_EVENT)?;
-        helper.add_event(self.output_queue_evt.as_raw_fd(), OUTPUT_QUEUE_EVENT)?;
+        helper
+            .add_event(self.input_queue_evt.as_raw_fd(), INPUT_QUEUE_EVENT)?;
+        helper
+            .add_event(self.output_queue_evt.as_raw_fd(), OUTPUT_QUEUE_EVENT)?;
         helper.add_event(self.config_evt.as_raw_fd(), CONFIG_EVENT)?;
         if let Some(resize_pipe) = self.resize_pipe.as_ref() {
             helper.add_event(resize_pipe.as_raw_fd(), RESIZE_EVENT)?;
@@ -371,7 +418,12 @@ impl ConsoleEpollHandler {
         } else {
             (-1, false)
         };
-        helper.run_with_timeout(pause_common, self, timeout, enable_event_list)?;
+        helper.run_with_timeout(
+            pause_common,
+            self,
+            timeout,
+            enable_event_list,
+        )?;
 
         Ok(())
     }
@@ -381,7 +433,9 @@ impl ConsoleEpollHandler {
     // after the connection happened, and if that's the case it flushes
     // all output from the console to the PTY. Otherwise, it's a no-op.
     fn trigger_pty_flush(&mut self) -> result::Result<(), Error> {
-        if let (Some(pty_write_out), Some(out)) = (&self.write_out, &mut self.out) {
+        if let (Some(pty_write_out), Some(out)) =
+            (&self.write_out, &mut self.out)
+        {
             if pty_write_out.load(Ordering::Acquire) {
                 return Ok(());
             }
@@ -400,7 +454,8 @@ impl ConsoleEpollHandler {
             return Ok(());
         }
 
-        // Re-arm the file event. While input is paused it only reports a hang-up.
+        // Re-arm the file event. While input is paused it only reports a
+        // hang-up.
         let mut events = epoll::Events::EPOLLONESHOT;
         if !self.input_paused {
             events |= epoll::Events::EPOLLIN;
@@ -462,7 +517,11 @@ impl EpollHelperHandler for ConsoleEpollHandler {
                         self.file_event_registered = false;
                         self.register_file_event(helper)?;
                     } else if let Some(fd) = self.input_fd() {
-                        helper.mod_event_custom(fd, FILE_EVENT, epoll::Events::EPOLLIN)?;
+                        helper.mod_event_custom(
+                            fd,
+                            FILE_EVENT,
+                            epoll::Events::EPOLLIN,
+                        )?;
                     }
                 }
             }
@@ -504,9 +563,15 @@ impl EpollHelperHandler for ConsoleEpollHandler {
                     if let Endpoint::TcpListen(listener) = &self.endpoint {
                         // A new client replaces one that hung up.
                         if let Some(fd) = console.client_fd() {
-                            helper.del_event_custom(fd, FILE_EVENT, epoll::Events::EPOLLIN)?;
+                            helper.del_event_custom(
+                                fd,
+                                FILE_EVENT,
+                                epoll::Events::EPOLLIN,
+                            )?;
                             if let Err(e) = console.shutdown() {
-                                warn!("Failed to shut down console socket client: {e}");
+                                warn!(
+                                    "Failed to shut down console socket client: {e}"
+                                );
                             }
                             self.client_hung_up = false;
                             self.input_paused = false;
@@ -521,14 +586,24 @@ impl EpollHelperHandler for ConsoleEpollHandler {
                                 SOCKET_EVENT,
                                 epoll::Events::EPOLLIN,
                             )?;
-                            helper.add_event_custom(fd, FILE_EVENT, epoll::Events::EPOLLIN)?;
+                            helper.add_event_custom(
+                                fd,
+                                FILE_EVENT,
+                                epoll::Events::EPOLLIN,
+                            )?;
                             self.input_paused = false;
                         }
                         return Ok(());
                     }
                     if let Some(fd) = console.client_fd() {
-                        helper.del_event_custom(fd, FILE_EVENT, epoll::Events::EPOLLIN)?;
-                        console.shutdown().map_err(EpollHelperError::IoError)?;
+                        helper.del_event_custom(
+                            fd,
+                            FILE_EVENT,
+                            epoll::Events::EPOLLIN,
+                        )?;
+                        console
+                            .shutdown()
+                            .map_err(EpollHelperError::IoError)?;
                         self.client_hung_up = false;
                     }
                     if let Endpoint::Socket(listener) = &self.endpoint {
@@ -537,14 +612,19 @@ impl EpollHelperHandler for ConsoleEpollHandler {
                             .map_err(EpollHelperError::IoError)?;
                     }
                     if let Some(fd) = console.client_fd() {
-                        helper.add_event_custom(fd, FILE_EVENT, epoll::Events::EPOLLIN)?;
+                        helper.add_event_custom(
+                            fd,
+                            FILE_EVENT,
+                            epoll::Events::EPOLLIN,
+                        )?;
                     }
                     self.input_paused = false;
                 }
             }
             FILE_EVENT => {
-                // A client that hangs up while input is paused is kept until its input
-                // is read, and a new client can replace it.
+                // A client that hangs up while input is paused is kept until
+                // its input is read, and a new client can
+                // replace it.
                 if self.input_paused
                     && let Some(console) = self.socket_console.as_ref()
                     && console.client_fd().is_some()
@@ -560,21 +640,31 @@ impl EpollHelperHandler for ConsoleEpollHandler {
                 }
                 let readable = event.events & libc::EPOLLIN as u32 != 0
                     || matches!(self.endpoint, Endpoint::TcpListen(_))
-                        && event.events & (libc::EPOLLHUP | libc::EPOLLERR) as u32 != 0;
+                        && event.events
+                            & (libc::EPOLLHUP | libc::EPOLLERR) as u32
+                            != 0;
                 if readable && self.can_take_input() {
                     let mut input = [0u8; MAX_INPUT_READ];
-                    let count = if let Some(console) = self.socket_console.as_mut() {
+                    let count = if let Some(console) =
+                        self.socket_console.as_mut()
+                    {
                         let was_connected = console.client_fd().is_some();
-                        let count = console.read(&mut input).unwrap_or_else(|e| {
-                            warn!("Failed to read console input: {e}");
-                            0
-                        });
+                        let count =
+                            console.read(&mut input).unwrap_or_else(|e| {
+                                warn!("Failed to read console input: {e}");
+                                0
+                            });
                         if was_connected && console.client_fd().is_none() {
-                            // The listener is registered already if the client hung up.
+                            // The listener is registered already if the client
+                            // hung up.
                             if !self.client_hung_up
-                                && let Endpoint::TcpListen(listener) = &self.endpoint
+                                && let Endpoint::TcpListen(listener) =
+                                    &self.endpoint
                             {
-                                helper.add_event(listener.as_raw_fd(), SOCKET_EVENT)?;
+                                helper.add_event(
+                                    listener.as_raw_fd(),
+                                    SOCKET_EVENT,
+                                )?;
                             }
                             self.client_hung_up = false;
                         }
@@ -588,16 +678,20 @@ impl EpollHelperHandler for ConsoleEpollHandler {
                         self.in_buffer.lock().unwrap().extend(&input[..count]);
                     }
 
-                    let needs_notification = self
-                        .process_input_queue()
-                        .map_err(|e| EpollHelperError::ProcessQueue(e.into()))?;
+                    let needs_notification =
+                        self.process_input_queue().map_err(|e| {
+                            EpollHelperError::ProcessQueue(e.into())
+                        })?;
                     if needs_notification {
                         self.signal_used_queue(0)
                             .map_err(Error::SignalUsedQueue)
-                            .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
+                            .map_err(|e| {
+                                EpollHelperError::HandleEvent(e.into())
+                            })?;
                     }
                 }
-                // Leave the input with the sender until the guest posts receive buffers.
+                // Leave the input with the sender until the guest posts receive
+                // buffers.
                 if readable && !self.can_take_input() {
                     // Watch for a hang-up only. A PTY is re-armed below.
                     if !self.endpoint.is_pty()
@@ -606,7 +700,8 @@ impl EpollHelperHandler for ConsoleEpollHandler {
                         helper.mod_event_custom(
                             fd,
                             FILE_EVENT,
-                            epoll::Events::EPOLLRDHUP | epoll::Events::EPOLLONESHOT,
+                            epoll::Events::EPOLLRDHUP
+                                | epoll::Events::EPOLLONESHOT,
                         )?;
                     }
                     self.input_paused = true;
@@ -619,11 +714,13 @@ impl EpollHelperHandler for ConsoleEpollHandler {
                     {
                         pty_write_out.store(false, Ordering::Release);
                     } else {
-                        // If the EPOLLHUP flag is not up on the associated event, we
-                        // can assume the other end of the PTY is connected and therefore
+                        // If the EPOLLHUP flag is not up on the associated
+                        // event, we can assume the
+                        // other end of the PTY is connected and therefore
                         // we can flush the output of the serial to it.
-                        self.trigger_pty_flush()
-                            .map_err(|e| EpollHelperError::HandleTimeout(e.into()))?;
+                        self.trigger_pty_flush().map_err(|e| {
+                            EpollHelperError::HandleTimeout(e.into())
+                        })?;
 
                         self.register_file_event(helper)?;
                     }
@@ -638,7 +735,10 @@ impl EpollHelperHandler for ConsoleEpollHandler {
 
     // This function will be invoked whenever the timeout is reached before
     // any other event was triggered while waiting for the epoll.
-    fn handle_timeout(&mut self, helper: &mut EpollHelper) -> Result<(), EpollHelperError> {
+    fn handle_timeout(
+        &mut self,
+        helper: &mut EpollHelper,
+    ) -> Result<(), EpollHelperError> {
         if !self.endpoint.is_pty() {
             return Ok(());
         }
@@ -646,8 +746,9 @@ impl EpollHelperHandler for ConsoleEpollHandler {
         if self.file_event_registered {
             // This very specific case happens when the console is connected
             // to a PTY. We know EPOLLHUP is always present when there's nothing
-            // connected at the other end of the PTY. That's why getting no event
-            // means we can flush the output of the console through the PTY.
+            // connected at the other end of the PTY. That's why getting no
+            // event means we can flush the output of the console
+            // through the PTY.
             self.trigger_pty_flush()
                 .map_err(|e| EpollHelperError::HandleTimeout(e.into()))?;
         }
@@ -669,15 +770,18 @@ impl EpollHelperHandler for ConsoleEpollHandler {
     ) -> Result<(), EpollHelperError> {
         if self.file_event_registered {
             for event in events {
-                if event.data as u16 == FILE_EVENT && (event.events & libc::EPOLLHUP as u32) != 0 {
+                if event.data as u16 == FILE_EVENT
+                    && (event.events & libc::EPOLLHUP as u32) != 0
+                {
                     return Ok(());
                 }
             }
 
             // This very specific case happens when the console is connected
             // to a PTY. We know EPOLLHUP is always present when there's nothing
-            // connected at the other end of the PTY. That's why getting no event
-            // means we can flush the output of the console through the PTY.
+            // connected at the other end of the PTY. That's why getting no
+            // event means we can flush the output of the console
+            // through the PTY.
             self.trigger_pty_flush()
                 .map_err(|e| EpollHelperError::HandleTimeout(e.into()))?;
         }
@@ -699,7 +803,10 @@ impl ConsoleResizer {
         if let Some(tty) = self.tty.as_ref() {
             let (cols, rows) = get_win_size(tty);
             self.config.lock().unwrap().update_console_size(cols, rows);
-            if self.acked_features.load(Ordering::Acquire) & (1u64 << VIRTIO_CONSOLE_F_SIZE) != 0 {
+            if self.acked_features.load(Ordering::Acquire)
+                & (1u64 << VIRTIO_CONSOLE_F_SIZE)
+                != 0
+            {
                 // Send the interrupt to the driver
                 let _ = self.config_evt.write(1);
             }
@@ -768,30 +875,31 @@ impl Console {
         exit_evt: EventFd,
         state: Option<ConsoleState>,
     ) -> io::Result<(Console, Arc<ConsoleResizer>)> {
-        let (avail_features, acked_features, config, in_buffer, paused) = if let Some(state) = state
-        {
-            info!("Restoring virtio-console {id}");
-            (
-                state.avail_features,
-                state.acked_features,
-                state.config,
-                state.in_buffer.into(),
-                true,
-            )
-        } else {
-            let mut avail_features = (1u64 << VIRTIO_F_VERSION_1) | (1u64 << VIRTIO_CONSOLE_F_SIZE);
-            if access_platform_enabled {
-                avail_features |= 1u64 << VIRTIO_F_ACCESS_PLATFORM;
-            }
+        let (avail_features, acked_features, config, in_buffer, paused) =
+            if let Some(state) = state {
+                info!("Restoring virtio-console {id}");
+                (
+                    state.avail_features,
+                    state.acked_features,
+                    state.config,
+                    state.in_buffer.into(),
+                    true,
+                )
+            } else {
+                let mut avail_features = (1u64 << VIRTIO_F_VERSION_1)
+                    | (1u64 << VIRTIO_CONSOLE_F_SIZE);
+                if access_platform_enabled {
+                    avail_features |= 1u64 << VIRTIO_F_ACCESS_PLATFORM;
+                }
 
-            (
-                avail_features,
-                0,
-                VirtioConsoleConfig::default(),
-                VecDeque::new(),
-                false,
-            )
-        };
+                (
+                    avail_features,
+                    0,
+                    VirtioConsoleConfig::default(),
+                    VecDeque::new(),
+                    false,
+                )
+            };
 
         let config_evt = EventFd::new(EFD_NONBLOCK).unwrap();
         let console_config = Arc::new(Mutex::new(config));
@@ -865,7 +973,11 @@ impl VirtioDevice for Console {
     }
 
     fn read_config(&self, offset: u64, data: &mut [u8]) {
-        self.read_config_from_slice(self.config.lock().unwrap().as_bytes(), offset, data);
+        self.read_config_from_slice(
+            self.config.lock().unwrap().as_bytes(),
+            offset,
+            data,
+        );
     }
 
     fn activate(&mut self, context: ActivationContext) -> ActivateResult {
@@ -929,7 +1041,10 @@ impl VirtioDevice for Console {
         event!("virtio-device", "reset", "id", &self.id);
     }
 
-    fn set_access_platform(&mut self, access_platform: Arc<dyn AccessPlatform>) {
+    fn set_access_platform(
+        &mut self,
+        access_platform: Arc<dyn AccessPlatform>,
+    ) {
         self.common.set_access_platform(access_platform);
     }
 
@@ -1010,20 +1125,24 @@ mod tests {
             evt(),
             None,
         );
-        let helper = EpollHelper::new(&handler.kill_evt, &handler.pause_evt).unwrap();
+        let helper =
+            EpollHelper::new(&handler.kill_evt, &handler.pause_evt).unwrap();
         (handler, helper)
     }
 
     #[test]
     fn input_waits_for_receive_buffers() {
-        let guest_memory = GuestMemory::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
+        let guest_memory =
+            GuestMemory::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
         let mem = guest_memory.memory();
         let rx = GuestQ::new(GuestAddress(0x1000), &*mem, 4);
         let tx = GuestQ::new(GuestAddress(0x2000), &*mem, 4);
         let (mut sender, input) = UnixStream::pair().unwrap();
         let output = OpenOptions::new().write(true).open("/dev/null").unwrap();
-        let endpoint =
-            Endpoint::FilePair(Arc::new(output), Arc::new(File::from(OwnedFd::from(input))));
+        let endpoint = Endpoint::FilePair(
+            Arc::new(output),
+            Arc::new(File::from(OwnedFd::from(input))),
+        );
         let (mut handler, mut helper) = setup_handler(
             guest_memory.clone(),
             rx.create_queue(),
@@ -1033,8 +1152,10 @@ mod tests {
         );
         let input_fd = handler.endpoint.in_file().unwrap().as_raw_fd();
         helper.add_event(input_fd, FILE_EVENT).unwrap();
-        let file_event = epoll::Event::new(epoll::Events::EPOLLIN, FILE_EVENT.into());
-        let queue_event = epoll::Event::new(epoll::Events::EPOLLIN, INPUT_QUEUE_EVENT.into());
+        let file_event =
+            epoll::Event::new(epoll::Events::EPOLLIN, FILE_EVENT.into());
+        let queue_event =
+            epoll::Event::new(epoll::Events::EPOLLIN, INPUT_QUEUE_EVENT.into());
 
         sender.write_all(b"hello").unwrap();
         handler.handle_event(&mut helper, &file_event).unwrap();
@@ -1065,7 +1186,8 @@ mod tests {
         let listener = UnixListener::bind(&sock_path).unwrap();
         let tee_file = File::create(&tee_path).unwrap();
 
-        let guest_memory = GuestMemory::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
+        let guest_memory =
+            GuestMemory::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
         let mem = guest_memory.memory();
         let rx = GuestQ::new(GuestAddress(0x1000), &*mem, 4);
         let tx = GuestQ::new(GuestAddress(0x2000), &*mem, 4);
@@ -1076,9 +1198,14 @@ mod tests {
             Endpoint::Socket(Arc::new(listener)),
             Some(Arc::new(tee_file)),
         );
-        let output_event = epoll::Event::new(epoll::Events::EPOLLIN, OUTPUT_QUEUE_EVENT.into());
-        let socket_event = epoll::Event::new(epoll::Events::EPOLLIN, SOCKET_EVENT.into());
-        let file_event = epoll::Event::new(epoll::Events::EPOLLIN, FILE_EVENT.into());
+        let output_event = epoll::Event::new(
+            epoll::Events::EPOLLIN,
+            OUTPUT_QUEUE_EVENT.into(),
+        );
+        let socket_event =
+            epoll::Event::new(epoll::Events::EPOLLIN, SOCKET_EVENT.into());
+        let file_event =
+            epoll::Event::new(epoll::Events::EPOLLIN, FILE_EVENT.into());
 
         // Guest output reaches the tee file before any primary client connects.
         mem.write_slice(b"boot\n", GuestAddress(0x4000)).unwrap();
@@ -1107,7 +1234,8 @@ mod tests {
         assert_eq!(&got, b"live\n");
         assert_eq!(fs::read(&tee_path).unwrap(), b"boot\nlive\n");
 
-        // Input from the primary client reaches the guest without touching the tee file.
+        // Input from the primary client reaches the guest without touching the
+        // tee file.
         rx.dtable[0].set(0x3000, 16, VRING_DESC_F_WRITE as u16, 0);
         rx.avail.ring[0].set(0);
         rx.avail.idx.set(1);

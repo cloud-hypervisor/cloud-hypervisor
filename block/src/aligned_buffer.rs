@@ -2,9 +2,12 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use std::alloc::{Layout, alloc_zeroed, dealloc};
+use std::alloc::Layout;
+use std::alloc::alloc_zeroed;
+use std::alloc::dealloc;
+use std::io;
 use std::os::unix::fs::FileExt;
-use std::{io, slice};
+use std::slice;
 
 /// RAII aligned heap buffer for O_DIRECT I/O.
 ///
@@ -28,7 +31,11 @@ impl AlignedBuffer {
     ///
     /// When offset and length are already aligned, `head_pad == 0` and the
     /// full buffer equals the user's logical portion (no overhead).
-    pub(crate) fn new(offset: u64, len: usize, alignment: usize) -> io::Result<Self> {
+    pub(crate) fn new(
+        offset: u64,
+        len: usize,
+        alignment: usize,
+    ) -> io::Result<Self> {
         if alignment == 0 || !alignment.is_power_of_two() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -39,9 +46,9 @@ impl AlignedBuffer {
         let mask = alignment as u64 - 1;
         let aligned_offset = offset & !mask;
         let head_pad = (offset - aligned_offset) as usize;
-        let min_len = head_pad
-            .checked_add(len)
-            .ok_or_else(|| io::Error::other("aligned buffer length overflow"))?;
+        let min_len = head_pad.checked_add(len).ok_or_else(|| {
+            io::Error::other("aligned buffer length overflow")
+        })?;
         let aligned_len = if min_len == 0 {
             0
         } else {
@@ -49,17 +56,20 @@ impl AlignedBuffer {
             if remainder == 0 {
                 min_len
             } else {
-                min_len
-                    .checked_add(alignment - remainder)
-                    .ok_or_else(|| io::Error::other("aligned buffer length overflow"))?
+                min_len.checked_add(alignment - remainder).ok_or_else(|| {
+                    io::Error::other("aligned buffer length overflow")
+                })?
             }
         };
 
         // alloc_zeroed is UB on a zero-sized layout, so round the allocation
         // up to one alignment unit for the zero-length case. The padding is
         // never exposed: as_slice/full_slice report aligned_len/user_len (0).
-        let layout = Layout::from_size_align(aligned_len.max(alignment), alignment)
-            .map_err(|e| io::Error::other(format!("invalid aligned layout: {e}")))?;
+        let layout =
+            Layout::from_size_align(aligned_len.max(alignment), alignment)
+                .map_err(|e| {
+                    io::Error::other(format!("invalid aligned layout: {e}"))
+                })?;
         // SAFETY: layout has non-zero size.
         let ptr = unsafe { alloc_zeroed(layout) };
         if ptr.is_null() {
@@ -91,12 +101,14 @@ impl AlignedBuffer {
     }
 
     fn full_slice(&self) -> &[u8] {
-        // SAFETY: ptr is valid for layout.size() bytes; aligned_len <= layout.size().
+        // SAFETY: ptr is valid for layout.size() bytes; aligned_len <=
+        // layout.size().
         unsafe { slice::from_raw_parts(self.ptr, self.aligned_len) }
     }
 
     fn full_mut_slice(&mut self) -> &mut [u8] {
-        // SAFETY: ptr is valid for layout.size() bytes; aligned_len <= layout.size().
+        // SAFETY: ptr is valid for layout.size() bytes; aligned_len <=
+        // layout.size().
         unsafe { slice::from_raw_parts_mut(self.ptr, self.aligned_len) }
     }
 
@@ -107,10 +119,10 @@ impl AlignedBuffer {
     pub(crate) fn read_from(&mut self, f: &impl FileExt) -> io::Result<usize> {
         let mut total = 0usize;
         while total < self.aligned_len {
-            let offset = self
-                .aligned_offset
-                .checked_add(total as u64)
-                .ok_or_else(|| io::Error::other("aligned buffer offset overflow"))?;
+            let offset =
+                self.aligned_offset.checked_add(total as u64).ok_or_else(
+                    || io::Error::other("aligned buffer offset overflow"),
+                )?;
             match f.read_at(&mut self.full_mut_slice()[total..], offset) {
                 Ok(0) => break,
                 Ok(n) => total += n,
@@ -230,11 +242,13 @@ mod tests {
         let mut whole = vec![0u8; file_size];
         tf.as_file().read_exact_at(&mut whole, 0).unwrap();
 
-        let before: Vec<u8> = (0..offset as usize).map(|i| (i % 251) as u8).collect();
+        let before: Vec<u8> =
+            (0..offset as usize).map(|i| (i % 251) as u8).collect();
         assert_eq!(&whole[..offset as usize], &before[..]);
         assert_eq!(&whole[offset as usize..offset as usize + len], &data[..]);
         let after_start = offset as usize + len;
-        let after: Vec<u8> = (after_start..file_size).map(|i| (i % 251) as u8).collect();
+        let after: Vec<u8> =
+            (after_start..file_size).map(|i| (i % 251) as u8).collect();
         assert_eq!(&whole[after_start..], &after[..]);
     }
 
@@ -259,10 +273,12 @@ mod tests {
 
         let mut whole = vec![0u8; file_size];
         tf.as_file().read_exact_at(&mut whole, 0).unwrap();
-        let before: Vec<u8> = (0..offset as usize).map(|i| (i % 251) as u8).collect();
+        let before: Vec<u8> =
+            (0..offset as usize).map(|i| (i % 251) as u8).collect();
         assert_eq!(&whole[..offset as usize], &before[..]);
         let after_start = offset as usize + len;
-        let after: Vec<u8> = (after_start..file_size).map(|i| (i % 251) as u8).collect();
+        let after: Vec<u8> =
+            (after_start..file_size).map(|i| (i % 251) as u8).collect();
         assert_eq!(&whole[after_start..], &after[..]);
     }
 }

@@ -13,13 +13,19 @@ use std::time::Instant;
 
 use block::async_io::AsyncIoOperation;
 use block::disk_file::AsyncDiskFile;
-use block::formats::raw::{RawBackend, RawDisk};
+use block::formats::raw::RawBackend;
+use block::formats::raw::RawDisk;
 
 use crate::PerformanceTestControl;
-use crate::util::{
-    self, BLOCK_SIZE, L2_ENTRIES_PER_TABLE, QCOW_CLUSTER_SIZE, deterministic_permutation,
-    drain_async_completions, drain_completions, submit_reads, submit_writes,
-};
+use crate::util::BLOCK_SIZE;
+use crate::util::L2_ENTRIES_PER_TABLE;
+use crate::util::QCOW_CLUSTER_SIZE;
+use crate::util::deterministic_permutation;
+use crate::util::drain_async_completions;
+use crate::util::drain_completions;
+use crate::util::submit_reads;
+use crate::util::submit_writes;
+use crate::util::{self};
 
 /// Submit num_ops AIO writes, wait for them all to land, then time
 /// how long it takes to drain every completion via next_completed_request().
@@ -28,7 +34,11 @@ use crate::util::{
 pub(crate) fn micro_bench_aio_drain(control: &PerformanceTestControl) -> f64 {
     let num_ops = control.num_ops.expect("num_ops required") as usize;
     let tmp = util::sized_tempfile(num_ops);
-    let disk = RawDisk::new(tmp.as_file().try_clone().unwrap(), RawBackend::Aio, false);
+    let disk = RawDisk::new(
+        tmp.as_file().try_clone().unwrap(),
+        RawBackend::Aio,
+        false,
+    );
     let mut aio = disk
         .create_async_io(num_ops as u32)
         .expect("failed to create AIO context");
@@ -39,8 +49,12 @@ pub(crate) fn micro_bench_aio_drain(control: &PerformanceTestControl) -> f64 {
     // Submit all writes.
     for i in 0..num_ops {
         let target = util::guest_memory_target(&mem, BLOCK_SIZE as usize);
-        aio.write_from_memory((i as u64 * BLOCK_SIZE) as libc::off_t, target, i as u64)
-            .expect("write_from_memory failed");
+        aio.write_from_memory(
+            (i as u64 * BLOCK_SIZE) as libc::off_t,
+            target,
+            i as u64,
+        )
+        .expect("write_from_memory failed");
     }
 
     // Wait until the eventfd signals that completions are available.
@@ -93,7 +107,9 @@ pub(crate) fn micro_bench_qcow_read(control: &PerformanceTestControl) -> f64 {
 /// under random access patterns.
 ///
 /// Returns the total read wall clock time in seconds.
-pub(crate) fn micro_bench_qcow_random_read(control: &PerformanceTestControl) -> f64 {
+pub(crate) fn micro_bench_qcow_random_read(
+    control: &PerformanceTestControl,
+) -> f64 {
     let num_ops = control.num_ops.expect("num_ops required") as usize;
     let (_tmp, disk) = util::qcow_tempfile(num_ops);
     let mut async_io = disk.create_async_io(1).expect("create_async_io failed");
@@ -103,7 +119,8 @@ pub(crate) fn micro_bench_qcow_random_read(control: &PerformanceTestControl) -> 
 
     let start = Instant::now();
     for (seq, &cluster_idx) in indices.iter().enumerate() {
-        let target = util::guest_memory_target(&mem, QCOW_CLUSTER_SIZE as usize);
+        let target =
+            util::guest_memory_target(&mem, QCOW_CLUSTER_SIZE as usize);
         async_io
             .read_to_memory(
                 (cluster_idx as u64 * QCOW_CLUSTER_SIZE) as libc::off_t,
@@ -157,7 +174,9 @@ pub(crate) fn micro_bench_qcow_write(control: &PerformanceTestControl) -> f64 {
 /// frees clusters and issues fallocate punch_hole on the host file.
 ///
 /// Returns the total punch_hole wall clock time in seconds.
-pub(crate) fn micro_bench_qcow_punch_hole(control: &PerformanceTestControl) -> f64 {
+pub(crate) fn micro_bench_qcow_punch_hole(
+    control: &PerformanceTestControl,
+) -> f64 {
     let num_ops = control.num_ops.expect("num_ops required") as usize;
     let (_tmp, disk) = util::qcow_tempfile(num_ops);
     let mut async_io = disk.create_async_io(1).expect("create_async_io failed");
@@ -165,7 +184,11 @@ pub(crate) fn micro_bench_qcow_punch_hole(control: &PerformanceTestControl) -> f
     let start = Instant::now();
     for i in 0..num_ops {
         async_io
-            .punch_hole(i as u64 * QCOW_CLUSTER_SIZE, QCOW_CLUSTER_SIZE, i as u64)
+            .punch_hole(
+                i as u64 * QCOW_CLUSTER_SIZE,
+                QCOW_CLUSTER_SIZE,
+                i as u64,
+            )
             .expect("punch_hole failed");
     }
     let elapsed = start.elapsed().as_secs_f64();
@@ -220,7 +243,9 @@ pub(crate) fn micro_bench_qcow_fsync(control: &PerformanceTestControl) -> f64 {
 /// read.
 ///
 /// Returns the total read wall clock time in seconds.
-pub(crate) fn micro_bench_qcow_backing_read(control: &PerformanceTestControl) -> f64 {
+pub(crate) fn micro_bench_qcow_backing_read(
+    control: &PerformanceTestControl,
+) -> f64 {
     let num_ops = control.num_ops.expect("num_ops required") as usize;
     let (_backing, _overlay, disk) = util::qcow_overlay_tempfile(num_ops);
     let mut async_io = disk.create_async_io(1).expect("create_async_io failed");
@@ -250,7 +275,9 @@ pub(crate) fn micro_bench_qcow_backing_read(control: &PerformanceTestControl) ->
 /// cluster).
 ///
 /// Returns the total write wall clock time in seconds.
-pub(crate) fn micro_bench_qcow_cow_write(control: &PerformanceTestControl) -> f64 {
+pub(crate) fn micro_bench_qcow_cow_write(
+    control: &PerformanceTestControl,
+) -> f64 {
     let num_ops = control.num_ops.expect("num_ops required") as usize;
     let (_backing, _overlay, disk) = util::qcow_overlay_tempfile(num_ops);
     let mut async_io = disk.create_async_io(1).expect("create_async_io failed");
@@ -279,7 +306,9 @@ pub(crate) fn micro_bench_qcow_cow_write(control: &PerformanceTestControl) -> f6
 /// the normal allocated-cluster read path.
 ///
 /// Returns the total read wall clock time in seconds.
-pub(crate) fn micro_bench_qcow_compressed_read(control: &PerformanceTestControl) -> f64 {
+pub(crate) fn micro_bench_qcow_compressed_read(
+    control: &PerformanceTestControl,
+) -> f64 {
     let num_ops = control.num_ops.expect("num_ops required") as usize;
     let (_tmp, disk) = util::compressed_qcow_tempfile(num_ops);
     let mut async_io = disk.create_async_io(1).expect("create_async_io failed");
@@ -309,7 +338,9 @@ pub(crate) fn micro_bench_qcow_compressed_read(control: &PerformanceTestControl)
 /// chunks of CLUSTERS_PER_READ.
 ///
 /// Returns the total read wall clock time in seconds.
-pub(crate) fn micro_bench_qcow_multi_cluster_read(control: &PerformanceTestControl) -> f64 {
+pub(crate) fn micro_bench_qcow_multi_cluster_read(
+    control: &PerformanceTestControl,
+) -> f64 {
     const CLUSTERS_PER_READ: usize = 8;
 
     let num_ops = control.num_ops.expect("num_ops required") as usize;
@@ -344,7 +375,9 @@ pub(crate) fn micro_bench_qcow_multi_cluster_read(control: &PerformanceTestContr
 /// and measures the cold L2 cache miss overhead.
 ///
 /// Returns the total read wall clock time in seconds.
-pub(crate) fn micro_bench_qcow_l2_cache_miss(control: &PerformanceTestControl) -> f64 {
+pub(crate) fn micro_bench_qcow_l2_cache_miss(
+    control: &PerformanceTestControl,
+) -> f64 {
     let num_ops = control.num_ops.expect("num_ops required") as usize;
     let (_tmp, disk) = util::sparse_qcow_tempfile(num_ops);
     let mut async_io = disk.create_async_io(1).expect("create_async_io failed");
@@ -374,7 +407,9 @@ pub(crate) fn micro_bench_qcow_l2_cache_miss(control: &PerformanceTestControl) -
 /// through io_uring for true asynchronous completion.
 ///
 /// Returns the total read wall clock time in seconds.
-pub(crate) fn micro_bench_qcow_async_read(control: &PerformanceTestControl) -> f64 {
+pub(crate) fn micro_bench_qcow_async_read(
+    control: &PerformanceTestControl,
+) -> f64 {
     let num_ops = control.num_ops.expect("num_ops required") as usize;
     let (_tmp, disk) = util::qcow_async_tempfile(num_ops);
     let mut async_io = disk
@@ -401,7 +436,9 @@ pub(crate) fn micro_bench_qcow_async_read(control: &PerformanceTestControl) -> f
 /// Builds a batch of `num_ops` read requests and submits them all at once
 /// through `submit_batch_requests`, which packs multiple SQEs into a single
 /// io_uring submission. Returns the total wall clock time in seconds.
-pub(crate) fn micro_bench_qcow_batch_read(control: &PerformanceTestControl) -> f64 {
+pub(crate) fn micro_bench_qcow_batch_read(
+    control: &PerformanceTestControl,
+) -> f64 {
     let num_ops = control.num_ops.expect("num_ops required") as usize;
     let (_tmp, disk) = util::qcow_async_tempfile(num_ops);
     let mut async_io = disk
@@ -433,7 +470,9 @@ pub(crate) fn micro_bench_qcow_batch_read(control: &PerformanceTestControl) -> f
 /// through the QcowAsync io_uring path.
 ///
 /// Returns the total read wall clock time in seconds.
-pub(crate) fn micro_bench_qcow_async_random_read(control: &PerformanceTestControl) -> f64 {
+pub(crate) fn micro_bench_qcow_async_random_read(
+    control: &PerformanceTestControl,
+) -> f64 {
     let num_ops = control.num_ops.expect("num_ops required") as usize;
     let (_tmp, disk) = util::qcow_async_tempfile(num_ops);
     let mut async_io = disk
@@ -445,7 +484,8 @@ pub(crate) fn micro_bench_qcow_async_random_read(control: &PerformanceTestContro
 
     let start = Instant::now();
     for (seq, &cluster_idx) in indices.iter().enumerate() {
-        let target = util::guest_memory_target(&mem, QCOW_CLUSTER_SIZE as usize);
+        let target =
+            util::guest_memory_target(&mem, QCOW_CLUSTER_SIZE as usize);
         async_io
             .read_to_memory(
                 (cluster_idx as u64 * QCOW_CLUSTER_SIZE) as libc::off_t,
@@ -466,7 +506,9 @@ pub(crate) fn micro_bench_qcow_async_random_read(control: &PerformanceTestContro
 /// mappings, this can hit the io_uring fast path for a single Readv.
 ///
 /// Returns the total read wall clock time in seconds.
-pub(crate) fn micro_bench_qcow_async_multi_cluster_read(control: &PerformanceTestControl) -> f64 {
+pub(crate) fn micro_bench_qcow_async_multi_cluster_read(
+    control: &PerformanceTestControl,
+) -> f64 {
     const CLUSTERS_PER_READ: usize = 8;
 
     let num_ops = control.num_ops.expect("num_ops required") as usize;
@@ -499,7 +541,9 @@ pub(crate) fn micro_bench_qcow_async_multi_cluster_read(control: &PerformanceTes
 /// QcowAsync since the mapping is not a single allocated cluster).
 ///
 /// Returns the total read wall clock time in seconds.
-pub(crate) fn micro_bench_qcow_async_backing_read(control: &PerformanceTestControl) -> f64 {
+pub(crate) fn micro_bench_qcow_async_backing_read(
+    control: &PerformanceTestControl,
+) -> f64 {
     let num_ops = control.num_ops.expect("num_ops required") as usize;
     let (_backing, _overlay, disk) = util::qcow_async_overlay_tempfile(num_ops);
     let mut async_io = disk
@@ -525,7 +569,9 @@ pub(crate) fn micro_bench_qcow_async_backing_read(control: &PerformanceTestContr
 /// the async code path.
 ///
 /// Returns the total read wall clock time in seconds.
-pub(crate) fn micro_bench_qcow_async_compressed_read(control: &PerformanceTestControl) -> f64 {
+pub(crate) fn micro_bench_qcow_async_compressed_read(
+    control: &PerformanceTestControl,
+) -> f64 {
     let num_ops = control.num_ops.expect("num_ops required") as usize;
     let (_tmp, disk) = util::compressed_qcow_async_tempfile(num_ops);
     let mut async_io = disk
@@ -554,7 +600,9 @@ pub(crate) fn micro_bench_qcow_async_compressed_read(control: &PerformanceTestCo
 /// write path overhead through the async code path.
 ///
 /// Returns the total write wall clock time in seconds.
-pub(crate) fn micro_bench_qcow_async_write(control: &PerformanceTestControl) -> f64 {
+pub(crate) fn micro_bench_qcow_async_write(
+    control: &PerformanceTestControl,
+) -> f64 {
     let num_ops = control.num_ops.expect("num_ops required") as usize;
     let (_tmp, disk) = util::empty_qcow_async_tempfile(num_ops);
     let mut async_io = disk
@@ -580,7 +628,9 @@ pub(crate) fn micro_bench_qcow_async_write(control: &PerformanceTestControl) -> 
 /// QCOW2 image through the QcowAsync io_uring path.
 ///
 /// Returns the total read wall clock time in seconds.
-pub(crate) fn micro_bench_qcow_async_l2_cache_miss(control: &PerformanceTestControl) -> f64 {
+pub(crate) fn micro_bench_qcow_async_l2_cache_miss(
+    control: &PerformanceTestControl,
+) -> f64 {
     let num_ops = control.num_ops.expect("num_ops required") as usize;
     let (_tmp, disk) = util::sparse_qcow_async_tempfile(num_ops);
     let mut async_io = disk
@@ -610,7 +660,9 @@ pub(crate) fn micro_bench_qcow_async_l2_cache_miss(control: &PerformanceTestCont
 /// overhead compared to individual write calls.
 ///
 /// Returns the total wall clock time in seconds.
-pub(crate) fn micro_bench_qcow_batch_write(control: &PerformanceTestControl) -> f64 {
+pub(crate) fn micro_bench_qcow_batch_write(
+    control: &PerformanceTestControl,
+) -> f64 {
     let num_ops = control.num_ops.expect("num_ops required") as usize;
     let (_tmp, disk) = util::empty_qcow_async_tempfile(num_ops);
     let mut async_io = disk

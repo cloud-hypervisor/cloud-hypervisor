@@ -3,22 +3,33 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 
-use std::io::{self, Read, Write};
+use std::io::Read;
+use std::io::Write;
+use std::io::{self};
 use std::os::unix::io::AsRawFd;
 use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::path::PathBuf;
 use std::result;
 use std::time::Duration;
 
-use log::{debug, error};
-use serde::{Deserialize, Serialize};
+use log::debug;
+use log::error;
+use serde::Deserialize;
+use serde::Serialize;
 use thiserror::Error;
 
-use crate::socket::{self, SocketDev};
-use crate::{
-    Commands, Ptm, PtmCap, PtmEst, PtmInit, PtmResult, PtmSetBufferSize, TPM_CRB_BUFFER_MAX,
-    TPM_SUCCESS,
-};
+use crate::socket::SocketDev;
+use crate::socket::{self};
+use crate::Commands;
+use crate::Ptm;
+use crate::PtmCap;
+use crate::PtmEst;
+use crate::PtmInit;
+use crate::PtmResult;
+use crate::PtmSetBufferSize;
+use crate::TPM_CRB_BUFFER_MAX;
+use crate::TPM_SUCCESS;
 
 const TPM_REQ_HDR_SIZE: usize = 10;
 const TPM_STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -203,18 +214,24 @@ impl Emulator {
     }
 
     /// Create socketpair, assign one socket/FD as data_fd to Control Socket
-    /// The other socket/FD will be assigned to msg_fd, which will be sent to swtpm
-    /// via CmdSetDatafd control command
+    /// The other socket/FD will be assigned to msg_fd, which will be sent to
+    /// swtpm via CmdSetDatafd control command
     fn prepare_data_fd(&mut self) -> Result<()> {
         let mut res: PtmResult = 0;
 
-        let (data_socket, swtpm_socket) = UnixStream::pair().map_err(Error::PrepareDataFd)?;
+        let (data_socket, swtpm_socket) =
+            UnixStream::pair().map_err(Error::PrepareDataFd)?;
         debug!(
             "data fd to be configured in swtpm = {:?}",
             swtpm_socket.as_raw_fd()
         );
         self.control_socket.set_msgfd(swtpm_socket.into());
-        self.run_control_cmd(Commands::CmdSetDatafd, &mut res, 0, size_of::<u32>())?;
+        self.run_control_cmd(
+            Commands::CmdSetDatafd,
+            &mut res,
+            0,
+            size_of::<u32>(),
+        )?;
         debug!(
             "data fd in cloud-hypervisor = {:?}",
             data_socket.as_raw_fd()
@@ -231,14 +248,19 @@ impl Emulator {
     /// Gather TPM Capabilities and cache them in Emulator
     fn probe_caps(&mut self) -> Result<()> {
         let mut caps: u64 = 0;
-        self.run_control_cmd(Commands::CmdGetCapability, &mut caps, 0, size_of::<u64>())?;
+        self.run_control_cmd(
+            Commands::CmdGetCapability,
+            &mut caps,
+            0,
+            size_of::<u64>(),
+        )?;
         self.caps = caps;
         Ok(())
     }
 
     /// Check if minimum set of capabilities are supported
     fn check_caps(&mut self) -> bool {
-        /* min. required capabilities for TPM 2.0*/
+        /* min. required capabilities for TPM 2.0 */
         let caps: PtmCap = PTM_CAP_INIT
             | PTM_CAP_SHUTDOWN
             | PTM_CAP_GET_TPMESTABLISHED
@@ -256,7 +278,8 @@ impl Emulator {
     /// * `cmd` - Control Command to run
     /// * `msg` - Optional msg to be sent along with Control Command
     /// * `msg_len_in` - len of 'msg' in bytes, if passed
-    /// * `msg_len_out` - length of expected output from Control Command in bytes
+    /// * `msg_len_out` - length of expected output from Control Command in
+    ///   bytes
     fn run_control_cmd(
         &mut self,
         cmd: Commands,
@@ -305,7 +328,8 @@ impl Emulator {
             .read_exact(&mut output, result_len)
             .map_err(|source| Error::ControlCmdRead { cmd, source })?;
 
-        let result_code = u32::from_be_bytes(*output[0..result_len].as_array().unwrap());
+        let result_code =
+            u32::from_be_bytes(*output[0..result_len].as_array().unwrap());
         if result_code != TPM_SUCCESS {
             // swtpm returns only the 4-byte result code on error. Propagate
             // the failure without attempting to read or parse a payload that
@@ -328,7 +352,10 @@ impl Emulator {
 
         if msg_len_out != 0 {
             msg.update_ptm_with_response(&output[0..read_size])
-                .map_err(|source| Error::ControlCmdConvertPtm { cmd, source })?;
+                .map_err(|source| Error::ControlCmdConvertPtm {
+                    cmd,
+                    source,
+                })?;
         }
 
         if msg.get_result_code() != TPM_SUCCESS {
@@ -418,7 +445,11 @@ impl Emulator {
         Ok(StateBlob { flags, data })
     }
 
-    fn set_state_blob(&mut self, blob_type: u32, blob: &StateBlob) -> Result<()> {
+    fn set_state_blob(
+        &mut self,
+        blob_type: u32,
+        blob: &StateBlob,
+    ) -> Result<()> {
         let cmd = Commands::CmdSetStateBlob;
         let len = blob.data.len();
         if len > STATE_BLOB_MAX_SIZE {
@@ -441,7 +472,10 @@ impl Emulator {
             return Ok(());
         }
         let cmd = Commands::CmdLockStorage;
-        self.write_control_cmd(cmd, &be_bytes(&[cmd as u32, LOCK_STORAGE_RETRIES]))?;
+        self.write_control_cmd(
+            cmd,
+            &be_bytes(&[cmd as u32, LOCK_STORAGE_RETRIES]),
+        )?;
         match self.read_control_u32(cmd)? {
             TPM_SUCCESS => Ok(()),
             code => Err(Error::ControlCmdFailed { cmd, code }),
@@ -541,13 +575,19 @@ impl Emulator {
         if (self.caps & PTM_CAP_CANCEL_TPM_CMD) != PTM_CAP_CANCEL_TPM_CMD {
             return Err(Error::CancelUnsupported);
         }
-        self.run_control_cmd(Commands::CmdCancelTpmCmd, &mut res, 0, size_of::<u32>())?;
+        self.run_control_cmd(
+            Commands::CmdCancelTpmCmd,
+            &mut res,
+            0,
+            size_of::<u32>(),
+        )?;
         Ok(())
     }
 
     /// Configure buffersize to use while communicating with swtpm
     fn set_buffer_size(&mut self, wantedsize: usize) -> Result<usize> {
-        let mut psbs: PtmSetBufferSize = PtmSetBufferSize::new(wantedsize as u32);
+        let mut psbs: PtmSetBufferSize =
+            PtmSetBufferSize::new(wantedsize as u32);
 
         self.stop_tpm()?;
 
@@ -561,7 +601,11 @@ impl Emulator {
         Ok(psbs.get_bufsize() as usize)
     }
 
-    pub fn startup_tpm(&mut self, buffersize: usize, blobs: Option<&StateBlobs>) -> Result<()> {
+    pub fn startup_tpm(
+        &mut self,
+        buffersize: usize,
+        blobs: Option<&StateBlobs>,
+    ) -> Result<()> {
         let mut init: PtmInit = PtmInit::new();
 
         if buffersize != 0 {
@@ -592,7 +636,8 @@ impl Emulator {
             self.tpm2_startup_clear()?;
         }
 
-        // Guest commands are answered with receive_response(), which must not block.
+        // Guest commands are answered with receive_response(), which must not
+        // block.
         self.data_socket
             .as_ref()
             .ok_or(Error::DataSocketNotPrepared)?
@@ -611,7 +656,8 @@ impl Emulator {
 
         self.deliver_request(&mut cmd)?;
 
-        let response_code = u32::from_be_bytes(*buffer[6..10].as_array().unwrap());
+        let response_code =
+            u32::from_be_bytes(*buffer[6..10].as_array().unwrap());
         if !startup_response_is_ok(response_code) {
             return Err(Error::StartupClearFailed(response_code));
         }
@@ -641,7 +687,8 @@ mod tests {
     use vmm_sys_util::sock_ctrl_msg::ScmSocket;
     use vmm_sys_util::tempdir::TempDir;
 
-    use super::Error::{ControlCmdFailed, InvalidStateBlob};
+    use super::Error::ControlCmdFailed;
+    use super::Error::InvalidStateBlob;
     use super::*;
 
     fn fake_swtpm(caps: PtmCap) -> (Emulator, UnixStream, TempDir) {
@@ -670,7 +717,8 @@ mod tests {
             let mut request = [0; 4];
             let (_, data_fd) = swtpm.recv_with_fd(&mut request).unwrap();
             assert_eq!(request, (Commands::CmdSetDatafd as u32).to_be_bytes());
-            let mut data_socket = UnixStream::from(OwnedFd::from(data_fd.unwrap()));
+            let mut data_socket =
+                UnixStream::from(OwnedFd::from(data_fd.unwrap()));
             let mut cmd = [0; TPM2_STARTUP_CLEAR.len()];
             data_socket.read_exact(&mut cmd).unwrap();
             assert_eq!(cmd, TPM2_STARTUP_CLEAR);
@@ -709,7 +757,9 @@ mod tests {
         ];
         swtpm.write_all(&replies.concat()).unwrap();
 
-        let mut get = |blob_type| emulator.get_state_blob(blob_type).map(|blob| blob.data);
+        let mut get = |blob_type| {
+            emulator.get_state_blob(blob_type).map(|blob| blob.data)
+        };
         assert!(matches!(get(1), Err(ControlCmdFailed { code: 0x9, .. })));
         assert!(matches!(get(1), Err(ControlCmdFailed { code: 0xa, .. })));
         assert!(matches!(get(1), Err(InvalidStateBlob(1))));
@@ -738,7 +788,8 @@ mod tests {
         assert!(matches!(locked, Err(ControlCmdFailed { code: 0x9, .. })));
 
         let set = be_bytes(&[Commands::CmdSetStateBlob as u32, 1, 2, 3]);
-        let lock = be_bytes(&[Commands::CmdLockStorage as u32, LOCK_STORAGE_RETRIES]);
+        let lock =
+            be_bytes(&[Commands::CmdLockStorage as u32, LOCK_STORAGE_RETRIES]);
         let expected = [set, vec![1, 2, 3], lock].concat();
         let mut sent = vec![0; expected.len()];
         swtpm.read_exact(&mut sent).unwrap();

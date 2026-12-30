@@ -11,8 +11,9 @@
 // Copyright © 2020, Microsoft Corporation
 //
 
+use std::fmt;
+use std::mem;
 use std::os::raw;
-use std::{fmt, mem};
 
 use thiserror::Error;
 
@@ -204,7 +205,16 @@ pub struct SpecialRegisters {
     pub interrupt_bitmap: [u64; 4usize],
 }
 
-#[derive(Debug, Default, Copy, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[derive(
+    Debug,
+    Default,
+    Copy,
+    Clone,
+    PartialEq,
+    Eq,
+    serde::Deserialize,
+    serde::Serialize,
+)]
 pub struct CpuIdEntry {
     pub function: u32,
     pub index: u32,
@@ -226,7 +236,13 @@ impl fmt::Display for CpuIdEntry {
              ecx = 0x{:08x} \
              edx = 0x{:08x} \
              flags = 0x{:08x}",
-            self.function, self.index, self.eax, self.ebx, self.ecx, self.edx, self.flags
+            self.function,
+            self.index,
+            self.eax,
+            self.ebx,
+            self.ecx,
+            self.edx,
+            self.flags
         )
     }
 }
@@ -261,7 +277,8 @@ impl Default for LapicState {
 
 impl LapicState {
     pub fn get_klapic_reg(&self, reg_offset: usize) -> u32 {
-        let bytes: [raw::c_char; 4] = *self.regs[reg_offset..reg_offset + 4].as_array().unwrap();
+        let bytes: [raw::c_char; 4] =
+            *self.regs[reg_offset..reg_offset + 4].as_array().unwrap();
         u32::from_le_bytes(bytes.map(|byte| byte as u8))
     }
 
@@ -271,7 +288,16 @@ impl LapicState {
     }
 }
 
-#[derive(Debug, Default, Copy, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[derive(
+    Debug,
+    Default,
+    Copy,
+    Clone,
+    PartialEq,
+    Eq,
+    serde::Deserialize,
+    serde::Serialize,
+)]
 pub struct MsrEntry {
     pub index: u32,
     pub data: u64,
@@ -312,7 +338,9 @@ const ARCH_XCOMP_TILEDATA: usize = 18;
 /// Checks whether the host supports AMX.
 ///
 /// Returns `Ok` if AMX is supported on the host and `Err` otherwise.
-pub(crate) fn amx_supported(cpu_vendor: CpuVendor) -> Result<(), AmxGuestSupportError> {
+pub(crate) fn amx_supported(
+    cpu_vendor: CpuVendor,
+) -> Result<(), AmxGuestSupportError> {
     if !matches!(cpu_vendor, CpuVendor::Intel) {
         return Err(AmxGuestSupportError::VendorDoesNotSupportAmx);
     }
@@ -321,8 +349,13 @@ pub(crate) fn amx_supported(cpu_vendor: CpuVendor) -> Result<(), AmxGuestSupport
     // component bits will get set in `features`
     let mut features: usize = 0;
     // SAFETY: Syscall with valid parameters
-    let result =
-        unsafe { libc::syscall(libc::SYS_arch_prctl, ARCH_GET_XCOMP_SUPP, &raw mut features) };
+    let result = unsafe {
+        libc::syscall(
+            libc::SYS_arch_prctl,
+            ARCH_GET_XCOMP_SUPP,
+            &raw mut features,
+        )
+    };
     // Ensure that both the TILECFG and TILEDATA state components are supported
     let mask = (1 << ARCH_XCOMP_TILECFG) | (1 << ARCH_XCOMP_TILEDATA);
     if result != 0 {
@@ -341,10 +374,11 @@ pub(crate) fn request_guest_amx_support() -> Result<(), AmxGuestSupportError> {
     // Make a syscall to request permission for guests to use the TILECFG
     // and TILEDATA state components. Note that as per the kernel
     // [documentation](https://docs.kernel.org/arch/x86/xstate.html#dynamic-features-for-virtual-machines)
-    // we need to pass in the number of the highest XSTATE component which is required for
-    // the facility to work which in this case is TILEDATA.
+    // we need to pass in the number of the highest XSTATE component which is
+    // required for the facility to work which in this case is TILEDATA.
     //
-    // This syscall will alter the size of `kvm_xsave` when KVM is used as the hypervisor.
+    // This syscall will alter the size of `kvm_xsave` when KVM is used as the
+    // hypervisor.
     //
     // SAFETY: Syscall with valid parameters
     let result = unsafe {
@@ -362,22 +396,30 @@ pub(crate) fn request_guest_amx_support() -> Result<(), AmxGuestSupportError> {
     }
 }
 
-/// Error that may be returned when attempting to enable AMX state components for guests
+/// Error that may be returned when attempting to enable AMX state components
+/// for guests
 #[derive(Debug, Error)]
 pub enum AmxGuestSupportError {
-    /// Attempted to enable AMX on a CPU from a vendor that is not known to support AMX features.
-    #[error("The host CPU's vendor does not support AMX features. Only Intel provides such CPUs.")]
+    /// Attempted to enable AMX on a CPU from a vendor that is not known to
+    /// support AMX features.
+    #[error(
+        "The host CPU's vendor does not support AMX features. Only Intel provides such CPUs."
+    )]
     VendorDoesNotSupportAmx,
     /// Unable to verify that the host supports AMX.
-    #[error("The host does not support AMX tile state components: errno={errno}")]
+    #[error(
+        "The host does not support AMX tile state components: errno={errno}"
+    )]
     AmxNotSupported { errno: i64 },
-    /// The syscall to check for AMX tile state support succeeded, but the returned
-    /// features did not match our expectations.
+    /// The syscall to check for AMX tile state support succeeded, but the
+    /// returned features did not match our expectations.
     #[error(
         "Could not verify AMX support. These are the supported features that were reported: features={features}"
     )]
     InvalidAmxTileFeatureCheck { features: usize },
     /// The request to enable AMX related state components for guests failed.
-    #[error("Failed to enable AMX tile state components for guests: errno={errno}")]
+    #[error(
+        "Failed to enable AMX tile state components for guests: errno={errno}"
+    )]
     AmxGuestTileRequest { errno: i64 },
 }

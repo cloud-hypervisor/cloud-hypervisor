@@ -3,11 +3,12 @@
 
 use kvm_ioctls::DeviceFd;
 
-use crate::arch::aarch64::gic::{Error, Result};
+use crate::arch::aarch64::gic::Error;
+use crate::arch::aarch64::gic::Result;
 use crate::device::HypervisorDeviceError;
-use crate::kvm::kvm_bindings::{
-    KVM_DEV_ARM_VGIC_GRP_DIST_REGS, KVM_DEV_ARM_VGIC_GRP_NR_IRQS, kvm_device_attr,
-};
+use crate::kvm::kvm_bindings::KVM_DEV_ARM_VGIC_GRP_DIST_REGS;
+use crate::kvm::kvm_bindings::KVM_DEV_ARM_VGIC_GRP_NR_IRQS;
+use crate::kvm::kvm_bindings::kvm_device_attr;
 
 /*
  Distributor registers as detailed at page 456 from
@@ -33,9 +34,9 @@ const GICD_IROUTER: u32 = 0x6000;
 /// Some of the distributor register )(i.e GICD_STATUSR) are simple
 /// registers (i.e they are associated to a 32 bit value).
 /// However, there are other registers that have variable lengths since
-/// they dedicate some of the 32 bits to some specific interrupt. So, their length
-/// depends on the number of interrupts (i.e the ones that are represented as GICD_REG<n>)
-/// in the documentation mentioned above.
+/// they dedicate some of the 32 bits to some specific interrupt. So, their
+/// length depends on the number of interrupts (i.e the ones that are
+/// represented as GICD_REG<n>) in the documentation mentioned above.
 struct DistReg {
     /// Offset from distributor address.
     base: u32,
@@ -158,15 +159,15 @@ fn compute_reg_len(gic: &DeviceFd, reg: &DistReg, base: u32) -> Result<u32> {
     let mut end = base;
     let num_irq = get_interrupts_num(gic)?;
     if reg.length > 0 {
-        // This is the single type register (i.e one that is not DIST_X<n>) and for which
-        // the bpi is 0.
+        // This is the single type register (i.e one that is not DIST_X<n>) and
+        // for which the bpi is 0.
         // Look in the kernel for REGISTER_DESC_WITH_LENGTH.
         end = base + reg.length as u32;
     }
     if reg.bpi > 0 {
-        // This is the type of register that takes into account the number of interrupts
-        // that the model has. It is also the type of register where
-        // a register relates to multiple interrupts.
+        // This is the type of register that takes into account the number of
+        // interrupts that the model has. It is also the type of
+        // register where a register relates to multiple interrupts.
         end = base + (reg.bpi as u32 * (num_irq - LAYOUT_IRQ_BASE) / 8);
         if !(reg.bpi as u32 * (num_irq - LAYOUT_IRQ_BASE)).is_multiple_of(8) {
             end += REG_SIZE as u32;

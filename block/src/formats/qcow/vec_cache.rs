@@ -4,21 +4,26 @@
 //
 // SPDX-License-Identifier: Apache-2.0 AND BSD-3-Clause
 
+use std::collections::HashMap;
+use std::collections::VecDeque;
 use std::collections::hash_map::IterMut;
-use std::collections::{HashMap, VecDeque};
 use std::io;
-use std::ops::{Deref, Index, IndexMut};
+use std::ops::Deref;
+use std::ops::Index;
+use std::ops::IndexMut;
 use std::slice::SliceIndex;
 
-/// Trait that allows for checking if an implementor is dirty. Useful for types that are cached so
-/// it can be checked if they need to be committed to disk.
+/// Trait that allows for checking if an implementor is dirty. Useful for types
+/// that are cached so it can be checked if they need to be committed to disk.
 pub(super) trait Cacheable {
-    /// Used to check if the item needs to be written out or if it can be discarded.
+    /// Used to check if the item needs to be written out or if it can be
+    /// discarded.
     fn dirty(&self) -> bool;
 }
 
 #[derive(Clone, Debug)]
-/// Represents a vector that implements the `Cacheable` trait so it can be held in a cache.
+/// Represents a vector that implements the `Cacheable` trait so it can be held
+/// in a cache.
 pub(super) struct VecCache<T: 'static + Copy + Default> {
     vec: Box<[T]>,
     dirty: bool,
@@ -41,7 +46,10 @@ impl<T: 'static + Copy + Default> VecCache<T> {
         }
     }
 
-    pub(super) fn get<I>(&self, index: I) -> Option<&<I as SliceIndex<[T]>>::Output>
+    pub(super) fn get<I>(
+        &self,
+        index: I,
+    ) -> Option<&<I as SliceIndex<[T]>>::Output>
     where
         I: SliceIndex<[T]>,
     {
@@ -142,7 +150,12 @@ impl<T: Cacheable> CacheMap<T> {
     }
 
     // Check if the refblock cache is full and we need to evict.
-    pub(super) fn insert<F>(&mut self, index: usize, block: T, write_callback: F) -> io::Result<()>
+    pub(super) fn insert<F>(
+        &mut self,
+        index: usize,
+        block: T,
+        write_callback: F,
+    ) -> io::Result<()>
     where
         F: FnOnce(usize, &T) -> io::Result<()>,
     {
@@ -241,8 +254,8 @@ mod tests {
             .unwrap();
         assert!(evicted.is_some());
 
-        // Check that three of the four items inserted are still there and that the most recently
-        // inserted is one of them.
+        // Check that three of the four items inserted are still there and that
+        // the most recently inserted is one of them.
         let num_items = (0..=3).filter(|k| cache.contains_key(*k)).count();
         assert_eq!(num_items, 3);
         assert!(cache.contains_key(3));
@@ -280,7 +293,11 @@ mod tests {
                 Err(io::Error::from_raw_os_error(libc::ENOSPC))
             })
             .unwrap_err();
-        assert!(cache.contains_key(1) && cache.contains_key(2) && !cache.contains_key(3));
+        assert!(
+            cache.contains_key(1)
+                && cache.contains_key(2)
+                && !cache.contains_key(3)
+        );
 
         let mut evicted = Vec::new();
         for key in [3, 4] {

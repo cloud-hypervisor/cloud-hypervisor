@@ -15,7 +15,8 @@
 
 use std::fmt::Debug;
 use std::io;
-use std::os::fd::{AsRawFd, RawFd};
+use std::os::fd::AsRawFd;
+use std::os::fd::RawFd;
 use std::str::FromStr;
 
 use thiserror::Error;
@@ -47,8 +48,12 @@ fn fcntl(fd: RawFd, arg: FcntlArg) -> libc::c_int {
     // SAFETY: We use a valid FD.
     unsafe {
         match arg {
-            FcntlArg::F_OFD_SETLK(flock) => libc::fcntl(fd, libc::F_OFD_SETLK, flock),
-            FcntlArg::F_OFD_GETLK(flock) => libc::fcntl(fd, libc::F_OFD_GETLK, flock),
+            FcntlArg::F_OFD_SETLK(flock) => {
+                libc::fcntl(fd, libc::F_OFD_SETLK, flock)
+            }
+            FcntlArg::F_OFD_GETLK(flock) => {
+                libc::fcntl(fd, libc::F_OFD_GETLK, flock)
+            }
         }
     }
 }
@@ -147,12 +152,22 @@ impl LockGranularity {
 /// This allows external management software to create snapshots of the disk
 /// image. Without a byte-range lock, some NFS implementations may treat the
 /// entire file as exclusively locked and prevent such operations (e.g. NetApp).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    serde::Deserialize,
+    serde::Serialize,
+)]
 pub enum LockGranularityChoice {
     /// Byte-range lock covering [0, size).
     #[default]
     ByteRange,
-    /// Whole-file lock (l_start=0, l_len=0) - original OFD whole-file lock behavior.
+    /// Whole-file lock (l_start=0, l_len=0) - original OFD whole-file lock
+    /// behavior.
     Full,
 }
 
@@ -174,7 +189,10 @@ impl FromStr for LockGranularityChoice {
 }
 
 /// Returns a [`struct@libc::flock`] structure for the whole file.
-const fn get_flock(lock_type: LockType, granularity: LockGranularity) -> libc::flock {
+const fn get_flock(
+    lock_type: LockType,
+    granularity: LockGranularity,
+) -> libc::flock {
     libc::flock {
         l_type: lock_type.to_libc_val() as libc::c_short,
         l_whence: libc::SEEK_SET as libc::c_short,
@@ -212,7 +230,9 @@ pub fn try_acquire_lock<Fd: AsRawFd>(
                 match errno {
                     // See man page for error code:
                     // <https://man7.org/linux/man-pages/man2/fcntl.2.html>
-                    libc::EAGAIN | libc::EACCES => return Err(LockError::AlreadyLocked),
+                    libc::EAGAIN | libc::EACCES => {
+                        return Err(LockError::AlreadyLocked);
+                    }
                     libc::EINTR => continue,
                     _ => return Err(LockError::Io(io_error)),
                 }
@@ -228,7 +248,10 @@ pub fn try_acquire_lock<Fd: AsRawFd>(
 /// # Parameters
 /// - `file`: The file to clear all locks for [`LockType`].
 /// - `granularity`: The [`LockGranularity`].
-pub fn clear_lock<Fd: AsRawFd>(file: &Fd, granularity: LockGranularity) -> Result<(), LockError> {
+pub fn clear_lock<Fd: AsRawFd>(
+    file: &Fd,
+    granularity: LockGranularity,
+) -> Result<(), LockError> {
     try_acquire_lock(file, LockType::Unlock, granularity)
 }
 

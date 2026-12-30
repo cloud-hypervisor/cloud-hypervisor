@@ -11,10 +11,16 @@ use std::os::unix::fs::FileExt;
 use std::sync::Arc;
 
 use super::decoder::Decoder;
-use super::metadata::{BackingRead, ClusterReadMapping, QcowMetadata};
-use super::parser::{BackingFile, BackingKind, Error as QcowError};
+use super::metadata::BackingRead;
+use super::metadata::ClusterReadMapping;
+use super::metadata::QcowMetadata;
+use super::parser::BackingFile;
+use super::parser::BackingKind;
+use super::parser::Error as QcowError;
 use crate::aligned_file::AlignedFile;
-use crate::error::{BlockError, BlockErrorKind, BlockResult};
+use crate::error::BlockError;
+use crate::error::BlockErrorKind;
+use crate::error::BlockResult;
 use crate::formats::qcow::common::decompress_cluster;
 
 /// Raw backing file using position-independent reads.
@@ -76,9 +82,11 @@ impl Qcow2Backing {
         let total_len = buf.len();
         let has_backing = self.backing_file.is_some();
 
-        let mappings = self
-            .metadata
-            .map_clusters_for_read(address, total_len, has_backing)?;
+        let mappings = self.metadata.map_clusters_for_read(
+            address,
+            total_len,
+            has_backing,
+        )?;
 
         let mut buf_offset = 0usize;
         for mapping in mappings {
@@ -104,14 +112,16 @@ impl Qcow2Backing {
                     length,
                 } => {
                     let mut compressed = vec![0u8; compressed_size];
-                    self.data_file.read_exact_at(&mut compressed, host_offset)?;
+                    self.data_file
+                        .read_exact_at(&mut compressed, host_offset)?;
                     let decompressed = decompress_cluster(
                         &compressed,
                         self.cluster_size as usize,
                         &*self.decoder,
                     )?;
-                    buf[buf_offset..buf_offset + length]
-                        .copy_from_slice(&decompressed[cluster_offset..cluster_offset + length]);
+                    buf[buf_offset..buf_offset + length].copy_from_slice(
+                        &decompressed[cluster_offset..cluster_offset + length],
+                    );
                     buf_offset += length;
                 }
                 ClusterReadMapping::Backing {
@@ -131,23 +141,31 @@ impl Qcow2Backing {
 }
 
 /// Construct a thread safe backing file reader.
-pub(super) fn shared_backing_from(bf: BackingFile) -> BlockResult<Arc<dyn BackingRead>> {
+pub(super) fn shared_backing_from(
+    bf: BackingFile,
+) -> BlockResult<Arc<dyn BackingRead>> {
     let (kind, virtual_size) = bf.into_kind();
 
     match kind {
-        BackingKind::Raw(file) => Ok(Arc::new(RawBacking { file, virtual_size })),
+        BackingKind::Raw(file) => {
+            Ok(Arc::new(RawBacking { file, virtual_size }))
+        }
         BackingKind::Qcow { inner, backing } => {
-            let data_file =
-                inner.raw_file.file().try_clone().map_err(|e| {
-                    BlockError::new(BlockErrorKind::Io, QcowError::CloneBackingFile(e))
-                })?;
+            let data_file = inner.raw_file.file().try_clone().map_err(|e| {
+                BlockError::new(
+                    BlockErrorKind::Io,
+                    QcowError::CloneBackingFile(e),
+                )
+            })?;
             let metadata = Arc::new(QcowMetadata::new(*inner));
             Ok(Arc::new(Qcow2Backing {
                 cluster_size: metadata.cluster_size(),
                 decoder: metadata.decoder(),
                 metadata,
                 data_file,
-                backing_file: backing.map(|bf| shared_backing_from(*bf)).transpose()?,
+                backing_file: backing
+                    .map(|bf| shared_backing_from(*bf))
+                    .transpose()?,
             }))
         }
     }

@@ -36,8 +36,10 @@
 
 use std::fmt::Debug;
 
-use crate::async_io::{AsyncIo, BorrowedDiskFd};
-use crate::{BlockResult, DiskTopology};
+use crate::BlockResult;
+use crate::DiskTopology;
+use crate::async_io::AsyncIo;
+use crate::async_io::BorrowedDiskFd;
 
 /// Reported capacity of a disk image.
 pub trait DiskSize: Send + Debug {
@@ -69,12 +71,14 @@ pub trait Geometry: Send + Debug {
 
 /// Sparse and zero flag support for thin provisioned disk images.
 pub trait SparseCapable: Send + Debug {
-    /// Indicates support for sparse operations (punch hole, write zeroes, discard).
+    /// Indicates support for sparse operations (punch hole, write zeroes,
+    /// discard).
     fn supports_sparse_operations(&self) -> bool {
         false
     }
 
-    /// Whether the entire range reads back as zeroes after a successful [`AsyncIo::punch_hole`].
+    /// Whether the entire range reads back as zeroes after a successful
+    /// [`AsyncIo::punch_hole`].
     fn punch_hole_zeroes_data(&self) -> bool {
         false
     }
@@ -85,7 +89,8 @@ pub trait SparseCapable: Send + Debug {
 /// Implementations may return an error if the backend does not
 /// support resizing (e.g. fixed size formats).
 pub trait Resizable: Send + Debug {
-    /// Resizes the disk image to the given size in bytes, if the backend supports it.
+    /// Resizes the disk image to the given size in bytes, if the backend
+    /// supports it.
     fn resize(&mut self, size: u64) -> BlockResult<()>;
 }
 
@@ -125,8 +130,9 @@ pub trait FullDiskFile:
 
 /// Blanket implementation: any type implementing all constituent traits
 /// automatically satisfies [`FullDiskFile`].
-impl<T: DiskFile + PhysicalSize + DiskFd + SparseCapable + Resizable + MetadataSync> FullDiskFile
-    for T
+impl<
+    T: DiskFile + PhysicalSize + DiskFd + SparseCapable + Resizable + MetadataSync,
+> FullDiskFile for T
 {
 }
 
@@ -153,11 +159,12 @@ pub trait AsyncDiskFile: DiskFile + Unpin {
     ///
     /// # Arguments
     ///
-    /// * `ring_depth` - maximum number of in flight I/O operations.
-    ///   Callers typically pass the virtio queue size. Must be greater
-    ///   than zero. Backends that do not use an async ring (e.g. sync
-    ///   fallback implementations) may ignore this value.
-    fn create_async_io(&self, ring_depth: u32) -> BlockResult<Box<dyn AsyncIo>>;
+    /// * `ring_depth` - maximum number of in flight I/O operations. Callers
+    ///   typically pass the virtio queue size. Must be greater than zero.
+    ///   Backends that do not use an async ring (e.g. sync fallback
+    ///   implementations) may ignore this value.
+    fn create_async_io(&self, ring_depth: u32)
+    -> BlockResult<Box<dyn AsyncIo>>;
 }
 
 /// Full capability async disk file trait.

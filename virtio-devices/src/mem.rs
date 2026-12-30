@@ -15,36 +15,67 @@
 // limitations under the License.
 
 use std::collections::BTreeMap;
+use std::io;
 use std::ops::Deref;
-use std::os::unix::io::{AsRawFd, RawFd};
-use std::sync::{Arc, Mutex, Weak};
-use std::{io, result};
+use std::os::unix::io::AsRawFd;
+use std::os::unix::io::RawFd;
+use std::result;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::Weak;
 
 use event_monitor::event;
-use log::{error, info, warn};
+use log::error;
+use log::info;
+use log::warn;
 use seccompiler::SeccompAction;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
+use serde::Serialize;
 use thiserror::Error;
-use virtio_queue::{DescriptorChain, Queue, QueueT};
-use vm_device::dma_mapping::{DmaMappingPermissions, ExternalDmaMapping, ExternalDmaMappingError};
-use vm_memory::{
-    Address, Bytes, GuestAddress, GuestAddressSpace, GuestMemoryBackend, GuestMemoryError,
-    GuestMemoryRegion,
-};
+use virtio_queue::DescriptorChain;
+use virtio_queue::Queue;
+use virtio_queue::QueueT;
+use vm_device::dma_mapping::DmaMappingPermissions;
+use vm_device::dma_mapping::ExternalDmaMapping;
+use vm_device::dma_mapping::ExternalDmaMappingError;
+use vm_memory::Address;
+use vm_memory::Bytes;
+use vm_memory::GuestAddress;
+use vm_memory::GuestAddressSpace;
+use vm_memory::GuestMemoryBackend;
+use vm_memory::GuestMemoryError;
+use vm_memory::GuestMemoryRegion;
+use vm_migration::ComponentError;
+use vm_migration::Migratable;
+use vm_migration::Pausable;
+use vm_migration::Snapshot;
+use vm_migration::Snapshottable;
 use vm_migration::protocol::MemoryRangeTable;
-use vm_migration::{ComponentError, Migratable, Pausable, Snapshot, Snapshottable};
 use vmm_sys_util::eventfd::EventFd;
-use zerocopy::{FromBytes, FromZeros, Immutable, IntoBytes};
+use zerocopy::FromBytes;
+use zerocopy::FromZeros;
+use zerocopy::Immutable;
+use zerocopy::IntoBytes;
 
-use super::{
-    ActivateError, ActivateResult, EPOLL_HELPER_EVENT_LAST, EpollHelper, EpollHelperError,
-    EpollHelperHandler, Error as DeviceError, FeatureResult, VIRTIO_F_VERSION_1, VirtioCommon,
-    VirtioDevice, VirtioDeviceType,
-};
+use super::ActivateError;
+use super::ActivateResult;
+use super::EPOLL_HELPER_EVENT_LAST;
+use super::EpollHelper;
+use super::EpollHelperError;
+use super::EpollHelperHandler;
+use super::Error as DeviceError;
+use super::FeatureResult;
+use super::VIRTIO_F_VERSION_1;
+use super::VirtioCommon;
+use super::VirtioDevice;
+use super::VirtioDeviceType;
+use crate::GuestMemory;
+use crate::GuestRegion;
+use crate::VirtioInterrupt;
+use crate::VirtioInterruptType;
 use crate::device::ActivationContext;
 use crate::seccomp_filters::Thread;
 use crate::thread_helper::PauseCommon;
-use crate::{GuestMemory, GuestRegion, VirtioInterrupt, VirtioInterruptType};
 
 const QUEUE_SIZE: u16 = 128;
 const QUEUE_SIZES: &[u16] = &[QUEUE_SIZE];
@@ -114,9 +145,13 @@ const VIRTIO_MEM_F_ACPI_PXM: u8 = 0;
 pub enum Error {
     #[error("Guest gave us bad memory addresses")]
     GuestMemory(#[source] GuestMemoryError),
-    #[error("Guest gave us a write only descriptor that protocol says to read from")]
+    #[error(
+        "Guest gave us a write only descriptor that protocol says to read from"
+    )]
     UnexpectedWriteOnlyDescriptor,
-    #[error("Guest gave us a read only descriptor that protocol says to write to")]
+    #[error(
+        "Guest gave us a read only descriptor that protocol says to write to"
+    )]
     UnexpectedReadOnlyDescriptor,
     #[error("Guest gave us too few descriptors in a descriptor chain")]
     DescriptorChainTooShort,
@@ -128,17 +163,23 @@ pub enum Error {
     ResizeUnchanged { size: u64 },
     #[error("New size {size:#x} exceeds the region size {region_size:#x}")]
     ResizeTooBig { size: u64, region_size: u64 },
-    #[error("New size {size:#x} is not aligned to the block size {block_size:#x}")]
+    #[error(
+        "New size {size:#x} is not aligned to the block size {block_size:#x}"
+    )]
     ResizeUnaligned { size: u64, block_size: u64 },
     #[error("Failed to signal guest about resize")]
     SignalGuestResize(#[source] io::Error),
-    #[error("Config field {field} {value:#x} is not aligned to the block size {block_size:#x}")]
+    #[error(
+        "Config field {field} {value:#x} is not aligned to the block size {block_size:#x}"
+    )]
     UnalignedConfig {
         field: &'static str,
         value: u64,
         block_size: u64,
     },
-    #[error("Fallocate failed at region offset {offset:#x} with size {size:#x}")]
+    #[error(
+        "Fallocate failed at region offset {offset:#x} with size {size:#x}"
+    )]
     FallocateFail {
         offset: u64,
         size: u64,
@@ -185,7 +226,17 @@ struct VirtioMemResp {
 }
 
 #[repr(C)]
-#[derive(Copy, Clone, Debug, Default, Serialize, Deserialize, FromBytes, Immutable, IntoBytes)]
+#[derive(
+    Copy,
+    Clone,
+    Debug,
+    Default,
+    Serialize,
+    Deserialize,
+    FromBytes,
+    Immutable,
+    IntoBytes,
+)]
 pub struct VirtioMemConfig {
     // Block size and alignment. Cannot change.
     block_size: u64,
@@ -260,7 +311,8 @@ impl VirtioMemConfig {
         // in the usable region.
         if !addr.is_multiple_of(self.block_size)
             || size == 0
-            || (addr < self.addr || addr + size > self.addr + self.usable_region_size)
+            || (addr < self.addr
+                || addr + size > self.addr + self.usable_region_size)
         {
             return false;
         }
@@ -275,7 +327,9 @@ struct Request {
 }
 
 impl Request {
-    fn parse<M>(desc_chain: &mut DescriptorChain<M>) -> result::Result<Request, Error>
+    fn parse<M>(
+        desc_chain: &mut DescriptorChain<M>,
+    ) -> result::Result<Request, Error>
     where
         M: Deref,
         M::Target: GuestMemoryBackend,
@@ -292,9 +346,9 @@ impl Request {
             .memory()
             .check_range(desc.addr(), desc.len() as usize)
         {
-            return Err(Error::GuestMemory(GuestMemoryError::InvalidGuestAddress(
-                desc.addr(),
-            )));
+            return Err(Error::GuestMemory(
+                GuestMemoryError::InvalidGuestAddress(desc.addr()),
+            ));
         }
         let mut req = VirtioMemReq::new_zeroed();
         desc_chain
@@ -302,7 +356,8 @@ impl Request {
             .read_slice(req.as_mut_bytes(), desc.addr())
             .map_err(Error::GuestMemory)?;
 
-        let status_desc = desc_chain.next().ok_or(Error::DescriptorChainTooShort)?;
+        let status_desc =
+            desc_chain.next().ok_or(Error::DescriptorChainTooShort)?;
 
         // The status MUST always be writable
         if !status_desc.is_write_only() {
@@ -317,9 +372,9 @@ impl Request {
             .memory()
             .check_range(status_desc.addr(), status_desc.len() as usize)
         {
-            return Err(Error::GuestMemory(GuestMemoryError::InvalidGuestAddress(
-                status_desc.addr(),
-            )));
+            return Err(Error::GuestMemory(
+                GuestMemoryError::InvalidGuestAddress(status_desc.addr()),
+            ));
         }
 
         Ok(Request {
@@ -353,12 +408,21 @@ pub struct BlocksState {
 impl BlocksState {
     pub fn new(region_size: u64) -> Self {
         BlocksState {
-            bitmap: vec![false; (region_size / VIRTIO_MEM_DEFAULT_BLOCK_SIZE) as usize],
+            bitmap: vec![
+                false;
+                (region_size / VIRTIO_MEM_DEFAULT_BLOCK_SIZE) as usize
+            ],
         }
     }
 
-    fn is_range_state(&self, first_block_index: usize, nb_blocks: usize, plug: bool) -> bool {
-        for state in self.bitmap.iter().skip(first_block_index).take(nb_blocks) {
+    fn is_range_state(
+        &self,
+        first_block_index: usize,
+        nb_blocks: usize,
+        plug: bool,
+    ) -> bool {
+        for state in self.bitmap.iter().skip(first_block_index).take(nb_blocks)
+        {
             if *state != plug {
                 return false;
             }
@@ -366,7 +430,12 @@ impl BlocksState {
         true
     }
 
-    fn set_range(&mut self, first_block_index: usize, nb_blocks: usize, plug: bool) {
+    fn set_range(
+        &mut self,
+        first_block_index: usize,
+        nb_blocks: usize,
+        plug: bool,
+    ) {
         for state in self
             .bitmap
             .iter_mut()
@@ -381,7 +450,11 @@ impl BlocksState {
         &self.bitmap
     }
 
-    pub fn memory_ranges(&self, start_addr: u64, plugged: bool) -> MemoryRangeTable {
+    pub fn memory_ranges(
+        &self,
+        start_addr: u64,
+        plugged: bool,
+    ) -> MemoryRangeTable {
         let mut bitmap: Vec<u64> = Vec::new();
         let mut i = 0;
         for (j, bit) in self.bitmap.iter().enumerate() {
@@ -400,7 +473,11 @@ impl BlocksState {
 
         // TODO We can avoid creating a new bitmap here, if we switch the code
         // to use Vec<u64> to keep dirty bits and just pass it as is.
-        MemoryRangeTable::from_dirty_bitmap(bitmap, start_addr, VIRTIO_MEM_DEFAULT_BLOCK_SIZE)
+        MemoryRangeTable::from_dirty_bitmap(
+            bitmap,
+            start_addr,
+            VIRTIO_MEM_DEFAULT_BLOCK_SIZE,
+        )
     }
 }
 
@@ -416,8 +493,9 @@ struct MemEpollHandler {
     kill_evt: EventFd,
     pause_evt: EventFd,
     hugepages: bool,
-    dma_mapping_handlers:
-        Arc<Mutex<BTreeMap<VirtioMemMappingSource, Weak<dyn ExternalDmaMapping>>>>,
+    dma_mapping_handlers: Arc<
+        Mutex<BTreeMap<VirtioMemMappingSource, Weak<dyn ExternalDmaMapping>>>,
+    >,
 }
 
 fn usize_to_u64(i: usize) -> u64 {
@@ -429,10 +507,14 @@ impl MemEpollHandler {
     /// # Panics
     ///
     /// Panics if any of the following hold:
-    /// - region size exceeds [`libc::off64_t::MAX`], [`libc::size_t::MAX`],
-    ///   or [`isize::MAX`]
+    /// - region size exceeds [`libc::off64_t::MAX`], [`libc::size_t::MAX`], or
+    ///   [`isize::MAX`]
     /// - `size + offset` exceeds the size of the region (including overflow).
-    fn discard_memory_range(&self, offset: u64, size: u64) -> Result<(), Error> {
+    fn discard_memory_range(
+        &self,
+        offset: u64,
+        size: u64,
+    ) -> Result<(), Error> {
         let max_size = usize_to_u64(self.region.size());
 
         // Validate the region size to ensure the below casts
@@ -505,7 +587,12 @@ impl MemEpollHandler {
         Ok(())
     }
 
-    fn state_change_request(&mut self, addr: u64, nb_blocks: u16, plug: bool) -> u16 {
+    fn state_change_request(
+        &mut self,
+        addr: u64,
+        nb_blocks: u16,
+        plug: bool,
+    ) -> u16 {
         let mut config = self.config.lock().unwrap();
         let size: u64 = nb_blocks as u64 * config.block_size;
 
@@ -532,10 +619,11 @@ impl MemEpollHandler {
             return VIRTIO_MEM_RESP_ERROR;
         }
 
-        self.blocks_state
-            .lock()
-            .unwrap()
-            .set_range(first_block_index, nb_blocks as usize, plug);
+        self.blocks_state.lock().unwrap().set_range(
+            first_block_index,
+            nb_blocks as usize,
+            plug,
+        );
 
         let handlers: Vec<_> = self
             .dma_mapping_handlers
@@ -569,7 +657,9 @@ impl MemEpollHandler {
         } else {
             for handler in &handlers {
                 if let Err(e) = handler.unmap(addr, size) {
-                    error!("Failed DMA unmapping addr 0x{addr:x} size 0x{size:x}: {e}");
+                    error!(
+                        "Failed DMA unmapping addr 0x{addr:x} size 0x{size:x}: {e}"
+                    );
                     return VIRTIO_MEM_RESP_ERROR;
                 }
             }
@@ -596,7 +686,9 @@ impl MemEpollHandler {
                 .values()
                 .filter_map(Weak::upgrade)
                 .collect();
-            for (idx, plugged) in self.blocks_state.lock().unwrap().inner().iter().enumerate() {
+            for (idx, plugged) in
+                self.blocks_state.lock().unwrap().inner().iter().enumerate()
+            {
                 if *plugged {
                     let gpa = config.addr + (idx as u64 * config.block_size);
                     for handler in &handlers {
@@ -634,10 +726,17 @@ impl MemEpollHandler {
         let offset = addr - config.addr;
         let first_block_index = (offset / config.block_size) as usize;
         let blocks_state = self.blocks_state.lock().unwrap();
-        let resp_state = if blocks_state.is_range_state(first_block_index, nb_blocks as usize, true)
-        {
+        let resp_state = if blocks_state.is_range_state(
+            first_block_index,
+            nb_blocks as usize,
+            true,
+        ) {
             VIRTIO_MEM_STATE_PLUGGED
-        } else if blocks_state.is_range_state(first_block_index, nb_blocks as usize, false) {
+        } else if blocks_state.is_range_state(
+            first_block_index,
+            nb_blocks as usize,
+            false,
+        ) {
             VIRTIO_MEM_STATE_UNPLUGGED
         } else {
             VIRTIO_MEM_STATE_MIXED
@@ -646,7 +745,10 @@ impl MemEpollHandler {
         (VIRTIO_MEM_RESP_ACK, resp_state)
     }
 
-    fn signal(&self, int_type: VirtioInterruptType) -> result::Result<(), DeviceError> {
+    fn signal(
+        &self,
+        int_type: VirtioInterruptType,
+    ) -> result::Result<(), DeviceError> {
         self.interrupt_cb
             .trigger(int_type)
             .map_err(DeviceError::FailedSignalingUsedQueue)
@@ -655,13 +757,19 @@ impl MemEpollHandler {
     fn process_queue(&mut self) -> Result<bool, Error> {
         let mut used_descs = false;
 
-        while let Some(mut desc_chain) = self.queue.pop_descriptor_chain(self.mem.memory()) {
+        while let Some(mut desc_chain) =
+            self.queue.pop_descriptor_chain(self.mem.memory())
+        {
             let r = match Request::parse(&mut desc_chain) {
                 Ok(r) => r,
                 Err(e) => {
                     warn!("Failed to parse virtio-mem request: {e}");
                     self.queue
-                        .add_used(desc_chain.memory(), desc_chain.head_index(), 0)
+                        .add_used(
+                            desc_chain.memory(),
+                            desc_chain.head_index(),
+                            0,
+                        )
                         .map_err(Error::QueueAddUsed)?;
                     used_descs = true;
                     continue;
@@ -669,21 +777,32 @@ impl MemEpollHandler {
             };
             let (resp_type, resp_state) = match r.req.req_type {
                 VIRTIO_MEM_REQ_PLUG => (
-                    self.state_change_request(r.req.addr, r.req.nb_blocks, true),
+                    self.state_change_request(
+                        r.req.addr,
+                        r.req.nb_blocks,
+                        true,
+                    ),
                     0u16,
                 ),
                 VIRTIO_MEM_REQ_UNPLUG => (
-                    self.state_change_request(r.req.addr, r.req.nb_blocks, false),
+                    self.state_change_request(
+                        r.req.addr,
+                        r.req.nb_blocks,
+                        false,
+                    ),
                     0u16,
                 ),
                 VIRTIO_MEM_REQ_UNPLUG_ALL => (self.unplug_all(), 0u16),
-                VIRTIO_MEM_REQ_STATE => self.state_request(r.req.addr, r.req.nb_blocks),
+                VIRTIO_MEM_REQ_STATE => {
+                    self.state_request(r.req.addr, r.req.nb_blocks)
+                }
                 _ => {
                     warn!("Unknown request type: {}", r.req.req_type);
                     (VIRTIO_MEM_RESP_ERROR, 0u16)
                 }
             };
-            let len = r.send_response(desc_chain.memory(), resp_type, resp_state)?;
+            let len =
+                r.send_response(desc_chain.memory(), resp_type, resp_state)?;
             self.queue
                 .add_used(desc_chain.memory(), desc_chain.head_index(), len)
                 .map_err(Error::QueueAddUsed)?;
@@ -693,7 +812,10 @@ impl MemEpollHandler {
         Ok(used_descs)
     }
 
-    fn run(&mut self, pause_common: &PauseCommon) -> result::Result<(), EpollHelperError> {
+    fn run(
+        &mut self,
+        pause_common: &PauseCommon,
+    ) -> result::Result<(), EpollHelperError> {
         let mut helper = EpollHelper::new(&self.kill_evt, &self.pause_evt)?;
         helper.add_event(self.queue_evt.as_raw_fd(), QUEUE_AVAIL_EVENT)?;
         helper.run(pause_common, self)?;
@@ -755,8 +877,9 @@ pub struct Mem {
     config: Arc<Mutex<VirtioMemConfig>>,
     seccomp_action: SeccompAction,
     hugepages: bool,
-    dma_mapping_handlers:
-        Arc<Mutex<BTreeMap<VirtioMemMappingSource, Weak<dyn ExternalDmaMapping>>>>,
+    dma_mapping_handlers: Arc<
+        Mutex<BTreeMap<VirtioMemMappingSource, Weak<dyn ExternalDmaMapping>>>,
+    >,
     blocks_state: Arc<Mutex<BlocksState>>,
     exit_evt: EventFd,
 }
@@ -786,43 +909,44 @@ impl Mem {
             )));
         }
 
-        let (avail_features, acked_features, config, paused) = if let Some(state) = state {
-            info!("Restoring virtio-mem {id}");
-            *(blocks_state.lock().unwrap()) = state.blocks_state.clone();
-            (
-                state.avail_features,
-                state.acked_features,
-                state.config,
-                true,
-            )
-        } else {
-            let mut avail_features = 1u64 << VIRTIO_F_VERSION_1;
+        let (avail_features, acked_features, config, paused) =
+            if let Some(state) = state {
+                info!("Restoring virtio-mem {id}");
+                *(blocks_state.lock().unwrap()) = state.blocks_state.clone();
+                (
+                    state.avail_features,
+                    state.acked_features,
+                    state.config,
+                    true,
+                )
+            } else {
+                let mut avail_features = 1u64 << VIRTIO_F_VERSION_1;
 
-            let mut config = VirtioMemConfig {
-                block_size: VIRTIO_MEM_DEFAULT_BLOCK_SIZE,
-                addr: region.start_addr().raw_value(),
-                region_size: region.len(),
-                usable_region_size: region.len(),
-                plugged_size: 0,
-                requested_size: 0,
-                ..Default::default()
+                let mut config = VirtioMemConfig {
+                    block_size: VIRTIO_MEM_DEFAULT_BLOCK_SIZE,
+                    addr: region.start_addr().raw_value(),
+                    region_size: region.len(),
+                    usable_region_size: region.len(),
+                    plugged_size: 0,
+                    requested_size: 0,
+                    ..Default::default()
+                };
+
+                if initial_size != 0 {
+                    config.resize(initial_size).map_err(io::Error::other)?;
+                }
+
+                if let Some(node_id) = numa_node_id {
+                    avail_features |= 1u64 << VIRTIO_MEM_F_ACPI_PXM;
+                    config.node_id = node_id;
+                }
+
+                // Make sure the virtio-mem configuration complies with the
+                // specification.
+                config.validate().map_err(io::Error::other)?;
+
+                (avail_features, 0, config, false)
             };
-
-            if initial_size != 0 {
-                config.resize(initial_size).map_err(io::Error::other)?;
-            }
-
-            if let Some(node_id) = numa_node_id {
-                avail_features |= 1u64 << VIRTIO_MEM_F_ACPI_PXM;
-                config.node_id = node_id;
-            }
-
-            // Make sure the virtio-mem configuration complies with the
-            // specification.
-            config.validate().map_err(io::Error::other)?;
-
-            (avail_features, 0, config, false)
-        };
 
         let host_fd = region
             .file_offset()
@@ -872,7 +996,9 @@ impl Mem {
         let config = self.config.lock().unwrap();
 
         if config.plugged_size > 0 {
-            for (idx, plugged) in self.blocks_state.lock().unwrap().inner().iter().enumerate() {
+            for (idx, plugged) in
+                self.blocks_state.lock().unwrap().inner().iter().enumerate()
+            {
                 if *plugged {
                     let gpa = config.addr + (idx as u64 * config.block_size);
                     handler
@@ -912,7 +1038,9 @@ impl Mem {
         };
 
         if config.plugged_size > 0 {
-            for (idx, plugged) in self.blocks_state.lock().unwrap().inner().iter().enumerate() {
+            for (idx, plugged) in
+                self.blocks_state.lock().unwrap().inner().iter().enumerate()
+            {
                 if *plugged {
                     let gpa = config.addr + (idx as u64 * config.block_size);
                     handler
@@ -962,7 +1090,11 @@ impl VirtioDevice for Mem {
     }
 
     fn read_config(&self, offset: u64, data: &mut [u8]) {
-        self.read_config_from_slice(self.config.lock().unwrap().as_bytes(), offset, data);
+        self.read_config_from_slice(
+            self.config.lock().unwrap().as_bytes(),
+            offset,
+            data,
+        );
     }
 
     fn activate(&mut self, context: ActivationContext) -> ActivateResult {
@@ -993,7 +1125,8 @@ impl VirtioDevice for Mem {
             dma_mapping_handlers: Arc::clone(&self.dma_mapping_handlers),
         };
 
-        let unplugged_memory_ranges = self.blocks_state.lock().unwrap().memory_ranges(0, false);
+        let unplugged_memory_ranges =
+            self.blocks_state.lock().unwrap().memory_ranges(0, false);
         for range in unplugged_memory_ranges.ranges() {
             handler
                 .discard_memory_range(range.gpa, range.length)
@@ -1067,7 +1200,11 @@ mod tests {
             Ok(())
         }
 
-        fn unmap(&self, iova: u64, size: u64) -> result::Result<(), ExternalDmaMappingError> {
+        fn unmap(
+            &self,
+            iova: u64,
+            size: u64,
+        ) -> result::Result<(), ExternalDmaMappingError> {
             self.unmaps.lock().unwrap().push((iova, size));
             Ok(())
         }
@@ -1077,9 +1214,13 @@ mod tests {
     fn dma_registration_does_not_retain_handler() {
         let region_size = 2 << 30;
         let region = Arc::new(
-            vm_memory::GuestRegionMmap::from_range(GuestAddress(0), region_size as usize, None)
-                .unwrap()
-                .into(),
+            vm_memory::GuestRegionMmap::from_range(
+                GuestAddress(0),
+                region_size as usize,
+                None,
+            )
+            .unwrap()
+            .into(),
         );
         let blocks_state = Arc::new(Mutex::new(BlocksState::new(region_size)));
         let mut mem = Mem::new(

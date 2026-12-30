@@ -9,7 +9,10 @@ use std::result;
 use log::warn;
 use thiserror::Error;
 
-use super::{MacAddr, Tap, TapError, vnet_hdr_len};
+use super::MacAddr;
+use super::Tap;
+use super::TapError;
+use super::vnet_hdr_len;
 
 #[derive(Error, Debug)]
 pub enum Error {
@@ -71,12 +74,15 @@ fn open_tap_rx_q_0(
     flags: Option<i32>,
 ) -> Result<Tap> {
     // Check if the given interface exists before we create it.
-    let tap_exists = if_name.is_some_and(|n| Path::new(&format!("/sys/class/net/{n}")).exists());
+    let tap_exists = if_name
+        .is_some_and(|n| Path::new(&format!("/sys/class/net/{n}")).exists());
 
     let tap = match if_name {
-        Some(name) => Tap::open_named(name, num_rx_q, flags).map_err(|e| Error::TapOpen {
-            if_name: name.to_owned(),
-            source: e,
+        Some(name) => Tap::open_named(name, num_rx_q, flags).map_err(|e| {
+            Error::TapOpen {
+                if_name: name.to_owned(),
+                source: e,
+            }
         })?,
         // Create a new Tap device in Linux, if none was specified.
         None => Tap::new(num_rx_q).map_err(Error::TapCreate)?,
@@ -115,11 +121,12 @@ fn open_tap_rx_q_0(
         source: e,
     })?;
 
-    tap.set_vnet_hdr_size(vnet_hdr_len() as i32)
-        .map_err(|e| Error::TapSetVnetHdrSize {
+    tap.set_vnet_hdr_size(vnet_hdr_len() as i32).map_err(|e| {
+        Error::TapSetVnetHdrSize {
             if_name: tap_name.to_owned(),
             source: e,
-        })?;
+        }
+    })?;
 
     Ok(tap)
 }
@@ -144,21 +151,25 @@ pub fn open_tap(
             // Special handling is required for the first RX queue, such as
             // configuring the device. Subsequent iterations will then use the
             // same device.
-            tap = open_tap_rx_q_0(if_name, ip_addr, netmask, host_mac, mtu, num_rx_q, flags)?;
+            tap = open_tap_rx_q_0(
+                if_name, ip_addr, netmask, host_mac, mtu, num_rx_q, flags,
+            )?;
             // Set the name of the tap device we open in subsequent iterations.
             ifname = tap.if_name_as_str().to_string();
         } else {
-            tap =
-                Tap::open_named(ifname.as_str(), num_rx_q, flags).map_err(|e| Error::TapOpen {
+            tap = Tap::open_named(ifname.as_str(), num_rx_q, flags).map_err(
+                |e| Error::TapOpen {
                     if_name: ifname.clone(),
                     source: e,
-                })?;
+                },
+            )?;
 
-            tap.set_vnet_hdr_size(vnet_hdr_len() as i32)
-                .map_err(|e| Error::TapSetVnetHdrSize {
+            tap.set_vnet_hdr_size(vnet_hdr_len() as i32).map_err(|e| {
+                Error::TapSetVnetHdrSize {
                     if_name: ifname.clone(),
                     source: e,
-                })?;
+                }
+            })?;
         }
         taps.push(tap);
     }
@@ -174,7 +185,8 @@ mod tests {
         let tap = Tap::new(2).unwrap();
         let if_name = tap.if_name_as_str().to_string();
 
-        let taps = open_tap(Some(&if_name), None, None, None, None, 1, None).unwrap();
+        let taps =
+            open_tap(Some(&if_name), None, None, None, None, 1, None).unwrap();
 
         assert_eq!(taps.len(), 1);
         assert_eq!(taps[0].if_name_as_str(), if_name);

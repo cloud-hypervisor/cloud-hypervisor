@@ -2,25 +2,44 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use std::sync::{Arc, Barrier};
+use std::sync::Arc;
+use std::sync::Barrier;
 
-use acpi_tables::{Aml, AmlSink, aml};
+use acpi_tables::Aml;
+use acpi_tables::AmlSink;
+use acpi_tables::aml;
 use jiff::Timestamp;
 use jiff::civil::DateTime;
 use jiff::tz::Offset;
 use log::debug;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
+use serde::Serialize;
 use vm_device::BusDevice;
 use vm_memory::GuestAddress;
-use vm_migration::{ComponentError, Migratable, Pausable, Snapshot, Snapshottable};
-use zerocopy::{FromBytes, Immutable, IntoBytes};
+use vm_migration::ComponentError;
+use vm_migration::Migratable;
+use vm_migration::Pausable;
+use vm_migration::Snapshot;
+use vm_migration::Snapshottable;
+use zerocopy::FromBytes;
+use zerocopy::Immutable;
+use zerocopy::IntoBytes;
 
 pub const ACPI_TAD_MMIO_SIZE: u64 = 20;
 pub const ACPI_TAD_SNAPSHOT_ID: &str = "__acpi_tad";
 const STATUS_OFFSET: u64 = 16;
 
 #[repr(C)]
-#[derive(Clone, Copy, Default, Deserialize, Serialize, FromBytes, Immutable, IntoBytes)]
+#[derive(
+    Clone,
+    Copy,
+    Default,
+    Deserialize,
+    Serialize,
+    FromBytes,
+    Immutable,
+    IntoBytes,
+)]
 struct AcpiTime {
     year: u16,
     month: u8,
@@ -76,7 +95,8 @@ impl BusDevice for AcpiTadDevice {
             let seconds = Timestamp::now()
                 .as_second()
                 .saturating_add(self.state.offset_seconds);
-            let time = Timestamp::from_second(seconds).map(|ts| Offset::UTC.to_datetime(ts));
+            let time = Timestamp::from_second(seconds)
+                .map(|ts| Offset::UTC.to_datetime(ts));
             self.state.time = match time {
                 Ok(time) if time.year() >= 0 => AcpiTime {
                     year: time.year() as u16,
@@ -97,7 +117,12 @@ impl BusDevice for AcpiTadDevice {
         data.copy_from_slice(&self.state.time.as_bytes()[index..index + 4]);
     }
 
-    fn write(&mut self, _base: u64, offset: u64, data: &[u8]) -> Option<Arc<Barrier>> {
+    fn write(
+        &mut self,
+        _base: u64,
+        offset: u64,
+        data: &[u8],
+    ) -> Option<Arc<Barrier>> {
         if data.len() != 4 || offset & 3 != 0 || offset >= STATUS_OFFSET {
             debug!(
                 "Invalid ACPI TAD write: offset {offset}, length {}",
@@ -134,7 +159,8 @@ impl BusDevice for AcpiTadDevice {
         .ok()?;
         let timestamp = Offset::UTC.to_timestamp(datetime).ok()?;
 
-        self.state.offset_seconds = timestamp.as_second() - Timestamp::now().as_second();
+        self.state.offset_seconds =
+            timestamp.as_second() - Timestamp::now().as_second();
         self.state.status = 0;
         None
     }
@@ -148,13 +174,15 @@ impl Aml for AcpiTadDevice {
                 &aml::Name::new("_HID".into(), &"ACPI000E"),
                 &aml::Name::new(
                     "_CRS".into(),
-                    &aml::ResourceTemplate::new(vec![&aml::AddressSpace::new_memory(
-                        aml::AddressSpaceCacheable::NotCacheable,
-                        true,
-                        self.address.0,
-                        self.address.0 + ACPI_TAD_MMIO_SIZE - 1,
-                        None,
-                    )]),
+                    &aml::ResourceTemplate::new(vec![
+                        &aml::AddressSpace::new_memory(
+                            aml::AddressSpaceCacheable::NotCacheable,
+                            true,
+                            self.address.0,
+                            self.address.0 + ACPI_TAD_MMIO_SIZE - 1,
+                            None,
+                        ),
+                    ]),
                 ),
                 &aml::OpRegion::new(
                     "RTCR".into(),
@@ -173,14 +201,22 @@ impl Aml for AcpiTadDevice {
                     ],
                 ),
                 &aml::Mutex::new("RTLK".into(), 0),
-                &aml::Method::new("_GCP".into(), 0, false, vec![&aml::Return::new(&4usize)]),
+                &aml::Method::new(
+                    "_GCP".into(),
+                    0,
+                    false,
+                    vec![&aml::Return::new(&4usize)],
+                ),
                 &aml::Method::new(
                     "_GRT".into(),
                     0,
                     true,
                     vec![
                         &aml::Acquire::new("RTLK".into(), 0xffff),
-                        &aml::Store::new(&aml::Local(0), &aml::Path::new("RTIM")),
+                        &aml::Store::new(
+                            &aml::Local(0),
+                            &aml::Path::new("RTIM"),
+                        ),
                         &aml::Release::new("RTLK".into()),
                         &aml::Return::new(&aml::Local(0)),
                     ],
@@ -192,7 +228,10 @@ impl Aml for AcpiTadDevice {
                     vec![
                         &aml::Acquire::new("RTLK".into(), 0xffff),
                         &aml::Store::new(&aml::Path::new("RTIM"), &aml::Arg(0)),
-                        &aml::Store::new(&aml::Local(0), &aml::Path::new("RSTA")),
+                        &aml::Store::new(
+                            &aml::Local(0),
+                            &aml::Path::new("RSTA"),
+                        ),
                         &aml::Release::new("RTLK".into()),
                         &aml::Return::new(&aml::Local(0)),
                     ],

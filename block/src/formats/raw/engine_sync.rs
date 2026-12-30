@@ -6,11 +6,16 @@
 
 use vmm_sys_util::eventfd::EventFd;
 
-use crate::async_io::{
-    AsyncIo, AsyncIoCompletion, AsyncIoError, AsyncIoOperation, AsyncIoResult, CompletionCommon,
-};
-use crate::sparse::{punch_hole, write_zeroes};
-use crate::{AlignedFile, is_block_device};
+use crate::AlignedFile;
+use crate::async_io::AsyncIo;
+use crate::async_io::AsyncIoCompletion;
+use crate::async_io::AsyncIoError;
+use crate::async_io::AsyncIoOperation;
+use crate::async_io::AsyncIoResult;
+use crate::async_io::CompletionCommon;
+use crate::is_block_device;
+use crate::sparse::punch_hole;
+use crate::sparse::write_zeroes;
 
 pub(crate) struct RawSync {
     raw_file: AlignedFile,
@@ -41,7 +46,10 @@ impl AsyncIo for RawSync {
         self.alignment
     }
 
-    fn submit_data_operation(&mut self, op: AsyncIoOperation) -> AsyncIoResult<()> {
+    fn submit_data_operation(
+        &mut self,
+        op: AsyncIoOperation,
+    ) -> AsyncIoResult<()> {
         let is_read = op.is_read();
         let iovecs = op.iovecs();
         let offset = op.offset() as u64;
@@ -78,7 +86,12 @@ impl AsyncIo for RawSync {
         self.completions.next_completed()
     }
 
-    fn punch_hole(&mut self, offset: u64, length: u64, user_data: u64) -> AsyncIoResult<()> {
+    fn punch_hole(
+        &mut self,
+        offset: u64,
+        length: u64,
+        user_data: u64,
+    ) -> AsyncIoResult<()> {
         punch_hole(
             self.raw_file.file_mut(),
             self.is_block_device,
@@ -91,7 +104,12 @@ impl AsyncIo for RawSync {
         Ok(())
     }
 
-    fn write_zeroes(&mut self, offset: u64, length: u64, user_data: u64) -> AsyncIoResult<()> {
+    fn write_zeroes(
+        &mut self,
+        offset: u64,
+        length: u64,
+        user_data: u64,
+    ) -> AsyncIoResult<()> {
         write_zeroes(
             self.raw_file.file_mut(),
             self.is_block_device,
@@ -116,7 +134,8 @@ mod tests {
     fn test_punch_hole() {
         let temp_file = TempFile::new().unwrap();
         let mut file = temp_file.into_file();
-        let mut async_io = RawSync::new(AlignedFile::new(file.try_clone().unwrap(), false));
+        let mut async_io =
+            RawSync::new(AlignedFile::new(file.try_clone().unwrap(), false));
         test_helpers::test_punch_hole(&mut async_io, &mut file);
     }
 
@@ -124,7 +143,8 @@ mod tests {
     fn test_write_zeroes() {
         let temp_file = TempFile::new().unwrap();
         let mut file = temp_file.into_file();
-        let mut async_io = RawSync::new(AlignedFile::new(file.try_clone().unwrap(), false));
+        let mut async_io =
+            RawSync::new(AlignedFile::new(file.try_clone().unwrap(), false));
         test_helpers::test_write_zeroes(&mut async_io, &mut file);
     }
 
@@ -132,7 +152,11 @@ mod tests {
     fn test_punch_hole_multiple_operations() {
         let temp_file = TempFile::new().unwrap();
         let mut file = temp_file.into_file();
-        let mut async_io = RawSync::new(AlignedFile::new(file.try_clone().unwrap(), false));
-        test_helpers::test_punch_hole_multiple_operations(&mut async_io, &mut file);
+        let mut async_io =
+            RawSync::new(AlignedFile::new(file.try_clone().unwrap(), false));
+        test_helpers::test_punch_hole_multiple_operations(
+            &mut async_io,
+            &mut file,
+        );
     }
 }

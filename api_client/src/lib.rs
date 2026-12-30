@@ -3,9 +3,12 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 
-use std::io::{self, Read, Write};
+use std::io::Read;
+use std::io::Write;
+use std::io::{self};
+use std::num;
 use std::os::unix::io::RawFd;
-use std::{num, str};
+use std::str;
 
 use thiserror::Error;
 use vmm_sys_util::errno;
@@ -26,9 +29,11 @@ pub enum Error {
     #[error("Server responded with error {0:?}: {1:?}")]
     ServerResponse(
         StatusCode,
-        // TODO: Move `api` module from `vmm` to dedicated crate and use a common type definition
+        // TODO: Move `api` module from `vmm` to dedicated crate and use a
+        // common type definition
         Option<
-            String, /* Untyped: Currently Vec<String> of error messages from top to root cause */
+            String, /* Untyped: Currently Vec<String> of error messages from
+                     * top to root cause */
         >,
     ),
 }
@@ -111,11 +116,17 @@ fn parse_http_response(socket: &mut dyn Read) -> Result<Option<String>, Error> {
             body_offset = Some(o + "\r\n\r\n".len());
 
             // With all headers available we can see if there is any body
-            content_length = if let Some(length) = get_header(&res, "Content-Length") {
-                Some(length.trim().parse().map_err(Error::ContentLengthParsing)?)
-            } else {
-                None
-            };
+            content_length =
+                if let Some(length) = get_header(&res, "Content-Length") {
+                    Some(
+                        length
+                            .trim()
+                            .parse()
+                            .map_err(Error::ContentLengthParsing)?,
+                    )
+                } else {
+                    None
+                };
 
             if content_length.is_none() {
                 break;
@@ -129,7 +140,8 @@ fn parse_http_response(socket: &mut dyn Read) -> Result<Option<String>, Error> {
             break;
         }
     }
-    let body_string = content_length.and(body_offset.map(|o| String::from(&res[o..])));
+    let body_string =
+        content_length.and(body_offset.map(|o| String::from(&res[o..])));
     let status_code = get_status_code(&res)?;
 
     if status_code.is_server_error() {
@@ -141,7 +153,9 @@ fn parse_http_response(socket: &mut dyn Read) -> Result<Option<String>, Error> {
 
 /// Make an API request using the fully qualified command name.
 /// For example, full_command could be "vm.create" or "vmm.ping".
-pub fn simple_api_full_command_with_fds_and_response<T: Read + Write + ScmSocket>(
+pub fn simple_api_full_command_with_fds_and_response<
+    T: Read + Write + ScmSocket,
+>(
     socket: &mut T,
     method: &str,
     full_command: &str,
@@ -160,7 +174,10 @@ pub fn simple_api_full_command_with_fds_and_response<T: Read + Write + ScmSocket
 
     if let Some(request_body) = request_body {
         socket
-            .write_all(format!("Content-Length: {}\r\n", request_body.len()).as_bytes())
+            .write_all(
+                format!("Content-Length: {}\r\n", request_body.len())
+                    .as_bytes(),
+            )
             .map_err(Error::Socket)?;
     }
 
@@ -205,7 +222,13 @@ pub fn simple_api_full_command<T: Read + Write + ScmSocket>(
     full_command: &str,
     request_body: Option<&str>,
 ) -> Result<(), Error> {
-    simple_api_full_command_with_fds(socket, method, full_command, request_body, &[])
+    simple_api_full_command_with_fds(
+        socket,
+        method,
+        full_command,
+        request_body,
+        &[],
+    )
 }
 
 pub fn simple_api_command_with_fds<T: Read + Write + ScmSocket>(
@@ -219,7 +242,13 @@ pub fn simple_api_command_with_fds<T: Read + Write + ScmSocket>(
     // simple_api_full_command().
     let full_command = format!("vm.{c}");
 
-    simple_api_full_command_with_fds(socket, method, &full_command, request_body, request_fds)
+    simple_api_full_command_with_fds(
+        socket,
+        method,
+        &full_command,
+        request_body,
+        request_fds,
+    )
 }
 
 pub fn simple_api_command<T: Read + Write + ScmSocket>(

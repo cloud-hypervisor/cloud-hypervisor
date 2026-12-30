@@ -18,9 +18,17 @@ use self::engine_aio::RawAio;
 use self::engine_sync::RawSync;
 #[cfg(feature = "io_uring")]
 use self::engine_uring::RawAsync;
-use crate::async_io::{AsyncIo, BorrowedDiskFd, DiskFileError};
-use crate::error::{BlockError, BlockErrorKind, BlockResult};
-use crate::{AlignedFile, DiskTopology, disk_file, probe_sparse_support, query_device_size};
+use crate::AlignedFile;
+use crate::DiskTopology;
+use crate::async_io::AsyncIo;
+use crate::async_io::BorrowedDiskFd;
+use crate::async_io::DiskFileError;
+use crate::disk_file;
+use crate::error::BlockError;
+use crate::error::BlockErrorKind;
+use crate::error::BlockResult;
+use crate::probe_sparse_support;
+use crate::query_device_size;
 
 mod engine_aio;
 pub(crate) mod engine_sync;
@@ -68,7 +76,9 @@ impl disk_file::DiskSize for RawDisk {
     fn logical_size(&self) -> BlockResult<u64> {
         query_device_size(&self.file)
             .map(|(logical_size, _)| logical_size)
-            .map_err(|e| BlockError::new(BlockErrorKind::Io, DiskFileError::Size(e)))
+            .map_err(|e| {
+                BlockError::new(BlockErrorKind::Io, DiskFileError::Size(e))
+            })
     }
 }
 
@@ -76,7 +86,9 @@ impl disk_file::PhysicalSize for RawDisk {
     fn physical_size(&self) -> BlockResult<u64> {
         query_device_size(&self.file)
             .map(|(_, physical_size)| physical_size)
-            .map_err(|e| BlockError::new(BlockErrorKind::Io, DiskFileError::Size(e)))
+            .map_err(|e| {
+                BlockError::new(BlockErrorKind::Io, DiskFileError::Size(e))
+            })
     }
 }
 
@@ -101,8 +113,9 @@ impl disk_file::SparseCapable for RawDisk {
     }
 
     fn punch_hole_zeroes_data(&self) -> bool {
-        // On a regular file, punch_hole() creates a hole that reads back as zeroes.
-        // On a block device, punch_hole() issues BLKDISCARD, which can leave old data readable.
+        // On a regular file, punch_hole() creates a hole that reads back as
+        // zeroes. On a block device, punch_hole() issues BLKDISCARD,
+        // which can leave old data readable.
         self.file
             .metadata()
             .is_ok_and(|metadata| metadata.is_file())
@@ -111,16 +124,20 @@ impl disk_file::SparseCapable for RawDisk {
 
 impl disk_file::Resizable for RawDisk {
     fn resize(&mut self, size: u64) -> BlockResult<()> {
-        let fd_metadata = self
-            .file
-            .metadata()
-            .map_err(|e| BlockError::new(BlockErrorKind::Io, DiskFileError::ResizeError(e)))?;
+        let fd_metadata = self.file.metadata().map_err(|e| {
+            BlockError::new(BlockErrorKind::Io, DiskFileError::ResizeError(e))
+        })?;
 
         if fd_metadata.file_type().is_block_device() {
             // Block devices cannot be resized via ftruncate; they are resized
             // externally (LVM, losetup, etc.). Verify the size matches.
-            let (actual_size, _) = query_device_size(&self.file)
-                .map_err(|e| BlockError::new(BlockErrorKind::Io, DiskFileError::ResizeError(e)))?;
+            let (actual_size, _) =
+                query_device_size(&self.file).map_err(|e| {
+                    BlockError::new(
+                        BlockErrorKind::Io,
+                        DiskFileError::ResizeError(e),
+                    )
+                })?;
             if actual_size != size {
                 return Err(BlockError::new(
                     BlockErrorKind::Io,
@@ -131,9 +148,12 @@ impl disk_file::Resizable for RawDisk {
             }
             Ok(())
         } else {
-            self.file
-                .set_len(size)
-                .map_err(|e| BlockError::new(BlockErrorKind::Io, DiskFileError::ResizeError(e)))
+            self.file.set_len(size).map_err(|e| {
+                BlockError::new(
+                    BlockErrorKind::Io,
+                    DiskFileError::ResizeError(e),
+                )
+            })
         }
     }
 }
@@ -144,10 +164,9 @@ impl disk_file::DiskFile for RawDisk {}
 
 impl disk_file::AsyncDiskFile for RawDisk {
     fn try_clone(&self) -> BlockResult<Box<dyn disk_file::AsyncDiskFile>> {
-        let file = self
-            .file
-            .try_clone()
-            .map_err(|e| BlockError::new(BlockErrorKind::Io, DiskFileError::Clone(e)))?;
+        let file = self.file.try_clone().map_err(|e| {
+            BlockError::new(BlockErrorKind::Io, DiskFileError::Clone(e))
+        })?;
         Ok(Box::new(RawDisk {
             file,
             backend: self.backend,
@@ -155,16 +174,24 @@ impl disk_file::AsyncDiskFile for RawDisk {
         }))
     }
 
-    fn create_async_io(&self, ring_depth: u32) -> BlockResult<Box<dyn AsyncIo>> {
-        let file = self
-            .file
-            .try_clone()
-            .map_err(|e| BlockError::new(BlockErrorKind::Io, DiskFileError::Clone(e)))?;
+    fn create_async_io(
+        &self,
+        ring_depth: u32,
+    ) -> BlockResult<Box<dyn AsyncIo>> {
+        let file = self.file.try_clone().map_err(|e| {
+            BlockError::new(BlockErrorKind::Io, DiskFileError::Clone(e))
+        })?;
         match self.backend {
-            RawBackend::Sync => Ok(Box::new(RawSync::new(AlignedFile::new(file, self.direct)))),
+            RawBackend::Sync => {
+                Ok(Box::new(RawSync::new(AlignedFile::new(file, self.direct))))
+            }
             #[cfg(feature = "io_uring")]
-            RawBackend::IoUring => Ok(Box::new(RawAsync::new(file, self.direct, ring_depth)?)),
-            RawBackend::Aio => Ok(Box::new(RawAio::new(file, self.direct, ring_depth)?)),
+            RawBackend::IoUring => {
+                Ok(Box::new(RawAsync::new(file, self.direct, ring_depth)?))
+            }
+            RawBackend::Aio => {
+                Ok(Box::new(RawAio::new(file, self.direct, ring_depth)?))
+            }
         }
     }
 }
@@ -172,23 +199,32 @@ impl disk_file::AsyncDiskFile for RawDisk {
 #[cfg(test)]
 mod tests {
     use std::fs::File;
-    use std::os::unix::fs::{FileExt, MetadataExt};
+    use std::os::unix::fs::FileExt;
+    use std::os::unix::fs::MetadataExt;
     use std::sync::Arc;
 
-    use virtio_bindings::virtio_blk::{
-        VIRTIO_BLK_T_DISCARD, VIRTIO_BLK_T_WRITE_ZEROES, VIRTIO_BLK_WRITE_ZEROES_FLAG_UNMAP,
-    };
-    use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
+    use virtio_bindings::virtio_blk::VIRTIO_BLK_T_DISCARD;
+    use virtio_bindings::virtio_blk::VIRTIO_BLK_T_WRITE_ZEROES;
+    use virtio_bindings::virtio_blk::VIRTIO_BLK_WRITE_ZEROES_FLAG_UNMAP;
+    use vm_memory::Bytes;
+    use vm_memory::GuestAddress;
+    use vm_memory::GuestMemoryMmap;
     use vmm_sys_util::tempfile::TempFile;
 
     use super::*;
+    use crate::ImageType;
+    use crate::SECTOR_SIZE;
     use crate::async_io::AsyncIo;
-    use crate::disk_file::{AsyncDiskFile, DiskSize, PhysicalSize, Resizable};
-    use crate::factory::{DiskOpenOptions, open_disk};
-    use crate::test_util::{
-        IoMode, check_aligned_io_4k, check_direct_io_4k, execute_virtio_blk_request,
-    };
-    use crate::{ImageType, SECTOR_SIZE};
+    use crate::disk_file::AsyncDiskFile;
+    use crate::disk_file::DiskSize;
+    use crate::disk_file::PhysicalSize;
+    use crate::disk_file::Resizable;
+    use crate::factory::DiskOpenOptions;
+    use crate::factory::open_disk;
+    use crate::test_util::IoMode;
+    use crate::test_util::check_aligned_io_4k;
+    use crate::test_util::check_direct_io_4k;
+    use crate::test_util::execute_virtio_blk_request;
 
     const TEST_SIZE: u64 = 0x1122_3344;
 
@@ -233,7 +269,8 @@ mod tests {
         assert_eq!(metadata.len(), SIZE);
         let allocated = metadata.blocks() * STAT_BLOCK_BYTES;
         let block_size = metadata.blksize();
-        let max_allocated = SIZE.div_ceil(block_size) * block_size + 16 * block_size;
+        let max_allocated =
+            SIZE.div_ceil(block_size) * block_size + 16 * block_size;
         assert!(
             (SIZE..=max_allocated).contains(&allocated),
             "Expected {SIZE} to {max_allocated} allocated bytes, got {allocated}"
@@ -247,9 +284,13 @@ mod tests {
             .write_all_at(&vec![0xA5; 4 * REGION], 0)
             .unwrap();
         file.as_file().sync_all().unwrap();
-        let disk = RawDisk::new(file.as_file().try_clone().unwrap(), backend, false);
+        let disk =
+            RawDisk::new(file.as_file().try_clone().unwrap(), backend, false);
         let mut io = disk.create_async_io(4).unwrap();
-        let mem = Arc::new(GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap());
+        let mem = Arc::new(
+            GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x10000)])
+                .unwrap(),
+        );
         let payload = GuestAddress(0xa000);
 
         for (index, (request_type, flags)) in [
@@ -282,7 +323,9 @@ mod tests {
                 (4 * REGION) as u64,
                 index as u64,
             );
-            assert!(file.as_file().metadata().unwrap().blocks() < blocks_before);
+            assert!(
+                file.as_file().metadata().unwrap().blocks() < blocks_before
+            );
         }
 
         let mut data = vec![0; 4 * REGION];
@@ -321,7 +364,10 @@ mod tests {
         assert_eq!(disk.logical_size().unwrap(), TEST_SIZE);
     }
 
-    fn assert_async_io_from_dyn(disk: &dyn AsyncDiskFile, expect_backend: RawBackend) {
+    fn assert_async_io_from_dyn(
+        disk: &dyn AsyncDiskFile,
+        expect_backend: RawBackend,
+    ) {
         let io: Box<dyn AsyncIo> = disk.create_async_io(128).unwrap();
         let expected_batch_requests = expect_backend != RawBackend::Sync;
         assert_eq!(io.batch_requests_enabled(), expected_batch_requests);

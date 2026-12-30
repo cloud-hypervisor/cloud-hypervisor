@@ -7,32 +7,80 @@
 use std::env::consts;
 
 use hypervisor::HypervisorType;
-use libc::{
-    BLKIOMIN, BLKIOOPT, BLKPBSZGET, BLKSSZGET, FICLONERANGE, FIOCLEX, FIONBIO, SIOCGIFFLAGS,
-    SIOCGIFHWADDR, SIOCGIFINDEX, SIOCGIFMTU, SIOCSIFADDR, SIOCSIFFLAGS, SIOCSIFHWADDR, SIOCSIFMTU,
-    SIOCSIFNETMASK, TCGETS, TCGETS2, TCSETS, TCSETS2, TIOCGPGRP, TIOCGPTPEER, TIOCGWINSZ,
-    TIOCSCTTY, TIOCSPGRP, TIOCSPTLCK, TUNGETFEATURES, TUNGETIFF, TUNSETIFF, TUNSETOFFLOAD,
-    TUNSETQUEUE, TUNSETVNETHDRSZ,
-};
-use seccompiler::SeccompCmpOp::{Eq, MaskedEq};
-use seccompiler::{
-    BackendError, BpfProgram, Error, SeccompAction, SeccompCmpArgLen as ArgLen,
-    SeccompCondition as Cond, SeccompFilter, SeccompRule,
-};
-use vhost::vhost_kern::vhost_binding::{
-    VHOST_GET_BACKEND_FEATURES, VHOST_GET_FEATURES, VHOST_SET_BACKEND_FEATURES, VHOST_SET_FEATURES,
-    VHOST_SET_OWNER, VHOST_SET_VRING_ADDR, VHOST_SET_VRING_BASE, VHOST_SET_VRING_CALL,
-    VHOST_SET_VRING_KICK, VHOST_SET_VRING_NUM, VHOST_VDPA_GET_CONFIG, VHOST_VDPA_GET_CONFIG_SIZE,
-    VHOST_VDPA_GET_DEVICE_ID, VHOST_VDPA_GET_IOVA_RANGE, VHOST_VDPA_GET_STATUS,
-    VHOST_VDPA_GET_VRING_NUM, VHOST_VDPA_SET_CONFIG, VHOST_VDPA_SET_CONFIG_CALL,
-    VHOST_VDPA_SET_STATUS, VHOST_VDPA_SET_VRING_ENABLE, VHOST_VDPA_SUSPEND,
-};
+use libc::BLKIOMIN;
+use libc::BLKIOOPT;
+use libc::BLKPBSZGET;
+use libc::BLKSSZGET;
+use libc::FICLONERANGE;
+use libc::FIOCLEX;
+use libc::FIONBIO;
+use libc::SIOCGIFFLAGS;
+use libc::SIOCGIFHWADDR;
+use libc::SIOCGIFINDEX;
+use libc::SIOCGIFMTU;
+use libc::SIOCSIFADDR;
+use libc::SIOCSIFFLAGS;
+use libc::SIOCSIFHWADDR;
+use libc::SIOCSIFMTU;
+use libc::SIOCSIFNETMASK;
+use libc::TCGETS;
+use libc::TCGETS2;
+use libc::TCSETS;
+use libc::TCSETS2;
+use libc::TIOCGPGRP;
+use libc::TIOCGPTPEER;
+use libc::TIOCGWINSZ;
+use libc::TIOCSCTTY;
+use libc::TIOCSPGRP;
+use libc::TIOCSPTLCK;
+use libc::TUNGETFEATURES;
+use libc::TUNGETIFF;
+use libc::TUNSETIFF;
+use libc::TUNSETOFFLOAD;
+use libc::TUNSETQUEUE;
+use libc::TUNSETVNETHDRSZ;
+use seccompiler::BackendError;
+use seccompiler::BpfProgram;
+use seccompiler::Error;
+use seccompiler::SeccompAction;
+use seccompiler::SeccompCmpArgLen as ArgLen;
+use seccompiler::SeccompCmpOp::Eq;
+use seccompiler::SeccompCmpOp::MaskedEq;
+use seccompiler::SeccompCondition as Cond;
+use seccompiler::SeccompFilter;
+use seccompiler::SeccompRule;
+use vhost::vhost_kern::vhost_binding::VHOST_GET_BACKEND_FEATURES;
+use vhost::vhost_kern::vhost_binding::VHOST_GET_FEATURES;
+use vhost::vhost_kern::vhost_binding::VHOST_SET_BACKEND_FEATURES;
+use vhost::vhost_kern::vhost_binding::VHOST_SET_FEATURES;
+use vhost::vhost_kern::vhost_binding::VHOST_SET_OWNER;
+use vhost::vhost_kern::vhost_binding::VHOST_SET_VRING_ADDR;
+use vhost::vhost_kern::vhost_binding::VHOST_SET_VRING_BASE;
+use vhost::vhost_kern::vhost_binding::VHOST_SET_VRING_CALL;
+use vhost::vhost_kern::vhost_binding::VHOST_SET_VRING_KICK;
+use vhost::vhost_kern::vhost_binding::VHOST_SET_VRING_NUM;
+use vhost::vhost_kern::vhost_binding::VHOST_VDPA_GET_CONFIG;
+use vhost::vhost_kern::vhost_binding::VHOST_VDPA_GET_CONFIG_SIZE;
+use vhost::vhost_kern::vhost_binding::VHOST_VDPA_GET_DEVICE_ID;
+use vhost::vhost_kern::vhost_binding::VHOST_VDPA_GET_IOVA_RANGE;
+use vhost::vhost_kern::vhost_binding::VHOST_VDPA_GET_STATUS;
+use vhost::vhost_kern::vhost_binding::VHOST_VDPA_GET_VRING_NUM;
+use vhost::vhost_kern::vhost_binding::VHOST_VDPA_SET_CONFIG;
+use vhost::vhost_kern::vhost_binding::VHOST_VDPA_SET_CONFIG_CALL;
+use vhost::vhost_kern::vhost_binding::VHOST_VDPA_SET_STATUS;
+use vhost::vhost_kern::vhost_binding::VHOST_VDPA_SET_VRING_ENABLE;
+use vhost::vhost_kern::vhost_binding::VHOST_VDPA_SUSPEND;
 use virtio_devices::vdpa::VHOST_VDPA_RESUME;
 
-use crate::userfaultfd::{
-    UFFDIO_API, UFFDIO_CONTINUE, UFFDIO_COPY, UFFDIO_POISON, UFFDIO_REGISTER, UFFDIO_UNREGISTER,
-    UFFDIO_WAKE, UFFDIO_ZEROPAGE, USERFAULTFD_IOC_NEW,
-};
+use crate::userfaultfd::UFFDIO_API;
+use crate::userfaultfd::UFFDIO_CONTINUE;
+use crate::userfaultfd::UFFDIO_COPY;
+use crate::userfaultfd::UFFDIO_POISON;
+use crate::userfaultfd::UFFDIO_REGISTER;
+use crate::userfaultfd::UFFDIO_UNREGISTER;
+use crate::userfaultfd::UFFDIO_WAKE;
+use crate::userfaultfd::UFFDIO_ZEROPAGE;
+use crate::userfaultfd::USERFAULTFD_IOC_NEW;
 
 #[derive(Copy, Clone)]
 pub enum Thread {
@@ -54,8 +102,9 @@ pub enum Thread {
     MigrateSendPostcopy,
 }
 
-/// Shorthand for chaining `SeccompCondition`s with the `and` operator  in a `SeccompRule`.
-/// The rule will take the `Allow` action if _all_ the conditions are true.
+/// Shorthand for chaining `SeccompCondition`s with the `and` operator  in a
+/// `SeccompRule`. The rule will take the `Allow` action if _all_ the conditions
+/// are true.
 ///
 /// [`SeccompCondition`]: struct.SeccompCondition.html
 /// [`SeccompRule`]: struct.SeccompRule.html
@@ -63,7 +112,8 @@ macro_rules! and {
     ($($x:expr),*) => (SeccompRule::new(vec![$($x),*]).unwrap())
 }
 
-/// Shorthand for chaining `SeccompRule`s with the `or` operator in a `SeccompFilter`.
+/// Shorthand for chaining `SeccompRule`s with the `or` operator in a
+/// `SeccompFilter`.
 ///
 /// [`SeccompFilter`]: struct.SeccompFilter.html
 /// [`SeccompRule`]: struct.SeccompRule.html
@@ -157,14 +207,16 @@ const BLKDISCARD: u64 = 0x1277; // _IO(0x12, 119)
 const BLKZEROOUT: u64 = 0x127f; // _IO(0x12, 127)
 const BLKGETSIZE64: u64 = 0x80081272; // _IOR(0x12, 114, size_t)
 
-// MSHV IOCTL code. This is unstable until the kernel code has been declared stable.
+// MSHV IOCTL code. This is unstable until the kernel code has been declared
+// stable.
 #[cfg(feature = "mshv")]
 use hypervisor::mshv::mshv_ioctls::*;
 #[cfg(feature = "kvm")]
 use kvm::*;
 
 #[cfg(feature = "mshv")]
-fn create_vmm_ioctl_seccomp_rule_common_mshv() -> Result<Vec<SeccompRule>, BackendError> {
+fn create_vmm_ioctl_seccomp_rule_common_mshv()
+-> Result<Vec<SeccompRule>, BackendError> {
     Ok(or![
         and![Cond::new(1, ArgLen::Dword, Eq, MSHV_CREATE_PARTITION())?],
         and![Cond::new(
@@ -253,7 +305,8 @@ fn create_vmm_ioctl_seccomp_rule_common_mshv() -> Result<Vec<SeccompRule>, Backe
 }
 
 #[cfg(feature = "kvm")]
-fn create_vmm_ioctl_seccomp_rule_common_kvm() -> Result<Vec<SeccompRule>, BackendError> {
+fn create_vmm_ioctl_seccomp_rule_common_kvm()
+-> Result<Vec<SeccompRule>, BackendError> {
     Ok(or![
         and![Cond::new(1, ArgLen::Dword, Eq, KVM_CHECK_EXTENSION)?],
         and![Cond::new(1, ArgLen::Dword, Eq, KVM_CREATE_DEVICE,)?],
@@ -299,7 +352,8 @@ fn create_vmm_ioctl_seccomp_rule_common_kvm() -> Result<Vec<SeccompRule>, Backen
     ])
 }
 
-fn create_vmm_ioctl_seccomp_rule_iommufd() -> Result<Vec<SeccompRule>, BackendError> {
+fn create_vmm_ioctl_seccomp_rule_iommufd()
+-> Result<Vec<SeccompRule>, BackendError> {
     use iommufd::*;
     Ok(or![
         and![Cond::new(1, ArgLen::Dword, Eq, IOMMU_DESTROY)?],
@@ -464,7 +518,8 @@ fn create_vmm_ioctl_seccomp_rule_common(
         and![Cond::new(1, ArgLen::Dword, Eq, USERFAULTFD_IOC_NEW)?],
     ];
 
-    let hypervisor_rules = create_vmm_ioctl_seccomp_rule_hypervisor(hypervisor_type)?;
+    let hypervisor_rules =
+        create_vmm_ioctl_seccomp_rule_hypervisor(hypervisor_type)?;
     common_rules.extend(hypervisor_rules);
 
     let iommufd_rules = create_vmm_ioctl_seccomp_rule_iommufd()?;
@@ -474,7 +529,8 @@ fn create_vmm_ioctl_seccomp_rule_common(
 }
 
 #[cfg(all(target_arch = "x86_64", feature = "kvm"))]
-fn create_vmm_ioctl_seccomp_rule_kvm() -> Result<Vec<SeccompRule>, BackendError> {
+fn create_vmm_ioctl_seccomp_rule_kvm() -> Result<Vec<SeccompRule>, BackendError>
+{
     const KVM_CREATE_PIT2: u64 = 0x4040_ae77;
     const KVM_GET_CLOCK: u64 = 0x8030_ae7c;
     const KVM_GET_CPUID2: u64 = 0xc008_ae91;
@@ -503,7 +559,8 @@ fn create_vmm_ioctl_seccomp_rule_kvm() -> Result<Vec<SeccompRule>, BackendError>
     const KVM_SET_GUEST_DEBUG: u64 = 0x4048_ae9b;
     const KVM_TRANSLATE: u64 = 0xc018_ae85;
 
-    let common_rules = create_vmm_ioctl_seccomp_rule_common(HypervisorType::Kvm)?;
+    let common_rules =
+        create_vmm_ioctl_seccomp_rule_common(HypervisorType::Kvm)?;
     let mut arch_rules = or![
         and![Cond::new(1, ArgLen::Dword, Eq, KVM_CREATE_PIT2)?],
         and![Cond::new(1, ArgLen::Dword, Eq, KVM_GET_CLOCK,)?],
@@ -544,13 +601,15 @@ fn create_vmm_ioctl_seccomp_rule_kvm() -> Result<Vec<SeccompRule>, BackendError>
 }
 
 #[cfg(all(target_arch = "aarch64", feature = "kvm"))]
-fn create_vmm_ioctl_seccomp_rule_kvm() -> Result<Vec<SeccompRule>, BackendError> {
+fn create_vmm_ioctl_seccomp_rule_kvm() -> Result<Vec<SeccompRule>, BackendError>
+{
     const KVM_ARM_PREFERRED_TARGET: u64 = 0x8020_aeaf;
     const KVM_ARM_VCPU_INIT: u64 = 0x4020_aeae;
     const KVM_SET_GUEST_DEBUG: u64 = 0x4208_ae9b;
     const KVM_ARM_VCPU_FINALIZE: u64 = 0x4004_aec2;
 
-    let common_rules = create_vmm_ioctl_seccomp_rule_common(HypervisorType::Kvm)?;
+    let common_rules =
+        create_vmm_ioctl_seccomp_rule_common(HypervisorType::Kvm)?;
     let mut arch_rules = or![
         and![Cond::new(1, ArgLen::Dword, Eq, KVM_ARM_PREFERRED_TARGET,)?],
         and![Cond::new(1, ArgLen::Dword, Eq, KVM_ARM_VCPU_INIT,)?],
@@ -563,13 +622,16 @@ fn create_vmm_ioctl_seccomp_rule_kvm() -> Result<Vec<SeccompRule>, BackendError>
 }
 
 #[cfg(all(target_arch = "riscv64", feature = "kvm"))]
-fn create_vmm_ioctl_seccomp_rule_kvm() -> Result<Vec<SeccompRule>, BackendError> {
-    let common_rules = create_vmm_ioctl_seccomp_rule_common(HypervisorType::Kvm)?;
+fn create_vmm_ioctl_seccomp_rule_kvm() -> Result<Vec<SeccompRule>, BackendError>
+{
+    let common_rules =
+        create_vmm_ioctl_seccomp_rule_common(HypervisorType::Kvm)?;
     Ok(common_rules)
 }
 
 #[cfg(feature = "mshv")]
-fn create_vmm_ioctl_seccomp_rule_mshv() -> Result<Vec<SeccompRule>, BackendError> {
+fn create_vmm_ioctl_seccomp_rule_mshv() -> Result<Vec<SeccompRule>, BackendError>
+{
     create_vmm_ioctl_seccomp_rule_common(HypervisorType::Mshv)
 }
 
@@ -588,7 +650,8 @@ fn create_api_ioctl_seccomp_rule() -> Result<Vec<SeccompRule>, BackendError> {
     Ok(or![and![Cond::new(1, ArgLen::Dword, Eq, FIONBIO as _)?]])
 }
 
-fn create_serial_manager_ioctl_seccomp_rule() -> Result<Vec<SeccompRule>, BackendError> {
+fn create_serial_manager_ioctl_seccomp_rule()
+-> Result<Vec<SeccompRule>, BackendError> {
     Ok(or![and![Cond::new(1, ArgLen::Dword, Eq, FIONBIO as _)?]])
 }
 
@@ -607,7 +670,8 @@ fn common_thread_rules() -> Result<Vec<(i64, Vec<SeccompRule>)>, BackendError> {
     ])
 }
 
-fn create_signal_handler_ioctl_seccomp_rule() -> Result<Vec<SeccompRule>, BackendError> {
+fn create_signal_handler_ioctl_seccomp_rule()
+-> Result<Vec<SeccompRule>, BackendError> {
     Ok(or![
         and![Cond::new(1, ArgLen::Dword, Eq, TCGETS as _)?],
         and![Cond::new(1, ArgLen::Dword, Eq, TCGETS2 as _)?],
@@ -617,7 +681,8 @@ fn create_signal_handler_ioctl_seccomp_rule() -> Result<Vec<SeccompRule>, Backen
     ])
 }
 
-fn signal_handler_thread_rules() -> Result<Vec<(i64, Vec<SeccompRule>)>, BackendError> {
+fn signal_handler_thread_rules()
+-> Result<Vec<(i64, Vec<SeccompRule>)>, BackendError> {
     Ok(vec![
         (libc::SYS_brk, vec![]),
         (libc::SYS_clock_gettime, vec![]),
@@ -642,7 +707,8 @@ fn signal_handler_thread_rules() -> Result<Vec<(i64, Vec<SeccompRule>)>, Backend
     ])
 }
 
-fn create_pty_foreground_ioctl_seccomp_rule() -> Result<Vec<SeccompRule>, BackendError> {
+fn create_pty_foreground_ioctl_seccomp_rule()
+-> Result<Vec<SeccompRule>, BackendError> {
     Ok(or![
         and![Cond::new(1, ArgLen::Dword, Eq, TIOCGPGRP as _)?],
         and![Cond::new(1, ArgLen::Dword, Eq, TIOCSCTTY as _)?],
@@ -650,7 +716,8 @@ fn create_pty_foreground_ioctl_seccomp_rule() -> Result<Vec<SeccompRule>, Backen
     ])
 }
 
-fn pty_foreground_thread_rules() -> Result<Vec<(i64, Vec<SeccompRule>)>, BackendError> {
+fn pty_foreground_thread_rules()
+-> Result<Vec<(i64, Vec<SeccompRule>)>, BackendError> {
     Ok(vec![
         (libc::SYS_close, vec![]),
         (libc::SYS_exit_group, vec![]),
@@ -699,7 +766,12 @@ fn main_thread_rules() -> Result<Vec<(i64, Vec<SeccompRule>)>, BackendError> {
         (
             libc::SYS_prctl,
             or![
-                and![Cond::new(0, ArgLen::Dword, Eq, libc::PR_GET_NAME as u64)?],
+                and![Cond::new(
+                    0,
+                    ArgLen::Dword,
+                    Eq,
+                    libc::PR_GET_NAME as u64
+                )?],
                 and![Cond::new(
                     0,
                     ArgLen::Dword,
@@ -707,7 +779,12 @@ fn main_thread_rules() -> Result<Vec<(i64, Vec<SeccompRule>)>, BackendError> {
                     libc::PR_GET_NO_NEW_PRIVS as u64
                 )?],
                 and![
-                    Cond::new(0, ArgLen::Dword, Eq, libc::PR_SET_NO_NEW_PRIVS as u64)?,
+                    Cond::new(
+                        0,
+                        ArgLen::Dword,
+                        Eq,
+                        libc::PR_SET_NO_NEW_PRIVS as u64
+                    )?,
                     Cond::new(1, ArgLen::Dword, Eq, 1)?
                 ],
             ],
@@ -879,7 +956,8 @@ fn vmm_thread_rules(
 }
 
 #[cfg(feature = "kvm")]
-fn create_vcpu_ioctl_seccomp_rule_kvm() -> Result<Vec<SeccompRule>, BackendError> {
+fn create_vcpu_ioctl_seccomp_rule_kvm() -> Result<Vec<SeccompRule>, BackendError>
+{
     Ok(or![
         and![Cond::new(1, ArgLen::Dword, Eq, KVM_CHECK_EXTENSION,)?],
         and![Cond::new(1, ArgLen::Dword, Eq, KVM_IOEVENTFD)?],
@@ -901,7 +979,8 @@ fn create_vcpu_ioctl_seccomp_rule_kvm() -> Result<Vec<SeccompRule>, BackendError
 }
 
 #[cfg(feature = "mshv")]
-fn create_vcpu_ioctl_seccomp_rule_mshv() -> Result<Vec<SeccompRule>, BackendError> {
+fn create_vcpu_ioctl_seccomp_rule_mshv()
+-> Result<Vec<SeccompRule>, BackendError> {
     Ok(or![
         and![Cond::new(1, ArgLen::Dword, Eq, MSHV_SET_MSI_ROUTING())?],
         and![Cond::new(1, ArgLen::Dword, Eq, MSHV_IOEVENTFD())?],
@@ -942,7 +1021,8 @@ fn create_vcpu_ioctl_seccomp_rule_hypervisor(
     }
 }
 
-fn create_vcpu_ioctl_seccomp_rule_iommufd() -> Result<Vec<SeccompRule>, BackendError> {
+fn create_vcpu_ioctl_seccomp_rule_iommufd()
+-> Result<Vec<SeccompRule>, BackendError> {
     use iommufd::*;
     Ok(or![
         and![Cond::new(1, ArgLen::Dword, Eq, IOMMU_DESTROY)?],
@@ -987,7 +1067,8 @@ fn create_vcpu_ioctl_seccomp_rule(
         )?],
     ];
 
-    let hypervisor_rules = create_vcpu_ioctl_seccomp_rule_hypervisor(hypervisor_type)?;
+    let hypervisor_rules =
+        create_vcpu_ioctl_seccomp_rule_hypervisor(hypervisor_type)?;
     rules.extend(hypervisor_rules);
 
     let iommufd_rules = create_vcpu_ioctl_seccomp_rule_iommufd()?;
@@ -1067,9 +1148,10 @@ fn vcpu_thread_rules(
     ])
 }
 
-// The filter containing the white listed syscall rules required by the HTTP API to
-// function.
-fn http_api_thread_rules() -> Result<Vec<(i64, Vec<SeccompRule>)>, BackendError> {
+// The filter containing the white listed syscall rules required by the HTTP API
+// to function.
+fn http_api_thread_rules() -> Result<Vec<(i64, Vec<SeccompRule>)>, BackendError>
+{
     Ok(vec![
         (libc::SYS_accept4, vec![]),
         (libc::SYS_brk, vec![]),
@@ -1104,10 +1186,11 @@ fn http_api_thread_rules() -> Result<Vec<(i64, Vec<SeccompRule>)>, BackendError>
     ])
 }
 
-// The filter containing the white listed syscall rules required by the D-Bus API
-// to function.
+// The filter containing the white listed syscall rules required by the D-Bus
+// API to function.
 #[cfg(feature = "dbus_api")]
-fn dbus_api_thread_rules() -> Result<Vec<(i64, Vec<SeccompRule>)>, BackendError> {
+fn dbus_api_thread_rules() -> Result<Vec<(i64, Vec<SeccompRule>)>, BackendError>
+{
     Ok(vec![
         (libc::SYS_brk, vec![]),
         (libc::SYS_clock_gettime, vec![]),
@@ -1144,7 +1227,8 @@ fn dbus_api_thread_rules() -> Result<Vec<(i64, Vec<SeccompRule>)>, BackendError>
     ])
 }
 
-fn event_monitor_thread_rules() -> Result<Vec<(i64, Vec<SeccompRule>)>, BackendError> {
+fn event_monitor_thread_rules()
+-> Result<Vec<(i64, Vec<SeccompRule>)>, BackendError> {
     Ok(vec![
         (libc::SYS_brk, vec![]),
         (libc::SYS_clock_gettime, vec![]),
@@ -1165,7 +1249,8 @@ fn event_monitor_thread_rules() -> Result<Vec<(i64, Vec<SeccompRule>)>, BackendE
     ])
 }
 
-fn migration_thread_rules() -> Result<Vec<(i64, Vec<SeccompRule>)>, BackendError> {
+fn migration_thread_rules() -> Result<Vec<(i64, Vec<SeccompRule>)>, BackendError>
+{
     Ok(vec![
         (libc::SYS_accept4, vec![]),
         (libc::SYS_bind, vec![]),
@@ -1234,7 +1319,8 @@ fn migration_thread_rules() -> Result<Vec<(i64, Vec<SeccompRule>)>, BackendError
     ])
 }
 
-fn migration_tcp_worker_thread_rules() -> Result<Vec<(i64, Vec<SeccompRule>)>, BackendError> {
+fn migration_tcp_worker_thread_rules()
+-> Result<Vec<(i64, Vec<SeccompRule>)>, BackendError> {
     Ok(vec![
         (libc::SYS_accept4, vec![]),
         (libc::SYS_brk, vec![]),
@@ -1275,7 +1361,8 @@ fn migration_tcp_worker_thread_rules() -> Result<Vec<(i64, Vec<SeccompRule>)>, B
     ])
 }
 
-fn serial_manager_thread_rules() -> Result<Vec<(i64, Vec<SeccompRule>)>, BackendError> {
+fn serial_manager_thread_rules()
+-> Result<Vec<(i64, Vec<SeccompRule>)>, BackendError> {
     Ok(vec![
         (libc::SYS_accept4, vec![]),
         (libc::SYS_clock_nanosleep, vec![]),
@@ -1306,7 +1393,8 @@ fn serial_manager_thread_rules() -> Result<Vec<(i64, Vec<SeccompRule>)>, Backend
 
 // The filter containing the white listed syscall rules required by the
 // migration postcopy thread.
-fn migrate_send_postcopy_thread_rules() -> Result<Vec<(i64, Vec<SeccompRule>)>, BackendError> {
+fn migrate_send_postcopy_thread_rules()
+-> Result<Vec<(i64, Vec<SeccompRule>)>, BackendError> {
     Ok(vec![
         (libc::SYS_brk, vec![]),
         (libc::SYS_clock_gettime, vec![]),
@@ -1346,11 +1434,13 @@ fn get_seccomp_rules(
         Thread::SerialManager => serial_manager_thread_rules()?,
         Thread::SignalHandler => signal_handler_thread_rules()?,
         Thread::Vcpu => vcpu_thread_rules(
-            hypervisor_type.expect("hypervisor_type is required for Vcpu threads"),
+            hypervisor_type
+                .expect("hypervisor_type is required for Vcpu threads"),
         )?,
-        Thread::Vmm => {
-            vmm_thread_rules(hypervisor_type.expect("hypervisor_type is required for Vmm threads"))?
-        }
+        Thread::Vmm => vmm_thread_rules(
+            hypervisor_type
+                .expect("hypervisor_type is required for Vmm threads"),
+        )?,
         Thread::PtyForeground => pty_foreground_thread_rules()?,
         Thread::MigrateSendPostcopy => migrate_send_postcopy_thread_rules()?,
     };

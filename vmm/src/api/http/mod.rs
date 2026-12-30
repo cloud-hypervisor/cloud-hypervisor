@@ -6,45 +6,88 @@
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::fs::File;
-use std::os::unix::io::{AsFd, IntoRawFd, RawFd};
+use std::io;
+use std::os::unix::io::AsFd;
+use std::os::unix::io::IntoRawFd;
+use std::os::unix::io::RawFd;
+use std::panic;
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
+use std::result;
 use std::sync::LazyLock;
 use std::sync::mpsc::Sender;
-use std::{io, panic, result, thread};
+use std::thread;
 
-use log::{error, info};
-use micro_http::{
-    Body, HttpServer, MediaType, Method, Request, Response, ServerError, StatusCode, Version,
-};
-use seccompiler::{SeccompAction, apply_filter};
+use log::error;
+use log::info;
+use micro_http::Body;
+use micro_http::HttpServer;
+use micro_http::MediaType;
+use micro_http::Method;
+use micro_http::Request;
+use micro_http::Response;
+use micro_http::ServerError;
+use micro_http::StatusCode;
+use micro_http::Version;
+use seccompiler::SeccompAction;
+use seccompiler::apply_filter;
 use serde_json::Error as SerdeError;
 use thiserror::Error;
-use util::{error_chain_messages, flatten_error_chain_to_string};
+use util::error_chain_messages;
+use util::flatten_error_chain_to_string;
 use vmm_sys_util::eventfd::EventFd;
 
-use self::http_endpoint::{
-    VmActionHandler, VmBalloonStats, VmCreate, VmInfo, VmmPing, VmmShutdown,
-};
+use self::http_endpoint::VmActionHandler;
+use self::http_endpoint::VmBalloonStats;
+use self::http_endpoint::VmCreate;
+use self::http_endpoint::VmInfo;
+use self::http_endpoint::VmmPing;
+use self::http_endpoint::VmmShutdown;
+use crate::Error as VmmError;
+use crate::Result;
+use crate::api::AddDisk;
+use crate::api::ApiError;
+use crate::api::ApiRequest;
+use crate::api::VmAddDevice;
+use crate::api::VmAddFs;
+use crate::api::VmAddGenericVhostUser;
+use crate::api::VmAddNet;
+use crate::api::VmAddPmem;
+use crate::api::VmAddUserDevice;
+use crate::api::VmAddVdpa;
+use crate::api::VmAddVsock;
+use crate::api::VmBoot;
+use crate::api::VmCancelMigration;
 #[cfg(all(target_arch = "x86_64", feature = "guest_debug"))]
 use crate::api::VmCoredump;
-use crate::api::{
-    AddDisk, ApiError, ApiRequest, VmAddDevice, VmAddFs, VmAddGenericVhostUser, VmAddNet,
-    VmAddPmem, VmAddUserDevice, VmAddVdpa, VmAddVsock, VmBoot, VmCancelMigration, VmCounters,
-    VmDelete, VmNmi, VmPause, VmPowerButton, VmReboot, VmReceiveMigration, VmRemoveDevice,
-    VmResize, VmResizeDisk, VmResizeZone, VmRestore, VmResume, VmSendMigration, VmShutdown,
-    VmSnapshot,
-};
+use crate::api::VmCounters;
+use crate::api::VmDelete;
+use crate::api::VmNmi;
+use crate::api::VmPause;
+use crate::api::VmPowerButton;
+use crate::api::VmReboot;
+use crate::api::VmReceiveMigration;
+use crate::api::VmRemoveDevice;
+use crate::api::VmResize;
+use crate::api::VmResizeDisk;
+use crate::api::VmResizeZone;
+use crate::api::VmRestore;
+use crate::api::VmResume;
+use crate::api::VmSendMigration;
+use crate::api::VmShutdown;
+use crate::api::VmSnapshot;
 use crate::config::ValidationError;
 use crate::device_manager::DeviceManagerError;
-use crate::external_fds::{ScmRightsError, UpdateFdsError};
+use crate::external_fds::ScmRightsError;
+use crate::external_fds::UpdateFdsError;
 use crate::landlock::Landlock;
-use crate::locked_unix_listener::{LockedUnixListener, LockedUnixListenerError};
+use crate::locked_unix_listener::LockedUnixListener;
+use crate::locked_unix_listener::LockedUnixListenerError;
 use crate::memory_manager::Error as MemoryManagerError;
 use crate::migration::MigrationError;
-use crate::seccomp_filters::{Thread, get_seccomp_filter};
+use crate::seccomp_filters::Thread;
+use crate::seccomp_filters::get_seccomp_filter;
 use crate::vm::Error as VmError;
-use crate::{Error as VmmError, Result};
 
 pub mod http_endpoint;
 
@@ -106,9 +149,8 @@ impl HttpError {
             | HttpError::FdError(_) => StatusCode::BadRequest,
             HttpError::NotFound(_) => StatusCode::NotFound,
             HttpError::TooManyRequests => StatusCode::TooManyRequests,
-            HttpError::CloneRequestFiles(_) | HttpError::CloneApiNotifier(_) => {
-                StatusCode::InternalServerError
-            }
+            HttpError::CloneRequestFiles(_)
+            | HttpError::CloneApiNotifier(_) => StatusCode::InternalServerError,
             HttpError::ApiError(e) => api_error_status_code(e),
         }
     }
@@ -138,9 +180,8 @@ fn api_error_status_code(error: &ApiError) -> StatusCode {
             | VmError::DeviceManager(DeviceManagerError::IdentifierNotUnique(_)),
         ) => StatusCode::Conflict,
         Some(VmError::ConfigValidation(e)) => match e {
-            ValidationError::IdentifierNotUnique(_) | ValidationError::DuplicateDevicePath(_) => {
-                StatusCode::Conflict
-            }
+            ValidationError::IdentifierNotUnique(_)
+            | ValidationError::DuplicateDevicePath(_) => StatusCode::Conflict,
             _ => StatusCode::BadRequest,
         },
         _ => StatusCode::InternalServerError,
@@ -149,7 +190,8 @@ fn api_error_status_code(error: &ApiError) -> StatusCode {
 
 const HTTP_ROOT: &str = "/api/v1";
 
-/// Creates the error response's JSON body meant to be sent back to an API client.
+/// Creates the error response's JSON body meant to be sent back to an API
+/// client.
 ///
 /// The error message contained in the response is supposed to be user-facing,
 /// thus insightful and helpful while balancing technical accuracy and
@@ -163,7 +205,8 @@ pub fn error_response(error: HttpError) -> Response {
         flatten_error_chain_to_string(&error)
     );
 
-    // TODO: Move `api` module from `vmm` to dedicated crate and use a common type definition
+    // TODO: Move `api` module from `vmm` to dedicated crate and use a common
+    // type definition
     let json = serde_json::to_string(&error_chain_messages(&error)).unwrap();
 
     let body = Body::new(json);
@@ -191,15 +234,20 @@ pub trait EndpointHandler {
             Err(e) => return error_response(HttpError::CloneRequestFiles(e)),
         };
         let res = match req.method() {
-            Method::Put => self.put_handler(api_notifier, api_sender, &req.body, files),
-            Method::Get => self.get_handler(api_notifier, api_sender, &req.body),
+            Method::Put => {
+                self.put_handler(api_notifier, api_sender, &req.body, files)
+            }
+            Method::Get => {
+                self.get_handler(api_notifier, api_sender, &req.body)
+            }
             _ => return Response::new(Version::Http11, StatusCode::BadRequest),
         };
 
         match res {
             Ok(response_body) => {
                 if let Some(body) = response_body {
-                    let mut response = Response::new(Version::Http11, StatusCode::OK);
+                    let mut response =
+                        Response::new(Version::Http11, StatusCode::OK);
                     response.set_body(body);
                     response
                 } else {
@@ -232,7 +280,8 @@ pub trait EndpointHandler {
 
 /// An HTTP routes structure.
 pub struct HttpRoutes {
-    /// routes is a hash table mapping endpoint URIs to their endpoint handlers.
+    /// routes is a hash table mapping endpoint URIs to their endpoint
+    /// handlers.
     pub routes: BTreeMap<String, Box<dyn EndpointHandler + Sync + Send>>,
 }
 
@@ -380,7 +429,9 @@ fn handle_http_request(
     let path = request.uri().get_abs_path().to_string();
     let mut response = match HTTP_ROUTES.routes.get(&path) {
         Some(route) => match api_notifier.try_clone() {
-            Ok(notifier) => route.handle_request(request, notifier, api_sender.clone()),
+            Ok(notifier) => {
+                route.handle_request(request, notifier, api_sender.clone())
+            }
             Err(e) => error_response(HttpError::CloneApiNotifier(e)),
         },
         None => error_response(HttpError::NotFound(path)),
@@ -401,10 +452,12 @@ fn start_http_thread(
     locked_listener: Option<LockedUnixListener>,
 ) -> Result<HttpApiHandle> {
     // Retrieve seccomp filter for API thread
-    let api_seccomp_filter = get_seccomp_filter(seccomp_action, Thread::HttpApi, None)
-        .map_err(VmmError::CreateSeccompFilter)?;
+    let api_seccomp_filter =
+        get_seccomp_filter(seccomp_action, Thread::HttpApi, None)
+            .map_err(VmmError::CreateSeccompFilter)?;
 
-    let api_shutdown_fd = EventFd::new(libc::EFD_NONBLOCK).map_err(VmmError::EventFdCreate)?;
+    let api_shutdown_fd =
+        EventFd::new(libc::EFD_NONBLOCK).map_err(VmmError::EventFdCreate)?;
     let api_shutdown_fd_clone = api_shutdown_fd.try_clone().unwrap();
 
     server.set_payload_max_size(HTTP_PAYLOAD_MAX_SIZE);
@@ -488,19 +541,23 @@ pub fn start_http_path_thread(
 ) -> Result<HttpApiHandle> {
     let socket_path = PathBuf::from(path);
 
-    let locked_listener = LockedUnixListener::bind(&socket_path).map_err(|e| match e {
-        LockedUnixListenerError::InUse(path) => VmmError::ApiSocketInUse(path),
-        LockedUnixListenerError::Io { path, source } => {
-            VmmError::CreateApiServerSocket { path, source }
-        }
-    })?;
+    let locked_listener =
+        LockedUnixListener::bind(&socket_path).map_err(|e| match e {
+            LockedUnixListenerError::InUse(path) => {
+                VmmError::ApiSocketInUse(path)
+            }
+            LockedUnixListenerError::Io { path, source } => {
+                VmmError::CreateApiServerSocket { path, source }
+            }
+        })?;
 
-    let server_fd = locked_listener.as_fd().try_clone_to_owned().map_err(|e| {
-        VmmError::CreateApiServerSocket {
-            path: socket_path,
-            source: e,
-        }
-    })?;
+    let server_fd =
+        locked_listener.as_fd().try_clone_to_owned().map_err(|e| {
+            VmmError::CreateApiServerSocket {
+                path: socket_path,
+                source: e,
+            }
+        })?;
 
     // SAFETY: Valid FD just duplicated
     let server = unsafe { HttpServer::new_from_fd(server_fd.into_raw_fd()) }
@@ -526,7 +583,8 @@ pub fn start_http_fd_thread(
     landlock_enable: bool,
 ) -> Result<HttpApiHandle> {
     // SAFETY: Valid FD
-    let server = unsafe { HttpServer::new_from_fd(fd) }.map_err(VmmError::CreateApiServer)?;
+    let server = unsafe { HttpServer::new_from_fd(fd) }
+        .map_err(VmmError::CreateApiServer)?;
     start_http_thread(
         server,
         api_notifier,
@@ -561,21 +619,25 @@ mod tests {
             StatusCode::NotFound
         );
         assert_eq!(
-            api_error_status_code(&ApiError::VmRemoveDevice(VmError::NoDeviceToRemove(
-                "dev0".to_string()
-            ))),
+            api_error_status_code(&ApiError::VmRemoveDevice(
+                VmError::NoDeviceToRemove("dev0".to_string())
+            )),
             StatusCode::NotFound
         );
         assert_eq!(
-            api_error_status_code(&ApiError::VmRemoveDevice(VmError::DeviceManager(
-                DeviceManagerError::UnknownDeviceId("dev0".to_string())
-            ))),
+            api_error_status_code(&ApiError::VmRemoveDevice(
+                VmError::DeviceManager(DeviceManagerError::UnknownDeviceId(
+                    "dev0".to_string()
+                ))
+            )),
             StatusCode::NotFound
         );
         assert_eq!(
-            api_error_status_code(&ApiError::VmResizeDisk(VmError::DeviceManager(
-                DeviceManagerError::UnknownDeviceId("disk0".to_string())
-            ))),
+            api_error_status_code(&ApiError::VmResizeDisk(
+                VmError::DeviceManager(DeviceManagerError::UnknownDeviceId(
+                    "disk0".to_string()
+                ))
+            )),
             StatusCode::NotFound
         );
     }
@@ -583,34 +645,48 @@ mod tests {
     #[test]
     fn test_duplicate_identifier_or_path_maps_to_conflict() {
         assert_eq!(
-            api_error_status_code(&ApiError::VmAddDisk(VmError::ConfigValidation(
-                ValidationError::IdentifierNotUnique("disk0".to_string())
-            ))),
+            api_error_status_code(&ApiError::VmAddDisk(
+                VmError::ConfigValidation(
+                    ValidationError::IdentifierNotUnique("disk0".to_string())
+                )
+            )),
             StatusCode::Conflict
         );
         assert_eq!(
-            api_error_status_code(&ApiError::VmAddVdpa(VmError::ConfigValidation(
-                ValidationError::IdentifierNotUnique("vdpa0".to_string())
-            ))),
+            api_error_status_code(&ApiError::VmAddVdpa(
+                VmError::ConfigValidation(
+                    ValidationError::IdentifierNotUnique("vdpa0".to_string())
+                )
+            )),
             StatusCode::Conflict
         );
         assert_eq!(
-            api_error_status_code(&ApiError::VmAddDevice(VmError::ConfigValidation(
-                ValidationError::DuplicateDevicePath("/dev/foo".to_string())
-            ))),
+            api_error_status_code(&ApiError::VmAddDevice(
+                VmError::ConfigValidation(
+                    ValidationError::DuplicateDevicePath(
+                        "/dev/foo".to_string()
+                    )
+                )
+            )),
             StatusCode::Conflict
         );
         assert_eq!(
-            api_error_status_code(&ApiError::VmRestore(VmError::ConfigValidation(
-                ValidationError::IdentifierNotUnique("net0".to_string())
-            ))),
+            api_error_status_code(&ApiError::VmRestore(
+                VmError::ConfigValidation(
+                    ValidationError::IdentifierNotUnique("net0".to_string())
+                )
+            )),
             StatusCode::Conflict
         );
         // E.g. hotplug with the id of a device whose removal is pending.
         assert_eq!(
-            api_error_status_code(&ApiError::VmAddDisk(VmError::DeviceManager(
-                DeviceManagerError::IdentifierNotUnique("disk0".to_string())
-            ))),
+            api_error_status_code(&ApiError::VmAddDisk(
+                VmError::DeviceManager(
+                    DeviceManagerError::IdentifierNotUnique(
+                        "disk0".to_string()
+                    )
+                )
+            )),
             StatusCode::Conflict
         );
     }
@@ -618,15 +694,19 @@ mod tests {
     #[test]
     fn test_invalid_config_maps_to_bad_request() {
         assert_eq!(
-            api_error_status_code(&ApiError::VmAddDisk(VmError::ConfigValidation(
-                ValidationError::InvalidIdentifier("__disk0".to_string())
-            ))),
+            api_error_status_code(&ApiError::VmAddDisk(
+                VmError::ConfigValidation(ValidationError::InvalidIdentifier(
+                    "__disk0".to_string()
+                ))
+            )),
             StatusCode::BadRequest
         );
         assert_eq!(
-            api_error_status_code(&ApiError::VmAddDisk(VmError::ConfigValidation(
-                ValidationError::BalloonLargerThanRam(1024, 512)
-            ))),
+            api_error_status_code(&ApiError::VmAddDisk(
+                VmError::ConfigValidation(
+                    ValidationError::BalloonLargerThanRam(1024, 512)
+                )
+            )),
             StatusCode::BadRequest
         );
     }
@@ -647,13 +727,17 @@ mod tests {
         );
         assert_eq!(
             api_error_status_code(&ApiError::VmSendMigration(Box::new(
-                MigrationError::Conflict(MigrationConflictError::MigrationInProgress)
+                MigrationError::Conflict(
+                    MigrationConflictError::MigrationInProgress
+                )
             ))),
             StatusCode::Conflict
         );
         assert_eq!(
             api_error_status_code(&ApiError::VmReceiveMigration(Box::new(
-                MigrationError::Conflict(MigrationConflictError::VmAlreadyExists)
+                MigrationError::Conflict(
+                    MigrationConflictError::VmAlreadyExists
+                )
             ))),
             StatusCode::Conflict
         );
@@ -662,9 +746,9 @@ mod tests {
     #[test]
     fn test_other_errors_map_to_internal_server_error() {
         assert_eq!(
-            api_error_status_code(&ApiError::VmBoot(VmError::EventFdClone(io::Error::other(
-                "test"
-            )))),
+            api_error_status_code(&ApiError::VmBoot(VmError::EventFdClone(
+                io::Error::other("test")
+            ))),
             StatusCode::InternalServerError
         );
     }

@@ -2,8 +2,12 @@
 //
 // SPDX-License-Identifier: Apache-2.0 AND BSD-3-Clause
 
-use std::alloc::{Layout, alloc_zeroed, dealloc};
-use std::{fmt, io, slice};
+use std::alloc::Layout;
+use std::alloc::alloc_zeroed;
+use std::alloc::dealloc;
+use std::fmt;
+use std::io;
+use std::slice;
 
 // Storage owned by an async I/O request for host-memory buffers.
 //
@@ -114,23 +118,24 @@ impl fmt::Debug for OwnedIoBufferStorage {
 /// Owns host-memory buffer storage and the iovec array that points into it.
 ///
 /// The retained iovec is valid for as long as this value is alive.
-/// When used for Async I/O this struct must remain valid for the duration of the op.
+/// When used for Async I/O this struct must remain valid for the duration of
+/// the op.
 #[derive(Debug)]
 pub struct OwnedIoBuffer {
     storage: OwnedIoBufferStorage,
     iovecs: Vec<libc::iovec>,
 }
 
-// SAFETY: OwnedIoBuffer owns the storage referenced by its single iovec, and moving the buffer
-// keeps the allocation address stable.
+// SAFETY: OwnedIoBuffer owns the storage referenced by its single iovec, and
+// moving the buffer keeps the allocation address stable.
 unsafe impl Send for OwnedIoBuffer {}
 
 impl OwnedIoBuffer {
     /// Creates a zeroed buffer with the requested logical length and alignment.
     ///
-    /// An alignment of 0 or 1 uses ordinary `Vec` storage. Larger alignments use an explicitly
-    /// aligned allocation whose allocated size may be rounded up while the exposed slice length
-    /// remains `len`.
+    /// An alignment of 0 or 1 uses ordinary `Vec` storage. Larger alignments
+    /// use an explicitly aligned allocation whose allocated size may be
+    /// rounded up while the exposed slice length remains `len`.
     pub fn new(len: usize, alignment: usize) -> io::Result<Self> {
         let mut storage = OwnedIoBufferStorage::new(len, alignment)?;
         let iovec = libc::iovec {

@@ -6,48 +6,84 @@
 // found in the THIRD-PARTY file.
 
 use std::collections::HashMap;
-use std::io::{self, Write};
+use std::io::Write;
+use std::io::{self};
 use std::net::IpAddr;
 use std::num::Wrapping;
 use std::ops::Deref;
-use std::os::fd::{AsRawFd, BorrowedFd, RawFd};
+use std::os::fd::AsRawFd;
+use std::os::fd::BorrowedFd;
+use std::os::fd::RawFd;
 use std::result;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU64, Ordering};
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicU8;
+use std::sync::atomic::AtomicU16;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use event_monitor::event;
-use log::{debug, error, info, warn};
+use log::debug;
+use log::error;
+use log::info;
+use log::warn;
+use net_util::CtrlQueue;
+use net_util::CtrlQueueError;
+use net_util::MAC_ADDR_LEN;
+use net_util::MacAddr;
+use net_util::NetCounters;
+use net_util::NetQueuePair;
+use net_util::OpenTapError;
+use net_util::RxVirtio;
+use net_util::Tap;
+use net_util::TapError;
+use net_util::TxVirtio;
+use net_util::VirtioNetConfig;
+use net_util::associate_taps;
+use net_util::open_tap;
 #[cfg(not(fuzzing))]
 use net_util::virtio_features_to_tap_offload;
-use net_util::{
-    CtrlQueue, CtrlQueueError, MAC_ADDR_LEN, MacAddr, NetCounters, NetQueuePair, OpenTapError,
-    RxVirtio, Tap, TapError, TxVirtio, VirtioNetConfig, associate_taps, open_tap, vnet_hdr_len,
-};
+use net_util::vnet_hdr_len;
 use seccompiler::SeccompAction;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
+use serde::Serialize;
 use thiserror::Error;
 use virtio_bindings::virtio_config::*;
 use virtio_bindings::virtio_net::*;
 use virtio_bindings::virtio_ring::VIRTIO_RING_F_EVENT_IDX;
-use virtio_queue::{Queue, QueueT};
+use virtio_queue::Queue;
+use virtio_queue::QueueT;
 use vm_memory::GuestAddressSpace;
-use vm_migration::{ComponentError, Migratable, Pausable, Snapshot, Snapshottable};
+use vm_migration::ComponentError;
+use vm_migration::Migratable;
+use vm_migration::Pausable;
+use vm_migration::Snapshot;
+use vm_migration::Snapshottable;
 use vm_virtio::AccessPlatform;
 use vmm_sys_util::errno;
 use vmm_sys_util::eventfd::EventFd;
 use vmm_sys_util::timerfd::TimerFd;
 use zerocopy::IntoBytes;
 
-use super::{
-    ActivateError, ActivateResult, EPOLL_HELPER_EVENT_LAST, EpollHelper, EpollHelperError,
-    EpollHelperHandler, Error as DeviceError, FeatureResult, RateLimiterConfig, VirtioCommon,
-    VirtioDevice, VirtioDeviceType, VirtioInterruptType,
-};
+use super::ActivateError;
+use super::ActivateResult;
+use super::EPOLL_HELPER_EVENT_LAST;
+use super::EpollHelper;
+use super::EpollHelperError;
+use super::EpollHelperHandler;
+use super::Error as DeviceError;
+use super::FeatureResult;
+use super::RateLimiterConfig;
+use super::VirtioCommon;
+use super::VirtioDevice;
+use super::VirtioDeviceType;
+use super::VirtioInterruptType;
+use crate::GuestMemory;
+use crate::VirtioInterrupt;
 use crate::device::ActivationContext;
 use crate::seccomp_filters::Thread;
 use crate::thread_helper::PauseCommon;
-use crate::{GuestMemory, VirtioInterrupt};
 
 /// Control queue
 // Event available on the control queue.
@@ -76,16 +112,25 @@ pub struct NetCtrlEpollHandler {
 }
 
 impl NetCtrlEpollHandler {
-    fn signal_used_queue(&self, queue_index: u16) -> result::Result<(), DeviceError> {
+    fn signal_used_queue(
+        &self,
+        queue_index: u16,
+    ) -> result::Result<(), DeviceError> {
         self.interrupt_cb
             .trigger(VirtioInterruptType::Queue(queue_index))
             .map_err(DeviceError::FailedSignalingUsedQueue)
     }
 
-    pub fn run_ctrl(&mut self, pause_common: &PauseCommon) -> result::Result<(), EpollHelperError> {
+    pub fn run_ctrl(
+        &mut self,
+        pause_common: &PauseCommon,
+    ) -> result::Result<(), EpollHelperError> {
         let mut helper = EpollHelper::new(&self.kill_evt, &self.pause_evt)?;
         helper.add_event(self.queue_evt.as_raw_fd(), CTRL_QUEUE_EVENT)?;
-        helper.add_event(self.announce_evt.as_raw_fd(), START_ANNOUNCEMENTS_EVENT)?;
+        helper.add_event(
+            self.announce_evt.as_raw_fd(),
+            START_ANNOUNCEMENTS_EVENT,
+        )?;
         helper.add_event(
             self.announce_retry_timer.as_raw_fd(),
             RETRY_ANNOUNCEMENTS_EVENT,
@@ -141,7 +186,9 @@ impl EpollHelperHandler for NetCtrlEpollHandler {
                     Ok(true) => {
                         self.signal_used_queue(self.queue_index)
                             .map_err(Error::SignalCtrlQueue)
-                            .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
+                            .map_err(|e| {
+                                EpollHelperError::HandleEvent(e.into())
+                            })?;
                     }
                     Ok(false) => {}
                     Err(e) => {
@@ -271,7 +318,10 @@ struct NetEpollHandler {
 }
 
 impl NetEpollHandler {
-    fn signal_used_queue(&self, queue_index: u16) -> result::Result<(), DeviceError> {
+    fn signal_used_queue(
+        &self,
+        queue_index: u16,
+    ) -> result::Result<(), DeviceError> {
         self.interrupt_cb
             .trigger(VirtioInterruptType::Queue(queue_index))
             .map_err(DeviceError::FailedSignalingUsedQueue)
@@ -286,7 +336,8 @@ impl NetEpollHandler {
             .as_ref()
             .is_some_and(|r| r.is_blocked());
 
-        // Start to listen on RX_TAP_EVENT only when the rate limit is not reached
+        // Start to listen on RX_TAP_EVENT only when the rate limit is not
+        // reached
         if !self.net.rx_tap_listening && !rate_limit_reached {
             net_util::register_listener(
                 self.net.epoll_fd.unwrap(),
@@ -345,15 +396,20 @@ impl NetEpollHandler {
         Ok(())
     }
 
-    fn run(&mut self, pause_common: &PauseCommon) -> result::Result<(), EpollHelperError> {
+    fn run(
+        &mut self,
+        pause_common: &PauseCommon,
+    ) -> result::Result<(), EpollHelperError> {
         let mut helper = EpollHelper::new(&self.kill_evt, &self.pause_evt)?;
         helper.add_event(self.queue_evt_pair.0.as_raw_fd(), RX_QUEUE_EVENT)?;
         helper.add_event(self.queue_evt_pair.1.as_raw_fd(), TX_QUEUE_EVENT)?;
         if let Some(rate_limiter) = &self.net.rx_rate_limiter {
-            helper.add_event(rate_limiter.as_raw_fd(), RX_RATE_LIMITER_EVENT)?;
+            helper
+                .add_event(rate_limiter.as_raw_fd(), RX_RATE_LIMITER_EVENT)?;
         }
         if let Some(rate_limiter) = &self.net.tx_rate_limiter {
-            helper.add_event(rate_limiter.as_raw_fd(), TX_RATE_LIMITER_EVENT)?;
+            helper
+                .add_event(rate_limiter.as_raw_fd(), TX_RATE_LIMITER_EVENT)?;
         }
 
         let mem = self.mem.memory();
@@ -424,8 +480,9 @@ impl EpollHelperHandler for NetEpollHandler {
             }
             RX_RATE_LIMITER_EVENT => {
                 if let Some(rate_limiter) = &mut self.net.rx_rate_limiter {
-                    // Upon rate limiter event, call the rate limiter handler and register the
-                    // TAP fd for further processing if some RX buffers are available
+                    // Upon rate limiter event, call the rate limiter handler
+                    // and register the TAP fd for further
+                    // processing if some RX buffers are available
                     rate_limiter
                         .event_handler()
                         .map_err(Error::HandleRateLimiterEvent)
@@ -511,7 +568,9 @@ impl AnnouncementState {
             self.generation.fetch_add(1, Ordering::Release);
             self.evt
                 .write(1)
-                .inspect_err(|e| warn!("Could not write to announce EventFd: {e}"))
+                .inspect_err(|e| {
+                    warn!("Could not write to announce EventFd: {e}")
+                })
                 .ok();
         }
     }
@@ -561,86 +620,99 @@ impl Net {
     ) -> Result<Self> {
         assert!(!taps.is_empty());
 
-        // Skip advertising VIRTIO_NET_F_MTU and let the guest fall back to the Ethernet default if querying failed
+        // Skip advertising VIRTIO_NET_F_MTU and let the guest fall back to the
+        // Ethernet default if querying failed
         let mtu = match taps[0].mtu() {
             Ok(m) => Some(m as u16),
             Err(e) => {
-                warn!("Failed to query tap MTU; not advertising VIRTIO_NET_F_MTU: {e}");
+                warn!(
+                    "Failed to query tap MTU; not advertising VIRTIO_NET_F_MTU: {e}"
+                );
                 None
             }
         };
 
-        // One pair until the driver enables more; an older snapshot keeps every pair.
+        // One pair until the driver enables more; an older snapshot keeps every
+        // pair.
         let curr_queue_pairs = match &state {
             Some(state) => state.curr_queue_pairs.unwrap_or(taps.len() as u16),
             None => 1,
         };
 
-        let (avail_features, acked_features, config, queue_sizes, paused, announce_pending) =
-            if let Some(state) = state {
-                info!("Restoring virtio-net {id}");
-                // Always mark the announcement pending if the device was restored
-                // so the device announces itself.
-                (
-                    state.avail_features,
-                    state.acked_features,
-                    state.config,
-                    state.queue_size,
-                    true,
-                    true,
-                )
-            } else {
-                let mut avail_features = (1 << VIRTIO_RING_F_EVENT_IDX) | (1 << VIRTIO_F_VERSION_1);
+        let (
+            avail_features,
+            acked_features,
+            config,
+            queue_sizes,
+            paused,
+            announce_pending,
+        ) = if let Some(state) = state {
+            info!("Restoring virtio-net {id}");
+            // Always mark the announcement pending if the device was restored
+            // so the device announces itself.
+            (
+                state.avail_features,
+                state.acked_features,
+                state.config,
+                state.queue_size,
+                true,
+                true,
+            )
+        } else {
+            let mut avail_features =
+                (1 << VIRTIO_RING_F_EVENT_IDX) | (1 << VIRTIO_F_VERSION_1);
 
-                if mtu.is_some() {
-                    avail_features |= 1 << VIRTIO_NET_F_MTU;
+            if mtu.is_some() {
+                avail_features |= 1 << VIRTIO_NET_F_MTU;
+            }
+
+            if access_platform_enabled {
+                avail_features |= 1u64 << VIRTIO_F_ACCESS_PLATFORM;
+            }
+
+            // Configure TSO/UFO features when hardware checksum offload is
+            // enabled.
+            if offload_csum {
+                avail_features |= (1 << VIRTIO_NET_F_CSUM)
+                    | (1 << VIRTIO_NET_F_GUEST_CSUM)
+                    | (1 << VIRTIO_NET_F_CTRL_GUEST_OFFLOADS);
+
+                if offload_tso {
+                    avail_features |= (1 << VIRTIO_NET_F_HOST_ECN)
+                        | (1 << VIRTIO_NET_F_HOST_TSO4)
+                        | (1 << VIRTIO_NET_F_HOST_TSO6)
+                        | (1 << VIRTIO_NET_F_GUEST_ECN)
+                        | (1 << VIRTIO_NET_F_GUEST_TSO4)
+                        | (1 << VIRTIO_NET_F_GUEST_TSO6);
                 }
 
-                if access_platform_enabled {
-                    avail_features |= 1u64 << VIRTIO_F_ACCESS_PLATFORM;
+                if offload_ufo {
+                    avail_features |= (1 << VIRTIO_NET_F_HOST_UFO)
+                        | (1 << VIRTIO_NET_F_GUEST_UFO);
                 }
+            }
 
-                // Configure TSO/UFO features when hardware checksum offload is enabled.
-                if offload_csum {
-                    avail_features |= (1 << VIRTIO_NET_F_CSUM)
-                        | (1 << VIRTIO_NET_F_GUEST_CSUM)
-                        | (1 << VIRTIO_NET_F_CTRL_GUEST_OFFLOADS);
+            avail_features |= 1 << VIRTIO_NET_F_CTRL_VQ;
+            avail_features |= 1 << VIRTIO_NET_F_STATUS;
+            avail_features |= 1 << VIRTIO_NET_F_GUEST_ANNOUNCE;
+            avail_features |= 1 << VIRTIO_NET_F_MAC;
+            avail_features |= 1 << VIRTIO_NET_F_MQ;
 
-                    if offload_tso {
-                        avail_features |= (1 << VIRTIO_NET_F_HOST_ECN)
-                            | (1 << VIRTIO_NET_F_HOST_TSO4)
-                            | (1 << VIRTIO_NET_F_HOST_TSO6)
-                            | (1 << VIRTIO_NET_F_GUEST_ECN)
-                            | (1 << VIRTIO_NET_F_GUEST_TSO4)
-                            | (1 << VIRTIO_NET_F_GUEST_TSO6);
-                    }
+            let queue_num =
+                num_queues.checked_add(1).ok_or(Error::BadQueueNum)?;
 
-                    if offload_ufo {
-                        avail_features |=
-                            (1 << VIRTIO_NET_F_HOST_UFO) | (1 << VIRTIO_NET_F_GUEST_UFO);
-                    }
-                }
+            let mut config = VirtioNetConfig::default();
+            config.populate(Some(guest_mac), num_queues, mtu);
 
-                avail_features |= 1 << VIRTIO_NET_F_CTRL_VQ;
-                avail_features |= 1 << VIRTIO_NET_F_STATUS;
-                avail_features |= 1 << VIRTIO_NET_F_GUEST_ANNOUNCE;
-                avail_features |= 1 << VIRTIO_NET_F_MAC;
-                avail_features |= 1 << VIRTIO_NET_F_MQ;
-
-                let queue_num = num_queues.checked_add(1).ok_or(Error::BadQueueNum)?;
-
-                let mut config = VirtioNetConfig::default();
-                config.populate(Some(guest_mac), num_queues, mtu);
-
-                (
-                    avail_features,
-                    0,
-                    config,
-                    vec![queue_size; queue_num as usize],
-                    false,
-                    false,
-                )
-            };
+            (
+                avail_features,
+                0,
+                config,
+                vec![queue_size; queue_num as usize],
+                false,
+                false,
+            )
+        };
 
         Ok(Net {
             common: VirtioCommon {
@@ -660,7 +732,8 @@ impl Net {
             rate_limiter_config,
             exit_evt,
             device_status: Arc::new(AtomicU8::new(0)),
-            announce: AnnouncementState::new(announce_pending).map_err(Error::CreateEventFd)?,
+            announce: AnnouncementState::new(announce_pending)
+                .map_err(Error::CreateEventFd)?,
         })
     }
 
@@ -739,9 +812,10 @@ impl Net {
 
         for fd in fds.iter() {
             // Keep the preserved original available across reboots.
-            let owned_fd = fd.try_clone_to_owned().map_err(Error::DuplicateTapFd)?;
-            let tap =
-                Tap::from_file(owned_fd.into(), num_queue_pairs).map_err(|e| Error::TapFromFd {
+            let owned_fd =
+                fd.try_clone_to_owned().map_err(Error::DuplicateTapFd)?;
+            let tap = Tap::from_file(owned_fd.into(), num_queue_pairs)
+                .map_err(|e| Error::TapFromFd {
                     fd: fd.as_raw_fd(),
                     source: e,
                 })?;
@@ -779,7 +853,9 @@ impl Net {
             acked_features: self.common.acked_features,
             config: self.config,
             queue_size: self.common.queue_sizes.clone(),
-            curr_queue_pairs: Some(self.curr_queue_pairs.load(Ordering::Acquire)),
+            curr_queue_pairs: Some(
+                self.curr_queue_pairs.load(Ordering::Acquire),
+            ),
         }
     }
 
@@ -829,9 +905,10 @@ impl Net {
         buf[16..18].copy_from_slice(&ARP_PTYPE_IP.to_be_bytes());
         buf[18] = MAC_ADDR_LEN as u8; // Hardware address length (ethernet)
         buf[19] = IPV4_ADDR_LENGTH as u8; // Protocol address length (IPv4)
-        // This is a "fake RARP" packet, we don't want to perform a real RARP lookup.
-        // Thus the content of the next fields is largely irrelevant. Setting source
-        // hardware address = target hardware address is fine according to RFC 903.
+        // This is a "fake RARP" packet, we don't want to perform a real RARP
+        // lookup. Thus the content of the next fields is largely
+        // irrelevant. Setting source hardware address = target hardware
+        // address is fine according to RFC 903.
         buf[20..22].copy_from_slice(&ARP_OP_REQUEST_REV.to_be_bytes());
         buf[22..28].copy_from_slice(&self.config.mac); // Source hardware address
         buf[28..32].copy_from_slice(&[0x00; IPV4_ADDR_LENGTH]); // Source protocol address
@@ -885,13 +962,17 @@ impl VirtioDevice for Net {
         self.device_status = device_status;
         self.common.activate(&queues, Arc::clone(&interrupt_cb))?;
 
-        let num_queues = u16::try_from(queues.len()).map_err(|_| ActivateError::TooManyQueues {
-            actual: queues.len(),
+        let num_queues = u16::try_from(queues.len()).map_err(|_| {
+            ActivateError::TooManyQueues {
+                actual: queues.len(),
+            }
         })?;
-        let event_idx = self.common.feature_acked(VIRTIO_RING_F_EVENT_IDX.into());
+        let event_idx =
+            self.common.feature_acked(VIRTIO_RING_F_EVENT_IDX.into());
 
         let has_ctrl_queue =
-            self.common.feature_acked(VIRTIO_NET_F_CTRL_VQ.into()) && !num_queues.is_multiple_of(2);
+            self.common.feature_acked(VIRTIO_NET_F_CTRL_VQ.into())
+                && !num_queues.is_multiple_of(2);
         let ctrl_threads = if has_ctrl_queue { 1 } else { 0 };
         let qp_threads = (num_queues - ctrl_threads) / 2;
 
@@ -901,18 +982,19 @@ impl VirtioDevice for Net {
             .curr_queue_pairs
             .load(Ordering::Acquire)
             .min(qp_threads);
-        associate_taps(&self.taps, curr_queue_pairs.into()).map_err(|source| {
-            ActivateError::SetTapQueues {
+        associate_taps(&self.taps, curr_queue_pairs.into()).map_err(
+            |source| ActivateError::SetTapQueues {
                 queue_pairs: curr_queue_pairs,
                 source,
-            }
-        })?;
+            },
+        )?;
         self.curr_queue_pairs
             .store(curr_queue_pairs, Ordering::Release);
 
         if has_ctrl_queue {
             let ctrl_queue_index = num_queues - 1;
-            let (_, mut ctrl_queue, ctrl_queue_evt) = queues.remove(ctrl_queue_index as usize);
+            let (_, mut ctrl_queue, ctrl_queue_evt) =
+                queues.remove(ctrl_queue_index as usize);
 
             ctrl_queue.set_event_idx(event_idx);
 
@@ -925,8 +1007,10 @@ impl VirtioDevice for Net {
                 &self.announce,
             );
 
-            let host_announce_ops =
-                VirtioNetHostAnnounceOps::new(self.build_rarp_announce(), self.taps[0].clone());
+            let host_announce_ops = VirtioNetHostAnnounceOps::new(
+                self.build_rarp_announce(),
+                self.taps[0].clone(),
+            );
 
             let announcer = Announcer::new(
                 &self.announce,
@@ -958,7 +1042,8 @@ impl VirtioDevice for Net {
                     .evt
                     .try_clone()
                     .map_err(ActivateError::CloneEventFd)?,
-                announce_retry_timer: TimerFd::new().map_err(ActivateError::CreateTimerFd)?,
+                announce_retry_timer: TimerFd::new()
+                    .map_err(ActivateError::CreateTimerFd)?,
                 announcer,
             };
 
@@ -1003,8 +1088,10 @@ impl VirtioDevice for Net {
 
             let tap = taps.remove(0);
             #[cfg(not(fuzzing))]
-            tap.set_offload(virtio_features_to_tap_offload(self.common.acked_features))
-                .map_err(ActivateError::SetTapOffload)?;
+            tap.set_offload(virtio_features_to_tap_offload(
+                self.common.acked_features,
+            ))
+            .map_err(ActivateError::SetTapOffload)?;
 
             let mut handler = NetEpollHandler {
                 net: NetQueuePair {
@@ -1079,7 +1166,10 @@ impl VirtioDevice for Net {
         Some(counters)
     }
 
-    fn set_access_platform(&mut self, access_platform: Arc<dyn AccessPlatform>) {
+    fn set_access_platform(
+        &mut self,
+        access_platform: Arc<dyn AccessPlatform>,
+    ) {
         self.common.set_access_platform(access_platform);
     }
 
@@ -1115,15 +1205,17 @@ impl Snapshottable for Net {
     }
 }
 impl Migratable for Net {
-    fn notify_started_migration(&mut self) -> result::Result<(), ComponentError> {
+    fn notify_started_migration(
+        &mut self,
+    ) -> result::Result<(), ComponentError> {
         self.announce.invalidate();
         Ok(())
     }
 }
 
-/// Whether announcements have to be retried. To avoid ambiguity when using a bool,
-/// this enum clearly describes whether announcements are done, or have to be
-/// retried.
+/// Whether announcements have to be retried. To avoid ambiguity when using a
+/// bool, this enum clearly describes whether announcements are done, or have to
+/// be retried.
 #[derive(Clone, Debug)]
 pub enum AnnounceOutcome {
     Retry,
@@ -1147,7 +1239,10 @@ pub struct Announcer {
 impl Announcer {
     const MAX_ANNOUNCEMENTS: usize = 5;
 
-    pub fn new(announce: &AnnouncementState, announce_ops: Box<[Box<dyn AnnounceOps>]>) -> Self {
+    pub fn new(
+        announce: &AnnouncementState,
+        announce_ops: Box<[Box<dyn AnnounceOps>]>,
+    ) -> Self {
         Self {
             announce_generation: Arc::clone(&announce.generation),
             generation: 0,
@@ -1161,7 +1256,8 @@ impl Announcer {
         self.announcements_done = 0;
     }
 
-    /// Execute all announcers and return whether more announcements are necessary.
+    /// Execute all announcers and return whether more announcements are
+    /// necessary.
     pub fn send_announce(&mut self) -> AnnounceOutcome {
         if self.announce_generation.load(Ordering::Acquire) != self.generation
             || self.announcements_done >= Self::MAX_ANNOUNCEMENTS
@@ -1220,11 +1316,14 @@ impl AnnounceOps for VirtioNetGuestAnnounceOps {
             self.interrupt_cb
                 .trigger(VirtioInterruptType::Config)
                 .inspect_err(|e| {
-                    warn!("Unable to send interrupt for virtio-net device: {e}");
+                    warn!(
+                        "Unable to send interrupt for virtio-net device: {e}"
+                    );
                 })
                 .ok();
 
-            // We have to check again whether the driver ack'ed the announcement.
+            // We have to check again whether the driver ack'ed the
+            // announcement.
             return AnnounceOutcome::Retry;
         }
         AnnounceOutcome::Done
@@ -1237,7 +1336,10 @@ struct VirtioNetHostAnnounceOps {
 }
 
 impl VirtioNetHostAnnounceOps {
-    pub(crate) fn new(rarp_announce: Option<[u8; ETH_FRAME_LEN]>, tap: Tap) -> Self {
+    pub(crate) fn new(
+        rarp_announce: Option<[u8; ETH_FRAME_LEN]>,
+        tap: Tap,
+    ) -> Self {
         Self { rarp_announce, tap }
     }
 }
@@ -1251,8 +1353,9 @@ impl AnnounceOps for VirtioNetHostAnnounceOps {
             buf[vnet_hdr_len()..].copy_from_slice(&rarp_announce);
 
             if let Err(e) = self.tap.write_all(&buf) {
-                // The host-side RARP packets are best-effort. Thus, to keep things simple, we
-                // only log errors here instead of waiting for the TAP to become writable again.
+                // The host-side RARP packets are best-effort. Thus, to keep
+                // things simple, we only log errors here
+                // instead of waiting for the TAP to become writable again.
                 error!("Host RARP write to TAP failed: {e}");
             }
 
@@ -1266,14 +1369,16 @@ impl AnnounceOps for VirtioNetHostAnnounceOps {
 #[cfg(test)]
 mod tests {
     use std::assert_matches;
-    use std::mem::{offset_of, size_of};
+    use std::mem::offset_of;
+    use std::mem::size_of;
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::Ordering;
 
     use seccompiler::SeccompAction;
-    use virtio_bindings::virtio_net::{
-        VIRTIO_NET_F_STATUS, VIRTIO_NET_S_ANNOUNCE, VIRTIO_NET_S_LINK_UP,
-    };
+    use virtio_bindings::virtio_net::VIRTIO_NET_F_STATUS;
+    use virtio_bindings::virtio_net::VIRTIO_NET_S_ANNOUNCE;
+    use virtio_bindings::virtio_net::VIRTIO_NET_S_LINK_UP;
     use vmm_sys_util::eventfd::EventFd;
 
     use super::*;
@@ -1297,7 +1402,8 @@ mod tests {
             rate_limiter_config: None,
             exit_evt: EventFd::new(libc::EFD_NONBLOCK).unwrap(),
             device_status: Arc::new(AtomicU8::new(0)),
-            announce: AnnouncementState::new(false).map_err(Error::CreateEventFd)?,
+            announce: AnnouncementState::new(false)
+                .map_err(Error::CreateEventFd)?,
         })
     }
 
@@ -1335,7 +1441,10 @@ mod tests {
     }
 
     impl VirtioInterrupt for TestInterrupt {
-        fn trigger(&self, int_type: VirtioInterruptType) -> result::Result<(), io::Error> {
+        fn trigger(
+            &self,
+            int_type: VirtioInterruptType,
+        ) -> result::Result<(), io::Error> {
             if matches!(int_type, VirtioInterruptType::Config) {
                 self.config_count.fetch_add(1, Ordering::AcqRel);
             }
@@ -1352,7 +1461,8 @@ mod tests {
 
         let announcer = Announcer::new(
             &dev.announce,
-            vec![Box::new(guest_announce_ops) as Box<dyn AnnounceOps>].into_boxed_slice(),
+            vec![Box::new(guest_announce_ops) as Box<dyn AnnounceOps>]
+                .into_boxed_slice(),
         );
 
         Ok(announcer)
@@ -1389,8 +1499,8 @@ mod tests {
         .unwrap();
         let mut announcer = test_announcer(&net).unwrap();
 
-        // Here we check what happens if the guest ACK arrives before the epoll thread
-        // does the first announcement.
+        // Here we check what happens if the guest ACK arrives before the epoll
+        // thread does the first announcement.
         net.announce.pending.store(true, Ordering::Release);
         announcer.initialize();
         net.announce.pending.store(false, Ordering::Release);
@@ -1404,7 +1514,11 @@ mod tests {
     #[test]
     fn test_post_migration_without_feature_is_noop() {
         let interrupt = Arc::new(TestInterrupt::new());
-        let net = test_net(0, Some(Arc::clone(&interrupt) as Arc<dyn VirtioInterrupt>)).unwrap();
+        let net = test_net(
+            0,
+            Some(Arc::clone(&interrupt) as Arc<dyn VirtioInterrupt>),
+        )
+        .unwrap();
         let mut announcer = test_announcer(&net).unwrap();
 
         net.announce.pending.store(true, Ordering::Release);

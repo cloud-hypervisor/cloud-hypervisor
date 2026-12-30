@@ -5,10 +5,12 @@
 use std::iter;
 use std::sync::Arc;
 
-use log::{debug, warn};
+use log::debug;
+use log::warn;
 use vm_device::interrupt::InterruptSourceGroup;
 
-use crate::iommu::{HwQueueGuard, PhysicalIommu};
+use crate::iommu::HwQueueGuard;
+use crate::iommu::PhysicalIommu;
 use crate::smmuv3::Error;
 
 // Five 64 KiB pages: config (global and VINTF0), the global VCMDQ page0 and
@@ -23,13 +25,16 @@ const PARAM: u64 = 0x0004;
 const STATUS: u64 = 0x0008;
 const VINTF_ERR_MAP: u64 = 0x0014;
 const VINTF_ERR_MAP_ENTRIES: usize = 2;
-const VINTF_ERR_MAP_LAST_ENTRY: u64 = last_entry(VINTF_ERR_MAP, VINTF_ERR_MAP_ENTRIES);
+const VINTF_ERR_MAP_LAST_ENTRY: u64 =
+    last_entry(VINTF_ERR_MAP, VINTF_ERR_MAP_ENTRIES);
 const VINTF_INT_MASK: u64 = 0x001c;
 const VINTF_INT_MASK_ENTRIES: usize = 2;
-const VINTF_INT_MASK_LAST_ENTRY: u64 = last_entry(VINTF_INT_MASK, VINTF_INT_MASK_ENTRIES);
+const VINTF_INT_MASK_LAST_ENTRY: u64 =
+    last_entry(VINTF_INT_MASK, VINTF_INT_MASK_ENTRIES);
 const CMDQ_ERR_MAP: u64 = 0x0024;
 const CMDQ_ERR_MAP_ENTRIES: usize = 4;
-const CMDQ_ERR_MAP_LAST_ENTRY: u64 = last_entry(CMDQ_ERR_MAP, CMDQ_ERR_MAP_ENTRIES);
+const CMDQ_ERR_MAP_LAST_ENTRY: u64 =
+    last_entry(CMDQ_ERR_MAP, CMDQ_ERR_MAP_ENTRIES);
 const CMDQ_ALLOC: u64 = 0x0200;
 const CMDQ_ALLOC_LAST_ENTRY: u64 = last_entry(CMDQ_ALLOC, 1 << MAX_VCMDQS_LOG2);
 
@@ -38,7 +43,8 @@ const VINTF0_CONFIG: u64 = 0x1000;
 const VINTF0_STATUS: u64 = 0x1004;
 const VINTF0_SID_MATCH: u64 = 0x1040;
 const VINTF0_SID_REPLACE: u64 = 0x1080;
-const VINTF0_SID_REPLACE_LAST_ENTRY: u64 = last_entry(VINTF0_SID_REPLACE, 1 << MAX_SIDS_LOG2);
+const VINTF0_SID_REPLACE_LAST_ENTRY: u64 =
+    last_entry(VINTF0_SID_REPLACE, 1 << MAX_SIDS_LOG2);
 const VINTF0_LVCMDQ_ERR_MAP: u64 = 0x10c0;
 // Two 64-bit registers
 pub(crate) const VINTF0_LVCMDQ_ERR_MAP_ENTRIES: usize = 2;
@@ -153,11 +159,15 @@ impl Tegra241Cmdqv {
         self.max_queue_size = size;
     }
 
-    pub fn report_vcmdq_errors(&mut self, lvcmdq_err_map: [u64; VINTF0_LVCMDQ_ERR_MAP_ENTRIES]) {
+    pub fn report_vcmdq_errors(
+        &mut self,
+        lvcmdq_err_map: [u64; VINTF0_LVCMDQ_ERR_MAP_ENTRIES],
+    ) {
         if self.config & CMDQV_EN == 0 || self.vintf_config & VINTF_EN == 0 {
             return;
         }
-        let map = (u128::from(lvcmdq_err_map[1]) << 64 | u128::from(lvcmdq_err_map[0]))
+        let map = (u128::from(lvcmdq_err_map[1]) << 64
+            | u128::from(lvcmdq_err_map[0]))
             & (u128::MAX >> (128 - self.vcmdqs.len()));
         if map == 0 {
             return;
@@ -193,7 +203,8 @@ impl Tegra241Cmdqv {
         let vcmdq = &self.vcmdqs[index];
         vcmdq.base & VCMDQ_ADDR != 0
             && vcmdq.alloc
-                == ((index as u32) << CMDQV_CMDQ_ALLOC_LVCMDQ_SHIFT | CMDQV_CMDQ_ALLOCATED)
+                == ((index as u32) << CMDQV_CMDQ_ALLOC_LVCMDQ_SHIFT
+                    | CMDQV_CMDQ_ALLOCATED)
             && self.config & CMDQV_EN != 0
             && self.vintf_config & VINTF_EN != 0
     }
@@ -207,8 +218,13 @@ impl Tegra241Cmdqv {
     fn first_hw_queue_to_update(&self) -> Option<usize> {
         for index in 0..self.vcmdqs.len() {
             match (&self.vcmdqs[index].hw_queue, self.wanted_base(index)) {
-                (HwQueueState::Allocated { base, .. }, Some(wanted)) if *base == wanted => {}
-                (HwQueueState::Failed(base), Some(wanted)) if *base == wanted => return None,
+                (HwQueueState::Allocated { base, .. }, Some(wanted))
+                    if *base == wanted => {}
+                (HwQueueState::Failed(base), Some(wanted))
+                    if *base == wanted =>
+                {
+                    return None;
+                }
                 (HwQueueState::Free, None) => return None,
                 // To be freed, allocated or both.
                 _ => return Some(index),
@@ -247,13 +263,17 @@ impl Tegra241Cmdqv {
         let size = VCMDQ_ENTRY_SIZE << (base & VCMDQ_LOG2SIZE);
 
         if size > self.max_queue_size {
-            debug!("Tegra241 CMDQV VCMDQ{index} of {size:#x} bytes is too large");
+            debug!(
+                "Tegra241 CMDQV VCMDQ{index} of {size:#x} bytes is too large"
+            );
             return HwQueueState::Failed(base);
         }
 
         match self.backend.allocate_hw_queue(index as u32, addr, size) {
             Ok(guard) => {
-                debug!("Tegra241 CMDQV VCMDQ{index} at {addr:#x}, size {size:#x}");
+                debug!(
+                    "Tegra241 CMDQV VCMDQ{index} at {addr:#x}, size {size:#x}"
+                );
                 HwQueueState::Allocated {
                     base,
                     _guard: guard,
@@ -305,7 +325,9 @@ impl Tegra241Cmdqv {
                 .map_or(0, |vcmdq| u64::from(vcmdq.alloc)),
             VINTF0_CONFIG => u64::from(self.vintf_config),
             VINTF0_STATUS => {
-                if self.config & CMDQV_EN != 0 && self.vintf_config & VINTF_EN != 0 {
+                if self.config & CMDQV_EN != 0
+                    && self.vintf_config & VINTF_EN != 0
+                {
                     u64::from(VINTF_ENABLED)
                 } else {
                     0
@@ -313,7 +335,8 @@ impl Tegra241Cmdqv {
             }
             VINTF0_SID_MATCH..=VINTF0_SID_REPLACE_LAST_ENTRY => 0,
             VINTF0_LVCMDQ_ERR_MAP..=VINTF0_LVCMDQ_ERR_MAP_LAST_ENTRY => {
-                let map = self.vintf_lvcmdq_err_map[word(VINTF0_LVCMDQ_ERR_MAP) / 2];
+                let map =
+                    self.vintf_lvcmdq_err_map[word(VINTF0_LVCMDQ_ERR_MAP) / 2];
                 if offset.is_multiple_of(8) {
                     map
                 } else {
@@ -338,7 +361,12 @@ impl Tegra241Cmdqv {
         Ok(value)
     }
 
-    pub fn write_reg(&mut self, offset: u64, value: u64, len: usize) -> Result<(), Error> {
+    pub fn write_reg(
+        &mut self,
+        offset: u64,
+        value: u64,
+        len: usize,
+    ) -> Result<(), Error> {
         fn merge_low(cur: u64, value: u64, len: usize) -> u64 {
             if len == 8 {
                 return value;
@@ -394,16 +422,20 @@ impl Tegra241Cmdqv {
                 let vcmdq = &mut self.vcmdqs[index];
                 match reg {
                     VCMDQ_BASE => {
-                        vcmdq.base = merge_low(vcmdq.base, value, len) & VCMDQ_BASE_WRITE_MASK;
+                        vcmdq.base = merge_low(vcmdq.base, value, len)
+                            & VCMDQ_BASE_WRITE_MASK;
                     }
                     VCMDQ_BASE_HI => {
-                        vcmdq.base = merge_high(vcmdq.base, value) & VCMDQ_BASE_WRITE_MASK;
+                        vcmdq.base = merge_high(vcmdq.base, value)
+                            & VCMDQ_BASE_WRITE_MASK;
                     }
                     VCMDQ_CONS_INDX_BASE => {
-                        vcmdq.cons_indx_base = merge_low(vcmdq.cons_indx_base, value, len);
+                        vcmdq.cons_indx_base =
+                            merge_low(vcmdq.cons_indx_base, value, len);
                     }
                     VCMDQ_CONS_INDX_BASE_HI => {
-                        vcmdq.cons_indx_base = merge_high(vcmdq.cons_indx_base, value);
+                        vcmdq.cons_indx_base =
+                            merge_high(vcmdq.cons_indx_base, value);
                     }
                     _ => return Err(Error::UnknownOffset(offset)),
                 }
@@ -426,15 +458,23 @@ impl Drop for Tegra241Cmdqv {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+    use std::io;
+    use std::mem;
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
-    use std::{assert_matches, io, mem};
+    use std::sync::atomic::AtomicU32;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::Ordering;
 
-    use vm_device::interrupt::{InterruptIndex, InterruptSourceConfig};
+    use vm_device::interrupt::InterruptIndex;
+    use vm_device::interrupt::InterruptSourceConfig;
     use vmm_sys_util::eventfd::EventFd;
 
     use super::*;
-    use crate::iommu::{Error as IommuError, HwInfo, Invalidation, TableEntry};
+    use crate::iommu::Error as IommuError;
+    use crate::iommu::HwInfo;
+    use crate::iommu::Invalidation;
+    use crate::iommu::TableEntry;
 
     #[derive(Default)]
     struct CountingInterrupt(AtomicUsize);
@@ -445,7 +485,10 @@ mod tests {
             Ok(())
         }
 
-        fn notifier(&self, _index: InterruptIndex) -> io::Result<Option<EventFd>> {
+        fn notifier(
+            &self,
+            _index: InterruptIndex,
+        ) -> io::Result<Option<EventFd>> {
             Ok(None)
         }
 
@@ -516,7 +559,10 @@ mod tests {
             Ok(())
         }
 
-        fn invalidate(&self, _invalidation: Invalidation) -> Result<(), IommuError> {
+        fn invalidate(
+            &self,
+            _invalidation: Invalidation,
+        ) -> Result<(), IommuError> {
             Ok(())
         }
 
@@ -583,7 +629,8 @@ mod tests {
         fn enable(&mut self) {
             self.write(VINTF0_CONFIG, u64::from(VINTF_EN), 4);
             for index in 0..2 {
-                let alloc = (index << CMDQV_CMDQ_ALLOC_LVCMDQ_SHIFT) | CMDQV_CMDQ_ALLOCATED;
+                let alloc = (index << CMDQV_CMDQ_ALLOC_LVCMDQ_SHIFT)
+                    | CMDQV_CMDQ_ALLOCATED;
                 self.write(
                     CMDQ_ALLOC + u64::from(index) * REG_SIZE,
                     u64::from(alloc),
@@ -656,7 +703,10 @@ mod tests {
             fx.cmdqv.read_reg(base1 + VCMDQ_BASE_HI, 8),
             Err(Error::UnknownOffset(_))
         );
-        assert_matches!(fx.cmdqv.read_reg(CONFIG, 2), Err(Error::AccessWidth(2)));
+        assert_matches!(
+            fx.cmdqv.read_reg(CONFIG, 2),
+            Err(Error::AccessWidth(2))
+        );
     }
 
     #[test]
@@ -673,7 +723,10 @@ mod tests {
         fx.write(VINTF0_LVCMDQ_PAGE1 + VCMDQ_STRIDE, BASE1, 8);
         assert_eq!(fx.calls(), []);
         fx.write(VINTF0_LVCMDQ_PAGE1, BASE0, 8);
-        assert_eq!(fx.calls(), [(0, Some(0x8000_0000)), (1, Some(0x8001_0000))]);
+        assert_eq!(
+            fx.calls(),
+            [(0, Some(0x8000_0000)), (1, Some(0x8001_0000))]
+        );
 
         // Moving VCMDQ0 frees both from the top before reallocating.
         fx.write(VINTF0_LVCMDQ_PAGE1, BASE0 + 0x2_0000, 8);
@@ -711,7 +764,10 @@ mod tests {
         fx.backend.fail_from.store(1, Ordering::SeqCst);
         fx.write(VINTF0_LVCMDQ_PAGE1, BASE0, 8);
         fx.write(VINTF0_LVCMDQ_PAGE1 + VCMDQ_STRIDE, BASE1, 8);
-        assert_eq!(fx.calls(), [(0, Some(0x8000_0000)), (1, Some(0x8001_0000))]);
+        assert_eq!(
+            fx.calls(),
+            [(0, Some(0x8000_0000)), (1, Some(0x8001_0000))]
+        );
 
         // Writing the same BASE does not retry VCMDQ1.
         fx.backend.fail_from.store(u32::MAX, Ordering::SeqCst);
@@ -785,6 +841,9 @@ mod tests {
         assert_eq!(fx.calls(), []);
         fx.write(VINTF0_LVCMDQ_PAGE1, BASE0, 8);
         fx.write(VINTF0_LVCMDQ_PAGE1 + VCMDQ_STRIDE, BASE1, 8);
-        assert_eq!(fx.calls(), [(0, Some(0x8000_0000)), (1, Some(0x8001_0000))]);
+        assert_eq!(
+            fx.calls(),
+            [(0, Some(0x8000_0000)), (1, Some(0x8001_0000))]
+        );
     }
 }

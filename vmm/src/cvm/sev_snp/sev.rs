@@ -7,16 +7,24 @@
 
 use std::ffi::CString;
 use std::fs::File;
-use std::io::{self, Cursor, Read, Seek, SeekFrom};
+use std::io::Cursor;
+use std::io::Read;
+use std::io::Seek;
+use std::io::SeekFrom;
+use std::io::{self};
 use std::mem::offset_of;
 use std::os::unix::fs::FileExt;
 use std::result;
 
-use linux_loader::bootparam::{boot_params, setup_header as SetupHeader};
-use sha2::{Digest, Sha256};
-use uuid::{Uuid, uuid};
+use linux_loader::bootparam::boot_params;
+use linux_loader::bootparam::setup_header as SetupHeader;
+use sha2::Digest;
+use sha2::Sha256;
+use uuid::Uuid;
+use uuid::uuid;
 use vmm_sys_util::errno;
-use zerocopy::{Immutable, IntoBytes};
+use zerocopy::Immutable;
+use zerocopy::IntoBytes;
 
 pub(crate) type Result<T> = result::Result<T, errno::Error>;
 
@@ -60,9 +68,12 @@ struct PaddedSevHashTable {
 // https://github.com/tianocore/edk2/blob/master/OvmfPkg/AmdSev/BlobVerifierLibSevHashes/BlobVerifierSevHashes.c#L36-L43
 // https://gitlab.com/qemu-project/qemu/-/blob/master/target/i386/sev.c#L2344-2360
 const SEV_HASH_TABLE_GUID: Uuid = uuid!("9438d606-4f22-4cc9-b479-a793d411fd21");
-const SEV_KERNEL_HASH_GUID: Uuid = uuid!("4de79437-abd2-427f-b835-d5b172d2045b");
-const SEV_INITRD_HASH_GUID: Uuid = uuid!("44baf731-3a2f-4bd7-9af1-41e29169781d");
-const SEV_CMDLINE_HASH_GUID: Uuid = uuid!("97d02dd8-bd20-4c94-aa78-e7714d36ab2a");
+const SEV_KERNEL_HASH_GUID: Uuid =
+    uuid!("4de79437-abd2-427f-b835-d5b172d2045b");
+const SEV_INITRD_HASH_GUID: Uuid =
+    uuid!("44baf731-3a2f-4bd7-9af1-41e29169781d");
+const SEV_CMDLINE_HASH_GUID: Uuid =
+    uuid!("97d02dd8-bd20-4c94-aa78-e7714d36ab2a");
 
 pub(crate) struct MeasuredBootInfo {
     pub kernel: File,
@@ -95,10 +106,11 @@ impl MeasuredBootInfo {
     pub(crate) fn build_hash_block(&self) -> Result<[u8; SEV_HASH_BLOCK_SIZE]> {
         // Current tooling appends a NUL byte at the end of cmdlines:
         // https://github.com/virtee/sev-snp-measure/blob/main/sevsnpmeasure/sev_hashes.py#L71-L74
-        let cmdline_digest: [u8; 32] = Sha256::digest(self.cmdline.as_bytes_with_nul()).into();
+        let cmdline_digest: [u8; 32] =
+            Sha256::digest(self.cmdline.as_bytes_with_nul()).into();
 
-        // If no initrd is provided, we will simply hash over an empty buffer, mimicking
-        // QEMU's behavior: https://gitlab.com/qemu-project/qemu/-/blob/master/target/i386/sev.c#L2387
+        // If no initrd is provided, we will simply hash over an empty buffer,
+        // mimicking QEMU's behavior: https://gitlab.com/qemu-project/qemu/-/blob/master/target/i386/sev.c#L2387
         let initrd_digest: [u8; 32] = if let Some(initramfs) = &self.initramfs {
             let mut initramfs = initramfs
                 .try_clone()
@@ -111,8 +123,9 @@ impl MeasuredBootInfo {
             Self::sha256_reader(Cursor::new([]))?
         };
 
-        // The kernel components are split up into a setup section and the actual kernel data,
-        // so split them up to avoid double counting, assuming this is a bzImage Linux kernel
+        // The kernel components are split up into a setup section and the
+        // actual kernel data, so split them up to avoid double
+        // counting, assuming this is a bzImage Linux kernel
         let mut setup_header = vec![0u8; size_of::<boot_params>()];
         self.kernel
             .read_exact_at(&mut setup_header, 0)
@@ -121,8 +134,8 @@ impl MeasuredBootInfo {
         let kernel_start = {
             // Matches QEMU's way of finding the kernel start/setup start
             // https://gitlab.com/qemu-project/qemu/-/blob/master/hw/i386/x86-common.c#L903
-            let setup_sects =
-                setup_header[offset_of!(boot_params, hdr) + offset_of!(SetupHeader, setup_sects)];
+            let setup_sects = setup_header[offset_of!(boot_params, hdr)
+                + offset_of!(SetupHeader, setup_sects)];
             let setup_sects = if setup_sects == 0 { 4 } else { setup_sects };
             (u64::from(setup_sects) + 1) * 512
         };
@@ -147,7 +160,8 @@ impl MeasuredBootInfo {
         kernel
             .seek(SeekFrom::Start(kernel_start))
             .map_err(|e| Self::measured_boot_io(&e))?;
-        let kernel_digest = Self::sha256_reader(Cursor::new(setup_data).chain(kernel))?;
+        let kernel_digest =
+            Self::sha256_reader(Cursor::new(setup_data).chain(kernel))?;
 
         let table = PaddedSevHashTable {
             hash_table: SevHashTable {
@@ -173,8 +187,10 @@ impl MeasuredBootInfo {
         };
 
         let mut hash_block = [0u8; SEV_HASH_BLOCK_SIZE];
-        // The remainder of the page is zeroed to ensure measurements are reliably calculated
-        hash_block[..size_of::<PaddedSevHashTable>()].copy_from_slice(table.as_bytes());
+        // The remainder of the page is zeroed to ensure measurements are
+        // reliably calculated
+        hash_block[..size_of::<PaddedSevHashTable>()]
+            .copy_from_slice(table.as_bytes());
         Ok(hash_block)
     }
 }
@@ -199,8 +215,10 @@ mod tests {
         let file_len = cmp::max(setup_len, header_size) + kernel_payload.len();
 
         let mut buf = vec![0u8; file_len];
-        buf[offset_of!(boot_params, hdr) + offset_of!(SetupHeader, setup_sects)] = setup_sects;
-        buf[setup_len..setup_len + kernel_payload.len()].copy_from_slice(kernel_payload);
+        buf[offset_of!(boot_params, hdr)
+            + offset_of!(SetupHeader, setup_sects)] = setup_sects;
+        buf[setup_len..setup_len + kernel_payload.len()]
+            .copy_from_slice(kernel_payload);
 
         make_tempfile(&buf)
     }
@@ -214,7 +232,8 @@ mod tests {
         };
         let block = info.build_hash_block().unwrap();
         let expected: [u8; 32] = Sha256::digest(b"test\0").into();
-        let cmdline_hash_offset = 2 * (size_of::<[u8; 16]>() + size_of::<u16>());
+        let cmdline_hash_offset =
+            2 * (size_of::<[u8; 16]>() + size_of::<u16>());
         assert_eq!(
             &block[cmdline_hash_offset..cmdline_hash_offset + 32],
             &expected
@@ -231,8 +250,8 @@ mod tests {
         let block = info.build_hash_block().unwrap();
         let expected: [u8; 32] = Sha256::digest([]).into();
 
-        let initrd_hash_offset =
-            2 * (size_of::<[u8; 16]>() + size_of::<u16>()) + size_of::<SevHashTableEntry>();
+        let initrd_hash_offset = 2 * (size_of::<[u8; 16]>() + size_of::<u16>())
+            + size_of::<SevHashTableEntry>();
         assert_eq!(
             &block[initrd_hash_offset..initrd_hash_offset + 32],
             &expected
@@ -248,8 +267,8 @@ mod tests {
         };
         let block = info.build_hash_block().unwrap();
         let expected: [u8; 32] = Sha256::digest(b"INITRD_CONTENTS").into();
-        let initrd_hash_offset =
-            2 * (size_of::<[u8; 16]>() + size_of::<u16>()) + size_of::<SevHashTableEntry>();
+        let initrd_hash_offset = 2 * (size_of::<[u8; 16]>() + size_of::<u16>())
+            + size_of::<SevHashTableEntry>();
         assert_eq!(
             &block[initrd_hash_offset..initrd_hash_offset + 32],
             &expected
@@ -266,13 +285,15 @@ mod tests {
         let block = info.build_hash_block().unwrap();
         assert_eq!(&block[0..16], SEV_HASH_TABLE_GUID.to_bytes_le());
         assert_eq!(&block[18..34], SEV_CMDLINE_HASH_GUID.to_bytes_le());
-        let initrd_guid_offset =
-            size_of::<[u8; 16]>() + size_of::<u16>() + size_of::<SevHashTableEntry>();
+        let initrd_guid_offset = size_of::<[u8; 16]>()
+            + size_of::<u16>()
+            + size_of::<SevHashTableEntry>();
         assert_eq!(
             &block[initrd_guid_offset..initrd_guid_offset + 16],
             SEV_INITRD_HASH_GUID.to_bytes_le()
         );
-        let kernel_guid_offset = initrd_guid_offset + size_of::<SevHashTableEntry>();
+        let kernel_guid_offset =
+            initrd_guid_offset + size_of::<SevHashTableEntry>();
         assert_eq!(
             &block[kernel_guid_offset..kernel_guid_offset + 16],
             SEV_KERNEL_HASH_GUID.to_bytes_le()
@@ -302,15 +323,20 @@ mod tests {
         assert!(block[table_end..].iter().all(|&b| b == 0));
     }
 
-    fn expected_kernel_digest(setup_sects: u8, kernel_payload: &[u8]) -> [u8; 32] {
+    fn expected_kernel_digest(
+        setup_sects: u8,
+        kernel_payload: &[u8],
+    ) -> [u8; 32] {
         let effective_sects = if setup_sects == 0 { 4 } else { setup_sects };
         let setup_len = (usize::from(effective_sects) + 1) * 512;
         let header_size = size_of::<boot_params>();
         let file_len = cmp::max(setup_len, header_size) + kernel_payload.len();
 
         let mut buf = vec![0u8; file_len];
-        buf[offset_of!(boot_params, hdr) + offset_of!(SetupHeader, setup_sects)] = setup_sects;
-        buf[setup_len..setup_len + kernel_payload.len()].copy_from_slice(kernel_payload);
+        buf[offset_of!(boot_params, hdr)
+            + offset_of!(SetupHeader, setup_sects)] = setup_sects;
+        buf[setup_len..setup_len + kernel_payload.len()]
+            .copy_from_slice(kernel_payload);
 
         Sha256::digest(&buf).into()
     }

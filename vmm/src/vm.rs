@@ -11,29 +11,46 @@
 // SPDX-License-Identifier: Apache-2.0 AND BSD-3-Clause
 //
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::cmp;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::collections::HashMap;
 #[cfg(feature = "fw_cfg")]
 use std::ffi;
-use std::fs::{File, OpenOptions};
-use std::io::{self, Seek, SeekFrom, Write};
+use std::fs::File;
+use std::fs::OpenOptions;
+use std::io::Seek;
+use std::io::SeekFrom;
+use std::io::Write;
+use std::io::{self};
 use std::num::NonZeroU32;
 use std::ops::Deref;
 use std::os::unix::net::UnixStream;
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::panic::AssertUnwindSafe;
+use std::panic::catch_unwind;
 use std::path::PathBuf;
 use std::process::exit;
-use std::sync::{Arc, Mutex};
+use std::result;
+use std::str;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::thread;
 #[cfg(not(target_arch = "riscv64"))]
 use std::time::Instant;
-use std::{cmp, result, str, thread};
 
+use arch::EntryPoint;
+use arch::NumaNode;
+use arch::NumaNodes;
 #[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
 use arch::PciSpaceInfo;
+use arch::get_host_cpu_phys_bits;
+use arch::layout;
 #[cfg(target_arch = "x86_64")]
-use arch::layout::{KVM_IDENTITY_MAP_START, KVM_TSS_START};
+use arch::layout::KVM_IDENTITY_MAP_START;
+#[cfg(target_arch = "x86_64")]
+use arch::layout::KVM_TSS_START;
 #[cfg(not(target_arch = "x86_64"))]
 use arch::uefi;
-use arch::{EntryPoint, NumaNode, NumaNodes, get_host_cpu_phys_bits, layout};
 use devices::AcpiNotificationFlags;
 #[cfg(feature = "fw_cfg")]
 use devices::legacy::fw_cfg;
@@ -44,21 +61,30 @@ use event_monitor::event;
 use gdbstub_arch::aarch64::reg::AArch64CoreRegs as CoreRegs;
 #[cfg(all(target_arch = "x86_64", feature = "guest_debug"))]
 use gdbstub_arch::x86::reg::X86_64CoreRegs as CoreRegs;
+use hypervisor::HypervisorVmConfig;
+use hypervisor::HypervisorVmError;
+use hypervisor::VmOps;
 #[cfg(target_arch = "aarch64")]
 use hypervisor::arch::aarch64::regs::AARCH64_PMU_IRQ;
 #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
 use hypervisor::arch::x86;
 #[cfg(all(feature = "kvm", feature = "sev_snp"))]
-use hypervisor::kvm::{
-    BOOTLOADER_SIZE, BOOTLOADER_START, KVM_VMSA_PAGE_ADDRESS, KVM_VMSA_PAGE_SIZE,
-};
-use hypervisor::{HypervisorVmConfig, HypervisorVmError, VmOps};
+use hypervisor::kvm::BOOTLOADER_SIZE;
+#[cfg(all(feature = "kvm", feature = "sev_snp"))]
+use hypervisor::kvm::BOOTLOADER_START;
+#[cfg(all(feature = "kvm", feature = "sev_snp"))]
+use hypervisor::kvm::KVM_VMSA_PAGE_ADDRESS;
+#[cfg(all(feature = "kvm", feature = "sev_snp"))]
+use hypervisor::kvm::KVM_VMSA_PAGE_SIZE;
 #[cfg(feature = "igvm")]
 use igvm::IgvmFile;
-use libc::{SIGWINCH, termios};
+use libc::SIGWINCH;
+use libc::termios;
+use linux_loader::cmdline;
 use linux_loader::cmdline::Cmdline;
 #[cfg(all(target_arch = "x86_64", feature = "guest_debug"))]
 use linux_loader::elf;
+use linux_loader::loader;
 use linux_loader::loader::KernelLoader;
 #[cfg(target_arch = "x86_64")]
 use linux_loader::loader::bzimage::BzImage;
@@ -66,63 +92,113 @@ use linux_loader::loader::bzimage::BzImage;
 use linux_loader::loader::elf::PvhBootCapability::PvhEntryPresent;
 #[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
 use linux_loader::loader::pe::Error::InvalidImageMagicNumber;
-use linux_loader::{cmdline, loader};
-use log::{debug, error, info, warn};
+use log::debug;
+use log::error;
+use log::info;
+use log::warn;
 use seccompiler::SeccompAction;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
+use serde::Serialize;
 use thiserror::Error;
 use tracer::trace_scoped;
 use util::flatten_error_chain_to_string;
 use vm_device::Bus;
-use vm_memory::{Bytes, GuestAddress, GuestAddressSpace, GuestMemoryBackend};
-use vm_migration::protocol::{Command, MemoryRangeTable, Request, Response};
-use vm_migration::{
-    ComponentError, Migratable, Pausable, Snapshot, Snapshottable, snapshot_from_id,
-};
+use vm_memory::Bytes;
+use vm_memory::GuestAddress;
+use vm_memory::GuestAddressSpace;
+use vm_memory::GuestMemoryBackend;
+use vm_migration::ComponentError;
+use vm_migration::Migratable;
+use vm_migration::Pausable;
+use vm_migration::Snapshot;
+use vm_migration::Snapshottable;
+use vm_migration::protocol::Command;
+use vm_migration::protocol::MemoryRangeTable;
+use vm_migration::protocol::Request;
+use vm_migration::protocol::Response;
+use vm_migration::snapshot_from_id;
 use vmm_sys_util::eventfd::EventFd;
 use vmm_sys_util::sock_ctrl_msg::ScmSocket;
 
-use crate::config::{
-    DEFAULT_RESTORE_PAGEFAULT_HANDLERS, MemoryRestoreMode, ValidationError, VmSnapshotConfig,
-};
-use crate::console_devices::{ConsoleDeviceError, ConsoleInfo};
+use crate::CPU_MANAGER_SNAPSHOT_ID;
+use crate::DEVICE_MANAGER_SNAPSHOT_ID;
+use crate::GuestMemory;
+use crate::MEMORY_MANAGER_SNAPSHOT_ID;
+use crate::MemoryZoneUpdateError;
+use crate::PciDeviceInfo;
+use crate::acpi;
+use crate::config::DEFAULT_RESTORE_PAGEFAULT_HANDLERS;
+use crate::config::MemoryRestoreMode;
+use crate::config::ValidationError;
+use crate::config::VmSnapshotConfig;
+use crate::console_devices::ConsoleDeviceError;
+use crate::console_devices::ConsoleInfo;
 #[cfg(all(target_arch = "x86_64", feature = "guest_debug"))]
-use crate::coredump::{
-    CpuElf64Writable, DumpState, Elf64Writable, GuestDebuggable, GuestDebuggableError, NoteDescType,
-};
+use crate::coredump::CpuElf64Writable;
+#[cfg(all(target_arch = "x86_64", feature = "guest_debug"))]
+use crate::coredump::DumpState;
+#[cfg(all(target_arch = "x86_64", feature = "guest_debug"))]
+use crate::coredump::Elf64Writable;
+#[cfg(all(target_arch = "x86_64", feature = "guest_debug"))]
+use crate::coredump::GuestDebuggable;
+#[cfg(all(target_arch = "x86_64", feature = "guest_debug"))]
+use crate::coredump::GuestDebuggableError;
+#[cfg(all(target_arch = "x86_64", feature = "guest_debug"))]
+use crate::coredump::NoteDescType;
+use crate::cpu;
 #[cfg(feature = "sev_snp")]
 use crate::cvm::sev_snp;
 #[cfg(all(feature = "kvm", feature = "sev_snp", feature = "fw_cfg"))]
 use crate::cvm::sev_snp::MeasuredBootInfo;
-use crate::device_manager::{DeviceManager, DeviceManagerError};
+use crate::device_manager::DeviceManager;
+use crate::device_manager::DeviceManagerError;
 use crate::device_tree::DeviceTree;
 use crate::external_fds::UpdateFdsError;
 #[cfg(feature = "guest_debug")]
-use crate::gdb::{Debuggable, DebuggableError, GdbRequestPayload, GdbResponsePayload};
+use crate::gdb::Debuggable;
+#[cfg(feature = "guest_debug")]
+use crate::gdb::DebuggableError;
+#[cfg(feature = "guest_debug")]
+use crate::gdb::GdbRequestPayload;
+#[cfg(feature = "guest_debug")]
+use crate::gdb::GdbResponsePayload;
 #[cfg(feature = "igvm")]
-use crate::igvm::{igvm_loader, isolation_type, parse_igvm};
+use crate::igvm::igvm_loader;
+#[cfg(feature = "igvm")]
+use crate::igvm::isolation_type;
+#[cfg(feature = "igvm")]
+use crate::igvm::parse_igvm;
 use crate::landlock::LandlockError;
-use crate::memory_manager::{
-    Error as MemoryManagerError, MemoryManager, MemoryManagerSnapshotData, MemoryRangePolicy,
-};
-use crate::migration::error::{MigrationSendError, VmSetupError};
+use crate::memory_manager::Error as MemoryManagerError;
+use crate::memory_manager::MemoryManager;
+use crate::memory_manager::MemoryManagerSnapshotData;
+use crate::memory_manager::MemoryRangePolicy;
+use crate::migration::SNAPSHOT_CONFIG_FILE;
+use crate::migration::SNAPSHOT_STATE_FILE;
+use crate::migration::SnapshotError;
+use crate::migration::error::MigrationSendError;
+use crate::migration::error::VmSetupError;
+use crate::migration::get_vm_snapshot;
 #[cfg(all(target_arch = "x86_64", feature = "guest_debug"))]
 use crate::migration::url_to_file;
-use crate::migration::{
-    SNAPSHOT_CONFIG_FILE, SNAPSHOT_STATE_FILE, SnapshotError, get_vm_snapshot, url_to_path,
-};
+use crate::migration::url_to_path;
+use crate::vm_config::DeviceConfig;
+use crate::vm_config::DiskConfig;
+use crate::vm_config::FsConfig;
 #[cfg(feature = "fw_cfg")]
 use crate::vm_config::FwCfgConfig;
+use crate::vm_config::GenericVhostUserConfig;
+use crate::vm_config::HotplugMethod;
+use crate::vm_config::NetConfig;
+use crate::vm_config::NumaConfig;
+use crate::vm_config::PayloadConfig;
+use crate::vm_config::PmemConfig;
+use crate::vm_config::UserDeviceConfig;
+use crate::vm_config::VdpaConfig;
+use crate::vm_config::VmConfig;
 #[cfg(feature = "sev_snp")]
 use crate::vm_config::VmType;
-use crate::vm_config::{
-    DeviceConfig, DiskConfig, FsConfig, GenericVhostUserConfig, HotplugMethod, NetConfig,
-    NumaConfig, PayloadConfig, PmemConfig, UserDeviceConfig, VdpaConfig, VmConfig, VsockConfig,
-};
-use crate::{
-    CPU_MANAGER_SNAPSHOT_ID, DEVICE_MANAGER_SNAPSHOT_ID, GuestMemory, MEMORY_MANAGER_SNAPSHOT_ID,
-    MemoryZoneUpdateError, PciDeviceInfo, acpi, cpu,
-};
+use crate::vm_config::VsockConfig;
 
 /// Errors associated with VM management
 #[derive(Debug, Error)]
@@ -382,10 +458,14 @@ pub enum NumaConfigError {
     #[error("NUMA node {node} uses unknown memory zone {zone}")]
     UnknownMemoryZone { node: u32, zone: String },
 
-    #[error("NUMA node {node} sets a distance to unknown NUMA node {destination}")]
+    #[error(
+        "NUMA node {node} sets a distance to unknown NUMA node {destination}"
+    )]
     UnknownDestination { node: u32, destination: u32 },
 
-    #[error("NUMA node {node} sets the distance to NUMA node {destination} more than once")]
+    #[error(
+        "NUMA node {node} sets the distance to NUMA node {destination} more than once"
+    )]
     DuplicateDistance { node: u32, destination: u32 },
 }
 
@@ -402,21 +482,29 @@ impl VmState {
     fn valid_transition(self, new_state: VmState) -> Result<()> {
         match self {
             VmState::Created => match new_state {
-                VmState::Created => Err(Error::InvalidStateTransition(self, new_state)),
-                VmState::Running | VmState::Paused | VmState::BreakPoint | VmState::Shutdown => {
-                    Ok(())
+                VmState::Created => {
+                    Err(Error::InvalidStateTransition(self, new_state))
                 }
+                VmState::Running
+                | VmState::Paused
+                | VmState::BreakPoint
+                | VmState::Shutdown => Ok(()),
             },
 
             VmState::Running => match new_state {
                 VmState::Created | VmState::Running => {
                     Err(Error::InvalidStateTransition(self, new_state))
                 }
-                VmState::Paused | VmState::Shutdown | VmState::BreakPoint => Ok(()),
+                VmState::Paused | VmState::Shutdown | VmState::BreakPoint => {
+                    Ok(())
+                }
             },
 
             VmState::Shutdown => match new_state {
-                VmState::Paused | VmState::Created | VmState::Shutdown | VmState::BreakPoint => {
+                VmState::Paused
+                | VmState::Created
+                | VmState::Shutdown
+                | VmState::BreakPoint => {
                     Err(Error::InvalidStateTransition(self, new_state))
                 }
                 VmState::Running => Ok(()),
@@ -444,28 +532,44 @@ struct VmOpsHandler {
 }
 
 impl VmOps for VmOpsHandler {
-    fn guest_mem_write(&self, gpa: u64, buf: &[u8]) -> result::Result<usize, HypervisorVmError> {
+    fn guest_mem_write(
+        &self,
+        gpa: u64,
+        buf: &[u8],
+    ) -> result::Result<usize, HypervisorVmError> {
         self.memory
             .memory()
             .write(buf, GuestAddress(gpa))
             .map_err(HypervisorVmError::GuestMemWrite)
     }
 
-    fn guest_mem_read(&self, gpa: u64, buf: &mut [u8]) -> result::Result<usize, HypervisorVmError> {
+    fn guest_mem_read(
+        &self,
+        gpa: u64,
+        buf: &mut [u8],
+    ) -> result::Result<usize, HypervisorVmError> {
         self.memory
             .memory()
             .read(buf, GuestAddress(gpa))
             .map_err(HypervisorVmError::GuestMemRead)
     }
 
-    fn mmio_read(&self, gpa: u64, data: &mut [u8]) -> result::Result<(), HypervisorVmError> {
+    fn mmio_read(
+        &self,
+        gpa: u64,
+        data: &mut [u8],
+    ) -> result::Result<(), HypervisorVmError> {
         if let Err(error) = self.mmio_bus.read(gpa, data) {
             debug!("Guest MMIO read failed: {error}");
         }
         Ok(())
     }
 
-    fn mmio_write(&self, gpa: u64, data: &[u8]) -> result::Result<(), HypervisorVmError> {
+    fn mmio_write(
+        &self,
+        gpa: u64,
+        data: &[u8],
+    ) -> result::Result<(), HypervisorVmError> {
         match self.mmio_bus.write(gpa, data) {
             Err(error) => {
                 debug!("Guest MMIO write failed: {error}");
@@ -481,7 +585,11 @@ impl VmOps for VmOpsHandler {
     }
 
     #[cfg(target_arch = "x86_64")]
-    fn pio_read(&self, port: u64, data: &mut [u8]) -> result::Result<(), HypervisorVmError> {
+    fn pio_read(
+        &self,
+        port: u64,
+        data: &mut [u8],
+    ) -> result::Result<(), HypervisorVmError> {
         if let Err(error) = self.io_bus.read(port, data) {
             debug!("Guest PIO read failed: {error}");
         }
@@ -489,7 +597,11 @@ impl VmOps for VmOpsHandler {
     }
 
     #[cfg(target_arch = "x86_64")]
-    fn pio_write(&self, port: u64, data: &[u8]) -> result::Result<(), HypervisorVmError> {
+    fn pio_write(
+        &self,
+        port: u64,
+        data: &[u8],
+    ) -> result::Result<(), HypervisorVmError> {
         match self.io_bus.write(port, data) {
             Err(error) => {
                 debug!("Guest PIO write failed: {error}");
@@ -505,7 +617,10 @@ impl VmOps for VmOpsHandler {
     }
 }
 
-pub fn physical_bits(hypervisor: &dyn hypervisor::Hypervisor, max_phys_bits: u8) -> u8 {
+pub fn physical_bits(
+    hypervisor: &dyn hypervisor::Hypervisor,
+    max_phys_bits: u8,
+) -> u8 {
     let host_phys_bits = get_host_cpu_phys_bits(hypervisor);
 
     cmp::min(host_phys_bits, max_phys_bits)
@@ -519,8 +634,9 @@ fn is_restore_cow_supported(config: &VmConfig) -> bool {
     let mem = &config.memory;
     // vDPA dma-maps guest RAM into the vhost-vdpa IOTLB, pinning host pages the
     // same way VFIO does, so it also needs the anonymous eager-copy mapping.
-    let passthrough =
-        !config.devices.is_empty() || !config.user_devices.is_empty() || !config.vdpa.is_empty();
+    let passthrough = !config.devices.is_empty()
+        || !config.user_devices.is_empty()
+        || !config.vdpa.is_empty();
     // pvmemcontrol madvises guest RAM as if anonymous.
     #[cfg(feature = "pvmemcontrol")]
     let pvmemcontrol = config.pvmemcontrol.is_some();
@@ -542,8 +658,9 @@ fn is_restore_cow_supported(config: &VmConfig) -> bool {
 
 /// Guest clock baseline captured for snapshot/restore, plus how it must be
 /// re-established on the next resume. `mode` is runtime-only (`SnapshotRestore`
-/// after restore/migration-receive, `SameHostResume` for a live same-host capture)
-/// and is not serialized: it is re-derived from "was this VM built from a snapshot".
+/// after restore/migration-receive, `SameHostResume` for a live same-host
+/// capture) and is not serialized: it is re-derived from "was this VM built
+/// from a snapshot".
 #[derive(Clone, Copy)]
 struct SavedClock {
     mode: hypervisor::ClockRestoreMode,
@@ -558,7 +675,10 @@ pub struct Vm {
     state: VmState,
     cpu_manager: Arc<Mutex<cpu::CpuManager>>,
     memory_manager: Arc<Mutex<MemoryManager>>,
-    #[cfg_attr(any(not(feature = "kvm"), target_arch = "aarch64"), allow(dead_code))]
+    #[cfg_attr(
+        any(not(feature = "kvm"), target_arch = "aarch64"),
+        allow(dead_code)
+    )]
     // The hypervisor abstracted virtual machine.
     vm: Arc<dyn hypervisor::Vm>,
     saved_clock: Option<SavedClock>,
@@ -613,17 +733,25 @@ impl Vm {
         #[cfg(all(feature = "kvm", feature = "mshv", feature = "sev_snp"))]
         if hypervisor.hypervisor_type() == hypervisor::HypervisorType::Mshv {
             let config = config.lock().unwrap();
-            if config.is_sev_snp_enabled() && config.cpus.max_vcpus != config.cpus.boot_vcpus {
-                return Err(Error::ConfigValidation(ValidationError::SevSnpNoCpuHotplug));
+            if config.is_sev_snp_enabled()
+                && config.cpus.max_vcpus != config.cpus.boot_vcpus
+            {
+                return Err(Error::ConfigValidation(
+                    ValidationError::SevSnpNoCpuHotplug,
+                ));
             }
         }
 
         info!("Booting VM from config: {config:?}");
 
         // Create NUMA nodes based on NumaConfig.
-        let numa_nodes = Self::create_numa_nodes(&config.lock().unwrap().numa, &memory_manager)?;
+        let numa_nodes = Self::create_numa_nodes(
+            &config.lock().unwrap().numa,
+            &memory_manager,
+        )?;
 
-        // Determine if VIRTIO_F_ACCESS_PLATFORM should be forced (e.g. for SEV-SNP)
+        // Determine if VIRTIO_F_ACCESS_PLATFORM should be forced (e.g. for
+        // SEV-SNP)
         let force_access_platform = Self::should_force_access_platform(&config);
 
         let stop_on_boot = Self::should_stop_on_boot(&config);
@@ -948,7 +1076,10 @@ impl Vm {
         cpu_manager
             .lock()
             .unwrap()
-            .create_boot_vcpus(snapshot_from_id(snapshot, CPU_MANAGER_SNAPSHOT_ID))
+            .create_boot_vcpus(snapshot_from_id(
+                snapshot,
+                CPU_MANAGER_SNAPSHOT_ID,
+            ))
             .map_err(Error::CpuManager)?;
 
         // KVM-specific initialization
@@ -980,7 +1111,8 @@ impl Vm {
         original_termios: &Arc<Mutex<Option<termios>>>,
         snapshot: Option<&Snapshot>,
     ) -> Result<()> {
-        let dm_snapshot = snapshot_from_id(snapshot, DEVICE_MANAGER_SNAPSHOT_ID);
+        let dm_snapshot =
+            snapshot_from_id(snapshot, DEVICE_MANAGER_SNAPSHOT_ID);
         let ic = device_manager
             .lock()
             .unwrap()
@@ -1017,7 +1149,8 @@ impl Vm {
     ) -> Result<()> {
         // For KVM, create interrupt controller after boot vcpus
         // because GIC state is restored from snapshot during vcpu creation
-        let dm_snapshot = snapshot_from_id(snapshot, DEVICE_MANAGER_SNAPSHOT_ID);
+        let dm_snapshot =
+            snapshot_from_id(snapshot, DEVICE_MANAGER_SNAPSHOT_ID);
         let ic = device_manager
             .lock()
             .unwrap()
@@ -1059,7 +1192,10 @@ impl Vm {
             device_manager
                 .lock()
                 .unwrap()
-                .create_fw_cfg_device(snapshot_from_id(snapshot, DEVICE_MANAGER_SNAPSHOT_ID))
+                .create_fw_cfg_device(snapshot_from_id(
+                    snapshot,
+                    DEVICE_MANAGER_SNAPSHOT_ID,
+                ))
                 .map_err(Error::DeviceManager)?;
         }
 
@@ -1092,7 +1228,8 @@ impl Vm {
         let kvm_sev_snp_enabled = {
             #[cfg(feature = "sev_snp")]
             {
-                let sev_snp_enabled = self.config.lock().unwrap().is_sev_snp_enabled();
+                let sev_snp_enabled =
+                    self.config.lock().unwrap().is_sev_snp_enabled();
                 sev_snp_enabled
                     && self.cpu_manager.lock().unwrap().hypervisor_type()
                         == hypervisor::HypervisorType::Kvm
@@ -1104,7 +1241,8 @@ impl Vm {
         };
 
         #[cfg(target_arch = "x86_64")]
-        let boot_memory = self.memory_manager.lock().unwrap().boot_guest_memory();
+        let boot_memory =
+            self.memory_manager.lock().unwrap().boot_guest_memory();
         Self::populate_fw_cfg_items(
             &fw_cfg_config,
             &self.device_manager,
@@ -1130,7 +1268,9 @@ impl Vm {
     }
 
     #[cfg(feature = "fw_cfg")]
-    fn populate_fw_cfg_items<#[cfg(target_arch = "x86_64")] M: GuestMemoryBackend>(
+    fn populate_fw_cfg_items<
+        #[cfg(target_arch = "x86_64")] M: GuestMemoryBackend,
+    >(
         fw_cfg_config: &FwCfgConfig,
         device_manager: &Arc<Mutex<DeviceManager>>,
         config: &Arc<Mutex<VmConfig>>,
@@ -1180,19 +1320,24 @@ impl Vm {
                     })
                 })
                 .transpose()?;
-            // We measure the initramfs when running Oak Containers in SNP mode (initramfs = Stage1)
-            // o/w use Stage0 to launch cloud disk images
+            // We measure the initramfs when running Oak Containers in SNP mode
+            // (initramfs = Stage1) o/w use Stage0 to launch cloud
+            // disk images
             initramfs_option = initramfs;
         }
         let mut fw_cfg_item_list = vec![];
         for fw_cfg_item in fw_cfg_config.items.item_list.clone() {
             let content = match (fw_cfg_item.string, fw_cfg_item.file) {
-                (Some(string_val), None) => fw_cfg::FwCfgContent::Bytes(string_val.into_bytes()),
+                (Some(string_val), None) => {
+                    fw_cfg::FwCfgContent::Bytes(string_val.into_bytes())
+                }
                 (None, Some(file_path)) => fw_cfg::FwCfgContent::File(
                     0,
-                    File::open(&file_path).map_err(|e| Error::AddingFwCfgItem {
-                        path: file_path,
-                        source: e,
+                    File::open(&file_path).map_err(|e| {
+                        Error::AddingFwCfgItem {
+                            path: file_path,
+                            source: e,
+                        }
                     })?,
                 ),
                 _ => unreachable!(
@@ -1242,9 +1387,9 @@ impl Vm {
 
         for config in configs {
             if numa_nodes.contains_key(&config.guest_numa_id) {
-                return Err(Error::InvalidNumaConfig(NumaConfigError::DuplicateNode(
-                    config.guest_numa_id,
-                )));
+                return Err(Error::InvalidNumaConfig(
+                    NumaConfigError::DuplicateNode(config.guest_numa_id),
+                ));
             }
 
             let mut node = NumaNode::default();
@@ -1275,7 +1420,9 @@ impl Vm {
                 let dist = distance.distance;
 
                 if dest == config.guest_numa_id && dist != 10 {
-                    warn!("Ignoring self-distance {dest}@{dist} (must be 10 per ACPI spec)");
+                    warn!(
+                        "Ignoring self-distance {dest}@{dist} (must be 10 per ACPI spec)"
+                    );
                 }
 
                 if !configs.iter().any(|cfg| cfg.guest_numa_id == dest) {
@@ -1339,7 +1486,9 @@ impl Vm {
                 .payload
                 .as_ref()
                 .and_then(|p| p.igvm.as_ref())
-                .map(|igvm_path| parse_igvm(igvm_path, isolation_type(config.vm_type())))
+                .map(|igvm_path| {
+                    parse_igvm(igvm_path, isolation_type(config.vm_type()))
+                })
                 .transpose()
                 .map_err(Error::IgvmLoad)?
         };
@@ -1366,9 +1515,11 @@ impl Vm {
                 vm.enable_x2apic_api().unwrap();
             }
 
-            let phys_bits = physical_bits(hypervisor.as_ref(), config.cpus.max_phys_bits);
+            let phys_bits =
+                physical_bits(hypervisor.as_ref(), config.cpus.max_phys_bits);
 
-            let mut memory_restore_mode = memory_restore_mode.unwrap_or_default();
+            let mut memory_restore_mode =
+                memory_restore_mode.unwrap_or_default();
             if memory_restore_mode == MemoryRestoreMode::CopyOnWrite
                 && !is_restore_cow_supported(&config)
             {
@@ -1378,7 +1529,9 @@ impl Vm {
                 memory_restore_mode = MemoryRestoreMode::Copy;
             }
 
-            if let Some(memory_snapshot) = snapshot_from_id(snapshot, MEMORY_MANAGER_SNAPSHOT_ID) {
+            if let Some(memory_snapshot) =
+                snapshot_from_id(snapshot, MEMORY_MANAGER_SNAPSHOT_ID)
+            {
                 MemoryManager::new_from_snapshot(
                     memory_snapshot,
                     snapshot_from_id(snapshot, DEVICE_MANAGER_SNAPSHOT_ID),
@@ -1387,7 +1540,8 @@ impl Vm {
                     source_url,
                     prefault.unwrap_or(false),
                     memory_restore_mode,
-                    num_ondemand_handlers.unwrap_or(DEFAULT_RESTORE_PAGEFAULT_HANDLERS),
+                    num_ondemand_handlers
+                        .unwrap_or(DEFAULT_RESTORE_PAGEFAULT_HANDLERS),
                     phys_bits,
                     &exit_evt,
                     #[cfg(feature = "sev_snp")]
@@ -1468,8 +1622,8 @@ impl Vm {
             .unwrap();
         initramfs.rewind().map_err(Error::InitramfsLoad)?;
 
-        let address =
-            arch::initramfs_load_addr(guest_mem, size).map_err(Error::InitramfsAddress)?;
+        let address = arch::initramfs_load_addr(guest_mem, size)
+            .map_err(Error::InitramfsAddress)?;
         let address = GuestAddress(address);
 
         // TODO although the name indicates, there is no retry internally: https://github.com/rust-vmm/rust-vmm/issues/43
@@ -1484,11 +1638,11 @@ impl Vm {
 
     pub fn generate_cmdline(
         payload: &PayloadConfig,
-        #[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))] device_manager: &Arc<
-            Mutex<DeviceManager>,
-        >,
+        #[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
+        device_manager: &Arc<Mutex<DeviceManager>>,
     ) -> Result<Cmdline> {
-        let mut cmdline = Cmdline::new(arch::CMDLINE_MAX_SIZE).map_err(Error::CmdLineCreate)?;
+        let mut cmdline = Cmdline::new(arch::CMDLINE_MAX_SIZE)
+            .map_err(Error::CmdLineCreate)?;
         if let Some(s) = payload.cmdline.as_ref() {
             cmdline.insert_str(s).map_err(Error::CmdLineInsertStr)?;
         }
@@ -1510,7 +1664,8 @@ impl Vm {
         memory_manager
             .add_uefi_flash()
             .map_err(Error::MemoryManager)?;
-        uefi::load_uefi(memory_manager.uefi_flash(), &mut firmware).map_err(Error::UefiLoad)?;
+        uefi::load_uefi(memory_manager.uefi_flash(), &mut firmware)
+            .map_err(Error::UefiLoad)?;
         Ok(EntryPoint {
             entry_addr: layout::UEFI_START,
         })
@@ -1522,11 +1677,13 @@ impl Vm {
         mut kernel: File,
         memory_manager: Arc<Mutex<MemoryManager>>,
     ) -> Result<EntryPoint> {
-        let guest_memory = memory_manager.lock().as_ref().unwrap().guest_memory();
+        let guest_memory =
+            memory_manager.lock().as_ref().unwrap().guest_memory();
         let mem = guest_memory.memory();
         let alignment = 0x20_0000;
         // round up
-        let aligned_kernel_addr = layout::KERNEL_START.0.div_ceil(alignment) * alignment;
+        let aligned_kernel_addr =
+            layout::KERNEL_START.0.div_ceil(alignment) * alignment;
         let entry_addr = {
             match loader::pe::PE::load(
                 mem.deref(),
@@ -1537,7 +1694,8 @@ impl Vm {
                 Ok(entry_addr) => entry_addr.kernel_load,
                 // Try to load the binary as kernel PE file at first.
                 // If failed, retry to load it as UEFI binary.
-                // As the UEFI binary is formatless, it must be the last option to try.
+                // As the UEFI binary is formatless, it must be the last option
+                // to try.
                 Err(loader::Error::Pe(InvalidImageMagicNumber)) => {
                     Self::load_firmware(&kernel, memory_manager)?;
                     layout::UEFI_START
@@ -1552,7 +1710,9 @@ impl Vm {
     }
 
     #[cfg(all(feature = "kvm", feature = "sev_snp"))]
-    fn reserve_bootloader_regions(memory_manager: &Arc<Mutex<MemoryManager>>) -> Result<()> {
+    fn reserve_bootloader_regions(
+        memory_manager: &Arc<Mutex<MemoryManager>>,
+    ) -> Result<()> {
         let mut mm = memory_manager.lock().unwrap();
         mm.add_ram_region(BOOTLOADER_START, BOOTLOADER_SIZE)
             .map_err(Error::MemoryManager)?;
@@ -1567,16 +1727,17 @@ impl Vm {
         igvm_file: IgvmFile,
         memory_manager: Arc<Mutex<MemoryManager>>,
         cpu_manager: Arc<Mutex<cpu::CpuManager>>,
-        #[cfg(all(feature = "kvm", feature = "sev_snp", feature = "fw_cfg"))] measured_boot: Option<
-            MeasuredBootInfo,
-        >,
+        #[cfg(all(feature = "kvm", feature = "sev_snp", feature = "fw_cfg"))]
+        measured_boot: Option<MeasuredBootInfo>,
         #[cfg(feature = "sev_snp")] host_data: &Option<String>,
     ) -> Result<EntryPoint> {
-        // Only reserve bootloader/VMSA regions for KVM + SEV-SNP; other hypervisors
-        // (e.g. MSHV) handle this through their own import path.
+        // Only reserve bootloader/VMSA regions for KVM + SEV-SNP; other
+        // hypervisors (e.g. MSHV) handle this through their own import
+        // path.
         #[cfg(all(feature = "kvm", feature = "sev_snp"))]
         if cpu_manager.lock().unwrap().sev_snp_enabled()
-            && cpu_manager.lock().unwrap().hypervisor_type() == hypervisor::HypervisorType::Kvm
+            && cpu_manager.lock().unwrap().hypervisor_type()
+                == hypervisor::HypervisorType::Kvm
         {
             Self::reserve_bootloader_regions(&memory_manager)?;
         }
@@ -1586,7 +1747,11 @@ impl Vm {
             memory_manager,
             Arc::clone(&cpu_manager),
             "",
-            #[cfg(all(feature = "kvm", feature = "sev_snp", feature = "fw_cfg"))]
+            #[cfg(all(
+                feature = "kvm",
+                feature = "sev_snp",
+                feature = "fw_cfg"
+            ))]
             measured_boot,
             #[cfg(feature = "sev_snp")]
             host_data,
@@ -1595,17 +1760,18 @@ impl Vm {
 
         cfg_select! {
             feature = "sev_snp" => {
-                let entry_point = if cpu_manager.lock().unwrap().sev_snp_enabled() {
-                    EntryPoint {
-                        entry_addr: vm_memory::GuestAddress(res.vmsa_gpa),
-                        setup_header: None,
-                    }
-                } else {
-                    EntryPoint {
-                        entry_addr: vm_memory::GuestAddress(res.vmsa.rip),
-                        setup_header: None,
-                    }
-                };
+                let entry_point =
+                    if cpu_manager.lock().unwrap().sev_snp_enabled() {
+                        EntryPoint {
+                            entry_addr: vm_memory::GuestAddress(res.vmsa_gpa),
+                            setup_header: None,
+                        }
+                    } else {
+                        EntryPoint {
+                            entry_addr: vm_memory::GuestAddress(res.vmsa.rip),
+                            setup_header: None,
+                        }
+                    };
             }
             _ => {
                 let entry_point = EntryPoint {
@@ -1630,18 +1796,28 @@ impl Vm {
         info!("Loading kernel");
 
         let mem = {
-            let guest_memory = memory_manager.lock().as_ref().unwrap().guest_memory();
+            let guest_memory =
+                memory_manager.lock().as_ref().unwrap().guest_memory();
             guest_memory.memory()
         };
 
         // Try ELF binary with PVH boot.
-        let entry_addr =
-            loader::elf::Elf::load(mem.deref(), None, &mut kernel, Some(layout::HIGH_RAM_START))
-                // Try loading kernel as bzImage.
-                .or_else(|_| {
-                    BzImage::load(mem.deref(), None, &mut kernel, Some(layout::HIGH_RAM_START))
-                })
-                .map_err(Error::KernelLoad)?;
+        let entry_addr = loader::elf::Elf::load(
+            mem.deref(),
+            None,
+            &mut kernel,
+            Some(layout::HIGH_RAM_START),
+        )
+        // Try loading kernel as bzImage.
+        .or_else(|_| {
+            BzImage::load(
+                mem.deref(),
+                None,
+                &mut kernel,
+                Some(layout::HIGH_RAM_START),
+            )
+        })
+        .map_err(Error::KernelLoad)?;
 
         if let Some(cmdline) = cmdline {
             loader::load_cmdline(mem.deref(), layout::CMDLINE_START, &cmdline)
@@ -1681,59 +1857,73 @@ impl Vm {
         #[cfg(feature = "igvm")]
         {
             if payload.igvm.is_some() {
-                let igvm_file =
-                    igvm_file.ok_or(Error::IgvmLoad(igvm_loader::Error::MissingIgvm))?;
-                #[cfg(all(feature = "kvm", feature = "sev_snp", feature = "fw_cfg"))]
-                let measured_boot = if let (true, Some(kernel_path), Some(_cmdline)) = (
-                    payload
-                        .fw_cfg_config
-                        .as_ref()
-                        .is_some_and(|cfg| cfg.kernel && cfg.cmdline),
-                    payload.kernel.as_ref(),
-                    payload.cmdline.as_ref(),
-                ) {
-                    let kernel = File::open(kernel_path).map_err(|e| Error::KernelFile {
-                        path: kernel_path.to_path_buf(),
-                        source: e,
-                    })?;
-                    let initramfs = if payload
-                        .fw_cfg_config
-                        .as_ref()
-                        .is_some_and(|cfg| cfg.initramfs)
-                    {
+                let igvm_file = igvm_file
+                    .ok_or(Error::IgvmLoad(igvm_loader::Error::MissingIgvm))?;
+                #[cfg(all(
+                    feature = "kvm",
+                    feature = "sev_snp",
+                    feature = "fw_cfg"
+                ))]
+                let measured_boot =
+                    if let (true, Some(kernel_path), Some(_cmdline)) = (
                         payload
-                            .initramfs
-                            .as_deref()
-                            .map(|path| {
-                                File::open(path).map_err(|e| Error::InitramfsFile {
-                                    path: path.to_path_buf(),
-                                    source: e,
+                            .fw_cfg_config
+                            .as_ref()
+                            .is_some_and(|cfg| cfg.kernel && cfg.cmdline),
+                        payload.kernel.as_ref(),
+                        payload.cmdline.as_ref(),
+                    ) {
+                        let kernel = File::open(kernel_path).map_err(|e| {
+                            Error::KernelFile {
+                                path: kernel_path.to_path_buf(),
+                                source: e,
+                            }
+                        })?;
+                        let initramfs = if payload
+                            .fw_cfg_config
+                            .as_ref()
+                            .is_some_and(|cfg| cfg.initramfs)
+                        {
+                            payload
+                                .initramfs
+                                .as_deref()
+                                .map(|path| {
+                                    File::open(path).map_err(|e| {
+                                        Error::InitramfsFile {
+                                            path: path.to_path_buf(),
+                                            source: e,
+                                        }
+                                    })
                                 })
-                            })
-                            .transpose()?
+                                .transpose()?
+                        } else {
+                            None
+                        };
+
+                        // Must byte-match the cmdline that populate_fw_cfg
+                        // sends to the guest, otherwise
+                        // the launch measurement will diverge.
+                        let cmdline = Self::generate_cmdline(payload)?
+                            .as_cstring()
+                            .map_err(Error::CmdLineCreate)?;
+
+                        Some(MeasuredBootInfo {
+                            kernel,
+                            initramfs,
+                            cmdline,
+                        })
                     } else {
                         None
                     };
-
-                    // Must byte-match the cmdline that populate_fw_cfg sends to the guest,
-                    // otherwise the launch measurement will diverge.
-                    let cmdline = Self::generate_cmdline(payload)?
-                        .as_cstring()
-                        .map_err(Error::CmdLineCreate)?;
-
-                    Some(MeasuredBootInfo {
-                        kernel,
-                        initramfs,
-                        cmdline,
-                    })
-                } else {
-                    None
-                };
                 return Self::load_igvm(
                     igvm_file,
                     memory_manager,
                     cpu_manager,
-                    #[cfg(all(feature = "kvm", feature = "sev_snp", feature = "fw_cfg"))]
+                    #[cfg(all(
+                        feature = "kvm",
+                        feature = "sev_snp",
+                        feature = "fw_cfg"
+                    ))]
                     measured_boot,
                     #[cfg(feature = "sev_snp")]
                     &payload.host_data,
@@ -1742,17 +1932,19 @@ impl Vm {
         }
         match (&payload.firmware, &payload.kernel) {
             (Some(firmware), _) => {
-                let firmware = File::open(firmware).map_err(|e| Error::FirmwareFile {
-                    path: firmware.clone(),
-                    source: e,
-                })?;
+                let firmware =
+                    File::open(firmware).map_err(|e| Error::FirmwareFile {
+                        path: firmware.clone(),
+                        source: e,
+                    })?;
                 Self::load_kernel(firmware, None, memory_manager)
             }
             (None, Some(kernel)) => {
-                let kernel = File::open(kernel).map_err(|e| Error::KernelFile {
-                    path: kernel.to_path_buf(),
-                    source: e,
-                })?;
+                let kernel =
+                    File::open(kernel).map_err(|e| Error::KernelFile {
+                        path: kernel.to_path_buf(),
+                        source: e,
+                    })?;
                 let cmdline = Self::generate_cmdline(payload)?;
                 Self::load_kernel(kernel, Some(cmdline), memory_manager)
             }
@@ -1770,17 +1962,19 @@ impl Vm {
     ) -> Result<EntryPoint> {
         match (&payload.firmware, &payload.kernel) {
             (Some(firmware), _) => {
-                let firmware = File::open(firmware).map_err(|e| Error::FirmwareFile {
-                    path: firmware.clone(),
-                    source: e,
-                })?;
+                let firmware =
+                    File::open(firmware).map_err(|e| Error::FirmwareFile {
+                        path: firmware.clone(),
+                        source: e,
+                    })?;
                 Self::load_firmware(&firmware, memory_manager)
             }
             (None, Some(kernel)) => {
-                let kernel = File::open(kernel).map_err(|e| Error::KernelFile {
-                    path: kernel.to_path_buf(),
-                    source: e,
-                })?;
+                let kernel =
+                    File::open(kernel).map_err(|e| Error::KernelFile {
+                        path: kernel.to_path_buf(),
+                        source: e,
+                    })?;
                 Self::load_kernel(kernel, memory_manager)
             }
             _ => unreachable!(
@@ -1893,7 +2087,9 @@ impl Vm {
             .get_device_info()
             .clone();
 
-        for pci_segment in self.device_manager.lock().unwrap().pci_segments().iter() {
+        for pci_segment in
+            self.device_manager.lock().unwrap().pci_segments().iter()
+        {
             let pci_space = PciSpaceInfo {
                 pci_segment_id: pci_segment.id,
                 mmio_config_address: pci_segment.mmio_config_address,
@@ -2002,7 +2198,9 @@ impl Vm {
             .get_device_info()
             .clone();
 
-        for pci_segment in self.device_manager.lock().unwrap().pci_segments().iter() {
+        for pci_segment in
+            self.device_manager.lock().unwrap().pci_segments().iter()
+        {
             let pci_space = PciSpaceInfo {
                 pci_segment_id: pci_segment.id,
                 mmio_config_address: pci_segment.mmio_config_address,
@@ -2079,7 +2277,9 @@ impl Vm {
         // Wait for all the threads to finish
         for thread in self.threads.drain(..) {
             if let Err(e) = thread.join() {
-                error!("FATAL: Failed joining VM thread during shutdown: {e:?}");
+                error!(
+                    "FATAL: Failed joining VM thread during shutdown: {e:?}"
+                );
                 exit(1);
             }
         }
@@ -2122,13 +2322,16 @@ impl Vm {
             // The config lock must not be held while taking the device
             // manager lock: a vCPU ejecting a device takes them in the
             // opposite order.
-            let hotplug_method = self.config.lock().unwrap().memory.hotplug_method;
+            let hotplug_method =
+                self.config.lock().unwrap().memory.hotplug_method;
 
             if new_region.is_some() && hotplug_method == HotplugMethod::Acpi {
                 self.device_manager
                     .lock()
                     .unwrap()
-                    .notify_hotplug(AcpiNotificationFlags::MEMORY_DEVICES_CHANGED)
+                    .notify_hotplug(
+                        AcpiNotificationFlags::MEMORY_DEVICES_CHANGED,
+                    )
                     .map_err(Error::DeviceManager)?;
             }
 
@@ -2141,7 +2344,8 @@ impl Vm {
                 HotplugMethod::Acpi => memory_config.size = desired_memory,
                 HotplugMethod::VirtioMem => {
                     if desired_memory > memory_config.size {
-                        memory_config.hotplugged_size = Some(desired_memory - memory_config.size);
+                        memory_config.hotplugged_size =
+                            Some(desired_memory - memory_config.size);
                     } else {
                         memory_config.hotplugged_size = None;
                     }
@@ -2158,7 +2362,9 @@ impl Vm {
 
             // Update the configuration value for the balloon size to ensure
             // a reboot would use the right value.
-            if let Some(balloon_config) = &mut self.config.lock().unwrap().balloon {
+            if let Some(balloon_config) =
+                &mut self.config.lock().unwrap().balloon
+            {
                 balloon_config.size = desired_balloon;
             }
         }
@@ -2201,12 +2407,17 @@ impl Vm {
         Err(Error::UnknownMemoryZone(id.to_string()))
     }
 
-    pub fn add_device(&mut self, mut device_cfg: DeviceConfig) -> Result<PciDeviceInfo> {
+    pub fn add_device(
+        &mut self,
+        mut device_cfg: DeviceConfig,
+    ) -> Result<PciDeviceInfo> {
         // Legacy VFIO devices aren't supported with SEV-SNP
         #[cfg(feature = "sev_snp")]
         {
             let config = self.config.lock().unwrap();
-            if config.is_sev_snp_enabled() && !config.platform.as_ref().is_none_or(|p| p.iommufd) {
+            if config.is_sev_snp_enabled()
+                && !config.platform.as_ref().is_none_or(|p| p.iommufd)
+            {
                 return Err(Error::ConfigValidation(
                     ValidationError::SevSnpRequiresIommufd,
                 ));
@@ -2236,7 +2447,10 @@ impl Vm {
         Ok(pci_device_info)
     }
 
-    pub fn add_user_device(&mut self, mut device_cfg: UserDeviceConfig) -> Result<PciDeviceInfo> {
+    pub fn add_user_device(
+        &mut self,
+        mut device_cfg: UserDeviceConfig,
+    ) -> Result<PciDeviceInfo> {
         let pci_device_info = self
             .device_manager
             .lock()
@@ -2272,7 +2486,10 @@ impl Vm {
         Ok(())
     }
 
-    pub fn add_disk(&mut self, mut disk_cfg: DiskConfig) -> Result<PciDeviceInfo> {
+    pub fn add_disk(
+        &mut self,
+        mut disk_cfg: DiskConfig,
+    ) -> Result<PciDeviceInfo> {
         let pci_device_info = self
             .device_manager
             .lock()
@@ -2347,7 +2564,10 @@ impl Vm {
         Ok(pci_device_info)
     }
 
-    pub fn add_pmem(&mut self, mut pmem_cfg: PmemConfig) -> Result<PciDeviceInfo> {
+    pub fn add_pmem(
+        &mut self,
+        mut pmem_cfg: PmemConfig,
+    ) -> Result<PciDeviceInfo> {
         let pci_device_info = self
             .device_manager
             .lock()
@@ -2395,7 +2615,10 @@ impl Vm {
         Ok(pci_device_info)
     }
 
-    pub fn add_vdpa(&mut self, mut vdpa_cfg: VdpaConfig) -> Result<PciDeviceInfo> {
+    pub fn add_vdpa(
+        &mut self,
+        mut vdpa_cfg: VdpaConfig,
+    ) -> Result<PciDeviceInfo> {
         // vDPA devices aren't supported with SEV-SNP
         #[cfg(feature = "sev_snp")]
         if self.config.lock().unwrap().is_sev_snp_enabled() {
@@ -2425,7 +2648,10 @@ impl Vm {
         Ok(pci_device_info)
     }
 
-    pub fn add_vsock(&mut self, mut vsock_cfg: VsockConfig) -> Result<PciDeviceInfo> {
+    pub fn add_vsock(
+        &mut self,
+        mut vsock_cfg: VsockConfig,
+    ) -> Result<PciDeviceInfo> {
         let pci_device_info = self
             .device_manager
             .lock()
@@ -2449,7 +2675,9 @@ impl Vm {
         Ok(pci_device_info)
     }
 
-    pub fn counters(&self) -> Result<HashMap<String, HashMap<&'static str, serde_json::Value>>> {
+    pub fn counters(
+        &self,
+    ) -> Result<HashMap<String, HashMap<&'static str, serde_json::Value>>> {
         Ok(self.device_manager.lock().unwrap().counters())
     }
 
@@ -2478,7 +2706,9 @@ impl Vm {
 
         self.load_payload_handle
             .take()
-            .map(|handle| handle.join().map_err(|_| Error::KernelLoadThreadJoin)?)
+            .map(|handle| {
+                handle.join().map_err(|_| Error::KernelLoadThreadJoin)?
+            })
             .transpose()
     }
 
@@ -2497,8 +2727,8 @@ impl Vm {
 
         current_state.valid_transition(new_state)?;
 
-        // We acquire all advisory disk image locks here and not on device creation
-        // to enable live-migration without locking issues.
+        // We acquire all advisory disk image locks here and not on device
+        // creation to enable live-migration without locking issues.
         self.device_manager
             .lock()
             .unwrap()
@@ -2512,7 +2742,8 @@ impl Vm {
         #[cfg(target_arch = "x86_64")]
         cfg_select! {
             feature = "sev_snp" => {
-                let sev_snp_enabled = self.config.lock().unwrap().is_sev_snp_enabled();
+                let sev_snp_enabled =
+                    self.config.lock().unwrap().is_sev_snp_enabled();
                 let rsdp_addr = if sev_snp_enabled {
                     // In case of SEV-SNP guest ACPI tables are provided via
                     // IGVM. So skip the creation of ACPI tables and set the
@@ -2549,7 +2780,8 @@ impl Vm {
         // Configure the vcpus that have been created
         let vcpus = self.cpu_manager.lock().unwrap().vcpus();
         for vcpu in vcpus {
-            let guest_memory = &self.memory_manager.lock().as_ref().unwrap().guest_memory();
+            let guest_memory =
+                &self.memory_manager.lock().as_ref().unwrap().guest_memory();
             let boot_setup = entry_point.map(|e| (e, guest_memory));
             let mut vcpu = vcpu.lock().unwrap();
             self.cpu_manager
@@ -2579,10 +2811,13 @@ impl Vm {
 
         #[cfg(not(target_arch = "riscv64"))]
         // Configure shared state based on loaded kernel.
-        // Skip for SEV-SNP guests where system configuration is provided via IGVM.
+        // Skip for SEV-SNP guests where system configuration is provided via
+        // IGVM.
         if rsdp_addr.is_some() {
             entry_point
-                .map(|entry_point| self.configure_system(rsdp_addr, entry_point))
+                .map(|entry_point| {
+                    self.configure_system(rsdp_addr, entry_point)
+                })
                 .transpose()?;
         }
 
@@ -2611,10 +2846,13 @@ impl Vm {
     ) -> Result<()> {
         event!("vm", "restoring");
 
-        let vm_snapshot = get_vm_snapshot(snapshot).map_err(Error::SnapshotRead)?;
+        let vm_snapshot =
+            get_vm_snapshot(snapshot).map_err(Error::SnapshotRead)?;
         self.saved_clock = vm_snapshot.clock.map(|state| SavedClock {
             state,
-            mode: hypervisor::ClockRestoreMode::SnapshotRestore(clock_restore_mode),
+            mode: hypervisor::ClockRestoreMode::SnapshotRestore(
+                clock_restore_mode,
+            ),
         });
 
         // We acquire all advisory disk image locks again.
@@ -2661,7 +2899,9 @@ impl Vm {
         self.device_manager.lock().unwrap().balloon_size()
     }
 
-    pub fn balloon_stats(&self) -> Result<virtio_devices::BalloonStatsSnapshot> {
+    pub fn balloon_stats(
+        &self,
+    ) -> Result<virtio_devices::BalloonStatsSnapshot> {
         self.device_manager
             .lock()
             .unwrap()
@@ -2690,20 +2930,31 @@ impl Vm {
         {
             Request::memory_fd(size_of_val(&slot) as u64)
                 .write_to(socket)
-                .map_err(|source| MigrationSendError::SendMemoryFdRequest { slot, source })?;
-            socket
-                .send_with_fd(&slot.to_le_bytes()[..], fd)
-                .map_err(|source| MigrationSendError::SendMemoryFd { slot, source })?;
+                .map_err(|source| MigrationSendError::SendMemoryFdRequest {
+                    slot,
+                    source,
+                })?;
+            socket.send_with_fd(&slot.to_le_bytes()[..], fd).map_err(
+                |source| MigrationSendError::SendMemoryFd { slot, source },
+            )?;
 
             Response::read_from(socket)
-                .and_then(|response| response.ok_or_fatal_error(Command::MemoryFd))
-                .map_err(|source| MigrationSendError::MemoryFdResponse { slot, source })?;
+                .and_then(|response| {
+                    response.ok_or_fatal_error(Command::MemoryFd)
+                })
+                .map_err(|source| MigrationSendError::MemoryFdResponse {
+                    slot,
+                    source,
+                })?;
         }
 
         Ok(())
     }
 
-    pub fn memory_range_table(&self, mode: MemoryRangePolicy) -> MemoryRangeTable {
+    pub fn memory_range_table(
+        &self,
+        mode: MemoryRangePolicy,
+    ) -> MemoryRangeTable {
         self.memory_manager.lock().unwrap().memory_range_table(mode)
     }
 
@@ -2800,14 +3051,16 @@ impl Vm {
                 self.write_regs(cpu_id, regs).map_err(Error::Debug)?;
             }
             ReadMem(vaddr, len) => {
-                let guest_memory = self.memory_manager.lock().as_ref().unwrap().guest_memory();
+                let guest_memory =
+                    self.memory_manager.lock().as_ref().unwrap().guest_memory();
                 let mem = self
                     .read_mem(&guest_memory, cpu_id, *vaddr, *len)
                     .map_err(Error::Debug)?;
                 return Ok(GdbResponsePayload::MemoryRegion(mem));
             }
             WriteMem(vaddr, data) => {
-                let guest_memory = self.memory_manager.lock().as_ref().unwrap().guest_memory();
+                let guest_memory =
+                    self.memory_manager.lock().as_ref().unwrap().guest_memory();
                 self.write_mem(&guest_memory, cpu_id, vaddr, data)
                     .map_err(Error::Debug)?;
             }
@@ -2825,11 +3078,13 @@ impl Vm {
         destination_url: &str,
     ) -> result::Result<DumpState, GuestDebuggableError> {
         let nr_cpus = self.config.lock().unwrap().cpus.boot_vcpus;
-        let elf_note_size = self.get_note_size(NoteDescType::ElfAndVmm, nr_cpus) as isize;
+        let elf_note_size =
+            self.get_note_size(NoteDescType::ElfAndVmm, nr_cpus) as isize;
         let mut elf_phdr_num = 1;
         let elf_sh_info = 0;
         let coredump_file_path = url_to_file(destination_url)?;
-        let mapping_num = self.memory_manager.lock().unwrap().num_guest_ram_mappings();
+        let mapping_num =
+            self.memory_manager.lock().unwrap().num_guest_ram_mappings();
 
         #[expect(clippy::panic, reason = "coredump mapping count limit")]
         if mapping_num < UINT16_MAX - 2 {
@@ -2847,7 +3102,8 @@ impl Vm {
                 source: e,
             })?;
 
-        let mem_offset = self.coredump_get_mem_offset(elf_phdr_num, elf_note_size);
+        let mem_offset =
+            self.coredump_get_mem_offset(elf_phdr_num, elf_note_size);
         let mem_data = self
             .memory_manager
             .lock()
@@ -2882,8 +3138,11 @@ impl Vm {
 
     /// Capture the guest clock for a same-host resume (mode `SameHostResume`).
     /// `None` if the VM is not booted or the backend has no guest clock.
-    fn capture_guest_clock(&self) -> result::Result<Option<SavedClock>, ComponentError> {
-        let Some(boot_vcpu) = self.cpu_manager.lock().unwrap().boot_vcpu() else {
+    fn capture_guest_clock(
+        &self,
+    ) -> result::Result<Option<SavedClock>, ComponentError> {
+        let Some(boot_vcpu) = self.cpu_manager.lock().unwrap().boot_vcpu()
+        else {
             return Ok(None);
         };
         let boot_vcpu = boot_vcpu.lock().unwrap();
@@ -2898,7 +3157,8 @@ impl Vm {
             }))
     }
 
-    /// Re-establish the guest clock before the vCPUs resume. No-op if none captured.
+    /// Re-establish the guest clock before the vCPUs resume. No-op if none
+    /// captured.
     fn restore_guest_clock(&self) -> result::Result<(), ComponentError> {
         let Some(saved) = &self.saved_clock else {
             return Ok(());
@@ -2943,9 +3203,10 @@ impl Vm {
             .map_err(Error::SnapshotSend)?;
 
         // Serialize and write the snapshot config
-        let vm_config = serde_json::to_string(self.config.lock().unwrap().deref())
-            .map_err(SnapshotError::SerializeConfig)
-            .map_err(Error::SnapshotSend)?;
+        let vm_config =
+            serde_json::to_string(self.config.lock().unwrap().deref())
+                .map_err(SnapshotError::SerializeConfig)
+                .map_err(Error::SnapshotSend)?;
 
         snapshot_config_file
             .write_all(vm_config.as_bytes())
@@ -2983,7 +3244,9 @@ impl Vm {
             .map_err(Error::SnapshotSend)?;
 
         // Tell the memory manager to also send/write its own snapshot.
-        if let Some(memory_manager_snapshot) = snapshot.snapshots.get(MEMORY_MANAGER_SNAPSHOT_ID) {
+        if let Some(memory_manager_snapshot) =
+            snapshot.snapshots.get(MEMORY_MANAGER_SNAPSHOT_ID)
+        {
             self.memory_manager
                 .lock()
                 .unwrap()
@@ -3008,8 +3271,9 @@ impl Pausable for Vm {
             .map_err(MigratableVmError::InvalidTransition)
             .map_err(|e| ComponentError::Pause(e.into()))?;
 
-        // Before pausing the vCPUs activate any pending virtio devices that might
-        // need activation between starting the pause (or e.g. a migration it's part of)
+        // Before pausing the vCPUs activate any pending virtio devices that
+        // might need activation between starting the pause (or e.g. a
+        // migration it's part of)
         self.activate_virtio_devices()
             .map_err(MigratableVmError::ActivateVirtioDevices)
             .map_err(|e| ComponentError::Pause(e.into()))?;
@@ -3185,14 +3449,18 @@ impl Migratable for Vm {
         self.device_manager.lock().unwrap().stop_dirty_log()
     }
 
-    fn dirty_log(&mut self) -> result::Result<MemoryRangeTable, ComponentError> {
+    fn dirty_log(
+        &mut self,
+    ) -> result::Result<MemoryRangeTable, ComponentError> {
         // memory manager reports by far the most dirty ranges: extend into it
         let mut table = self.memory_manager.lock().unwrap().dirty_log()?;
         table.extend(self.device_manager.lock().unwrap().dirty_log()?);
         Ok(table)
     }
 
-    fn notify_started_migration(&mut self) -> result::Result<(), ComponentError> {
+    fn notify_started_migration(
+        &mut self,
+    ) -> result::Result<(), ComponentError> {
         self.memory_manager
             .lock()
             .unwrap()
@@ -3203,7 +3471,9 @@ impl Migratable for Vm {
             .notify_started_migration()
     }
 
-    fn notify_failed_migration(&mut self) -> result::Result<(), ComponentError> {
+    fn notify_failed_migration(
+        &mut self,
+    ) -> result::Result<(), ComponentError> {
         self.memory_manager
             .lock()
             .unwrap()
@@ -3214,7 +3484,9 @@ impl Migratable for Vm {
             .notify_failed_migration()
     }
 
-    fn notify_completed_migration(&mut self) -> result::Result<(), ComponentError> {
+    fn notify_completed_migration(
+        &mut self,
+    ) -> result::Result<(), ComponentError> {
         self.memory_manager
             .lock()
             .unwrap()
@@ -3257,11 +3529,18 @@ impl Debuggable for Vm {
         Ok(())
     }
 
-    fn read_regs(&self, cpu_id: usize) -> result::Result<CoreRegs, DebuggableError> {
+    fn read_regs(
+        &self,
+        cpu_id: usize,
+    ) -> result::Result<CoreRegs, DebuggableError> {
         self.cpu_manager.lock().unwrap().read_regs(cpu_id)
     }
 
-    fn write_regs(&self, cpu_id: usize, regs: &CoreRegs) -> result::Result<(), DebuggableError> {
+    fn write_regs(
+        &self,
+        cpu_id: usize,
+        regs: &CoreRegs,
+    ) -> result::Result<(), DebuggableError> {
         self.cpu_manager.lock().unwrap().write_regs(cpu_id, regs)
     }
 
@@ -3272,10 +3551,12 @@ impl Debuggable for Vm {
         vaddr: GuestAddress,
         len: usize,
     ) -> result::Result<Vec<u8>, DebuggableError> {
-        self.cpu_manager
-            .lock()
-            .unwrap()
-            .read_mem(guest_memory, cpu_id, vaddr, len)
+        self.cpu_manager.lock().unwrap().read_mem(
+            guest_memory,
+            cpu_id,
+            vaddr,
+            len,
+        )
     }
 
     fn write_mem(
@@ -3285,10 +3566,12 @@ impl Debuggable for Vm {
         vaddr: &GuestAddress,
         data: &[u8],
     ) -> result::Result<(), DebuggableError> {
-        self.cpu_manager
-            .lock()
-            .unwrap()
-            .write_mem(guest_memory, cpu_id, vaddr, data)
+        self.cpu_manager.lock().unwrap().write_mem(
+            guest_memory,
+            cpu_id,
+            vaddr,
+            data,
+        )
     }
 
     fn active_vcpus(&self) -> usize {
@@ -3311,7 +3594,10 @@ impl Elf64Writable for Vm {}
 
 #[cfg(all(target_arch = "x86_64", feature = "guest_debug"))]
 impl GuestDebuggable for Vm {
-    fn coredump(&mut self, destination_url: &str) -> result::Result<(), GuestDebuggableError> {
+    fn coredump(
+        &mut self,
+        destination_url: &str,
+    ) -> result::Result<(), GuestDebuggableError> {
         event!("vm", "coredumping");
 
         let mut resume = false;
@@ -3427,7 +3713,9 @@ mod tests {
         use std::sync::atomic::AtomicU32;
 
         use hypervisor::VmExit;
-        use vm_allocator::{GuestMemory, GuestRegion, MemorySlotAllocator};
+        use vm_allocator::GuestMemory;
+        use vm_allocator::GuestRegion;
+        use vm_allocator::MemorySlotAllocator;
         // This example based on https://lwn.net/Articles/658511/
         let code = [
             0xba, 0xf8, 0x03, /* mov $0x3f8, %dx */
@@ -3501,7 +3789,8 @@ mod tests {
 #[cfg(target_arch = "aarch64")]
 #[cfg(test)]
 mod tests {
-    use arch::{DeviceType, MmioDeviceInfo};
+    use arch::DeviceType;
+    use arch::MmioDeviceInfo;
     use devices::gic::Gic;
     use vm_allocator::GuestMemory;
 

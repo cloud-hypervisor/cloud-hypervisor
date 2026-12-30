@@ -37,11 +37,15 @@ pub(super) fn l2_entry_is_compressed(l2_entry: u64) -> bool {
 }
 
 /// Get file offset and size of compressed cluster data.
-pub(super) fn l2_entry_compressed_cluster_layout(l2_entry: u64, cluster_bits: u32) -> (u64, usize) {
+pub(super) fn l2_entry_compressed_cluster_layout(
+    l2_entry: u64,
+    cluster_bits: u32,
+) -> (u64, usize) {
     let compressed_size_shift = 62 - (cluster_bits - 8);
     let compressed_size_mask = (1 << (cluster_bits - 8)) - 1;
     let compressed_cluster_addr = l2_entry & ((1 << compressed_size_shift) - 1);
-    let nsectors = (l2_entry >> compressed_size_shift & compressed_size_mask) + 1;
+    let nsectors =
+        (l2_entry >> compressed_size_shift & compressed_size_mask) + 1;
     let compressed_cluster_size = ((nsectors * COMPRESSED_SECTOR_SIZE)
         - (compressed_cluster_addr & (COMPRESSED_SECTOR_SIZE - 1)))
         as usize;
@@ -71,7 +75,8 @@ pub(super) fn compressed_cluster_range_is_valid(
     let Some(end) = addr.checked_add(size as u64) else {
         return false;
     };
-    addr >= cluster_size && end <= max_valid_cluster_offset.saturating_add(cluster_size)
+    addr >= cluster_size
+        && end <= max_valid_cluster_offset.saturating_add(cluster_size)
 }
 
 /// Get file offset of standard (non-compressed) cluster.
@@ -96,7 +101,8 @@ pub(super) fn l2_entry_make_zero_plain() -> u64 {
 
 /// Make L1 entry with optional flags.
 pub(super) fn l1_entry_make(cluster_addr: u64, refcount_is_one: bool) -> u64 {
-    (cluster_addr & L1_TABLE_OFFSET_MASK) | (refcount_is_one as u64 * CLUSTER_USED_FLAG)
+    (cluster_addr & L1_TABLE_OFFSET_MASK)
+        | (refcount_is_one as u64 * CLUSTER_USED_FLAG)
 }
 
 #[cfg(test)]
@@ -117,7 +123,12 @@ mod tests {
             (u64::MAX, 1, false),
         ] {
             assert_eq!(
-                compressed_cluster_range_is_valid(addr, size, cluster_size, max_valid),
+                compressed_cluster_range_is_valid(
+                    addr,
+                    size,
+                    cluster_size,
+                    max_valid
+                ),
                 valid,
                 "addr={addr:#x}, size={size}",
             );

@@ -1,4 +1,5 @@
-// Portions Copyright 2018 Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// Portions Copyright 2018 Amazon.com, Inc. or its affiliates. All Rights
+// Reserved.
 //
 // Portions Copyright 2017 The Chromium OS Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style license that can be
@@ -10,21 +11,36 @@
 //
 
 use std::array;
-use std::ops::{Range, RangeInclusive};
-use std::sync::{Arc, Mutex};
+use std::ops::Range;
+use std::ops::RangeInclusive;
+use std::sync::Arc;
+use std::sync::Mutex;
 
-use acpi_tables::{Aml, aml};
+use acpi_tables::Aml;
+use acpi_tables::aml;
 use arch::layout;
 use log::info;
-use pci::{DeviceRelocation, PciBdf, PciBus, PciConfigMmio, PciRoot};
+use pci::DeviceRelocation;
 #[cfg(target_arch = "x86_64")]
-use pci::{PCI_CONFIG_IO_PORT, PCI_CONFIG_IO_PORT_SIZE, PciConfigIo, PciConfigIoState};
-use serde::{Deserialize, Serialize};
+use pci::PCI_CONFIG_IO_PORT;
+#[cfg(target_arch = "x86_64")]
+use pci::PCI_CONFIG_IO_PORT_SIZE;
+use pci::PciBdf;
+use pci::PciBus;
+#[cfg(target_arch = "x86_64")]
+use pci::PciConfigIo;
+#[cfg(target_arch = "x86_64")]
+use pci::PciConfigIoState;
+use pci::PciConfigMmio;
+use pci::PciRoot;
+use serde::Deserialize;
+use serde::Serialize;
 use vm_device::BusDeviceSync;
 
-use crate::device_manager::{
-    AddressManager, DeviceManagerError, DeviceManagerResult, PciBarManager,
-};
+use crate::device_manager::AddressManager;
+use crate::device_manager::DeviceManagerError;
+use crate::device_manager::DeviceManagerResult;
+use crate::device_manager::PciBarManager;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(crate) struct PciSegmentState {
@@ -111,9 +127,10 @@ impl PciSegment {
             Arc::clone(&address_manager.mmio_bus),
         )));
 
-        let pci_config_mmio = Arc::new(Mutex::new(PciConfigMmio::new(Arc::clone(&pci_bus))));
-        let mmio_config_address =
-            layout::PCI_MMCONFIG_START.0 + layout::PCI_MMIO_CONFIG_SIZE_PER_SEGMENT * id as u64;
+        let pci_config_mmio =
+            Arc::new(Mutex::new(PciConfigMmio::new(Arc::clone(&pci_bus))));
+        let mmio_config_address = layout::PCI_MMCONFIG_START.0
+            + layout::PCI_MMIO_CONFIG_SIZE_PER_SEGMENT * id as u64;
 
         address_manager
             .mmio_bus
@@ -126,7 +143,12 @@ impl PciSegment {
 
         let (start_of_mem32_area, end_of_mem32_area) = mem32_range.into_inner();
         let (start_of_mem64_area, end_of_mem64_area) = mem64_range.into_inner();
-        if available_ranges(start_of_mem64_area..=end_of_mem64_area, reserved_ranges).is_empty() {
+        if available_ranges(
+            start_of_mem64_area..=end_of_mem64_area,
+            reserved_ranges,
+        )
+        .is_empty()
+        {
             return Err(DeviceManagerError::PciSegmentMmioAperture(id));
         }
 
@@ -231,7 +253,10 @@ impl PciSegment {
 
     /// Reserves a device ID on this PCI segment, marking it as in-use
     /// so that automatic allocation will not use it.
-    pub(crate) fn reserve_device_id(&self, device_id: u8) -> DeviceManagerResult<()> {
+    pub(crate) fn reserve_device_id(
+        &self,
+        device_id: u8,
+    ) -> DeviceManagerResult<()> {
         self.pci_bus
             .lock()
             .unwrap()
@@ -245,9 +270,12 @@ impl PciSegment {
     /// - `device_id`: Device ID to request for allocation
     ///
     /// ## Errors
-    /// * [`DeviceManagerError::AllocatePciDeviceId`] if device ID
-    ///   allocation on the bus fails.
-    pub(crate) fn allocate_device_id(&self, device_id: Option<u8>) -> DeviceManagerResult<PciBdf> {
+    /// * [`DeviceManagerError::AllocatePciDeviceId`] if device ID allocation on
+    ///   the bus fails.
+    pub(crate) fn allocate_device_id(
+        &self,
+        device_id: Option<u8>,
+    ) -> DeviceManagerResult<PciBdf> {
         Ok(PciBdf::new(
             self.id,
             0,
@@ -274,7 +302,8 @@ impl PciSegment {
                     .lock()
                     .unwrap()
                     .allocate_irq()
-                    .map_err(DeviceManagerError::AllocateIrq)? as u8,
+                    .map_err(DeviceManagerError::AllocateIrq)?
+                    as u8,
             );
         }
 
@@ -310,13 +339,19 @@ impl PciSegment {
             Arc::new(vm_device::Bus::new()),
         )));
 
-        let pci_config_mmio = Arc::new(Mutex::new(PciConfigMmio::new(Arc::clone(&pci_bus))));
-        let mmio_config_address =
-            layout::PCI_MMCONFIG_START.0 + layout::PCI_MMIO_CONFIG_SIZE_PER_SEGMENT * id as u64;
+        let pci_config_mmio =
+            Arc::new(Mutex::new(PciConfigMmio::new(Arc::clone(&pci_bus))));
+        let mmio_config_address = layout::PCI_MMCONFIG_START.0
+            + layout::PCI_MMIO_CONFIG_SIZE_PER_SEGMENT * id as u64;
 
         let (start_of_mem32_area, end_of_mem32_area) = mem32_range.into_inner();
         let (start_of_mem64_area, end_of_mem64_area) = mem64_range.into_inner();
-        if available_ranges(start_of_mem64_area..=end_of_mem64_area, reserved_ranges).is_empty() {
+        if available_ranges(
+            start_of_mem64_area..=end_of_mem64_area,
+            reserved_ranges,
+        )
+        .is_empty()
+        {
             return Err(DeviceManagerError::PciSegmentMmioAperture(id));
         }
 
@@ -376,7 +411,10 @@ impl Aml for PciDevSlot {
                         true,
                         vec![&aml::MethodCall::new(
                             "\\_SB_.PHPR.PCEJ".into(),
-                            vec![&aml::Path::new("_SUN"), &aml::Path::new("_SEG")],
+                            vec![
+                                &aml::Path::new("_SUN"),
+                                &aml::Path::new("_SEG"),
+                            ],
                         )],
                     ),
                 ],
@@ -403,7 +441,8 @@ impl Aml for PciDevSlotNotify {
     fn to_aml_bytes(&self, sink: &mut dyn acpi_tables::AmlSink) {
         let device_id_mask: u32 = 1 << self.device_id;
         let object = aml::Path::new(&format!("S{:03}", self.device_id));
-        aml::And::new(&aml::Local(0), &aml::Arg(0), &device_id_mask).to_aml_bytes(sink);
+        aml::And::new(&aml::Local(0), &aml::Arg(0), &device_id_mask)
+            .to_aml_bytes(sink);
         aml::If::new(
             &aml::Equal::new(&aml::Local(0), &device_id_mask),
             vec![&aml::Notify::new(&object, &aml::Arg(1))],
@@ -426,14 +465,18 @@ impl Aml for PciDevSlotMethods {
             device_notifies_refs.push(device_notify);
         }
 
-        aml::Method::new("DVNT".into(), 2, true, device_notifies_refs).to_aml_bytes(sink);
+        aml::Method::new("DVNT".into(), 2, true, device_notifies_refs)
+            .to_aml_bytes(sink);
         aml::Method::new(
             "PCNT".into(),
             0,
             true,
             vec![
                 &aml::Acquire::new("\\_SB_.PHPR.BLCK".into(), 0xffff),
-                &aml::Store::new(&aml::Path::new("\\_SB_.PHPR.PSEG"), &aml::Path::new("_SEG")),
+                &aml::Store::new(
+                    &aml::Path::new("\\_SB_.PHPR.PSEG"),
+                    &aml::Path::new("_SEG"),
+                ),
                 &aml::MethodCall::new(
                     "DVNT".into(),
                     vec![&aml::Path::new("\\_SB_.PHPR.PCIU"), &aml::ONE],
@@ -521,7 +564,10 @@ impl Aml for PciSegment {
         if self.id == 0 {
             resources.push(&io_range);
         }
-        let crs = aml::Name::new("_CRS".into(), &aml::ResourceTemplate::new(resources));
+        let crs = aml::Name::new(
+            "_CRS".into(),
+            &aml::ResourceTemplate::new(resources),
+        );
         pci_dsdt_inner_data.push(&crs);
 
         for slot in &self.slots {
@@ -536,7 +582,9 @@ impl Aml for PciSegment {
             .pci_irq_slots
             .iter()
             .enumerate()
-            .map(|(i, irq)| (((((i as u32) & 0x1fu32) << 16) | 0xffffu32), *irq as u32))
+            .map(|(i, irq)| {
+                (((((i as u32) & 0x1fu32) << 16) | 0xffffu32), *irq as u32)
+            })
             .collect();
         let prt_package_list: Vec<aml::Package> = prt_package_list
             .iter()
@@ -546,7 +594,8 @@ impl Aml for PciSegment {
             .iter()
             .map(|item| item as &dyn Aml)
             .collect();
-        let prt = aml::Name::new("_PRT".into(), &aml::Package::new(prt_package_list));
+        let prt =
+            aml::Name::new("_PRT".into(), &aml::Package::new(prt_package_list));
         pci_dsdt_inner_data.push(&prt);
 
         aml::Device::new(
@@ -559,8 +608,9 @@ impl Aml for PciSegment {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+    use std::io;
     use std::result::Result;
-    use std::{assert_matches, io};
 
     use super::*;
 
@@ -601,7 +651,8 @@ mod tests {
     }
 
     fn setup_segment(id: u16) -> PciSegment {
-        let mock_device_reloc: Arc<dyn DeviceRelocation> = Arc::new(MockDeviceRelocation {});
+        let mock_device_reloc: Arc<dyn DeviceRelocation> =
+            Arc::new(MockDeviceRelocation {});
         let arr = [0_u8; 32];
 
         PciSegment::new_without_address_manager(
@@ -617,7 +668,8 @@ mod tests {
     }
 
     #[test]
-    // Test the default device ID for a segment with an empty bus (except for the root device).
+    // Test the default device ID for a segment with an empty bus (except for
+    // the root device).
     fn allocate_device_id_default() {
         // The first address is occupied by the root
         let segment = setup();
@@ -702,10 +754,15 @@ mod tests {
             available_ranges(4 * GIB..=8 * GIB - 1, &reserved),
             vec![4 * GIB..=8 * GIB - 1]
         );
-        assert!(available_ranges(1013 * GIB..=1014 * GIB - 1, &reserved).is_empty());
+        assert!(
+            available_ranges(1013 * GIB..=1014 * GIB - 1, &reserved).is_empty()
+        );
         // Several reserved ranges, including one below the range.
         assert_eq!(
-            available_ranges(4 * GIB..=2048 * GIB - 1, &[3 * GIB..5 * GIB, hole]),
+            available_ranges(
+                4 * GIB..=2048 * GIB - 1,
+                &[3 * GIB..5 * GIB, hole]
+            ),
             [5 * GIB..=1012 * GIB - 1, 1024 * GIB..=2048 * GIB - 1]
         );
     }

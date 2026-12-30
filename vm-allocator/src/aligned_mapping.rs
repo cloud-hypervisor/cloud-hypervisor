@@ -4,9 +4,13 @@
 
 //! Helpers for `mmap()`
 
-use std::ffi::{c_int, c_void};
-use std::io::{self, Error, ErrorKind};
-use std::os::fd::{AsRawFd as _, BorrowedFd};
+use std::ffi::c_int;
+use std::ffi::c_void;
+use std::io::Error;
+use std::io::ErrorKind;
+use std::io::{self};
+use std::os::fd::AsRawFd as _;
+use std::os::fd::BorrowedFd;
 use std::ptr::null_mut;
 
 use libc::size_t;
@@ -31,7 +35,10 @@ unsafe fn munmap(addr: *mut c_void, len: size_t) {
     }
 }
 
-fn reserve_mapping(reserve: size_t, alignment: usize) -> io::Result<(*mut c_void, *mut c_void)> {
+fn reserve_mapping(
+    reserve: size_t,
+    alignment: usize,
+) -> io::Result<(*mut c_void, *mut c_void)> {
     // SAFETY: FFI call. Reserving address space with a NULL hint and no fd.
     let base = unsafe {
         libc::mmap(
@@ -72,7 +79,12 @@ fn tail_trim_range(
 ///
 /// Callers must make sure base and aligned come from the same valid mapping
 /// from mmap.
-unsafe fn trim_mapping(base: *mut c_void, reserve: size_t, aligned: *mut c_void, len: size_t) {
+unsafe fn trim_mapping(
+    base: *mut c_void,
+    reserve: size_t,
+    aligned: *mut c_void,
+    len: size_t,
+) {
     let base_addr = base as usize;
     let aligned_addr = aligned as usize;
 
@@ -84,7 +96,8 @@ unsafe fn trim_mapping(base: *mut c_void, reserve: size_t, aligned: *mut c_void,
         }
     }
 
-    let (tail_addr, tail_len) = tail_trim_range(base_addr, reserve, aligned_addr, len);
+    let (tail_addr, tail_len) =
+        tail_trim_range(base_addr, reserve, aligned_addr, len);
     // SAFETY: [tail_addr, tail_addr+tail_len) is a valid region
     unsafe {
         munmap(tail_addr as *mut c_void, tail_len);
@@ -254,7 +267,8 @@ mod tests {
         let len = page_size * 3 + 1;
         let alignment = page_size * 4;
 
-        let (tail_addr, tail_len) = tail_trim_range_from_len(base_addr, len, alignment);
+        let (tail_addr, tail_len) =
+            tail_trim_range_from_len(base_addr, len, alignment);
 
         // The tail starts at the first page boundary past the mapping ...
         assert_eq!(tail_addr, base_addr + page_size * 4);
@@ -270,7 +284,8 @@ mod tests {
         let len = page_size * 3;
         let alignment = page_size * 4;
 
-        let (tail_addr, tail_len) = tail_trim_range_from_len(base_addr, len, alignment);
+        let (tail_addr, tail_len) =
+            tail_trim_range_from_len(base_addr, len, alignment);
 
         // A page-aligned end needs no rounding.
         assert_eq!(tail_addr, base_addr + len);
@@ -284,7 +299,8 @@ mod tests {
         let len = page_size * 512 + 1;
         let alignment = page_size * 1024;
 
-        let (tail_addr, tail_len) = tail_trim_range_from_len(base_addr, len, alignment);
+        let (tail_addr, tail_len) =
+            tail_trim_range_from_len(base_addr, len, alignment);
 
         assert_eq!(tail_addr, base_addr + page_size * 513);
         assert_eq!(tail_addr % page_size, 0);

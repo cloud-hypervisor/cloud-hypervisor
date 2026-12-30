@@ -13,9 +13,15 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-use block::async_io::{AsyncIo, GuestMemoryTarget};
-use block::formats::qcow::{BackingFileConfig, ImageType, QcowDisk, QcowTempDisk};
-use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
+use block::async_io::AsyncIo;
+use block::async_io::GuestMemoryTarget;
+use block::formats::qcow::BackingFileConfig;
+use block::formats::qcow::ImageType;
+use block::formats::qcow::QcowDisk;
+use block::formats::qcow::QcowTempDisk;
+use vm_memory::Bytes;
+use vm_memory::GuestAddress;
+use vm_memory::GuestMemoryMmap;
 use vmm_sys_util::eventfd::EventFd;
 use vmm_sys_util::tempfile::TempFile;
 
@@ -70,8 +76,14 @@ pub(crate) fn qcow_tempfile(num_clusters: usize) -> (TempFile, QcowDisk) {
 /// via QcowDisk with io_uring backend.
 pub(crate) fn qcow_async_tempfile(num_clusters: usize) -> (TempFile, QcowDisk) {
     let tmp = create_qcow_tempfile(num_clusters);
-    let disk = QcowDisk::new(tmp.as_file().try_clone().unwrap(), false, false, true, true)
-        .expect("failed to open QCOW2 via QcowDisk");
+    let disk = QcowDisk::new(
+        tmp.as_file().try_clone().unwrap(),
+        false,
+        false,
+        true,
+        true,
+    )
+    .expect("failed to open QCOW2 via QcowDisk");
     (tmp, disk)
 }
 
@@ -88,7 +100,8 @@ pub(crate) fn drain_completions(async_io: &mut dyn AsyncIo, count: usize) {
 /// permutation is identical across runs.
 pub(crate) fn deterministic_permutation(n: usize) -> Vec<usize> {
     use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
+    use std::hash::Hash;
+    use std::hash::Hasher;
 
     let mut indices: Vec<usize> = (0..n).collect();
     for i in (1..n).rev() {
@@ -129,18 +142,26 @@ fn prefault_guest_memory(mem: &Arc<GuestMemoryMmap>, total_len: usize) {
 }
 
 /// Create a target for the reusable benchmark guest-memory range.
-pub(crate) fn guest_memory_target(mem: &Arc<GuestMemoryMmap>, len: usize) -> GuestMemoryTarget {
+pub(crate) fn guest_memory_target(
+    mem: &Arc<GuestMemoryMmap>,
+    len: usize,
+) -> GuestMemoryTarget {
     assert!(
         len <= u32::MAX as usize,
         "GuestMemoryTarget ranges are limited to u32 lengths"
     );
     let range = [(GuestAddress(0), len as u32)];
 
-    GuestMemoryTarget::new(Arc::clone(mem), &range).expect("failed to create guest memory target")
+    GuestMemoryTarget::new(Arc::clone(mem), &range)
+        .expect("failed to create guest memory target")
 }
 
 /// Fill the reusable benchmark guest-memory range with one byte pattern.
-pub(crate) fn fill_guest_memory(mem: &Arc<GuestMemoryMmap>, len: usize, value: u8) {
+pub(crate) fn fill_guest_memory(
+    mem: &Arc<GuestMemoryMmap>,
+    len: usize,
+    value: u8,
+) {
     let buf = vec![value; len];
     mem.write_slice(&buf, GuestAddress(0))
         .expect("failed to initialize benchmark guest memory");
@@ -157,7 +178,11 @@ pub(crate) fn submit_reads(
     for i in 0..count {
         let target = guest_memory_target(mem, len);
         async_io
-            .read_to_memory((i as u64 * stride) as libc::off_t, target, i as u64)
+            .read_to_memory(
+                (i as u64 * stride) as libc::off_t,
+                target,
+                i as u64,
+            )
             .expect("read_to_memory failed");
     }
 }
@@ -173,14 +198,21 @@ pub(crate) fn submit_writes(
     for i in 0..count {
         let target = guest_memory_target(mem, len);
         async_io
-            .write_from_memory((i as u64 * stride) as libc::off_t, target, i as u64)
+            .write_from_memory(
+                (i as u64 * stride) as libc::off_t,
+                target,
+                i as u64,
+            )
             .expect("write_from_memory failed");
     }
 }
 
 /// Drain `count` completions from an asynchronous I/O backend that delivers
 /// results via eventfd notification (e.g. io_uring).
-pub(crate) fn drain_async_completions(async_io: &mut dyn AsyncIo, count: usize) {
+pub(crate) fn drain_async_completions(
+    async_io: &mut dyn AsyncIo,
+    count: usize,
+) {
     let mut drained = 0usize;
     while drained < count {
         wait_for_eventfd(async_io.notifier());
@@ -214,10 +246,18 @@ pub(crate) fn empty_qcow_tempfile(num_clusters: usize) -> (TempFile, QcowDisk) {
 }
 
 /// Empty QCOW2 opened via QcowDisk with io_uring backend.
-pub(crate) fn empty_qcow_async_tempfile(num_clusters: usize) -> (TempFile, QcowDisk) {
+pub(crate) fn empty_qcow_async_tempfile(
+    num_clusters: usize,
+) -> (TempFile, QcowDisk) {
     let tmp = create_empty_qcow_tempfile(num_clusters);
-    let disk = QcowDisk::new(tmp.as_file().try_clone().unwrap(), false, false, true, true)
-        .expect("failed to open QCOW2 via QcowDisk");
+    let disk = QcowDisk::new(
+        tmp.as_file().try_clone().unwrap(),
+        false,
+        false,
+        true,
+        true,
+    )
+    .expect("failed to open QCOW2 via QcowDisk");
     (tmp, disk)
 }
 
@@ -241,15 +281,23 @@ fn create_overlay_tempfiles(num_clusters: usize) -> (TempFile, TempFile) {
         path: backing.as_path().to_str().unwrap().to_string(),
         format: Some(ImageType::Raw),
     };
-    let overlay = QcowTempDisk::new(virtual_size, Some(&backing_config), false, true, false)
-        .expect("failed to create overlay qcow2")
-        .into_tempfile();
+    let overlay = QcowTempDisk::new(
+        virtual_size,
+        Some(&backing_config),
+        false,
+        true,
+        false,
+    )
+    .expect("failed to create overlay qcow2")
+    .into_tempfile();
 
     (backing, overlay)
 }
 
 /// QCOW2 overlay with raw backing opened via QcowDisk with synchronous backend.
-pub(crate) fn qcow_overlay_tempfile(num_clusters: usize) -> (TempFile, TempFile, QcowDisk) {
+pub(crate) fn qcow_overlay_tempfile(
+    num_clusters: usize,
+) -> (TempFile, TempFile, QcowDisk) {
     let (backing, overlay) = create_overlay_tempfiles(num_clusters);
     let disk = QcowDisk::new(
         overlay.as_file().try_clone().unwrap(),
@@ -263,7 +311,9 @@ pub(crate) fn qcow_overlay_tempfile(num_clusters: usize) -> (TempFile, TempFile,
 }
 
 /// QCOW2 overlay with raw backing opened via QcowDisk with io_uring backend.
-pub(crate) fn qcow_async_overlay_tempfile(num_clusters: usize) -> (TempFile, TempFile, QcowDisk) {
+pub(crate) fn qcow_async_overlay_tempfile(
+    num_clusters: usize,
+) -> (TempFile, TempFile, QcowDisk) {
     let (backing, overlay) = create_overlay_tempfiles(num_clusters);
     let disk = QcowDisk::new(
         overlay.as_file().try_clone().unwrap(),
@@ -306,7 +356,9 @@ fn create_compressed_qcow_tempfile(num_clusters: usize) -> TempFile {
 }
 
 /// Compressed QCOW2 opened via QcowDisk with synchronous backend.
-pub(crate) fn compressed_qcow_tempfile(num_clusters: usize) -> (TempFile, QcowDisk) {
+pub(crate) fn compressed_qcow_tempfile(
+    num_clusters: usize,
+) -> (TempFile, QcowDisk) {
     let tmp = create_compressed_qcow_tempfile(num_clusters);
     let path = tmp.as_path().to_str().unwrap().to_string();
     let disk = QcowDisk::new(
@@ -321,7 +373,9 @@ pub(crate) fn compressed_qcow_tempfile(num_clusters: usize) -> (TempFile, QcowDi
 }
 
 /// Compressed QCOW2 opened via QcowDisk with io_uring backend.
-pub(crate) fn compressed_qcow_async_tempfile(num_clusters: usize) -> (TempFile, QcowDisk) {
+pub(crate) fn compressed_qcow_async_tempfile(
+    num_clusters: usize,
+) -> (TempFile, QcowDisk) {
     let tmp = create_compressed_qcow_tempfile(num_clusters);
     let path = tmp.as_path().to_str().unwrap().to_string();
     let disk = QcowDisk::new(
@@ -342,7 +396,8 @@ pub(crate) const L2_ENTRIES_PER_TABLE: usize = QCOW_CLUSTER_SIZE as usize / 8;
 /// Create a sparse QCOW2 image with one allocated cluster per L2 table,
 /// spanning `num_l2_tables` L2 tables.
 fn create_sparse_qcow_tempfile(num_l2_tables: usize) -> TempFile {
-    let virtual_size = QCOW_CLUSTER_SIZE * (num_l2_tables as u64 * L2_ENTRIES_PER_TABLE as u64);
+    let virtual_size = QCOW_CLUSTER_SIZE
+        * (num_l2_tables as u64 * L2_ENTRIES_PER_TABLE as u64);
     let tmp_disk = QcowTempDisk::new(virtual_size, None, false, true, false)
         .expect("failed to create qcow2 file");
     let buf = vec![0xA5u8; QCOW_CLUSTER_SIZE as usize];
@@ -354,7 +409,9 @@ fn create_sparse_qcow_tempfile(num_l2_tables: usize) -> TempFile {
 }
 
 /// Sparse QCOW2 opened via QcowDisk with synchronous backend.
-pub(crate) fn sparse_qcow_tempfile(num_l2_tables: usize) -> (TempFile, QcowDisk) {
+pub(crate) fn sparse_qcow_tempfile(
+    num_l2_tables: usize,
+) -> (TempFile, QcowDisk) {
     let tmp = create_sparse_qcow_tempfile(num_l2_tables);
     let disk = QcowDisk::new(
         tmp.as_file().try_clone().unwrap(),
@@ -368,10 +425,18 @@ pub(crate) fn sparse_qcow_tempfile(num_l2_tables: usize) -> (TempFile, QcowDisk)
 }
 
 /// Sparse QCOW2 opened via QcowDisk with io_uring backend.
-pub(crate) fn sparse_qcow_async_tempfile(num_l2_tables: usize) -> (TempFile, QcowDisk) {
+pub(crate) fn sparse_qcow_async_tempfile(
+    num_l2_tables: usize,
+) -> (TempFile, QcowDisk) {
     let tmp = create_sparse_qcow_tempfile(num_l2_tables);
-    let disk = QcowDisk::new(tmp.as_file().try_clone().unwrap(), false, false, true, true)
-        .expect("failed to open QCOW2 via QcowDisk");
+    let disk = QcowDisk::new(
+        tmp.as_file().try_clone().unwrap(),
+        false,
+        false,
+        true,
+        true,
+    )
+    .expect("failed to open QCOW2 via QcowDisk");
     (tmp, disk)
 }
 

@@ -4,8 +4,13 @@
 
 use std::collections::VecDeque;
 use std::io;
-use std::mem::{size_of, take, zeroed};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::mem::size_of;
+use std::mem::take;
+use std::mem::zeroed;
+use std::os::fd::AsRawFd;
+use std::os::fd::FromRawFd;
+use std::os::fd::OwnedFd;
+use std::os::fd::RawFd;
 use std::path::Path;
 use std::ptr::null_mut;
 use std::slice::from_raw_parts;
@@ -13,8 +18,17 @@ use std::slice::from_raw_parts;
 use super::super::SocketType;
 use super::super::defs::uapi::VSOCK_FLAGS_SEQ_EOM;
 use super::super::packet::VsockPacket;
-use super::transport::{PayloadRead, RxState, SendResult, Transport, TxState};
-use super::{Error, Result, connect, defs, new_socket, path_to_sock_addr};
+use super::Error;
+use super::Result;
+use super::connect;
+use super::defs;
+use super::new_socket;
+use super::path_to_sock_addr;
+use super::transport::PayloadRead;
+use super::transport::RxState;
+use super::transport::SendResult;
+use super::transport::Transport;
+use super::transport::TxState;
 
 const MAX_MESSAGE_SIZE: usize = defs::CONN_TX_BUF_SIZE as usize;
 const MAX_PENDING_RECORDS: usize = 64 * 1024;
@@ -37,7 +51,8 @@ impl SeqPacketSocket {
     fn enable_passcred(&self) -> io::Result<()> {
         // Credentials distinguish empty records from EOF.
         let enabled: libc::c_int = 1;
-        // SAFETY: enabled is initialized and its address and length are valid for this call.
+        // SAFETY: enabled is initialized and its address and length are valid
+        // for this call.
         if unsafe {
             libc::setsockopt(
                 self.as_raw_fd(),
@@ -59,7 +74,8 @@ impl SeqPacketSocket {
 
     pub(crate) fn bind(&self, path: &Path) -> io::Result<()> {
         let (address, length) = path_to_sock_addr(path)?;
-        // SAFETY: address is initialized and length covers its family and terminated path.
+        // SAFETY: address is initialized and length covers its family and
+        // terminated path.
         if unsafe {
             libc::bind(
                 self.as_raw_fd(),
@@ -74,7 +90,8 @@ impl SeqPacketSocket {
     }
 
     pub(crate) fn listen(&self) -> io::Result<()> {
-        // SAFETY: self owns a bound socket descriptor. Listen does not access process memory.
+        // SAFETY: self owns a bound socket descriptor. Listen does not access
+        // process memory.
         if unsafe { libc::listen(self.as_raw_fd(), 128) } < 0 {
             return Err(io::Error::last_os_error());
         }
@@ -82,7 +99,8 @@ impl SeqPacketSocket {
     }
 
     pub(crate) fn accept(&self) -> io::Result<Self> {
-        // SAFETY: socket owns the listening descriptor. Null pointers omit the peer address.
+        // SAFETY: socket owns the listening descriptor. Null pointers omit the
+        // peer address.
         let fd = unsafe {
             libc::accept4(
                 self.as_raw_fd(),
@@ -94,14 +112,16 @@ impl SeqPacketSocket {
         if fd < 0 {
             return Err(io::Error::last_os_error());
         }
-        // SAFETY: fd is a newly accepted socket whose ownership is transferred here.
+        // SAFETY: fd is a newly accepted socket whose ownership is transferred
+        // here.
         let socket = Self(unsafe { OwnedFd::from_raw_fd(fd) });
         socket.enable_passcred()?;
         Ok(socket)
     }
 
     pub(crate) fn send_record(&self, data: &[u8]) -> io::Result<()> {
-        // SAFETY: data is readable for its entire length and the socket owns its descriptor.
+        // SAFETY: data is readable for its entire length and the socket owns
+        // its descriptor.
         let count = unsafe {
             libc::send(
                 self.as_raw_fd(),
@@ -119,14 +139,18 @@ impl SeqPacketSocket {
         Ok(())
     }
 
-    pub(crate) fn receive_record(&self, data: &mut [u8]) -> io::Result<Option<usize>> {
+    pub(crate) fn receive_record(
+        &self,
+        data: &mut [u8],
+    ) -> io::Result<Option<usize>> {
         let mut control = [0usize; 160];
         let mut iov = libc::iovec {
             iov_base: data.as_mut_ptr().cast(),
             iov_len: data.len(),
         };
         let mut message: libc::msghdr = {
-            // SAFETY: an all-zero msghdr is valid before assigning its buffer fields.
+            // SAFETY: an all-zero msghdr is valid before assigning its buffer
+            // fields.
             let mut buf: libc::msghdr = unsafe { zeroed() };
             buf.msg_iov = &mut iov;
             buf.msg_iovlen = 1;
@@ -134,7 +158,8 @@ impl SeqPacketSocket {
             buf.msg_controllen = size_of_val(&control) as _;
             buf
         };
-        // SAFETY: all message buffers are initialized, writable, aligned and live for the call.
+        // SAFETY: all message buffers are initialized, writable, aligned and
+        // live for the call.
         let count = unsafe {
             libc::recvmsg(
                 self.as_raw_fd(),
@@ -147,12 +172,15 @@ impl SeqPacketSocket {
         }
         let mut credentials = false;
         let mut received_rights = false;
-        // SAFETY: recvmsg initialized the ancillary headers within the aligned control buffer.
+        // SAFETY: recvmsg initialized the ancillary headers within the aligned
+        // control buffer.
         let mut next_header = unsafe { libc::CMSG_FIRSTHDR(&message) };
         while !next_header.is_null() {
-            // SAFETY: next_header points to an initialized header within the control buffer.
+            // SAFETY: next_header points to an initialized header within the
+            // control buffer.
             let header = unsafe { &*next_header };
-            // SAFETY: the header and control buffer remain valid during traversal.
+            // SAFETY: the header and control buffer remain valid during
+            // traversal.
             next_header = unsafe { libc::CMSG_NXTHDR(&message, header) };
             if header.cmsg_level != libc::SOL_SOCKET {
                 continue;
@@ -164,14 +192,21 @@ impl SeqPacketSocket {
                 continue;
             }
             received_rights = true;
-            // SAFETY: CMSG_LEN computes a header size without dereferencing pointers.
+            // SAFETY: CMSG_LEN computes a header size without dereferencing
+            // pointers.
             let header_length = unsafe { libc::CMSG_LEN(0) };
-            let length = header.cmsg_len.saturating_sub(header_length as _) as _;
-            // SAFETY: the kernel initialized the descriptor bytes within this control message.
-            let descriptors = unsafe { from_raw_parts(libc::CMSG_DATA(header), length) };
+            let length =
+                header.cmsg_len.saturating_sub(header_length as _) as _;
+            // SAFETY: the kernel initialized the descriptor bytes within this
+            // control message.
+            let descriptors =
+                unsafe { from_raw_parts(libc::CMSG_DATA(header), length) };
             for bytes in descriptors.as_chunks::<{ size_of::<RawFd>() }>().0 {
-                // SAFETY: recvmsg transferred ownership of each received file descriptor.
-                drop(unsafe { OwnedFd::from_raw_fd(RawFd::from_ne_bytes(*bytes)) });
+                // SAFETY: recvmsg transferred ownership of each received file
+                // descriptor.
+                drop(unsafe {
+                    OwnedFd::from_raw_fd(RawFd::from_ne_bytes(*bytes))
+                });
             }
         }
         if received_rights {
@@ -301,7 +336,9 @@ impl Transport for SeqPacketTransport {
         if let Some(data) = self.control.as_ref() {
             match self.socket.send_record(data) {
                 Ok(()) => self.control = None,
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(0),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    return Ok(0);
+                }
                 Err(error) => return Err(Error::StreamWrite(error)),
             }
         }
@@ -313,7 +350,9 @@ impl Transport for SeqPacketTransport {
                     self.queued_bytes -= data.len();
                     self.outgoing.pop_front();
                 }
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    break;
+                }
                 Err(error) => return Err(Error::StreamWrite(error)),
             }
         }
@@ -322,7 +361,9 @@ impl Transport for SeqPacketTransport {
 
     fn rx_state(&self, credit: usize) -> RxState {
         match self.incoming.as_ref() {
-            Some((data, offset)) if data.len() - *offset > credit => RxState::WaitingForCredit,
+            Some((data, offset)) if data.len() - *offset > credit => {
+                RxState::WaitingForCredit
+            }
             Some(_) => RxState::Buffered,
             None => RxState::WaitingForData,
         }
@@ -369,11 +410,14 @@ mod tests {
     fn socket_pair() -> (SeqPacketSocket, SeqPacketSocket) {
         let mut descriptors = [-1; 2];
         assert_eq!(
-            // SAFETY: descriptors has room for both socket descriptors returned by socketpair.
+            // SAFETY: descriptors has room for both socket descriptors
+            // returned by socketpair.
             unsafe {
                 libc::socketpair(
                     libc::AF_UNIX,
-                    libc::SOCK_SEQPACKET | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC,
+                    libc::SOCK_SEQPACKET
+                        | libc::SOCK_NONBLOCK
+                        | libc::SOCK_CLOEXEC,
                     0,
                     descriptors.as_mut_ptr(),
                 )
@@ -381,7 +425,8 @@ mod tests {
             0
         );
         let [socket, peer] = descriptors.map(|fd| {
-            // SAFETY: socketpair succeeded and ownership of each new descriptor is transferred once.
+            // SAFETY: socketpair succeeded and ownership of each new descriptor
+            // is transferred once.
             let socket = SeqPacketSocket(unsafe { OwnedFd::from_raw_fd(fd) });
             socket.enable_passcred().unwrap();
             socket

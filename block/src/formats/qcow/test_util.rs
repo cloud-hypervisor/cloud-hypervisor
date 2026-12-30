@@ -4,7 +4,8 @@
 
 //! Helpers for constructing and inspecting QCOW2 test images.
 
-use std::fs::{File, OpenOptions};
+use std::fs::File;
+use std::fs::OpenOptions;
 use std::io::Write;
 use std::ops::Range;
 use std::os::unix::fs::FileExt;
@@ -14,13 +15,18 @@ use flate2::Compression;
 use flate2::write::DeflateEncoder;
 use vmm_sys_util::tempfile::TempFile;
 
+use super::IncompatFeatures;
+use super::QcowDisk;
+use super::QcowHeader;
+use super::QcowTempDisk;
 use super::header::V2_BARE_HEADER_SIZE;
 use super::qcow_raw_file::QcowRawFile;
-use super::util::{
-    CLUSTER_USED_FLAG, COMPRESSED_FLAG, COMPRESSED_SECTOR_SIZE, L1_TABLE_OFFSET_MASK,
-};
-use super::vec_cache::{CacheMap, VecCache};
-use super::{IncompatFeatures, QcowDisk, QcowHeader, QcowTempDisk};
+use super::util::CLUSTER_USED_FLAG;
+use super::util::COMPRESSED_FLAG;
+use super::util::COMPRESSED_SECTOR_SIZE;
+use super::util::L1_TABLE_OFFSET_MASK;
+use super::vec_cache::CacheMap;
+use super::vec_cache::VecCache;
 use crate::aligned_file::AlignedFile;
 use crate::error::BlockResult;
 
@@ -31,7 +37,8 @@ pub(super) fn check_corrupt_flag(file: &File) -> bool {
 
 pub(super) fn set_corrupt_flag(file: &File, corrupt: bool) {
     let offset = V2_BARE_HEADER_SIZE as u64;
-    let mut features = IncompatFeatures::from_bits_retain(read_u64_at(file, offset));
+    let mut features =
+        IncompatFeatures::from_bits_retain(read_u64_at(file, offset));
     features.set(IncompatFeatures::CORRUPT, corrupt);
     write_u64_at(file, offset, features.bits());
     file.sync_all().unwrap();
@@ -100,15 +107,23 @@ impl TestImage {
         AlignedFile::new(self.as_file().try_clone().unwrap(), false)
     }
 
-    pub(super) fn qcow_raw(&self, cluster_size: u64, refcount_bits: u64) -> QcowRawFile {
-        QcowRawFile::from(self.aligned_file(), cluster_size, refcount_bits).unwrap()
+    pub(super) fn qcow_raw(
+        &self,
+        cluster_size: u64,
+        refcount_bits: u64,
+    ) -> QcowRawFile {
+        QcowRawFile::from(self.aligned_file(), cluster_size, refcount_bits)
+            .unwrap()
     }
 
     pub(super) fn open(&self) -> BlockResult<QcowDisk> {
         self.open_with(DiskOptions::default())
     }
 
-    pub(super) fn open_with(&self, options: DiskOptions) -> BlockResult<QcowDisk> {
+    pub(super) fn open_with(
+        &self,
+        options: DiskOptions,
+    ) -> BlockResult<QcowDisk> {
         let file = if options.read_only {
             OpenOptions::new().read(true).open(self.as_path()).unwrap()
         } else {
@@ -138,7 +153,8 @@ impl TestImage {
     }
 
     pub(super) fn snapshot_range(&self, range: Range<u64>) -> FileSnapshot {
-        let mut bytes = vec![0; usize::try_from(range.end - range.start).unwrap()];
+        let mut bytes =
+            vec![0; usize::try_from(range.end - range.start).unwrap()];
         self.as_file()
             .read_exact_at(&mut bytes, range.start)
             .unwrap();
@@ -149,7 +165,10 @@ impl TestImage {
         }
     }
 
-    pub(super) fn with_cluster_bits(virtual_size: u64, cluster_bits: u32) -> Self {
+    pub(super) fn with_cluster_bits(
+        virtual_size: u64,
+        cluster_bits: u32,
+    ) -> Self {
         Self {
             temp: QcowTempDisk::new_with_cluster_bits(
                 virtual_size,
@@ -249,7 +268,9 @@ pub(super) fn compress_allocated_clusters(file: &mut File) {
             file.read_exact_at(&mut buf8, l2_entry_offset).unwrap();
             let l2_entry = u64::from_be_bytes(buf8);
 
-            if l2_entry & CLUSTER_USED_FLAG == 0 || l2_entry & COMPRESSED_FLAG != 0 {
+            if l2_entry & CLUSTER_USED_FLAG == 0
+                || l2_entry & COMPRESSED_FLAG != 0
+            {
                 continue;
             }
 
@@ -262,7 +283,8 @@ pub(super) fn compress_allocated_clusters(file: &mut File) {
             file.read_exact_at(&mut cluster_data, host_cluster_addr)
                 .unwrap();
 
-            let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());
+            let mut encoder =
+                DeflateEncoder::new(Vec::new(), Compression::default());
             encoder.write_all(&cluster_data).unwrap();
             let compressed = encoder.finish().unwrap();
 
@@ -271,11 +293,18 @@ pub(super) fn compress_allocated_clusters(file: &mut File) {
             let padded_len = (compressed.len() + 511) & !511;
             if padded_len > compressed.len() {
                 let padding = vec![0u8; padded_len - compressed.len()];
-                file.write_all_at(&padding, append_offset + compressed.len() as u64)
-                    .unwrap();
+                file.write_all_at(
+                    &padding,
+                    append_offset + compressed.len() as u64,
+                )
+                .unwrap();
             }
 
-            let new_entry = compressed_l2_entry(append_offset, compressed.len(), cluster_bits);
+            let new_entry = compressed_l2_entry(
+                append_offset,
+                compressed.len(),
+                cluster_bits,
+            );
             file.write_all_at(&new_entry.to_be_bytes(), l2_entry_offset)
                 .unwrap();
 
@@ -321,11 +350,15 @@ pub(super) enum WritebackPath {
 }
 
 impl WritebackPath {
-    pub(super) const ALL: [Self; 3] = [Self::Flush, Self::ReadEviction, Self::WriteEviction];
+    pub(super) const ALL: [Self; 3] =
+        [Self::Flush, Self::ReadEviction, Self::WriteEviction];
 }
 
 // One dirty table makes the next insertion evict that table deterministically.
-pub(super) fn dirty_table_cache(index: usize, entries: usize) -> CacheMap<VecCache<u64>> {
+pub(super) fn dirty_table_cache(
+    index: usize,
+    entries: usize,
+) -> CacheMap<VecCache<u64>> {
     let mut cache = CacheMap::new(1);
     cache
         .insert(index, VecCache::new(entries), |_, _| unreachable!())
