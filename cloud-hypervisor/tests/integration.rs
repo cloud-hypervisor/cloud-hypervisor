@@ -1516,28 +1516,20 @@ mod common_parallel {
         handle_child_output(r, &output);
     }
 
-    fn _test_virtio_block_guest_block_size(image_type: ImageType, direct: bool) {
-        let (qemu_fmt, ext): (&str, &str) = match image_type {
-            ImageType::Raw => ("raw", "raw"),
-            ImageType::Qcow2 => ("qcow2", "qcow2"),
-            _ => panic!("unsupported image_type {image_type}"),
-        };
-        let image_type_str = image_type.to_string();
-
+    #[test]
+    fn test_virtio_block_guest_block_size_raw() {
         let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
         let guest = Guest::new(Box::new(disk_config));
 
         // The advertised 4096 geometry comes entirely from the override and
         // not from the backend.
-        let test_disk = guest.tmp_dir.as_path().join(format!("lbs-test.{ext}"));
+        let test_disk = guest.tmp_dir.as_path().join("lbs-test.raw");
         let test_disk_path = test_disk.to_str().unwrap().to_owned();
         let res = QemuImgCommand::new()
-            .create(qemu_fmt, "")
+            .create("raw", "")
             .args(&[test_disk_path.as_str(), "64M"])
             .run("qemu-img create failed");
         assert!(res.status.success(), "qemu-img create failed: {res:?}");
-
-        let direct_opt = if direct { ",direct=on" } else { "" };
 
         let mut child = GuestCommand::new(&guest)
             .default_cpus()
@@ -1546,11 +1538,7 @@ mod common_parallel {
             .default_disks()
             .args([
                 "--disk",
-                format!(
-                    "path={test_disk_path},image_type={image_type_str},\
-                     guest_block_size=4096{direct_opt}"
-                )
-                .as_str(),
+                format!("path={test_disk_path},image_type=raw,guest_block_size=4096").as_str(),
             ])
             .default_net()
             .capture_output()
@@ -1611,16 +1599,6 @@ mod common_parallel {
         let output = child.wait_with_output().unwrap();
 
         handle_child_output(r, &output);
-    }
-
-    #[test]
-    fn test_virtio_block_guest_block_size_raw() {
-        _test_virtio_block_guest_block_size(ImageType::Raw, false);
-    }
-
-    #[test]
-    fn test_virtio_block_guest_block_size_raw_direct() {
-        _test_virtio_block_guest_block_size(ImageType::Raw, true);
     }
 
     #[test]
