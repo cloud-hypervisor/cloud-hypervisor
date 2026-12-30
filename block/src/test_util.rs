@@ -207,7 +207,15 @@ pub(crate) use require_direct_io;
 
 pub(crate) fn check_direct_io_4k(image_type: ImageType, format: &str, format_options: &str) {
     require_direct_io!();
+    check_aligned_io_4k(image_type, format, format_options, IoMode::Direct);
+}
 
+pub(crate) fn check_aligned_io_4k(
+    image_type: ImageType,
+    format: &str,
+    format_options: &str,
+    mode: IoMode,
+) {
     const OFFSET: u64 = 4096;
     const LENGTH: usize = 8 * 4096;
     let dir = TempDir::new().unwrap();
@@ -221,7 +229,7 @@ pub(crate) fn check_direct_io_4k(image_type: ImageType, format: &str, format_opt
         &DiskOpenOptions {
             path: &path,
             readonly: false,
-            direct: true,
+            direct: mode.is_direct(),
             sparse: true,
             backing_files: image_type == ImageType::FlatVmdk,
             disable_io_uring: true,
@@ -232,7 +240,8 @@ pub(crate) fn check_direct_io_4k(image_type: ImageType, format: &str, format_opt
     .unwrap();
 
     let expected = match image_type {
-        ImageType::Qcow2 | ImageType::Vhdx => SECTOR_SIZE,
+        _ if !mode.is_direct() => None,
+        ImageType::Qcow2 | ImageType::Vhdx => Some(SECTOR_SIZE),
         _ => {
             let backing_path = if image_type == ImageType::FlatVmdk {
                 path.with_file_name("disk-flat.vmdk")
@@ -244,10 +253,12 @@ pub(crate) fn check_direct_io_4k(image_type: ImageType, format: &str, format_opt
                 .custom_flags(libc::O_DIRECT)
                 .open(backing_path)
                 .unwrap();
-            DiskTopology::probe(&file).unwrap().logical_block_size
+            Some(DiskTopology::probe(&file).unwrap().logical_block_size)
         }
     };
-    assert_eq!(disk.topology().logical_block_size, expected);
+    if let Some(expected) = expected {
+        assert_eq!(disk.topology().logical_block_size, expected);
+    }
 
     let disk_size = disk.logical_size().unwrap();
     let mut io = disk.create_async_io(4).unwrap();
