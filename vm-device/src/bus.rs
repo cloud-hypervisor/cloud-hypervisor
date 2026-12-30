@@ -219,19 +219,10 @@ impl Bus {
 
     /// Removes all entries referencing the given device.
     pub fn remove_by_device(&self, device: &dyn BusDeviceSync) -> Result<()> {
-        let mut device_list = self.devices.write().unwrap();
-        let mut remove_key_list = Vec::new();
-
-        for (key, value) in device_list.iter() {
-            let value = value.upgrade().unwrap();
-            if ptr::addr_eq(Arc::as_ptr(&value), device) {
-                remove_key_list.push(*key);
-            }
-        }
-
-        for key in remove_key_list.iter() {
-            device_list.remove(key);
-        }
+        self.devices
+            .write()
+            .unwrap()
+            .retain(|_, v| v.strong_count() > 0 && !ptr::addr_eq(v.as_ptr(), device));
 
         Ok(())
     }
