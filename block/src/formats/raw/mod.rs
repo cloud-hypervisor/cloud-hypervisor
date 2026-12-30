@@ -185,7 +185,9 @@ mod tests {
     use crate::async_io::AsyncIo;
     use crate::disk_file::{AsyncDiskFile, DiskSize, PhysicalSize, Resizable};
     use crate::factory::{DiskOpenOptions, open_disk};
-    use crate::test_util::{check_direct_io_4k, execute_virtio_blk_request};
+    use crate::test_util::{
+        IoMode, check_aligned_io_4k, check_direct_io_4k, execute_virtio_blk_request,
+    };
     use crate::{ImageType, SECTOR_SIZE};
 
     const TEST_SIZE: u64 = 0x1122_3344;
@@ -193,6 +195,11 @@ mod tests {
     #[test]
     fn direct_io_4k_raw() {
         check_direct_io_4k(ImageType::Raw, "raw", "");
+    }
+
+    #[test]
+    fn buffered_io_4k_raw() {
+        check_aligned_io_4k(ImageType::Raw, "raw", "", IoMode::Buffered);
     }
 
     #[test]
