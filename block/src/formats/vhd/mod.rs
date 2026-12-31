@@ -104,8 +104,6 @@ impl disk_file::Resizable for VhdDisk {
     }
 }
 
-impl disk_file::MetadataSync for VhdDisk {}
-
 impl disk_file::DiskSync for VhdDisk {
     fn sync(&self) -> BlockResult<()> {
         self.inner

@@ -138,8 +138,6 @@ impl disk_file::Resizable for RawDisk {
     }
 }
 
-impl disk_file::MetadataSync for RawDisk {}
-
 impl disk_file::DiskSync for RawDisk {
     fn sync(&self) -> BlockResult<()> {
         self.file

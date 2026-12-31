@@ -95,8 +95,6 @@ impl disk_file::Resizable for VhdxDisk {
     }
 }
 
-impl disk_file::MetadataSync for VhdxDisk {}
-
 impl disk_file::DiskSync for VhdxDisk {
     fn sync(&self) -> BlockResult<()> {
         self.vhdx_file

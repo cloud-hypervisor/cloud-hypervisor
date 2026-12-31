@@ -64,9 +64,6 @@ impl disk_file::Geometry for VmdkDisk {
 
 impl disk_file::SparseCapable for VmdkDisk {}
 
-// Flat VMDK keeps no in-memory format metadata, so no-op.
-impl disk_file::MetadataSync for VmdkDisk {}
-
 impl disk_file::DiskSync for VmdkDisk {
     fn sync(&self) -> BlockResult<()> {
         self.inner

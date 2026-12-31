@@ -39,9 +39,6 @@ pub enum DiskFileError {
     /// Resize failed
     #[error("Resize failed")]
     ResizeError(#[source] io::Error),
-    /// Flushing cached metadata failed
-    #[error("Flushing cached metadata failed")]
-    SyncMetadata(#[source] io::Error),
     /// Failed syncing disk file.
     #[error("Failed syncing disk file")]
     Sync(#[source] io::Error),
