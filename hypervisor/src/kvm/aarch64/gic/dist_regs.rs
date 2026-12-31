@@ -17,7 +17,9 @@ by the system memory map. Unless otherwise stated in the register description,
 all GIC registers are 32-bits wide.
  */
 const GICD_CTLR: u32 = 0x0;
+pub(super) const GICD_TYPER2: u32 = 0x000c;
 const GICD_STATUSR: u32 = 0x0010;
+pub(super) const GICD_TYPER2_NASSGICAP: u32 = 1 << 8;
 const GICD_IGROUPR: u32 = 0x0080;
 const GICD_ISENABLER: u32 = 0x0100;
 const GICD_ICENABLER: u32 = 0x0180;
@@ -127,6 +129,18 @@ pub(super) fn read_ctlr(gic: &DeviceFd) -> Result<u32> {
 /// Set the distributor control register.
 pub(super) fn write_ctlr(gic: &DeviceFd, val: u32) -> Result<()> {
     dist_attr_set(gic, GICD_CTLR, val)
+}
+
+/// Clear GICD_TYPER2.nASSGIcap before KVM_DEV_ARM_VGIC_CTRL_INIT to disable GICv4.1 vPE allocation.
+pub(super) fn disable_vpe(gic: &DeviceFd) -> Result<()> {
+    let val = dist_attr_get(gic, GICD_TYPER2).map_err(|e| Error::DisableGicVpe(Box::new(e)))?;
+
+    if (val & GICD_TYPER2_NASSGICAP) != 0 {
+        dist_attr_set(gic, GICD_TYPER2, val & !GICD_TYPER2_NASSGICAP)
+            .map_err(|e| Error::DisableGicVpe(Box::new(e)))?;
+    }
+
+    Ok(())
 }
 
 fn get_interrupts_num(gic: &DeviceFd) -> Result<u32> {

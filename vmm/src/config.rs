@@ -1083,29 +1083,46 @@ impl PciSegmentConfig {
     }
 }
 
-// Shared by both variants of `PlatformConfig::SYNTAX`.
-macro_rules! platform_syntax {
-    ($($extra:literal)?) => {
-        concat!(
-            "Platform configuration parameters \
-                \"num_pci_segments=<num_pci_segments>,iommu_segments=<list_of_segments>,\
-                iommu_address_width=<bits>,iommufd=on|off,iommufd_fd=<fd>,vfio_p2p_dma=on|off,\
-                system_manufacturer=<dmi_system_manufacturer>,\
-                system_product_name=<dmi_system_product_name>,system_version=<dmi_system_version>,\
-                system_serial_number=<dmi_system_serial_number>,system_uuid=<dmi_system_uuid>,\
-                system_sku_number=<dmi_system_sku_number>,system_family=<dmi_system_family>,\
-                oem_strings=<list_of_strings>,chassis_asset_tag=<dmi_chassis_asset_tag>",
-            $($extra,)?
-            "\""
-        )
+#[cfg(feature = "sev_snp")]
+macro_rules! sev_snp_syntax {
+    () => {
+        ",vm_type=default|sev_snp"
+    };
+}
+#[cfg(not(feature = "sev_snp"))]
+macro_rules! sev_snp_syntax {
+    () => {
+        ""
+    };
+}
+
+#[cfg(all(target_arch = "aarch64", feature = "kvm"))]
+macro_rules! gic_vpe_syntax {
+    () => {
+        ",gic_vpe=on|off"
+    };
+}
+#[cfg(not(all(target_arch = "aarch64", feature = "kvm")))]
+macro_rules! gic_vpe_syntax {
+    () => {
+        ""
     };
 }
 
 impl PlatformConfig {
-    #[cfg(feature = "sev_snp")]
-    pub const SYNTAX: &'static str = platform_syntax!(",vm_type=default|sev_snp");
-    #[cfg(not(feature = "sev_snp"))]
-    pub const SYNTAX: &'static str = platform_syntax!();
+    pub const SYNTAX: &'static str = concat!(
+        "Platform configuration parameters \
+            \"num_pci_segments=<num_pci_segments>,iommu_segments=<list_of_segments>,\
+            iommu_address_width=<bits>,iommufd=on|off,iommufd_fd=<fd>,vfio_p2p_dma=on|off,\
+            system_manufacturer=<dmi_system_manufacturer>,\
+            system_product_name=<dmi_system_product_name>,system_version=<dmi_system_version>,\
+            system_serial_number=<dmi_system_serial_number>,system_uuid=<dmi_system_uuid>,\
+            system_sku_number=<dmi_system_sku_number>,system_family=<dmi_system_family>,\
+            oem_strings=<list_of_strings>,chassis_asset_tag=<dmi_chassis_asset_tag>",
+        gic_vpe_syntax!(),
+        sev_snp_syntax!(),
+        "\""
+    );
 
     /// # Safety
     /// Live FDs named in the input must be exclusively owned by the caller.
@@ -1161,6 +1178,8 @@ impl PlatformConfig {
             .add("iommufd")
             .add("iommufd_fd")
             .add("vfio_p2p_dma");
+        #[cfg(all(target_arch = "aarch64", feature = "kvm"))]
+        parser.add("gic_vpe");
         for field in SMBIOS_STRING_FIELDS {
             parser.add(field.key);
         }
@@ -1205,6 +1224,12 @@ impl PlatformConfig {
             .map_err(Error::ParsePlatform)?
             .unwrap_or(Toggle(true))
             .0;
+        #[cfg(all(target_arch = "aarch64", feature = "kvm"))]
+        let gic_vpe = parser
+            .convert::<Toggle>("gic_vpe")
+            .map_err(Error::ParsePlatform)?
+            .unwrap_or(Toggle(true))
+            .0;
         #[cfg(feature = "sev_snp")]
         let sev_snp = parser
             .convert::<Toggle>("sev_snp")
@@ -1242,6 +1267,8 @@ impl PlatformConfig {
             #[cfg(feature = "sev_snp")]
             sev_snp,
             vfio_p2p_dma,
+            #[cfg(all(target_arch = "aarch64", feature = "kvm"))]
+            gic_vpe,
             vm_type,
         };
 
@@ -7437,6 +7464,45 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
     }
 
     #[test]
+    #[cfg(all(target_arch = "aarch64", feature = "kvm"))]
+    fn test_platform_gic_vpe_parsing() -> Result<()> {
+        // SAFETY: These test inputs contain no inherited descriptors.
+        assert!(unsafe { PlatformConfig::parse("") }?.gic_vpe);
+        // SAFETY: These test inputs contain no inherited descriptors.
+        assert!(unsafe { PlatformConfig::parse("gic_vpe=on") }?.gic_vpe);
+        // SAFETY: These test inputs contain no inherited descriptors.
+        let mut off = unsafe { PlatformConfig::parse("gic_vpe=off") }?;
+        assert!(!off.gic_vpe);
+        // SAFETY: These test inputs contain no inherited descriptors.
+        unsafe { PlatformConfig::parse("gic_vpe=invalid") }.unwrap_err();
+
+        let default_json: PlatformConfig = serde_json::from_str("{}").unwrap();
+        assert!(default_json.gic_vpe);
+
+        let json = serde_json::to_string(&off).unwrap();
+        let roundtrip: PlatformConfig = serde_json::from_str(&json).unwrap();
+        assert!(!roundtrip.gic_vpe);
+
+        off.validate().unwrap();
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(not(all(target_arch = "aarch64", feature = "kvm")))]
+    fn test_platform_gic_vpe_unsupported() {
+        assert_matches!(
+            // SAFETY: These test inputs contain no inherited descriptors.
+            unsafe { PlatformConfig::parse("gic_vpe=on") },
+            Err(Error::ParsePlatform(_))
+        );
+        assert_matches!(
+            // SAFETY: These test inputs contain no inherited descriptors.
+            unsafe { PlatformConfig::parse("gic_vpe=off") },
+            Err(Error::ParsePlatform(_))
+        );
+    }
+
+    #[test]
     fn test_vsock_parsing() -> Result<()> {
         // socket and cid is required
         VsockConfig::parse("").unwrap_err();
@@ -8251,6 +8317,8 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             iommufd: false,
             iommufd_fd: Default::default(),
             vfio_p2p_dma: default_platformconfig_vfio_p2p_dma(),
+            #[cfg(all(target_arch = "aarch64", feature = "kvm"))]
+            gic_vpe: default_platformconfig_gic_vpe(),
             system_manufacturer: None,
             system_product_name: None,
             system_version: None,

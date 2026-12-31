@@ -44,6 +44,7 @@ impl Gic {
         vm: Arc<dyn hypervisor::Vm>,
         maintenance_irq: Option<u32>,
         state: Option<&GicState>,
+        vpe: bool,
     ) -> Result<Gic> {
         let interrupt_source_group = interrupt_manager
             .create_group(MsiIrqGroupConfig {
@@ -54,6 +55,7 @@ impl Gic {
 
         let mut config = Gic::create_config(vcpu_count as u64, state)?;
         config.maintenance_irq = maintenance_irq;
+        config.vpe = vpe;
         let vgic = vm.create_vgic(&config).map_err(Error::CreateGic)?;
 
         let gic = Gic {
@@ -129,6 +131,7 @@ impl Gic {
             msi_size: layout::GIC_V3_ITS_SIZE,
             nr_irqs: layout::IRQ_NUM,
             maintenance_irq: None,
+            vpe: true,
         })
     }
 

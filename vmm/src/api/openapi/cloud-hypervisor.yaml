@@ -1116,6 +1116,10 @@ components:
         vfio_p2p_dma:
           type: boolean
           default: true
+        gic_vpe:
+          type: boolean
+          default: true
+          description: Enable GICv4.1 vPE allocation for direct interrupt injection (vSGI and vLPI) on aarch64 KVM.
         vm_type:
           type: string
           enum: ["Default", "SevSnp"]
