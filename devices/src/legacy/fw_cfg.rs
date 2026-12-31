@@ -86,6 +86,7 @@ const FW_CFG_SETUP_SIZE: u16 = 0x17;
 const FW_CFG_SETUP_DATA: u16 = 0x18;
 const FW_CFG_FILE_DIR: u16 = 0x19;
 const FW_CFG_KNOWN_ITEMS: usize = 0x20;
+const FW_CFG_WRITE_MODE: u16 = 1 << 14;
 
 pub const FW_CFG_FILE_FIRST: u16 = 0x20;
 pub const FW_CFG_DMA_SIGNATURE_CONTENT: [u8; 8] = *b"QEMU CFG";
@@ -540,11 +541,26 @@ impl FwCfg {
         let content = self.get_selected_content()?;
         let op_size = self.dma_read_content(content, len, address)?;
         self.data_offset += op_size;
+
+        const ZEROS: [u8; 4096] = [0; 4096];
+        let memory = self.memory.memory();
+        let mut offset = op_size;
+        while offset < len {
+            let chunk = cmp::min(len - offset, ZEROS.len() as u32);
+            memory
+                .write_slice(
+                    &ZEROS[..chunk as usize],
+                    GuestAddress(address + u64::from(offset)),
+                )
+                .map_err(|_| ErrorKind::InvalidInput)?;
+            offset += chunk;
+        }
         Ok(())
     }
 
     fn do_dma(&mut self) {
         let dma_address = self.dma_address;
+        self.dma_address = 0;
         let mut access = FwCfgDmaAccess::new_zeroed();
         // TODO although the name indicates, there is no retry internally: https://github.com/rust-vmm/rust-vmm/issues/43
         // For now, we prefer to fail loudly at least.
@@ -561,7 +577,7 @@ impl FwCfg {
         };
         let control = AccessControl(u32::from_be(dma_access.control_be));
         if control.select() {
-            self.selector = control.selector();
+            self.selector = control.selector() & !FW_CFG_WRITE_MODE;
             self.data_offset = 0;
         }
         let len = u32::from_be(dma_access.length_be);
@@ -773,14 +789,13 @@ impl BusDevice for FwCfg {
             }
             (FW_CFG_DATA_OFFSET, _) => self.read_data(data),
             (FW_CFG_DMA_HI_OFFSET, 4) => {
-                let addr = self.dma_address;
-                let addr_hi = (addr >> 32) as u32;
-                data.copy_from_slice(&addr_hi.to_be_bytes());
+                data.copy_from_slice(&FW_CFG_DMA_SIGNATURE_CONTENT[..4]);
+            }
+            (FW_CFG_DMA_HI_OFFSET, 8) => {
+                data.copy_from_slice(&FW_CFG_DMA_SIGNATURE_CONTENT);
             }
             (FW_CFG_DMA_LO_OFFSET, 4) => {
-                let addr = self.dma_address;
-                let addr_lo = (addr & 0xffff_ffff) as u32;
-                data.copy_from_slice(&addr_lo.to_be_bytes());
+                data.copy_from_slice(&FW_CFG_DMA_SIGNATURE_CONTENT[4..]);
             }
             _ => {
                 debug!(
@@ -801,7 +816,7 @@ impl BusDevice for FwCfg {
                 let val = u16::from_le_bytes(buf);
                 #[cfg(target_arch = "aarch64")]
                 let val = u16::from_be_bytes(buf);
-                self.selector = val;
+                self.selector = val & !FW_CFG_WRITE_MODE;
                 self.data_offset = 0;
             }
             (FW_CFG_DATA_OFFSET, 1) => error!("fw_cfg: data register is read-only."),
@@ -880,10 +895,15 @@ mod tests {
             .unwrap();
         restored.read(0, FW_CFG_DATA_OFFSET, &mut data);
         assert_eq!(&data, b"de");
-        let mut address = [0; 4];
-        restored.read(0, FW_CFG_DMA_HI_OFFSET, &mut address);
-        assert_eq!(u32::from_be_bytes(address), 0x1234);
-        select(&mut restored, FW_CFG_SIGNATURE);
+        assert_eq!(restored.dma_address, 0x1234 << 32);
+        let mut dma_signature = [0; 8];
+        restored.read(0, FW_CFG_DMA_HI_OFFSET, &mut dma_signature[..4]);
+        restored.read(0, FW_CFG_DMA_LO_OFFSET, &mut dma_signature[4..]);
+        assert_eq!(&dma_signature, b"QEMU CFG");
+        let mut dma_signature = [0; 8];
+        restored.read(0, FW_CFG_DMA_HI_OFFSET, &mut dma_signature);
+        assert_eq!(&dma_signature, b"QEMU CFG");
+        select(&mut restored, FW_CFG_SIGNATURE | FW_CFG_WRITE_MODE);
         let mut signature = [0; 4];
         restored.read(0, FW_CFG_DATA_OFFSET, &mut signature);
         assert_eq!(&signature, b"QEMU");
@@ -1237,11 +1257,20 @@ mod tests {
         assert_eq!(run_dma(&mut fw_cfg, &*mem, skip, u32::MAX), 0);
         assert_eq!(fw_cfg.data_offset, 8);
 
-        assert_eq!(run_dma(&mut fw_cfg, &*mem, select(item_a), 0), 0);
+        assert_eq!(
+            run_dma(&mut fw_cfg, &*mem, select(item_a | FW_CFG_WRITE_MODE), 0),
+            0
+        );
         assert_eq!(run_dma(&mut fw_cfg, &*mem, read, 3), 0);
         assert_eq!(dma_buffer(&*mem, 3), [1, 2, 3]);
 
+        mem.write_slice(&[0xff; 9], DMA_BUFFER).unwrap();
+        assert_eq!(run_dma(&mut fw_cfg, &*mem, read, 8), 0);
+        assert_eq!(dma_buffer(&*mem, 9), [4, 5, 6, 7, 8, 0, 0, 0, 0xff]);
+        assert_eq!(run_dma(&mut fw_cfg, &*mem, read, u32::MAX), error);
+
         assert_eq!(run_dma(&mut fw_cfg, &*mem, write, 1), error);
+        assert_eq!(fw_cfg.dma_address, 0);
     }
 
     #[test]
