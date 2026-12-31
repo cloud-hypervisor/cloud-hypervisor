@@ -42,6 +42,9 @@ pub enum DiskFileError {
     /// Flushing cached metadata failed
     #[error("Flushing cached metadata failed")]
     SyncMetadata(#[source] io::Error),
+    /// Failed syncing disk file.
+    #[error("Failed syncing disk file")]
+    Sync(#[source] io::Error),
     #[error("Failed cloning disk file")]
     Clone(#[source] io::Error),
 }

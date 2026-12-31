@@ -13,6 +13,7 @@
 //! - [`SparseCapable`] - sparse and zero flag support
 //! - [`Resizable`] - online resize
 //! - [`MetadataSync`] - flush of format metadata cached in memory
+//! - [`DiskSync`] - flush cached format metadata and sync data to storage
 //!
 //! [`DiskFile`] is a supertrait that bundles the universal capabilities
 //! (`DiskSize` + `Geometry`). [`FullDiskFile`] adds all optional
@@ -103,6 +104,17 @@ pub trait MetadataSync: Send + Debug {
     fn sync_metadata(&self) -> BlockResult<()> {
         Ok(())
     }
+}
+
+/// Flush of cached format metadata and underlying file data to storage.
+pub trait DiskSync: Send + Debug {
+    /// Flushes format metadata cached in memory (e.g. qcow2 L2/refcount
+    /// tables) and syncs the underlying backing file(s) to storage.
+    ///
+    /// Called on device pause so that an externally copied or reopened
+    /// image is self-consistent and durable without requiring a
+    /// guest-initiated flush.
+    fn sync(&self) -> BlockResult<()>;
 }
 
 /// Supertrait bundling universal disk capabilities.
