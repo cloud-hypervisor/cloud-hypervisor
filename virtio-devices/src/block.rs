@@ -1600,6 +1600,49 @@ mod tests {
         }
     }
 
+    struct ConfigInterruptSender(mpsc::Sender<VirtioInterruptType>);
+
+    impl VirtioInterrupt for ConfigInterruptSender {
+        fn trigger(&self, int_type: VirtioInterruptType) -> IoResult<()> {
+            self.0.send(int_type).unwrap();
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn qcow2_resize_updates_capacity_and_notifies() {
+        const MIB: u64 = 1024 * 1024;
+
+        let dir = TempDir::new_with_prefix("/dev/shm/ch-block-resize").unwrap();
+        let path = dir.as_path().join("disk.qcow2");
+        create_disk_fixture(&path, "qcow2", &[], "16M");
+
+        let mut block = make_block(&path, ImageType::Qcow2, true, None, 1, None);
+        let (sender, receiver) = mpsc::channel();
+        block.common.interrupt_cb = Some(Arc::new(ConfigInterruptSender(sender)));
+        let read_capacity = |block: &Block| {
+            let mut capacity = [0; 8];
+            block.read_config(0, &mut capacity);
+            u64::from_le_bytes(capacity)
+        };
+
+        assert_eq!(read_capacity(&block), 16 * MIB / SECTOR_SIZE);
+        for size in [32 * MIB, 64 * MIB] {
+            block.resize(size).unwrap();
+            let capacity = size / SECTOR_SIZE;
+            assert_eq!(read_capacity(&block), capacity);
+            assert_eq!(block.state().disk_nsectors, capacity);
+            assert!(matches!(
+                receiver.try_recv(),
+                Ok(VirtioInterruptType::Config)
+            ));
+            assert!(matches!(
+                receiver.try_recv(),
+                Err(mpsc::TryRecvError::Empty)
+            ));
+        }
+    }
+
     #[test]
     fn sparse_features_by_disk_format() {
         let dir = TempDir::new_with_prefix("/dev/shm/ch-sparse-features").unwrap();
