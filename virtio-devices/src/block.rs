@@ -140,8 +140,8 @@ pub enum Error {
     UnexpectedRateLimiterEvent,
     #[error("Timed out draining block requests")]
     DrainRequestsTimeout,
-    #[error("Failed to sync the metadata of disk image {path:?}")]
-    SyncDiskMetadata {
+    #[error("Failed to sync disk image {path:?}")]
+    SyncDisk {
         path: PathBuf,
         #[source]
         source: Box<BlockError>,
@@ -1403,12 +1403,13 @@ impl Pausable for Block {
             .wait_for_active_requests()
             .map_err(|e| ComponentError::Pause(e.into()))
             .and_then(|()| {
-                // Flush cached format metadata (e.g. qcow2 L2/refcount tables) so
-                // the on-disk image is self-consistent while paused: snapshot
-                // copies and migration disk-lock handoff read the file directly.
+                // Flush cached format metadata (e.g. qcow2 L2/refcount tables)
+                // and sync file data to storage so the on-disk image is
+                // self-consistent and durable while paused for snapshots and
+                // migration.
                 self.disk_image
-                    .sync_metadata()
-                    .map_err(|source| Error::SyncDiskMetadata {
+                    .sync()
+                    .map_err(|source| Error::SyncDisk {
                         path: self.disk_path.clone(),
                         source: Box::new(source),
                     })
@@ -1437,7 +1438,7 @@ impl Snapshottable for Block {
 }
 impl Migratable for Block {
     fn notify_started_migration(&mut self) -> result::Result<(), ComponentError> {
-        if let Err(e) = self.disk_image.sync_metadata() {
+        if let Err(e) = self.disk_image.sync() {
             warn!(
                 "Failed to flush disk {} before migration: {}",
                 self.id,
