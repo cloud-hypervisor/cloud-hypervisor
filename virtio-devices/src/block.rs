@@ -1544,19 +1544,28 @@ mod tests {
         .unwrap()
     }
 
+    fn create_disk_fixture(path: &Path, format: &str, options: &[&str], size: &str) {
+        let output = Command::new("qemu-img")
+            .args(["create", "-f", format])
+            .args(options)
+            .arg(path)
+            .arg(size)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
     #[test]
     fn advertises_block_geometry() {
         let dir = TempDir::new_with_prefix("/dev/shm/ch-block-size").unwrap();
         let raw_path = dir.as_path().join("disk.raw");
         fs::write(&raw_path, [0u8; 4096]).unwrap();
         let qcow_path = dir.as_path().join("disk.qcow2");
-        let output = Command::new("qemu-img")
-            .args(["create", "-f", "qcow2"])
-            .arg(&qcow_path)
-            .arg("64M")
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{output:?}");
+        create_disk_fixture(&qcow_path, "qcow2", &[], "64M");
 
         for (path, image_type, guest_block_size, expected) in [
             (&raw_path, ImageType::Raw, None, 512),
@@ -1606,18 +1615,7 @@ mod tests {
             (ImageType::Vhdx, "vhdx", &[][..], false),
         ] {
             let path = dir.as_path().join(format);
-            let output = Command::new("qemu-img")
-                .args(["create", "-f", format])
-                .args(options)
-                .arg(&path)
-                .arg("2M")
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
+            create_disk_fixture(&path, format, options, "2M");
 
             for sparse in [false, true] {
                 let block = make_block(&path, image_type, sparse, None, 1, None);
