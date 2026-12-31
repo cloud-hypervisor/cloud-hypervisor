@@ -1403,6 +1403,9 @@ impl Pausable for Block {
             .wait_for_active_requests()
             .map_err(|e| ComponentError::Pause(e.into()))
             .and_then(|()| {
+                if self.read_only() {
+                    return Ok(());
+                }
                 // Flush cached format metadata (e.g. qcow2 L2/refcount tables)
                 // and sync file data to storage so the on-disk image is
                 // self-consistent and durable while paused for snapshots and
@@ -1438,7 +1441,9 @@ impl Snapshottable for Block {
 }
 impl Migratable for Block {
     fn notify_started_migration(&mut self) -> result::Result<(), ComponentError> {
-        if let Err(e) = self.disk_image.sync() {
+        if !self.read_only()
+            && let Err(e) = self.disk_image.sync()
+        {
             warn!(
                 "Failed to flush disk {} before migration: {}",
                 self.id,
