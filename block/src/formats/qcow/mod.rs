@@ -339,6 +339,14 @@ impl disk_file::MetadataSync for QcowDisk {
     }
 }
 
+impl disk_file::DiskSync for QcowDisk {
+    fn sync(&self) -> BlockResult<()> {
+        self.metadata
+            .flush()
+            .map_err(|e| BlockError::new(BlockErrorKind::Io, DiskFileError::Sync(e)))
+    }
+}
+
 impl disk_file::DiskFile for QcowDisk {}
 
 impl disk_file::AsyncDiskFile for QcowDisk {

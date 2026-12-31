@@ -27,7 +27,7 @@
 //! FullDiskFile:                           AsyncDiskFile:
 //!   DiskFile + PhysicalSize +               DiskFile + Unpin
 //!   DiskFd + SparseCapable +               try_clone, create_async_io
-//!   Resizable + MetadataSync
+//!   Resizable + MetadataSync + DiskSync
 //!         \                                     /
 //!          AsyncFullDiskFile: FullDiskFile + AsyncDiskFile
 //! ```
@@ -128,17 +128,17 @@ pub trait DiskFile: DiskSize + Geometry + Sync {}
 ///
 /// Bundles all optional capabilities on top of [`DiskFile`]:
 /// file descriptor access, physical size, sparse operations, resize,
-/// and metadata sync. Used by consumers that need feature negotiation
-/// without async I/O (e.g. vhost user block).
+/// metadata sync, and disk sync. Used by consumers that need feature
+/// negotiation without async I/O (e.g. vhost user block).
 pub trait FullDiskFile:
-    DiskFile + PhysicalSize + DiskFd + SparseCapable + Resizable + MetadataSync
+    DiskFile + PhysicalSize + DiskFd + SparseCapable + Resizable + MetadataSync + DiskSync
 {
 }
 
 /// Blanket implementation: any type implementing all constituent traits
 /// automatically satisfies [`FullDiskFile`].
-impl<T: DiskFile + PhysicalSize + DiskFd + SparseCapable + Resizable + MetadataSync> FullDiskFile
-    for T
+impl<T: DiskFile + PhysicalSize + DiskFd + SparseCapable + Resizable + MetadataSync + DiskSync>
+    FullDiskFile for T
 {
 }
 

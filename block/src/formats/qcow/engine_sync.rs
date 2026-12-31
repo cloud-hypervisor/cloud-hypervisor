@@ -152,7 +152,7 @@ mod tests {
     use super::*;
     use crate::aligned_file::AlignedFile;
     use crate::async_io::{AsyncIoCompletion, GuestMemoryTarget, OwnedIoBuffer};
-    use crate::disk_file::{AsyncDiskFile, DiskSize, MetadataSync, Resizable};
+    use crate::disk_file::{AsyncDiskFile, DiskSize, DiskSync, Resizable};
     use crate::error::BlockErrorKind;
     use crate::formats::qcow;
     use crate::formats::qcow::common::apply_dealloc_action;
@@ -511,12 +511,12 @@ mod tests {
         );
     }
 
-    // sync_metadata must make completed writes visible to a fresh reader of
-    // the file while the writing disk stays open. Device pause relies on
-    // this so snapshot copies and migration reopen a self-consistent image
+    // sync must make completed writes visible to a fresh reader of the
+    // file while the writing disk stays open. Device pause relies on this
+    // so snapshot copies and migration reopen a self-consistent image
     // without a guest-initiated flush.
     #[test]
-    fn write_visible_after_sync_metadata_and_reopen() {
+    fn write_visible_after_sync_and_reopen() {
         const CL: u64 = 65536;
         let virtual_size = 512 * 1024 * 1024;
         let (temp, disk) = create_disk_with_data(virtual_size, &[], 0, false, false);
@@ -543,12 +543,12 @@ mod tests {
             "write leaked to disk without a metadata flush; test is vacuous",
         );
 
-        disk.sync_metadata().unwrap();
+        disk.sync().unwrap();
         let fresh = reopen();
         assert_eq!(
             async_read(&fresh, 0, CL as usize),
             pattern,
-            "write not visible after sync_metadata and reopen",
+            "write not visible after sync and reopen",
         );
     }
 

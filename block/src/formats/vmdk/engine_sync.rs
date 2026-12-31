@@ -13,7 +13,7 @@ use crate::async_io::{
     AsyncIo, AsyncIoCompletion, AsyncIoError, AsyncIoOperation, AsyncIoResult, CompletionCommon,
 };
 use crate::formats::vmdk::descriptor::ExtentAccess;
-use crate::formats::vmdk::flat::VmdkExtent;
+use crate::formats::vmdk::flat::{VmdkExtent, sync_extents};
 
 /// Synchronous, extent-aware I/O worker for flat VMDK images.
 ///
@@ -256,14 +256,9 @@ impl AsyncIo for FlatVmdkSync {
     }
 
     fn fsync(&mut self, user_data: Option<u64>) -> AsyncIoResult<()> {
-        // Flush every extent: a single guest flush must durably persist data
-        // that may have been written across multiple extent files.
-        for extent in self.extents.iter() {
-            // Skip NoAccess extents, which have no open file.
-            if let Some(file) = extent.file.as_ref() {
-                file.sync_all().map_err(AsyncIoError::Fsync)?;
-            }
-        }
+        // Flush every extent so a single guest flush durably persists data
+        // written across multiple extent files.
+        sync_extents(&self.extents).map_err(AsyncIoError::Fsync)?;
 
         if let Some(user_data) = user_data {
             self.completions
