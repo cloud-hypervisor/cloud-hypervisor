@@ -404,7 +404,7 @@ mod tests {
     use crate::test_util::shared::QemuImgCommand;
     use crate::test_util::{
         IoMode, check_aligned_io_4k, check_direct_io_4k, execute_virtio_blk_request,
-        read_disk_data, run_test_subprocess, test_subprocess_arg,
+        read_disk_data, read_disk_range, run_test_subprocess, test_subprocess_arg,
     };
 
     const TEST_SIZE: u64 = 0x5566_7788;
@@ -419,6 +419,90 @@ mod tests {
     #[test]
     fn buffered_io_4k_qcow2() {
         check_aligned_io_4k(DiskImageType::Qcow2, "qcow2", "", IoMode::Buffered);
+    }
+
+    #[test]
+    fn qcow2_resize_preserves_data() {
+        const MIB: u64 = 1024 * 1024;
+        const DATA_ADDRESS: GuestAddress = GuestAddress(0x10000);
+        const WRITE_SIZE: usize = 4096;
+
+        let dir = TempDir::new().unwrap();
+        let image = dir.as_path().join("resize.qcow2");
+        let image_path = image.to_str().unwrap();
+        QemuImgCommand::new()
+            .create("qcow2", "compat=1.1,cluster_size=4096")
+            .args(&[image_path, "16M"])
+            .run("Failed to create QCOW2 resize fixture");
+        let file = File::open(&image).unwrap();
+        assert!(!dirty_bit_is_set(&file));
+
+        let options = DiskOpenOptions {
+            path: &image,
+            readonly: false,
+            direct: false,
+            sparse: true,
+            backing_files: false,
+            disable_io_uring: false,
+            disable_aio: false,
+        };
+        let mem_size = DATA_ADDRESS.0 as usize + WRITE_SIZE;
+        let mem =
+            Arc::new(GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), mem_size)]).unwrap());
+        let mut disk = open_disk(&options, DiskImageType::Qcow2).unwrap();
+        assert_eq!(disk.logical_size().unwrap(), 16 * MIB);
+        assert!(dirty_bit_is_set(&file));
+        let mut io = disk.create_async_io(1).unwrap();
+        let writes = [(16 * MIB, 0x11), (32 * MIB, 0x22), (64 * MIB, 0x33)];
+        for (size, pattern) in writes {
+            if size > 16 * MIB {
+                disk.resize(size).unwrap();
+                assert_eq!(disk.logical_size().unwrap(), size);
+            }
+            mem.write_slice(&[pattern; WRITE_SIZE], DATA_ADDRESS)
+                .unwrap();
+            execute_virtio_blk_request(
+                io.as_mut(),
+                &mem,
+                VIRTIO_BLK_T_OUT,
+                size - WRITE_SIZE as u64,
+                (DATA_ADDRESS, WRITE_SIZE),
+                size,
+                1,
+            );
+        }
+        execute_virtio_blk_request(
+            io.as_mut(),
+            &mem,
+            VIRTIO_BLK_T_FLUSH,
+            0,
+            (DATA_ADDRESS, 0),
+            64 * MIB,
+            2,
+        );
+        drop(io);
+        drop(disk);
+        assert!(!dirty_bit_is_set(&file));
+
+        let disk = open_disk(&options, DiskImageType::Qcow2).unwrap();
+        assert_eq!(disk.logical_size().unwrap(), 64 * MIB);
+        let mut io = disk.create_async_io(1).unwrap();
+        for (size, pattern) in writes {
+            let actual = read_disk_range(
+                io.as_mut(),
+                &mem,
+                DATA_ADDRESS,
+                size - WRITE_SIZE as u64,
+                WRITE_SIZE,
+                64 * MIB,
+            );
+            assert_eq!(actual, [pattern; WRITE_SIZE]);
+        }
+        drop(io);
+        drop(disk);
+        QemuImgCommand::new()
+            .check(image_path)
+            .run("QCOW2 resize fixture failed its consistency check");
     }
 
     fn assert_compression_round_trip(compression: &str) {

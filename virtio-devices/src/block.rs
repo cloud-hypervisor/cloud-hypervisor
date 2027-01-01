@@ -1544,19 +1544,28 @@ mod tests {
         .unwrap()
     }
 
+    fn create_disk_fixture(path: &Path, format: &str, options: &[&str], size: &str) {
+        let output = Command::new("qemu-img")
+            .args(["create", "-f", format])
+            .args(options)
+            .arg(path)
+            .arg(size)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
     #[test]
     fn advertises_block_geometry() {
         let dir = TempDir::new_with_prefix("/dev/shm/ch-block-size").unwrap();
         let raw_path = dir.as_path().join("disk.raw");
         fs::write(&raw_path, [0u8; 4096]).unwrap();
         let qcow_path = dir.as_path().join("disk.qcow2");
-        let output = Command::new("qemu-img")
-            .args(["create", "-f", "qcow2"])
-            .arg(&qcow_path)
-            .arg("64M")
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{output:?}");
+        create_disk_fixture(&qcow_path, "qcow2", &[], "64M");
 
         for (path, image_type, guest_block_size, expected) in [
             (&raw_path, ImageType::Raw, None, 512),
@@ -1591,6 +1600,49 @@ mod tests {
         }
     }
 
+    struct ConfigInterruptSender(mpsc::Sender<VirtioInterruptType>);
+
+    impl VirtioInterrupt for ConfigInterruptSender {
+        fn trigger(&self, int_type: VirtioInterruptType) -> IoResult<()> {
+            self.0.send(int_type).unwrap();
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn qcow2_resize_updates_capacity_and_notifies() {
+        const MIB: u64 = 1024 * 1024;
+
+        let dir = TempDir::new_with_prefix("/dev/shm/ch-block-resize").unwrap();
+        let path = dir.as_path().join("disk.qcow2");
+        create_disk_fixture(&path, "qcow2", &[], "16M");
+
+        let mut block = make_block(&path, ImageType::Qcow2, true, None, 1, None);
+        let (sender, receiver) = mpsc::channel();
+        block.common.interrupt_cb = Some(Arc::new(ConfigInterruptSender(sender)));
+        let read_capacity = |block: &Block| {
+            let mut capacity = [0; 8];
+            block.read_config(0, &mut capacity);
+            u64::from_le_bytes(capacity)
+        };
+
+        assert_eq!(read_capacity(&block), 16 * MIB / SECTOR_SIZE);
+        for size in [32 * MIB, 64 * MIB] {
+            block.resize(size).unwrap();
+            let capacity = size / SECTOR_SIZE;
+            assert_eq!(read_capacity(&block), capacity);
+            assert_eq!(block.state().disk_nsectors, capacity);
+            assert!(matches!(
+                receiver.try_recv(),
+                Ok(VirtioInterruptType::Config)
+            ));
+            assert!(matches!(
+                receiver.try_recv(),
+                Err(mpsc::TryRecvError::Empty)
+            ));
+        }
+    }
+
     #[test]
     fn sparse_features_by_disk_format() {
         let dir = TempDir::new_with_prefix("/dev/shm/ch-sparse-features").unwrap();
@@ -1606,18 +1658,7 @@ mod tests {
             (ImageType::Vhdx, "vhdx", &[][..], false),
         ] {
             let path = dir.as_path().join(format);
-            let output = Command::new("qemu-img")
-                .args(["create", "-f", format])
-                .args(options)
-                .arg(&path)
-                .arg("2M")
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
+            create_disk_fixture(&path, format, options, "2M");
 
             for sparse in [false, true] {
                 let block = make_block(&path, image_type, sparse, None, 1, None);
