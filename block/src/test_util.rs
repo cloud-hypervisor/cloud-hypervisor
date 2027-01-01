@@ -234,6 +234,7 @@ pub(crate) fn check_aligned_io_4k(
             backing_files: image_type == ImageType::FlatVmdk,
             disable_io_uring: true,
             disable_aio: true,
+            lock: false,
         },
         image_type,
     )

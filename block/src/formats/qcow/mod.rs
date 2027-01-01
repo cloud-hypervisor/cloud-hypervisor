@@ -401,6 +401,7 @@ mod tests {
     use crate::async_io::AsyncIo;
     use crate::disk_file::{AsyncDiskFile, DiskSize, PhysicalSize};
     use crate::factory::{DiskOpenOptions, open_disk};
+    use crate::fcntl::{LockGranularity, LockType, try_acquire_lock};
     use crate::test_util::shared::QemuImgCommand;
     use crate::test_util::{
         IoMode, check_aligned_io_4k, check_direct_io_4k, execute_virtio_blk_request,
@@ -470,6 +471,7 @@ mod tests {
             backing_files,
             disable_io_uring: false,
             disable_aio: false,
+            lock: false,
         };
         let mem_size = DATA_ADDRESS.0 as usize + DISK_SIZE;
         let mem =
@@ -631,6 +633,60 @@ mod tests {
             concat!(module_path!(), "::dirty_bit_survives_abrupt_exit"),
             image.as_path(),
         );
+        assert!(dirty_bit_is_set(image.as_file()));
+    }
+
+    /// Opens an image through the factory while another open file description
+    /// is writing to it, which is what a second VMM does.
+    #[test]
+    fn second_open_leaves_image_in_use_untouched() {
+        const CLUSTER: u64 = CLUSTER_SIZE as u64;
+        let image = QcowTempDisk::new(TEST_SIZE, None, false, true, false)
+            .unwrap()
+            .into_tempfile();
+        let options = DiskOpenOptions {
+            path: image.as_path(),
+            readonly: false,
+            direct: false,
+            sparse: true,
+            backing_files: false,
+            disable_io_uring: true,
+            disable_aio: true,
+            lock: true,
+        };
+        let first = open_disk(&options, DiskImageType::Qcow2).unwrap();
+        try_acquire_lock(&first.fd(), LockType::Write, LockGranularity::WholeFile).unwrap();
+
+        let data = vec![0xa5; CLUSTER_SIZE];
+        let mem = Arc::new(
+            GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), CLUSTER_SIZE)]).unwrap(),
+        );
+        mem.write_slice(&data, GuestAddress(0)).unwrap();
+        let range = [(GuestAddress(0), CLUSTER_SIZE as u32)];
+        let mut io = first.create_async_io(1).unwrap();
+        let mut write = |cluster: u64| {
+            let target = GuestMemoryTarget::new(Arc::clone(&mem), &range).unwrap();
+            io.write_from_memory((cluster * CLUSTER) as libc::off_t, target, 0)
+                .unwrap();
+            while io.next_completed_request().is_some() {}
+        };
+        write(0);
+        first.sync_metadata().unwrap();
+        // The L2 entry of this cluster only exists in the cache of `first`.
+        write(1);
+        let before = fs::read(image.as_path()).unwrap();
+
+        let second = open_disk(&options, DiskImageType::Qcow2);
+        let refused = second
+            .as_ref()
+            .is_err_and(|e| e.kind() == BlockErrorKind::ImageLocked);
+        drop(second);
+
+        assert!(
+            fs::read(image.as_path()).unwrap() == before,
+            "The refused open has modified the image"
+        );
+        assert!(refused);
         assert!(dirty_bit_is_set(image.as_file()));
     }
 

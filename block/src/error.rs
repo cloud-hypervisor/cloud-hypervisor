@@ -42,6 +42,8 @@ pub enum BlockErrorKind {
     Overflow,
     /// Image type mismatch
     ImageTypeMismatch { specified: ImageType },
+    /// Another open file description holds a conflicting lock on the image.
+    ImageLocked,
 }
 
 impl Display for BlockErrorKind {
@@ -55,6 +57,7 @@ impl Display for BlockErrorKind {
             Self::ImageTypeMismatch { specified } => {
                 write!(f, "Image type mismatch: specified = {specified}")
             }
+            Self::ImageLocked => write!(f, "Image is locked"),
         }
     }
 }

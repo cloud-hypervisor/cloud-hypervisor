@@ -221,6 +221,7 @@ mod tests {
             backing_files: false,
             disable_io_uring: true,
             disable_aio: true,
+            lock: false,
         };
         drop(open_disk(&options, ImageType::Raw).unwrap());
         assert_eq!(file.metadata().unwrap().blocks(), initial_blocks);

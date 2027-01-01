@@ -236,6 +236,7 @@ mod tests {
             backing_files: false,
             disable_io_uring: !use_io_uring,
             disable_aio: true,
+            lock: false,
         };
         let error = open_disk(&options, ImageType::Qcow2)
             .map(|_| ())

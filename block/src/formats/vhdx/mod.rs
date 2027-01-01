@@ -150,6 +150,7 @@ mod tests {
             backing_files: false,
             disable_io_uring: true,
             disable_aio: true,
+            lock: false,
         };
         let mem = Arc::new(
             GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), MIB + 0x20000)]).unwrap(),
@@ -214,6 +215,7 @@ mod tests {
             backing_files: false,
             disable_io_uring: true,
             disable_aio: true,
+            lock: false,
         };
         let mem = Arc::new(
             GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), DISK_SIZE + 0x20000)]).unwrap(),

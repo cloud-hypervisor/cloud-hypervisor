@@ -2978,6 +2978,7 @@ impl DeviceManager {
                     backing_files: disk_cfg.backing_files,
                     disable_io_uring: disk_cfg.disable_io_uring,
                     disable_aio: disk_cfg.disable_aio,
+                    lock: true,
                 },
                 disk_cfg.image_type,
             )
@@ -3061,7 +3062,8 @@ impl DeviceManager {
             )
             .map_err(DeviceManagerError::CreateVirtioBlock)?;
 
-            // We lock the file here only for hotplugging. In normal operation,
+            // open_disk() has locked the first byte of the image. We extend the
+            // lock here only for hotplugging. In normal operation,
             // state save/resume, and live-migration, locking is part of the outer control flow
             // to ensure proper order of (un)locking.
             if is_hotplug {

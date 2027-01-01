@@ -2497,8 +2497,8 @@ impl Vm {
 
         current_state.valid_transition(new_state)?;
 
-        // We acquire all advisory disk image locks here and not on device creation
-        // to enable live-migration without locking issues.
+        // Device creation has only locked the first byte of the disk images.
+        // Extend the locks to the configured granularity.
         self.device_manager
             .lock()
             .unwrap()
