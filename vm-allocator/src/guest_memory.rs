@@ -234,7 +234,8 @@ impl GuestRegion {
 
     /// Start hypervisor tracking and clear the bitmap of VMM writes.
     pub fn start_dirty_log(&self) -> Result<(), hypervisor::HypervisorVmError> {
-        if self.log_dirty_pages && *self.registered.lock().unwrap() {
+        let registered = self.registered.lock().unwrap();
+        if self.log_dirty_pages && *registered {
             // SAFETY: This region owns the slot and its backing mapping.
             unsafe {
                 self.vm.as_ref().unwrap().start_dirty_log_region(
@@ -251,7 +252,8 @@ impl GuestRegion {
 
     /// Stop hypervisor dirty logging without discarding the bitmap of VMM writes.
     pub fn stop_dirty_log(&self) -> Result<(), hypervisor::HypervisorVmError> {
-        if self.log_dirty_pages && *self.registered.lock().unwrap() {
+        let registered = self.registered.lock().unwrap();
+        if self.log_dirty_pages && *registered {
             // SAFETY: This region owns the slot and its backing mapping.
             unsafe {
                 self.vm.as_ref().unwrap().stop_dirty_log_region(
