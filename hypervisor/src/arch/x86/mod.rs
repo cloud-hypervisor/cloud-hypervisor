@@ -150,8 +150,10 @@ pub fn segment_type_code(t: u8) -> bool {
     t & CODE_SEGMENT_TYPE != 0
 }
 
+// Bit 1 of the type is the writable bit of a data segment, but the readable
+// bit of a code segment. A code segment is never writable.
 pub fn segment_type_ro(t: u8) -> bool {
-    t & RWRX_SEGMENT_TYPE == 0
+    segment_type_code(t) || t & RWRX_SEGMENT_TYPE == 0
 }
 
 pub fn segment_type_expand_down(t: u8) -> bool {

@@ -1108,6 +1108,23 @@ mod tests {
     }
 
     #[test]
+    fn test_linearize_code_segment() {
+        let vmm = MockVmm::new(0, vec![(Register::CR0, CR0_PE)], None);
+        let mut state = vmm.cpu_state(0).unwrap();
+
+        // Execute/read, accessed code segment (type 0xb) loaded into a data
+        // segment register: reads are fine, writes are not.
+        state
+            .write_segment(Register::DS, data_segment(0xb, 0xffff, 1))
+            .unwrap();
+        assert_eq!(
+            state.linearize(Register::DS, 0x10, false).unwrap(),
+            0x1_0010
+        );
+        state.linearize(Register::DS, 0x10, true).unwrap_err();
+    }
+
+    #[test]
     fn test_linearize_expand_down_segment() {
         let vmm = MockVmm::new(0, vec![(Register::CR0, CR0_PE)], None);
         let mut state = vmm.cpu_state(0).unwrap();
