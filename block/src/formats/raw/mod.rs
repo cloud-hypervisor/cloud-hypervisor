@@ -138,7 +138,13 @@ impl disk_file::Resizable for RawDisk {
     }
 }
 
-impl disk_file::MetadataSync for RawDisk {}
+impl disk_file::DiskSync for RawDisk {
+    fn sync(&self) -> BlockResult<()> {
+        self.file
+            .sync_all()
+            .map_err(|e| BlockError::new(BlockErrorKind::Io, DiskFileError::Sync(e)))
+    }
+}
 
 impl disk_file::DiskFile for RawDisk {}
 

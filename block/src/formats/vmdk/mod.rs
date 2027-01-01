@@ -64,8 +64,13 @@ impl disk_file::Geometry for VmdkDisk {
 
 impl disk_file::SparseCapable for VmdkDisk {}
 
-// Flat VMDK keeps no in-memory format metadata, so no-op.
-impl disk_file::MetadataSync for VmdkDisk {}
+impl disk_file::DiskSync for VmdkDisk {
+    fn sync(&self) -> BlockResult<()> {
+        self.inner
+            .sync_all()
+            .map_err(|e| BlockError::new(BlockErrorKind::Io, DiskFileError::Sync(e)))
+    }
+}
 
 impl disk_file::Resizable for VmdkDisk {
     fn resize(&mut self, _size: u64) -> BlockResult<()> {
@@ -115,7 +120,7 @@ mod tests {
     use super::*;
     use crate::ImageType;
     use crate::async_io::{AsyncIoError, OwnedIoBuffer};
-    use crate::disk_file::{AsyncDiskFile, DiskFd, DiskSize, PhysicalSize, Resizable};
+    use crate::disk_file::{AsyncDiskFile, DiskFd, DiskSize, DiskSync, PhysicalSize, Resizable};
     use crate::factory::{DiskOpenOptions, open_disk};
     use crate::formats::vmdk::descriptor::ExtentAccess;
     use crate::test_util::shared::QemuImgCommand;
@@ -679,5 +684,22 @@ mod tests {
 
         let err = FlatVmdk::new(open_descriptor(&path), &path, false, false).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn sync_flushes_open_extents_and_skips_noaccess() {
+        let dir = TempDir::new_with_prefix("/tmp/vmdk-sync-test").unwrap();
+        let path = write_flat_vmdk_allocated(
+            dir.as_path(),
+            "twoGbMaxExtentFlat",
+            &[
+                ("disk-s001.vmdk", "RW", 8),
+                ("disk-s002.vmdk", "NOACCESS", 8),
+                ("disk-s003.vmdk", "RW", 8),
+            ],
+        );
+        let disk = VmdkDisk::new(open_descriptor(&path), &path, false, false).unwrap();
+
+        disk.sync().unwrap();
     }
 }

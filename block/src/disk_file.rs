@@ -12,7 +12,7 @@
 //! - [`Geometry`] - sector/cluster geometry (default 512B)
 //! - [`SparseCapable`] - sparse and zero flag support
 //! - [`Resizable`] - online resize
-//! - [`MetadataSync`] - flush of format metadata cached in memory
+//! - [`DiskSync`] - flush cached format metadata and sync data to storage
 //!
 //! [`DiskFile`] is a supertrait that bundles the universal capabilities
 //! (`DiskSize` + `Geometry`). [`FullDiskFile`] adds all optional
@@ -26,7 +26,7 @@
 //! FullDiskFile:                           AsyncDiskFile:
 //!   DiskFile + PhysicalSize +               DiskFile + Unpin
 //!   DiskFd + SparseCapable +               try_clone, create_async_io
-//!   Resizable + MetadataSync
+//!   Resizable + DiskSync
 //!         \                                     /
 //!          AsyncFullDiskFile: FullDiskFile + AsyncDiskFile
 //! ```
@@ -89,20 +89,15 @@ pub trait Resizable: Send + Debug {
     fn resize(&mut self, size: u64) -> BlockResult<()>;
 }
 
-/// Flush of format metadata cached in memory.
-///
-/// Default is a no-op for formats that keep no metadata cache
-/// (e.g. raw, fixed vhd).
-pub trait MetadataSync: Send + Debug {
+/// Flush of cached format metadata and underlying file data to storage.
+pub trait DiskSync: Send + Debug {
     /// Flushes format metadata cached in memory (e.g. qcow2 L2/refcount
-    /// tables) to the underlying file.
+    /// tables) and syncs the underlying backing file(s) to storage.
     ///
     /// Called on device pause so that an externally copied or reopened
-    /// image is self-consistent without requiring a guest-initiated
-    /// flush.
-    fn sync_metadata(&self) -> BlockResult<()> {
-        Ok(())
-    }
+    /// image is self-consistent and durable without requiring a
+    /// guest-initiated flush.
+    fn sync(&self) -> BlockResult<()>;
 }
 
 /// Supertrait bundling universal disk capabilities.
@@ -116,16 +111,16 @@ pub trait DiskFile: DiskSize + Geometry + Sync {}
 ///
 /// Bundles all optional capabilities on top of [`DiskFile`]:
 /// file descriptor access, physical size, sparse operations, resize,
-/// and metadata sync. Used by consumers that need feature negotiation
+/// and disk sync. Used by consumers that need feature negotiation
 /// without async I/O (e.g. vhost user block).
 pub trait FullDiskFile:
-    DiskFile + PhysicalSize + DiskFd + SparseCapable + Resizable + MetadataSync
+    DiskFile + PhysicalSize + DiskFd + SparseCapable + Resizable + DiskSync
 {
 }
 
 /// Blanket implementation: any type implementing all constituent traits
 /// automatically satisfies [`FullDiskFile`].
-impl<T: DiskFile + PhysicalSize + DiskFd + SparseCapable + Resizable + MetadataSync> FullDiskFile
+impl<T: DiskFile + PhysicalSize + DiskFd + SparseCapable + Resizable + DiskSync> FullDiskFile
     for T
 {
 }

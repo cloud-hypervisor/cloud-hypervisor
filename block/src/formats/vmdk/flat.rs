@@ -450,6 +450,20 @@ impl FlatVmdk {
             })
             .unwrap_or_default()
     }
+
+    pub(super) fn sync_all(&self) -> io::Result<()> {
+        sync_extents(&self.extents)
+    }
+}
+
+/// Syncs every open extent file to storage, skipping `NoAccess` extents.
+pub(super) fn sync_extents(extents: &[VmdkExtent]) -> io::Result<()> {
+    for extent in extents {
+        if let Some(file) = extent.file.as_ref() {
+            file.sync_all()?;
+        }
+    }
+    Ok(())
 }
 
 // Expose the descriptor file's fd as the disk's representative fd.

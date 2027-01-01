@@ -331,11 +331,11 @@ impl disk_file::Resizable for QcowDisk {
     }
 }
 
-impl disk_file::MetadataSync for QcowDisk {
-    fn sync_metadata(&self) -> BlockResult<()> {
+impl disk_file::DiskSync for QcowDisk {
+    fn sync(&self) -> BlockResult<()> {
         self.metadata
             .flush()
-            .map_err(|e| BlockError::new(BlockErrorKind::Io, DiskFileError::SyncMetadata(e)))
+            .map_err(|e| BlockError::new(BlockErrorKind::Io, DiskFileError::Sync(e)))
     }
 }
 

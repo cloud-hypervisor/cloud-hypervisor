@@ -104,7 +104,14 @@ impl disk_file::Resizable for VhdDisk {
     }
 }
 
-impl disk_file::MetadataSync for VhdDisk {}
+impl disk_file::DiskSync for VhdDisk {
+    fn sync(&self) -> BlockResult<()> {
+        self.inner
+            .file()
+            .sync_all()
+            .map_err(|e| BlockError::new(BlockErrorKind::Io, DiskFileError::Sync(e)))
+    }
+}
 
 impl disk_file::DiskFile for VhdDisk {}
 
