@@ -8,14 +8,19 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::os::fd::{AsRawFd, RawFd};
+use std::os::fd::AsRawFd;
+use std::os::fd::RawFd;
 
 use log::warn;
 use vmm_sys_util::aio;
 use vmm_sys_util::eventfd::EventFd;
 
-use super::common::{duplicate_user_data_error, errno_result, validate_batch};
-use super::{AsyncIoCompletion, AsyncIoOperation, CompletionCommon};
+use super::AsyncIoCompletion;
+use super::AsyncIoOperation;
+use super::CompletionCommon;
+use super::common::duplicate_user_data_error;
+use super::common::errno_result;
+use super::common::validate_batch;
 
 /// Retained Linux AIO queue for owned async data I/O operations.
 pub struct AioDataIo {
@@ -49,20 +54,32 @@ impl AioDataIo {
     ///
     /// Submission failures are converted into injected completions so callers
     /// can observe every accepted request through the normal completion path.
-    pub fn submit_operation(&mut self, fd: RawFd, op: AsyncIoOperation) -> io::Result<()> {
+    pub fn submit_operation(
+        &mut self,
+        fd: RawFd,
+        op: AsyncIoOperation,
+    ) -> io::Result<()> {
         self.submit_batch(fd, vec![op])
     }
 
-    /// Submits a batch of owned read and write operations with one `io_submit` call.
+    /// Submits a batch of owned read and write operations with one `io_submit`
+    /// call.
     ///
     /// Any unsubmitted tail after a partial or failed submission is returned as
     /// local completions through the normal completion path.
-    pub fn submit_batch(&mut self, fd: RawFd, batch: Vec<AsyncIoOperation>) -> io::Result<()> {
+    pub fn submit_batch(
+        &mut self,
+        fd: RawFd,
+        batch: Vec<AsyncIoOperation>,
+    ) -> io::Result<()> {
         if batch.is_empty() {
             return Ok(());
         }
 
-        validate_batch(|user_data| self.in_flight.contains_key(&user_data), &batch)?;
+        validate_batch(
+            |user_data| self.in_flight.contains_key(&user_data),
+            &batch,
+        )?;
 
         let resfd = self.completions.notifier().as_raw_fd() as u32;
         let mut request_ids = Vec::with_capacity(batch.len());
@@ -91,7 +108,8 @@ impl AioDataIo {
             self.in_flight.insert(user_data, Some(op));
         }
 
-        let iocb_refs: Vec<&mut aio::IoControlBlock> = iocbs.iter_mut().collect();
+        let iocb_refs: Vec<&mut aio::IoControlBlock> =
+            iocbs.iter_mut().collect();
         let (submitted, tail_err) = match self.ctx.submit(&iocb_refs) {
             Ok(n) if n == request_ids.len() => return Ok(()),
             Ok(n) => (n, -libc::EAGAIN),
@@ -104,14 +122,20 @@ impl AioDataIo {
                 .remove(&user_data)
                 .flatten()
                 .and_then(AsyncIoOperation::into_completion_buffer);
-            self.inject_completion(AsyncIoCompletion::new(user_data, tail_err, buffer));
+            self.inject_completion(AsyncIoCompletion::new(
+                user_data, tail_err, buffer,
+            ));
         }
 
         Ok(())
     }
 
     /// Submits an fsync operation carrying `user_data`.
-    pub fn submit_fsync(&mut self, fd: RawFd, user_data: u64) -> io::Result<()> {
+    pub fn submit_fsync(
+        &mut self,
+        fd: RawFd,
+        user_data: u64,
+    ) -> io::Result<()> {
         if self.in_flight.contains_key(&user_data) {
             return Err(duplicate_user_data_error(user_data));
         }
@@ -182,7 +206,8 @@ impl AioDataIo {
 
 #[cfg(test)]
 mod tests {
-    use std::io::{self, Write};
+    use std::io::Write;
+    use std::io::{self};
     use std::os::fd::AsRawFd;
     use std::thread::sleep;
     use std::time::Duration;
@@ -190,7 +215,9 @@ mod tests {
     use vmm_sys_util::tempfile::TempFile;
 
     use super::AioDataIo;
-    use crate::async_io::{AsyncIoCompletion, AsyncIoOperation, OwnedIoBuffer};
+    use crate::async_io::AsyncIoCompletion;
+    use crate::async_io::AsyncIoOperation;
+    use crate::async_io::OwnedIoBuffer;
 
     fn wait_for_completion(data_io: &mut AioDataIo) -> AsyncIoCompletion {
         for _ in 0..1000 {
@@ -213,7 +240,11 @@ mod tests {
         data_io
             .submit_operation(
                 fd,
-                AsyncIoOperation::read_to_vec(0, OwnedIoBuffer::from_vec(vec![0; 512]), 7),
+                AsyncIoOperation::read_to_vec(
+                    0,
+                    OwnedIoBuffer::from_vec(vec![0; 512]),
+                    7,
+                ),
             )
             .unwrap();
 
@@ -254,7 +285,11 @@ mod tests {
         data_io
             .submit_operation(
                 file.as_raw_fd(),
-                AsyncIoOperation::write_from_vec(0, OwnedIoBuffer::new(512, 512).unwrap(), 42),
+                AsyncIoOperation::write_from_vec(
+                    0,
+                    OwnedIoBuffer::new(512, 512).unwrap(),
+                    42,
+                ),
             )
             .unwrap();
 
@@ -313,8 +348,16 @@ mod tests {
 
         let mut data_io = AioDataIo::new(8).unwrap();
         let batch = vec![
-            AsyncIoOperation::write_from_vec(0, OwnedIoBuffer::new(512, 512).unwrap(), 11),
-            AsyncIoOperation::write_from_vec(512, OwnedIoBuffer::new(512, 512).unwrap(), 11),
+            AsyncIoOperation::write_from_vec(
+                0,
+                OwnedIoBuffer::new(512, 512).unwrap(),
+                11,
+            ),
+            AsyncIoOperation::write_from_vec(
+                512,
+                OwnedIoBuffer::new(512, 512).unwrap(),
+                11,
+            ),
         ];
         let err = data_io.submit_batch(file.as_raw_fd(), batch).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);

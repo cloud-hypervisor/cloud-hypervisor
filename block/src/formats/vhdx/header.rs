@@ -3,12 +3,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::collections::btree_map::BTreeMap;
+use std::io;
 use std::os::unix::fs::FileExt;
-use std::{io, result};
+use std::result;
 
 use thiserror::Error;
 use uuid::Uuid;
-use zerocopy::{FromBytes, Immutable, IntoBytes};
+use zerocopy::FromBytes;
+use zerocopy::Immutable;
+use zerocopy::IntoBytes;
 
 use crate::aligned_file::AlignedFile;
 
@@ -29,10 +32,12 @@ const REGION_ENTRY_REQUIRED: u32 = 1;
 
 // VHDX stores GUIDs using little-endian GUID byte order.
 const BAT_GUID: [u8; 16] = [
-    0x66, 0x77, 0xc2, 0x2d, 0x23, 0xf6, 0x00, 0x42, 0x9d, 0x64, 0x11, 0x5e, 0x9b, 0xfd, 0x4a, 0x08,
+    0x66, 0x77, 0xc2, 0x2d, 0x23, 0xf6, 0x00, 0x42, 0x9d, 0x64, 0x11, 0x5e,
+    0x9b, 0xfd, 0x4a, 0x08,
 ];
 const MDR_GUID: [u8; 16] = [
-    0x06, 0xa2, 0x7c, 0x8b, 0x90, 0x47, 0x9a, 0x4b, 0xb8, 0xfe, 0x57, 0x5f, 0x05, 0x0f, 0x88, 0x6e,
+    0x06, 0xa2, 0x7c, 0x8b, 0x90, 0x47, 0x9a, 0x4b, 0xb8, 0xfe, 0x57, 0x5f,
+    0x05, 0x0f, 0x88, 0x6e,
 ];
 
 #[derive(Error, Debug)]
@@ -130,7 +135,9 @@ impl Header {
 
         let new_checksum = calculate_checksum(&mut buffer, size_of::<u32>());
         if header.checksum != new_checksum {
-            return Err(VhdxHeaderError::InvalidChecksum(String::from("Header")));
+            return Err(VhdxHeaderError::InvalidChecksum(String::from(
+                "Header",
+            )));
         }
 
         Ok(header)
@@ -197,21 +204,27 @@ struct RegionTableHeader {
 
 impl RegionTableHeader {
     /// Reads the Region Table Header structure from a reference VHDx file
-    pub(crate) fn new(f: &AlignedFile, start: u64) -> Result<RegionTableHeader> {
+    pub(crate) fn new(
+        f: &AlignedFile,
+        start: u64,
+    ) -> Result<RegionTableHeader> {
         // Read the whole header into a buffer. We will need it for calculating
         // checksum.
         let mut buffer = [0u8; REGION_SIZE as usize];
         f.read_exact_at(&mut buffer, start)
             .map_err(VhdxHeaderError::ReadRegionTableHeader)?;
 
-        let region_table_header = RegionTableHeader::read_from_prefix(&buffer).unwrap().0;
+        let region_table_header =
+            RegionTableHeader::read_from_prefix(&buffer).unwrap().0;
         if region_table_header.signature != REGION_SIGN {
             return Err(VhdxHeaderError::InvalidRegionSign);
         }
 
         let new_checksum = calculate_checksum(&mut buffer, size_of::<u32>());
         if region_table_header.checksum != new_checksum {
-            return Err(VhdxHeaderError::InvalidChecksum(String::from("Region")));
+            return Err(VhdxHeaderError::InvalidChecksum(String::from(
+                "Region",
+            )));
         }
 
         if region_table_header.entry_count > 2047 {
@@ -241,7 +254,11 @@ pub(super) struct RegionInfo {
 impl RegionInfo {
     /// Collect all entries in a BTreeMap from the Region Table and identifies
     /// BAT and metadata regions
-    pub(super) fn new(f: &AlignedFile, region_start: u64, entry_count: u32) -> Result<RegionInfo> {
+    pub(super) fn new(
+        f: &AlignedFile,
+        region_start: u64,
+        entry_count: u32,
+    ) -> Result<RegionInfo> {
         let mut bat_entry: Option<RegionTableEntry> = None;
         let mut mdr_entry: Option<RegionTableEntry> = None;
 
@@ -265,11 +282,19 @@ impl RegionInfo {
             offset += size_of::<RegionTableEntry>();
             let start = entry.file_offset;
             let end = start.checked_add(entry.length as u64).ok_or(
-                VhdxHeaderError::RegionEntryOverflow(start, entry.length as usize),
+                VhdxHeaderError::RegionEntryOverflow(
+                    start,
+                    entry.length as usize,
+                ),
             )?;
 
             for (region_ent_start, region_ent_end) in region_entries.iter() {
-                if ranges_overlap(start, end, *region_ent_start, *region_ent_end) {
+                if ranges_overlap(
+                    start,
+                    end,
+                    *region_ent_start,
+                    *region_ent_end,
+                ) {
                     return Err(VhdxHeaderError::RegionOverlap);
                 }
             }
@@ -336,7 +361,8 @@ impl VhdxHeader {
         let file_type_identifier = FileTypeIdentifier::new(f)?;
         let header_1 = Header::new(f, HEADER_1_START)?;
         let header_2 = Header::new(f, HEADER_2_START)?;
-        let (header_offset, header) = Self::current_header(Ok(header_1), Ok(header_2))?;
+        let (header_offset, header) =
+            Self::current_header(Ok(header_1), Ok(header_2))?;
         Ok(VhdxHeader {
             _file_type_identifier: file_type_identifier,
             header,
@@ -347,7 +373,10 @@ impl VhdxHeader {
     }
 
     /// Select the current header and its file offset.
-    fn current_header(header_1: Result<Header>, header_2: Result<Header>) -> Result<(u64, Header)> {
+    fn current_header(
+        header_1: Result<Header>,
+        header_2: Result<Header>,
+    ) -> Result<(u64, Header)> {
         let header_1 = header_1.ok();
         let header_2 = header_2.ok();
 
@@ -398,8 +427,8 @@ impl VhdxHeader {
 
 /// Calculates the checksum of a buffer that itself contains its checksum
 /// Therefore, before calculating, the existing checksum is retrieved and the
-/// corresponding field is made zero. After the calculation, the existing checksum
-/// is put back to the buffer.
+/// corresponding field is made zero. After the calculation, the existing
+/// checksum is put back to the buffer.
 fn calculate_checksum(buffer: &mut [u8], csum_offset: usize) -> u32 {
     let csum_range = csum_offset..csum_offset + size_of::<u32>();
     // Read the original checksum from the buffer
@@ -422,13 +451,20 @@ fn calculate_checksum(buffer: &mut [u8], csum_offset: usize) -> u32 {
 mod tests {
     use std::assert_matches;
 
-    use zerocopy::{FromBytes, IntoBytes};
+    use zerocopy::FromBytes;
+    use zerocopy::IntoBytes;
 
-    use super::{
-        BAT_GUID, HEADER_SIGN, Header, MDR_GUID, REGION_TABLE_1_START, RegionInfo,
-        RegionTableHeader, VhdxHeaderError, ranges_overlap,
-    };
-    use crate::formats::vhdx::test_util::{region_entry, region_file};
+    use super::BAT_GUID;
+    use super::HEADER_SIGN;
+    use super::Header;
+    use super::MDR_GUID;
+    use super::REGION_TABLE_1_START;
+    use super::RegionInfo;
+    use super::RegionTableHeader;
+    use super::VhdxHeaderError;
+    use super::ranges_overlap;
+    use crate::formats::vhdx::test_util::region_entry;
+    use crate::formats::vhdx::test_util::region_file;
 
     #[test]
     fn test_header_bytes_round_trip() {
@@ -476,9 +512,9 @@ mod tests {
             (5, 15, 0, 10, true), // partial, new starts inside existing
             (0, 8, 5, 15, true),  // partial, new starts before existing
             // Non-overlapping — must not be flagged.
-            (0, 5, 10, 20, false),   // disjoint, new before existing
+            (0, 5, 10, 20, false), // disjoint, new before existing
             (30, 40, 10, 20, false), // disjoint, new after existing
-            (0, 10, 10, 20, false),  // touching at the boundary (half-open)
+            (0, 10, 10, 20, false), // touching at the boundary (half-open)
         ];
 
         for &(a_start, a_end, b_start, b_end, expected) in cases {

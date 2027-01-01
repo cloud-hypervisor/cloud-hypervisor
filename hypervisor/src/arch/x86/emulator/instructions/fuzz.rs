@@ -14,9 +14,12 @@ impl<T: CpuStateManager> Emulator<'_, T> {
 }
 
 /// Check operand contracts that the instruction dispatcher normally enforces.
-pub fn check_operands<T: CpuStateManager>(platform: &mut dyn PlatformEmulator<CpuState = T>) {
+pub fn check_operands<T: CpuStateManager>(
+    platform: &mut dyn PlatformEmulator<CpuState = T>,
+) {
     let mut state = platform.cpu_state(0).unwrap();
-    let decode = |bytes: &[u8]| Decoder::new(64, bytes, DecoderOptions::NONE).decode();
+    let decode =
+        |bytes: &[u8]| Decoder::new(64, bytes, DecoderOptions::NONE).decode();
     let cmp = decode(&[0x48, 0x39, 0xd8]); // cmp rax, rbx
 
     // String operands are handled separately, not by get_op and set_op.

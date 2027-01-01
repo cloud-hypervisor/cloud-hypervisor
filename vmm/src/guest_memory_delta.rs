@@ -3,17 +3,27 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 
-//! Memory delta files, which hold the guest pages that changed since a copy-on-write restore
+//! Memory delta files, which hold the guest pages that changed since a
+//! copy-on-write restore
 
-use std::fs::{File, OpenOptions};
-use std::io::{self, BufReader, Read, Write};
-use std::path::{Path, PathBuf};
+use std::fs::File;
+use std::fs::OpenOptions;
+use std::io::BufReader;
+use std::io::Read;
+use std::io::Write;
+use std::io::{self};
+use std::path::Path;
+use std::path::PathBuf;
 
 use thiserror::Error;
-use vm_memory::{Bytes, GuestAddress, GuestMemoryBackend};
-use vm_migration::protocol::{MemoryRange, MemoryRangeTable};
+use vm_memory::Bytes;
+use vm_memory::GuestAddress;
+use vm_memory::GuestMemoryBackend;
+use vm_migration::protocol::MemoryRange;
+use vm_migration::protocol::MemoryRangeTable;
 
-use crate::memory_manager::{Error as MemoryManagerError, write_guest_range};
+use crate::memory_manager::Error as MemoryManagerError;
+use crate::memory_manager::write_guest_range;
 
 const MAGIC: [u8; 8] = *b"CH_DELTA";
 // Magic and entry count
@@ -86,7 +96,8 @@ impl GuestMemoryDeltaHeader {
             .ok_or(DeltaError::TableTooLarge(count))?;
 
         // Buffer the table reads, without reading past the table
-        let mut table = BufReader::new(reader.by_ref().take(header_len - PREFIX_LEN));
+        let mut table =
+            BufReader::new(reader.by_ref().take(header_len - PREFIX_LEN));
         let mut entries = Vec::new();
         let mut data_len: u64 = 0;
         for _ in 0..count {
@@ -122,10 +133,12 @@ impl GuestMemoryDeltaHeader {
         &self.entries
     }
 
-    /// Returns the magic, the entry count, and the entries, all in little-endian
+    /// Returns the magic, the entry count, and the entries, all in
+    /// little-endian
     pub(crate) fn to_bytes(&self) -> Vec<u8> {
-        let mut out =
-            Vec::with_capacity(PREFIX_LEN as usize + ENTRY_LEN as usize * self.entries.len());
+        let mut out = Vec::with_capacity(
+            PREFIX_LEN as usize + ENTRY_LEN as usize * self.entries.len(),
+        );
         out.extend_from_slice(&MAGIC);
         out.extend_from_slice(&(self.entries.len() as u64).to_le_bytes());
 
@@ -175,16 +188,18 @@ pub(crate) fn write_memory_delta<M: GuestMemoryBackend>(
     Ok(())
 }
 
-/// Writes the pages of the memory delta file at `path` over restored guest memory
+/// Writes the pages of the memory delta file at `path` over restored guest
+/// memory
 pub(crate) fn apply_memory_delta<M: GuestMemoryBackend>(
     guest_memory: &M,
     path: &Path,
     layout: &MemoryRangeTable,
 ) -> Result<(), MemoryManagerError> {
-    let mut file = File::open(path).map_err(|e| MemoryManagerError::SnapshotOpen {
-        path: path.to_path_buf(),
-        source: e,
-    })?;
+    let mut file =
+        File::open(path).map_err(|e| MemoryManagerError::SnapshotOpen {
+            path: path.to_path_buf(),
+            source: e,
+        })?;
     let file_len = file
         .metadata()
         .map_err(|e| MemoryManagerError::SnapshotOpen {
@@ -192,8 +207,9 @@ pub(crate) fn apply_memory_delta<M: GuestMemoryBackend>(
             source: e,
         })?
         .len();
-    let header = GuestMemoryDeltaHeader::from_reader(&mut file, file_len, layout)
-        .map_err(MemoryManagerError::InvalidSnapshotDeltaFile)?;
+    let header =
+        GuestMemoryDeltaHeader::from_reader(&mut file, file_len, layout)
+            .map_err(MemoryManagerError::InvalidSnapshotDeltaFile)?;
     for entry in header.entries() {
         let mut offset = 0;
         while offset < entry.length {
@@ -228,7 +244,8 @@ mod tests {
         file_len: u64,
         layout: &MemoryRangeTable,
     ) -> Result<Vec<MemoryRange>, DeltaError> {
-        GuestMemoryDeltaHeader::from_reader(reader, file_len, layout).map(|h| h.entries().to_vec())
+        GuestMemoryDeltaHeader::from_reader(reader, file_len, layout)
+            .map(|h| h.entries().to_vec())
     }
 
     // Two 1 MiB ranges with a 1 MiB gap between them
@@ -265,7 +282,8 @@ mod tests {
 
         let header = encode_header(&entries);
         let file_len = header.len() as u64 + 4096 + 8192;
-        let decoded = read_header(&mut header.as_slice(), file_len, &layout).unwrap();
+        let decoded =
+            read_header(&mut header.as_slice(), file_len, &layout).unwrap();
         assert_eq!(decoded, entries);
     }
 
@@ -324,7 +342,8 @@ mod tests {
     #[test]
     fn empty_header() {
         let header = encode_header(&[]);
-        let entries = read_header(&mut header.as_slice(), PREFIX_LEN, &layout()).unwrap();
+        let entries =
+            read_header(&mut header.as_slice(), PREFIX_LEN, &layout()).unwrap();
         assert!(entries.is_empty());
     }
 

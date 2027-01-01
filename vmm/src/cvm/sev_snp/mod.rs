@@ -18,21 +18,30 @@
 #[cfg(all(feature = "kvm", feature = "sev_snp", feature = "fw_cfg"))]
 mod sev;
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::Mutex;
 use std::thread;
 
 use arch::EntryPoint;
 use igvm::IgvmFile;
 use igvm_defs::SnpPolicy;
-use vm_migration::{Snapshot, snapshot_from_id};
+use vm_migration::Snapshot;
+use vm_migration::snapshot_from_id;
 
 #[cfg(all(feature = "kvm", feature = "sev_snp", feature = "fw_cfg"))]
-pub(crate) use self::sev::{MeasuredBootInfo, SEV_HASH_BLOCK_ADDRESS, SEV_HASH_BLOCK_SIZE};
+pub(crate) use self::sev::MeasuredBootInfo;
+#[cfg(all(feature = "kvm", feature = "sev_snp", feature = "fw_cfg"))]
+pub(crate) use self::sev::SEV_HASH_BLOCK_ADDRESS;
+#[cfg(all(feature = "kvm", feature = "sev_snp", feature = "fw_cfg"))]
+pub(crate) use self::sev::SEV_HASH_BLOCK_SIZE;
+use crate::CPU_MANAGER_SNAPSHOT_ID;
+use crate::VmConfig;
 use crate::cpu::CpuManager;
 use crate::igvm::igvm_loader;
 use crate::memory_manager::MemoryManager;
-use crate::vm::{Error, Result, Vm};
-use crate::{CPU_MANAGER_SNAPSHOT_ID, VmConfig};
+use crate::vm::Error;
+use crate::vm::Result;
+use crate::vm::Vm;
 
 fn default_guest_policy() -> SnpPolicy {
     SnpPolicy::new()

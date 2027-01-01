@@ -19,13 +19,17 @@ pub enum ExternalDmaMappingError {
     #[error("Missing backing file: gpa={gpa:#x}")]
     MissingBackingFile { gpa: u64 },
     /// The offset within the backing file overflows.
-    #[error("File offset overflow: file_offset={file_offset:#x}, region_offset={region_offset:#x}")]
+    #[error(
+        "File offset overflow: file_offset={file_offset:#x}, region_offset={region_offset:#x}"
+    )]
     FileOffsetOverflow {
         file_offset: u64,
         region_offset: u64,
     },
     /// A memory range could not be mapped.
-    #[error("Failed to map DMA range: iova={iova:#x}, gpa={gpa:#x}, size={size:#x}")]
+    #[error(
+        "Failed to map DMA range: iova={iova:#x}, gpa={gpa:#x}, size={size:#x}"
+    )]
     Map {
         iova: u64,
         gpa: u64,
@@ -68,5 +72,9 @@ pub trait ExternalDmaMapping: Send + Sync {
     ) -> Result<(), ExternalDmaMappingError>;
 
     /// Unmap a memory range
-    fn unmap(&self, iova: u64, size: u64) -> Result<(), ExternalDmaMappingError>;
+    fn unmap(
+        &self,
+        iova: u64,
+        size: u64,
+    ) -> Result<(), ExternalDmaMappingError>;
 }

@@ -9,22 +9,31 @@ use log::debug;
 use thiserror::Error;
 
 use crate::StandardRegisters;
-use crate::arch::emulator::{EmulationError, EmulationResult, PlatformEmulator, PlatformError};
+use crate::arch::emulator::EmulationError;
+use crate::arch::emulator::EmulationResult;
+use crate::arch::emulator::PlatformEmulator;
+use crate::arch::emulator::PlatformError;
+use crate::arch::x86::SegmentRegister;
+use crate::arch::x86::SpecialRegisters;
 use crate::arch::x86::emulator::instructions::*;
-use crate::arch::x86::regs::{CR0_PE, EFER_LMA};
-use crate::arch::x86::{
-    SegmentRegister, SpecialRegisters, segment_type_expand_down, segment_type_ro,
-};
+use crate::arch::x86::regs::CR0_PE;
+use crate::arch::x86::regs::EFER_LMA;
+use crate::arch::x86::segment_type_expand_down;
+use crate::arch::x86::segment_type_ro;
 
 #[macro_use]
 mod instructions;
+pub use instructions::advance_string_op_index;
 #[cfg(fuzzing)]
 pub use instructions::fuzz::check_operands;
-pub use instructions::{advance_string_op_index, string_op_backwards, string_op_repeat_count};
+pub use instructions::string_op_backwards;
+pub use instructions::string_op_repeat_count;
 
 #[derive(Debug, Error)]
 enum Error {
-    #[error("Logical address {logical_addr:#x} cannot be linearized with segment {segment:#x?}")]
+    #[error(
+        "Logical address {logical_addr:#x} cannot be linearized with segment {segment:#x?}"
+    )]
     LinearizeOverflow {
         logical_addr: u64,
         segment: SegmentRegister,
@@ -122,14 +131,21 @@ pub trait CpuStateManager: Clone {
     ///
     /// * `reg` - A general purpose, control or debug register.
     /// * `val` - The value to load.
-    fn write_reg(&mut self, reg: Register, val: u64) -> Result<(), PlatformError>;
+    fn write_reg(
+        &mut self,
+        reg: Register,
+        val: u64,
+    ) -> Result<(), PlatformError>;
 
     /// Reads a segment register.
     ///
     /// # Arguments
     ///
     /// * `reg` - A segment register.
-    fn read_segment(&self, reg: Register) -> Result<SegmentRegister, PlatformError>;
+    fn read_segment(
+        &self,
+        reg: Register,
+    ) -> Result<SegmentRegister, PlatformError>;
 
     /// Write to a segment register.
     ///
@@ -187,9 +203,8 @@ pub trait CpuStateManager: Clone {
         match mode {
             CpuMode::Long => {
                 // TODO Check that we got a canonical address.
-                Ok(logical_addr
-                    .checked_add(segment_register.base)
-                    .ok_or_else(|| {
+                Ok(logical_addr.checked_add(segment_register.base).ok_or_else(
+                    || {
                         PlatformError::InvalidAddress(
                             Error::LinearizeOverflow {
                                 logical_addr,
@@ -197,7 +212,8 @@ pub trait CpuStateManager: Clone {
                             }
                             .into(),
                         )
-                    })?)
+                    },
+                )?)
             }
 
             CpuMode::Protected | CpuMode::Real => {
@@ -211,11 +227,12 @@ pub trait CpuStateManager: Clone {
                 }
 
                 let logical_addr = logical_addr & 0xffff_ffffu64;
-                let mut segment_limit: u32 = if segment_register.granularity() != 0 {
-                    (segment_register.limit << 12) | 0xfff
-                } else {
-                    segment_register.limit
-                };
+                let mut segment_limit: u32 =
+                    if segment_register.granularity() != 0 {
+                        (segment_register.limit << 12) | 0xfff
+                    } else {
+                        segment_register.limit
+                    };
 
                 // Expand-down segment
                 if segment_type_expand_down(segment_type) {
@@ -283,30 +300,64 @@ pub struct EmulatorCpuState {
 impl CpuStateManager for EmulatorCpuState {
     fn read_reg(&self, reg: Register) -> Result<u64, PlatformError> {
         let mut reg_value: u64 = match reg {
-            Register::RAX | Register::EAX | Register::AX | Register::AL | Register::AH => {
-                self.regs.get_rax()
-            }
-            Register::RBX | Register::EBX | Register::BX | Register::BL | Register::BH => {
-                self.regs.get_rbx()
-            }
-            Register::RCX | Register::ECX | Register::CX | Register::CL | Register::CH => {
-                self.regs.get_rcx()
-            }
-            Register::RDX | Register::EDX | Register::DX | Register::DL | Register::DH => {
-                self.regs.get_rdx()
-            }
+            Register::RAX
+            | Register::EAX
+            | Register::AX
+            | Register::AL
+            | Register::AH => self.regs.get_rax(),
+            Register::RBX
+            | Register::EBX
+            | Register::BX
+            | Register::BL
+            | Register::BH => self.regs.get_rbx(),
+            Register::RCX
+            | Register::ECX
+            | Register::CX
+            | Register::CL
+            | Register::CH => self.regs.get_rcx(),
+            Register::RDX
+            | Register::EDX
+            | Register::DX
+            | Register::DL
+            | Register::DH => self.regs.get_rdx(),
             Register::RSP | Register::ESP | Register::SP => self.regs.get_rsp(),
             Register::RBP | Register::EBP | Register::BP => self.regs.get_rbp(),
-            Register::RSI | Register::ESI | Register::SI | Register::SIL => self.regs.get_rsi(),
-            Register::RDI | Register::EDI | Register::DI | Register::DIL => self.regs.get_rdi(),
-            Register::R8 | Register::R8D | Register::R8W | Register::R8L => self.regs.get_r8(),
-            Register::R9 | Register::R9D | Register::R9W | Register::R9L => self.regs.get_r9(),
-            Register::R10 | Register::R10D | Register::R10W | Register::R10L => self.regs.get_r10(),
-            Register::R11 | Register::R11D | Register::R11W | Register::R11L => self.regs.get_r11(),
-            Register::R12 | Register::R12D | Register::R12W | Register::R12L => self.regs.get_r12(),
-            Register::R13 | Register::R13D | Register::R13W | Register::R13L => self.regs.get_r13(),
-            Register::R14 | Register::R14D | Register::R14W | Register::R14L => self.regs.get_r14(),
-            Register::R15 | Register::R15D | Register::R15W | Register::R15L => self.regs.get_r15(),
+            Register::RSI | Register::ESI | Register::SI | Register::SIL => {
+                self.regs.get_rsi()
+            }
+            Register::RDI | Register::EDI | Register::DI | Register::DIL => {
+                self.regs.get_rdi()
+            }
+            Register::R8 | Register::R8D | Register::R8W | Register::R8L => {
+                self.regs.get_r8()
+            }
+            Register::R9 | Register::R9D | Register::R9W | Register::R9L => {
+                self.regs.get_r9()
+            }
+            Register::R10
+            | Register::R10D
+            | Register::R10W
+            | Register::R10L => self.regs.get_r10(),
+            Register::R11
+            | Register::R11D
+            | Register::R11W
+            | Register::R11L => self.regs.get_r11(),
+            Register::R12
+            | Register::R12D
+            | Register::R12W
+            | Register::R12L => self.regs.get_r12(),
+            Register::R13
+            | Register::R13D
+            | Register::R13W
+            | Register::R13L => self.regs.get_r13(),
+            Register::R14
+            | Register::R14D
+            | Register::R14W
+            | Register::R14L => self.regs.get_r14(),
+            Register::R15
+            | Register::R15D
+            | Register::R15W
+            | Register::R15L => self.regs.get_r15(),
             Register::CR0 => self.sregs.cr0,
             Register::CR2 => self.sregs.cr2,
             Register::CR3 => self.sregs.cr3,
@@ -347,7 +398,11 @@ impl CpuStateManager for EmulatorCpuState {
         Ok(reg_value)
     }
 
-    fn write_reg(&mut self, reg: Register, val: u64) -> Result<(), PlatformError> {
+    fn write_reg(
+        &mut self,
+        reg: Register,
+        val: u64,
+    ) -> Result<(), PlatformError> {
         debug!("Register write: {val:#x} to {reg:?}");
 
         // SDM Vol 1 - 3.4.1.1
@@ -378,16 +433,32 @@ impl CpuStateManager for EmulatorCpuState {
         };
 
         match reg {
-            Register::RAX | Register::EAX | Register::AX | Register::AL | Register::AH => {
+            Register::RAX
+            | Register::EAX
+            | Register::AX
+            | Register::AL
+            | Register::AH => {
                 self.regs.set_rax((self.regs.get_rax() & mask) | reg_value);
             }
-            Register::RBX | Register::EBX | Register::BX | Register::BL | Register::BH => {
+            Register::RBX
+            | Register::EBX
+            | Register::BX
+            | Register::BL
+            | Register::BH => {
                 self.regs.set_rbx((self.regs.get_rbx() & mask) | reg_value);
             }
-            Register::RCX | Register::ECX | Register::CX | Register::CL | Register::CH => {
+            Register::RCX
+            | Register::ECX
+            | Register::CX
+            | Register::CL
+            | Register::CH => {
                 self.regs.set_rcx((self.regs.get_rcx() & mask) | reg_value);
             }
-            Register::RDX | Register::EDX | Register::DX | Register::DL | Register::DH => {
+            Register::RDX
+            | Register::EDX
+            | Register::DX
+            | Register::DL
+            | Register::DH => {
                 self.regs.set_rdx((self.regs.get_rdx() & mask) | reg_value);
             }
             Register::RSP | Register::ESP | Register::SP => {
@@ -408,22 +479,40 @@ impl CpuStateManager for EmulatorCpuState {
             Register::R9 | Register::R9D | Register::R9W | Register::R9L => {
                 self.regs.set_r9((self.regs.get_r9() & mask) | reg_value);
             }
-            Register::R10 | Register::R10D | Register::R10W | Register::R10L => {
+            Register::R10
+            | Register::R10D
+            | Register::R10W
+            | Register::R10L => {
                 self.regs.set_r10((self.regs.get_r10() & mask) | reg_value);
             }
-            Register::R11 | Register::R11D | Register::R11W | Register::R11L => {
+            Register::R11
+            | Register::R11D
+            | Register::R11W
+            | Register::R11L => {
                 self.regs.set_r11((self.regs.get_r11() & mask) | reg_value);
             }
-            Register::R12 | Register::R12D | Register::R12W | Register::R12L => {
+            Register::R12
+            | Register::R12D
+            | Register::R12W
+            | Register::R12L => {
                 self.regs.set_r12((self.regs.get_r12() & mask) | reg_value);
             }
-            Register::R13 | Register::R13D | Register::R13W | Register::R13L => {
+            Register::R13
+            | Register::R13D
+            | Register::R13W
+            | Register::R13L => {
                 self.regs.set_r13((self.regs.get_r13() & mask) | reg_value);
             }
-            Register::R14 | Register::R14D | Register::R14W | Register::R14L => {
+            Register::R14
+            | Register::R14D
+            | Register::R14W
+            | Register::R14L => {
                 self.regs.set_r14((self.regs.get_r14() & mask) | reg_value);
             }
-            Register::R15 | Register::R15D | Register::R15W | Register::R15L => {
+            Register::R15
+            | Register::R15D
+            | Register::R15W
+            | Register::R15L => {
                 self.regs.set_r15((self.regs.get_r15() & mask) | reg_value);
             }
             Register::CR0 => set_reg!(self.sregs.cr0, mask, reg_value),
@@ -441,7 +530,10 @@ impl CpuStateManager for EmulatorCpuState {
         Ok(())
     }
 
-    fn read_segment(&self, reg: Register) -> Result<SegmentRegister, PlatformError> {
+    fn read_segment(
+        &self,
+        reg: Register,
+    ) -> Result<SegmentRegister, PlatformError> {
         if !reg.is_segment_register() {
             return Err(PlatformError::InvalidRegister(
                 Error::NotSegmentRegister(reg).into(),
@@ -549,7 +641,9 @@ macro_rules! gen_handler_match {
 }
 
 impl<T: CpuStateManager> Emulator<'_, T> {
-    pub fn new(platform: &mut dyn PlatformEmulator<CpuState = T>) -> Emulator<'_, T> {
+    pub fn new(
+        platform: &mut dyn PlatformEmulator<CpuState = T>,
+    ) -> Emulator<'_, T> {
         Emulator { platform }
     }
 
@@ -654,7 +748,11 @@ impl<T: CpuStateManager> Emulator<'_, T> {
 
                 // Once we have the new stream, we must create a new decoder
                 // and emulate one last instruction from the last decoded IP.
-                decoder = Decoder::new(64, &fetched_insn_stream, DecoderOptions::NONE);
+                decoder = Decoder::new(
+                    64,
+                    &fetched_insn_stream,
+                    DecoderOptions::NONE,
+                );
                 decoder.set_ip(last_decoded_ip);
                 decoder.decode_out(&mut insn);
                 if decoder.last_error() != DecoderError::None {
@@ -699,7 +797,11 @@ impl<T: CpuStateManager> Emulator<'_, T> {
     }
 
     /// Emulate all instructions from the instructions stream.
-    pub fn emulate(&mut self, cpu_id: usize, insn_stream: &[u8]) -> EmulationResult<T> {
+    pub fn emulate(
+        &mut self,
+        cpu_id: usize,
+        insn_stream: &[u8],
+    ) -> EmulationResult<T> {
         let state = self
             .platform
             .cpu_state(cpu_id)
@@ -712,7 +814,11 @@ impl<T: CpuStateManager> Emulator<'_, T> {
     /// This is useful for cases where we get readahead instruction stream
     /// but implicitly must only emulate the first instruction, and then return
     /// to the guest.
-    pub fn emulate_first_insn(&mut self, cpu_id: usize, insn_stream: &[u8]) -> EmulationResult<T> {
+    pub fn emulate_first_insn(
+        &mut self,
+        cpu_id: usize,
+        insn_stream: &[u8],
+    ) -> EmulationResult<T> {
         let state = self
             .platform
             .cpu_state(cpu_id)
@@ -723,12 +829,14 @@ impl<T: CpuStateManager> Emulator<'_, T> {
 
 #[cfg(test)]
 mod mock_vmm {
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
+    use std::sync::Mutex;
 
     use super::*;
     use crate::StandardRegisters;
     use crate::arch::x86::emulator::EmulatorCpuState as CpuState;
-    use crate::arch::x86::gdt::{gdt_entry, segment_from_gdt};
+    use crate::arch::x86::gdt::gdt_entry;
+    use crate::arch::x86::gdt::segment_from_gdt;
 
     #[derive(Debug, Clone)]
     pub(super) struct MockVmm {
@@ -750,7 +858,8 @@ mod mock_vmm {
             let es_reg = segment_from_gdt(gdt_entry(0xc093, 0, 0xffffffff), 3);
             cfg_select! {
                 feature = "kvm" => {
-                    let std_regs: StandardRegisters = kvm_bindings::kvm_regs::default().into();
+                    let std_regs: StandardRegisters =
+                        kvm_bindings::kvm_regs::default().into();
                 }
                 feature = "mshv_emulator" => {
                     let std_regs = StandardRegisters::Mshv(Default::default());
@@ -795,7 +904,8 @@ mod mock_vmm {
             let ip = state.ip();
             let mut emulator = Emulator::new(self);
 
-            let new_state = emulator.emulate_insn_stream(&state, insn, num_insn)?;
+            let new_state =
+                emulator.emulate_insn_stream(&state, insn, num_insn)?;
             if num_insn.is_none() {
                 assert_eq!(ip + insn.len() as u64, new_state.ip());
             }
@@ -805,7 +915,11 @@ mod mock_vmm {
             Ok(())
         }
 
-        pub(super) fn emulate_first_insn(&mut self, cpu_id: usize, insn: &[u8]) -> MockResult {
+        pub(super) fn emulate_first_insn(
+            &mut self,
+            cpu_id: usize,
+            insn: &[u8],
+        ) -> MockResult {
             self.emulate_insn(cpu_id, insn, Some(1))
         }
     }
@@ -813,25 +927,36 @@ mod mock_vmm {
     impl PlatformEmulator for MockVmm {
         type CpuState = CpuState;
 
-        fn read_memory(&self, gva: u64, data: &mut [u8]) -> Result<(), PlatformError> {
+        fn read_memory(
+            &self,
+            gva: u64,
+            data: &mut [u8],
+        ) -> Result<(), PlatformError> {
             debug!(
                 "Memory read {} bytes from [{:#x} -> {:#x}]",
                 data.len(),
                 gva,
                 gva + data.len() as u64 - 1
             );
-            data.copy_from_slice(&self.memory[gva as usize..gva as usize + data.len()]);
+            data.copy_from_slice(
+                &self.memory[gva as usize..gva as usize + data.len()],
+            );
             Ok(())
         }
 
-        fn write_memory(&mut self, gva: u64, data: &[u8]) -> Result<(), PlatformError> {
+        fn write_memory(
+            &mut self,
+            gva: u64,
+            data: &[u8],
+        ) -> Result<(), PlatformError> {
             debug!(
                 "Memory write {} bytes at [{:#x} -> {:#x}]",
                 data.len(),
                 gva,
                 gva + data.len() as u64 - 1
             );
-            self.memory[gva as usize..gva as usize + data.len()].copy_from_slice(data);
+            self.memory[gva as usize..gva as usize + data.len()]
+                .copy_from_slice(data);
 
             Ok(())
         }
@@ -849,12 +974,16 @@ mod mock_vmm {
             Ok(())
         }
 
-        fn fetch(&self, ip: u64, instruction_bytes: &mut [u8]) -> Result<(), PlatformError> {
-            let rip = self
-                .state
-                .lock()
-                .unwrap()
-                .linearize(Register::CS, ip, false)?;
+        fn fetch(
+            &self,
+            ip: u64,
+            instruction_bytes: &mut [u8],
+        ) -> Result<(), PlatformError> {
+            let rip = self.state.lock().unwrap().linearize(
+                Register::CS,
+                ip,
+                false,
+            )?;
             self.read_memory(rip, instruction_bytes)
         }
     }
@@ -949,7 +1078,8 @@ mod tests {
         ];
         let insn = [
             // First instruction is truncated
-            0x48, 0xc7, 0xc0, 0x00, // mov rax, 0x1000 -- Missing bytes: 0x00, 0x10, 0x00, 0x00,
+            0x48, 0xc7, 0xc0,
+            0x00, // mov rax, 0x1000 -- Missing bytes: 0x00, 0x10, 0x00, 0x00,
         ];
 
         let mut vmm = MockVmm::new(ip, vec![], Some((ip, &memory)));
@@ -984,7 +1114,9 @@ mod tests {
         ];
         let insn = [
             0x48, 0xc7, 0xc0, 0x00, 0x10, 0x00, 0x00, // mov rax, 0x1000
-            0x48, 0x8b, // Truncated mov rbx, qword ptr [rax+10h] -- missing [0x58, 0x10]
+            0x48,
+            0x8b, /* Truncated mov rbx, qword ptr [rax+10h] -- missing
+                   * [0x58, 0x10] */
         ];
 
         let mut vmm = MockVmm::new(ip, vec![], Some((ip, &memory)));
@@ -1055,12 +1187,13 @@ mod tests {
         let cpu_id = 0;
         let memory = [
             // Code at IP
-            0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-            0xff, 0xff,
+            0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+            0xff, 0xff, 0xff, 0xff, 0xff,
         ];
         let insn = [
             // First instruction is truncated
-            0x48, 0xc7, 0xc0, 0x00, // mov rax, 0x1000 -- Missing bytes: 0x00, 0x10, 0x00, 0x00,
+            0x48, 0xc7, 0xc0,
+            0x00, // mov rax, 0x1000 -- Missing bytes: 0x00, 0x10, 0x00, 0x00,
         ];
 
         let mut vmm = MockVmm::new(ip, vec![], Some((ip, &memory)));
@@ -1104,7 +1237,10 @@ mod tests {
         state
             .write_segment(Register::DS, data_segment(0x3, 0xffff, 1))
             .unwrap();
-        assert_eq!(state.linearize(Register::DS, 0x10, true).unwrap(), 0x1_0010);
+        assert_eq!(
+            state.linearize(Register::DS, 0x10, true).unwrap(),
+            0x1_0010
+        );
     }
 
     #[test]

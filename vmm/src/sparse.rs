@@ -11,7 +11,9 @@
 
 use std::fs::File;
 use std::io;
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
+use std::os::fd::AsFd;
+use std::os::fd::AsRawFd;
+use std::os::fd::BorrowedFd;
 use std::os::unix::fs::FileExt;
 
 /// Find the next populated (data) extent in `[cursor, end)` of `fd`,
@@ -46,7 +48,8 @@ pub fn next_data_extent(
         return Ok(None);
     }
     // SAFETY: same as above.
-    let hole_off = unsafe { libc::lseek(raw, data_off as i64, libc::SEEK_HOLE) };
+    let hole_off =
+        unsafe { libc::lseek(raw, data_off as i64, libc::SEEK_HOLE) };
     if hole_off < 0 {
         return Err(io::Error::last_os_error());
     }
@@ -67,9 +70,9 @@ pub fn write_region_sparse(
     len: u64,
 ) -> io::Result<bool> {
     let src_fd = src.as_fd();
-    let end = src_offset
-        .checked_add(len)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "range overflow"))?;
+    let end = src_offset.checked_add(len).ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidInput, "range overflow")
+    })?;
 
     // First call to next_data_extent doubles as a SEEK_HOLE-support probe:
     // a non-ENXIO error means the filesystem doesn't support sparse-seek;
@@ -161,7 +164,9 @@ pub fn clone_file_range(src: &File, dst: &File, len: u64) -> io::Result<()> {
     };
     // SAFETY: both fds are valid for the borrows and `range` outlives the
     // call; FICLONERANGE only reads them.
-    let ret = unsafe { libc::ioctl(dst.as_raw_fd(), libc::FICLONERANGE as _, &range) };
+    let ret = unsafe {
+        libc::ioctl(dst.as_raw_fd(), libc::FICLONERANGE as _, &range)
+    };
     if ret < 0 {
         return Err(io::Error::last_os_error());
     }
@@ -170,19 +175,28 @@ pub fn clone_file_range(src: &File, dst: &File, len: u64) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+    use std::fs;
+    use std::io;
     use std::io::Write;
-    use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd};
+    use std::os::fd::AsFd;
+    use std::os::fd::AsRawFd;
+    use std::os::fd::BorrowedFd;
+    use std::os::fd::FromRawFd;
     use std::os::unix::fs::FileExt;
-    use std::{assert_matches, fs, io};
 
     use vm_allocator::page_size::get_page_size;
 
-    use super::{clone_file_range, next_data_extent, write_region_sparse};
+    use super::clone_file_range;
+    use super::next_data_extent;
+    use super::write_region_sparse;
 
     fn make_memfd(size: u64) -> fs::File {
         // SAFETY: memfd_create is a self-contained syscall; we own the
         // returned fd.
-        let fd = unsafe { libc::syscall(libc::SYS_memfd_create, c"sparse-test".as_ptr(), 0u32) };
+        let fd = unsafe {
+            libc::syscall(libc::SYS_memfd_create, c"sparse-test".as_ptr(), 0u32)
+        };
         assert!(fd >= 0, "memfd_create failed");
         // SAFETY: memfd_create returned a valid fd that we now own; wrap it
         // in File so it is closed on drop.
@@ -191,7 +205,11 @@ mod tests {
         f
     }
 
-    fn collect_extents(fd: BorrowedFd<'_>, start: u64, end: u64) -> io::Result<Vec<(u64, u64)>> {
+    fn collect_extents(
+        fd: BorrowedFd<'_>,
+        start: u64,
+        end: u64,
+    ) -> io::Result<Vec<(u64, u64)>> {
         let mut out = Vec::new();
         let mut cursor = start;
         while let Some((off, len)) = next_data_extent(fd, cursor, end)? {
@@ -236,7 +254,8 @@ mod tests {
         for &(off, len, byte) in data {
             f.write_all_at(&vec![byte; len as usize], off).unwrap();
         }
-        let mut sorted: Vec<(u64, u64)> = data.iter().map(|&(o, l, _)| (o, l)).collect();
+        let mut sorted: Vec<(u64, u64)> =
+            data.iter().map(|&(o, l, _)| (o, l)).collect();
         sorted.sort_unstable();
         let mut cursor = 0u64;
         for (off, len) in sorted {
@@ -300,7 +319,11 @@ mod tests {
         let page_size = get_page_size();
         let tmp = tempfile::NamedTempFile::new().unwrap();
         let f = tmp.reopen().unwrap();
-        sparse_layout(&f, page_size * 16, &[(page_size * 4, page_size * 2, 0x55)]);
+        sparse_layout(
+            &f,
+            page_size * 16,
+            &[(page_size * 4, page_size * 2, 0x55)],
+        );
         let extents = collect_extents(f.as_fd(), 0, page_size * 16).unwrap();
         assert_eq!(extents, vec![(page_size * 4, page_size * 2)]);
     }
@@ -325,7 +348,8 @@ mod tests {
         dst.write_all_at(&vec![0xFE; (page_size * 16) as usize], 0)
             .unwrap();
 
-        let used = write_region_sparse(&src, 0, &dst, 0, page_size * 16).unwrap();
+        let used =
+            write_region_sparse(&src, 0, &dst, 0, page_size * 16).unwrap();
         assert!(used);
 
         let buf = fs::read(tmp.path()).unwrap();
@@ -350,7 +374,8 @@ mod tests {
         sparse_layout(&dst, 4096 * 32, &[]);
 
         let _ = write_region_sparse(&src_a, 0, &dst, 0, 4096 * 16).unwrap();
-        let _ = write_region_sparse(&src_b, 0, &dst, 4096 * 16, 4096 * 16).unwrap();
+        let _ =
+            write_region_sparse(&src_b, 0, &dst, 4096 * 16, 4096 * 16).unwrap();
 
         let buf = fs::read(tmp.path()).unwrap();
         assert!(buf[..4096].iter().all(|&b| b == 0));
@@ -370,7 +395,8 @@ mod tests {
         let dst = tmp.reopen().unwrap();
         sparse_layout(&dst, 4096 * 16, &[]);
 
-        let used = write_region_sparse(&src, 4096 * 16, &dst, 0, 4096 * 16).unwrap();
+        let used =
+            write_region_sparse(&src, 4096 * 16, &dst, 0, 4096 * 16).unwrap();
         assert!(used);
 
         let buf = fs::read(tmp.path()).unwrap();
@@ -402,7 +428,8 @@ mod tests {
         // Read back using next_data_extent + read_at, mirroring
         // fill_saved_regions's sparse restore path.
         let snap = tmp.reopen().unwrap();
-        let regions: Vec<(u64, u64)> = vec![(0, 4096 * 16), (4096 * 16, 4096 * 16)];
+        let regions: Vec<(u64, u64)> =
+            vec![(0, 4096 * 16), (4096 * 16, 4096 * 16)];
         let mut restored = vec![0u8; total as usize];
 
         for &(file_cursor, region_len) in &regions {

@@ -44,31 +44,47 @@ mod cpu;
 /// Device related module
 mod device;
 
+use std::fmt;
+use std::result;
 use std::str::FromStr;
 use std::sync::Arc;
 #[cfg(target_arch = "x86_64")]
 use std::time::SystemTime;
-#[cfg(all(target_arch = "x86_64", any(feature = "kvm", feature = "mshv")))]
+#[cfg(all(
+    target_arch = "x86_64",
+    any(feature = "kvm", feature = "mshv")
+))]
 use std::time::UNIX_EPOCH;
-use std::{fmt, result};
 
 use concat_idents::concat_idents;
 #[cfg(target_arch = "x86_64")]
 pub use cpu::CpuVendor;
-pub use cpu::{HypervisorCpuError, Vcpu, VmExit};
+pub use cpu::HypervisorCpuError;
+pub use cpu::Vcpu;
+pub use cpu::VmExit;
 pub use device::HypervisorDeviceError;
+#[cfg(all(feature = "kvm", target_arch = "riscv64"))]
+pub use kvm::AiaState;
 #[cfg(all(feature = "kvm", target_arch = "aarch64"))]
 pub use kvm::aarch64;
 #[cfg(all(feature = "kvm", target_arch = "riscv64"))]
-pub use kvm::{AiaState, riscv64};
+pub use kvm::riscv64;
 #[cfg(target_arch = "x86_64")]
-use serde::{Deserialize, Serialize};
-pub use vm::{
-    DataMatch, HypervisorVmError, InterruptSourceConfig, LegacyIrqSourceConfig,
-    MemoryConversionHandler, MemoryVisibility, MsiIrqSourceConfig, Vm, VmOps,
-};
+use serde::Deserialize;
+#[cfg(target_arch = "x86_64")]
+use serde::Serialize;
+pub use vm::DataMatch;
+pub use vm::HypervisorVmError;
+pub use vm::InterruptSourceConfig;
+pub use vm::LegacyIrqSourceConfig;
+pub use vm::MemoryConversionHandler;
+pub use vm::MemoryVisibility;
+pub use vm::MsiIrqSourceConfig;
+pub use vm::Vm;
+pub use vm::VmOps;
 
-pub use crate::hypervisor::{Hypervisor, HypervisorError};
+pub use crate::hypervisor::Hypervisor;
+pub use crate::hypervisor::HypervisorError;
 
 #[derive(Debug, Copy, Clone, PartialEq)]
 pub enum HypervisorType {
@@ -129,11 +145,13 @@ fn vec_with_size_in_bytes<T: Default>(size_in_bytes: usize) -> Vec<T> {
 // }
 // ```
 //
-// In order to allocate such a structure, `size_of::<Foo>()` would be too small because it would not
-// include any space for `entries`. To make the allocation large enough while still being aligned
-// for `Foo`, a `Vec<Foo>` is created. Only the first element of `Vec<Foo>` would actually be used
-// as a `Foo`. The remaining memory in the `Vec<Foo>` is for `entries`, which must be contiguous
-// with `Foo`. This function is used to make the `Vec<Foo>` with enough space for `count` entries.
+// In order to allocate such a structure, `size_of::<Foo>()` would be too small
+// because it would not include any space for `entries`. To make the allocation
+// large enough while still being aligned for `Foo`, a `Vec<Foo>` is created.
+// Only the first element of `Vec<Foo>` would actually be used as a `Foo`. The
+// remaining memory in the `Vec<Foo>` is for `entries`, which must be contiguous
+// with `Foo`. This function is used to make the `Vec<Foo>` with enough space
+// for `count` entries.
 pub fn vec_with_array_field<T: Default, F>(count: usize) -> Vec<T> {
     let element_space = count * size_of::<F>();
     let vec_size_bytes = size_of::<T>() + element_space;
@@ -218,7 +236,9 @@ impl ClockData {
     pub fn has_realtime(&self) -> bool {
         match self {
             #[cfg(feature = "kvm")]
-            ClockData::Kvm(s) => s.flags & kvm_bindings::KVM_CLOCK_REALTIME != 0,
+            ClockData::Kvm(s) => {
+                s.flags & kvm_bindings::KVM_CLOCK_REALTIME != 0
+            }
             #[cfg(feature = "mshv")]
             ClockData::Mshv(s) => s.host_realtime_ns != 0,
             #[allow(unreachable_patterns)]
@@ -230,14 +250,18 @@ impl ClockData {
         match self {
             #[cfg(feature = "kvm")]
             ClockData::Kvm(s) => {
-                if let Ok(time_since_epoch) = realtime.duration_since(UNIX_EPOCH) {
+                if let Ok(time_since_epoch) =
+                    realtime.duration_since(UNIX_EPOCH)
+                {
                     s.realtime = time_since_epoch.as_nanos() as u64;
                     s.flags |= kvm_bindings::KVM_CLOCK_REALTIME;
                 }
             }
             #[cfg(feature = "mshv")]
             ClockData::Mshv(s) => {
-                if let Ok(time_since_epoch) = realtime.duration_since(UNIX_EPOCH) {
+                if let Ok(time_since_epoch) =
+                    realtime.duration_since(UNIX_EPOCH)
+                {
                     s.host_realtime_ns = time_since_epoch.as_nanos() as u64;
                 }
             }
@@ -262,26 +286,34 @@ impl ClockData {
 
 /// Guest clock state preserved across pause/resume and snapshot/restore
 /// (`ClockData` on x86, `TimerState` on aarch64+kvm.
-/// The platform where it has not guest clock, `Option<ClockState>` will be None.
+/// The platform where it has not guest clock, `Option<ClockState>` will be
+/// None.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[cfg(target_arch = "x86_64")]
 pub struct ClockState {
     #[serde(rename = "clock")]
     pub data: ClockData,
-    #[serde(default, skip_serializing_if = "Option::is_none", rename = "clock_tsc")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "clock_tsc"
+    )]
     pub tsc: Option<u64>,
 }
 #[cfg(all(target_arch = "aarch64", feature = "kvm"))]
 pub type ClockState = TimerState;
-#[cfg(not(any(target_arch = "x86_64", all(target_arch = "aarch64", feature = "kvm"))))]
+#[cfg(not(any(
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", feature = "kvm")
+)))]
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub enum ClockState {}
 
 /// Guest timer state captured on aarch64 for snapshot/migration: the guest
 /// virtual counter (`CNTVCT_EL0`) plus the host wall clock and counter
 /// frequency needed to advance it to current wall time on restore. aarch64 has
-/// no `KVM_SET_CLOCK`/`KVM_CLOCK_REALTIME`, so the VMM records these and does the
-/// advance itself.
+/// no `KVM_SET_CLOCK`/`KVM_CLOCK_REALTIME`, so the VMM records these and does
+/// the advance itself.
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 #[cfg(all(target_arch = "aarch64", feature = "kvm"))]
 pub struct TimerState {
@@ -291,9 +323,19 @@ pub struct TimerState {
 }
 
 /// Whether to advance the saved guest clock or preserve its value on restore.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[derive(
+    Debug,
+    Default,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    serde::Deserialize,
+    serde::Serialize,
+)]
 pub enum SnapshotClockMode {
-    /// Advance the clock by the wall time elapsed since capture, when supported.
+    /// Advance the clock by the wall time elapsed since capture, when
+    /// supported.
     #[default]
     Advance,
     /// Restore the clock without adding elapsed wall time.
@@ -319,12 +361,22 @@ impl FromStr for SnapshotClockMode {
 pub enum ClockRestoreMode {
     /// Same-host pause -> resume; the clock kept running, nothing to advance.
     SameHostResume,
-    /// Resume from a snapshot or incoming migration using the specified clock mode.
+    /// Resume from a snapshot or incoming migration using the specified clock
+    /// mode.
     SnapshotRestore(SnapshotClockMode),
 }
 
 /// VM type requested in the platform configuration.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    serde::Serialize,
+    serde::Deserialize,
+)]
 pub enum VmType {
     #[default]
     Default,
@@ -372,7 +424,9 @@ impl CvmConfig {
 #[cfg(feature = "sev_snp")]
 fn sev_features(igvm_file: &igvm::IgvmFile) -> u64 {
     for header in igvm_file.directives() {
-        if let igvm::IgvmDirectiveHeader::SnpVpContext { vp_index, vmsa, .. } = header
+        if let igvm::IgvmDirectiveHeader::SnpVpContext {
+            vp_index, vmsa, ..
+        } = header
             && *vp_index == 0
         {
             return vmsa.sev_features.into();
@@ -398,7 +452,9 @@ pub enum IrqRoutingEntry {
     Mshv(mshv_bindings::mshv_user_irq_entry),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize,
+)]
 pub enum VcpuInit {
     #[cfg(all(feature = "kvm", target_arch = "aarch64"))]
     Kvm(kvm_bindings::kvm_vcpu_init),
@@ -408,7 +464,10 @@ pub enum VcpuInit {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum RegList {
-    #[cfg(all(feature = "kvm", any(target_arch = "aarch64", target_arch = "riscv64")))]
+    #[cfg(all(
+        feature = "kvm",
+        any(target_arch = "aarch64", target_arch = "riscv64")
+    ))]
     Kvm(kvm_bindings::RegList),
     #[cfg(all(feature = "mshv", target_arch = "aarch64"))]
     Mshv(mshv_bindings::MshvRegList),
@@ -420,7 +479,9 @@ pub enum Register {
 }
 
 #[allow(clippy::large_enum_variant)]
-#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize,
+)]
 pub enum StandardRegisters {
     #[cfg(all(feature = "kvm", not(target_arch = "riscv64")))]
     Kvm(kvm_bindings::kvm_regs),

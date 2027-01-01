@@ -79,7 +79,9 @@ impl<I: Iterator<Item = u64>> Iterator for BitmapIter<I> {
 
 /// Extension for the Rust standard libraries [`Iterator`] for convenient
 /// integration of [`BitmapIter`].
-pub(crate) trait BitposIteratorExt: Iterator<Item = u64> + Sized {
+pub(crate) trait BitposIteratorExt:
+    Iterator<Item = u64> + Sized
+{
     fn bit_positions(self) -> BitmapIter<Self> {
         BitmapIter::new(self)
     }

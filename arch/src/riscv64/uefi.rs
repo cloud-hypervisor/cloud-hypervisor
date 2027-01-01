@@ -2,12 +2,17 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::Read;
+use std::io::Seek;
+use std::io::SeekFrom;
+use std::io::{self};
 use std::os::fd::AsFd;
 use std::result;
 
 use thiserror::Error;
-use vm_memory::{GuestMemoryError, GuestMemoryRegionBytes, MemoryRegionAddress};
+use vm_memory::GuestMemoryError;
+use vm_memory::GuestMemoryRegionBytes;
+use vm_memory::MemoryRegionAddress;
 
 /// Errors thrown while loading UEFI binary
 #[derive(Debug, Error)]
@@ -30,7 +35,10 @@ type Result<T> = result::Result<T, Error>;
 /// The edk2 image on virtual platforms is smaller than 3 MiB.
 const UEFI_MAX_SIZE: usize = 0x300000;
 
-pub fn load_uefi<F, M: GuestMemoryRegionBytes>(guest_region: &M, uefi_image: &mut F) -> Result<()>
+pub fn load_uefi<F, M: GuestMemoryRegionBytes>(
+    guest_region: &M,
+    uefi_image: &mut F,
+) -> Result<()>
 where
     F: Read + Seek + AsFd,
 {
@@ -46,6 +54,10 @@ where
     }
     uefi_image.rewind().map_err(Error::SeekUefiStart)?;
     guest_region
-        .read_exact_volatile_from(MemoryRegionAddress(0), &mut uefi_image.as_fd(), uefi_size)
+        .read_exact_volatile_from(
+            MemoryRegionAddress(0),
+            &mut uefi_image.as_fd(),
+            uefi_size,
+        )
         .map_err(Error::ReadUefiImage)
 }

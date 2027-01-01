@@ -3,16 +3,23 @@
 // SPDX-License-Identifier: Apache-2.0 OR BSD-3-Clause
 //
 
+use std::io;
+use std::result;
 use std::sync::Arc;
-use std::{io, result};
 
-use log::{debug, error};
-use serde::{Deserialize, Serialize};
+use log::debug;
+use log::error;
+use serde::Deserialize;
+use serde::Serialize;
 use thiserror::Error;
-use vm_device::interrupt::{
-    InterruptIndex, InterruptSourceConfig, InterruptSourceGroup, MsiIrqSourceConfig,
-};
-use vm_migration::{ComponentError, Pausable, Snapshot, Snapshottable};
+use vm_device::interrupt::InterruptIndex;
+use vm_device::interrupt::InterruptSourceConfig;
+use vm_device::interrupt::InterruptSourceGroup;
+use vm_device::interrupt::MsiIrqSourceConfig;
+use vm_migration::ComponentError;
+use vm_migration::Pausable;
+use vm_migration::Snapshot;
+use vm_migration::Snapshottable;
 
 // MSI control masks
 const MSI_CTL_ENABLE: u16 = 0x1;
@@ -36,7 +43,8 @@ const MSI_MSG_ADDR_LO_MASK: u32 = 0xffff_fffc;
 /// Message Enable" field. Reserved encodings are read as the architectural
 /// maximum.
 pub fn msi_num_enabled_vectors(msg_ctl: u16) -> usize {
-    let field = ((msg_ctl & MSI_CTL_MULTI_MSG_ENABLE) >> 4).min(MSI_MULTI_MSG_ENC_MAX);
+    let field =
+        ((msg_ctl & MSI_CTL_MULTI_MSG_ENABLE) >> 4).min(MSI_MULTI_MSG_ENC_MAX);
 
     1 << field
 }
@@ -45,7 +53,8 @@ pub fn msi_num_enabled_vectors(msg_ctl: u16) -> usize {
 /// read-only "Multiple Message Capable" field. "Multiple Message Enable"
 /// cannot exceed it, so this is how many vectors the device may end up using.
 pub fn msi_num_capable_vectors(msg_ctl: u16) -> usize {
-    let field = ((msg_ctl & MSI_CTL_MULTI_MSG_CAPABLE) >> 1).min(MSI_MULTI_MSG_ENC_MAX);
+    let field =
+        ((msg_ctl & MSI_CTL_MULTI_MSG_CAPABLE) >> 1).min(MSI_MULTI_MSG_ENC_MAX);
 
     1 << field
 }
@@ -133,7 +142,8 @@ impl MsiCap {
         let capable = (self.msg_ctl & MSI_CTL_MULTI_MSG_CAPABLE) >> 1;
         let enable = ((value & MSI_CTL_MULTI_MSG_ENABLE) >> 4).min(capable);
 
-        self.msg_ctl = (self.msg_ctl & !(MSI_CTL_ENABLE | MSI_CTL_MULTI_MSG_ENABLE))
+        self.msg_ctl = (self.msg_ctl
+            & !(MSI_CTL_ENABLE | MSI_CTL_MULTI_MSG_ENABLE))
             | (value & MSI_CTL_ENABLE)
             | (enable << 4);
     }
@@ -144,27 +154,32 @@ impl MsiCap {
         // Calculate upper address offset if the address is 64 bits.
         // Calculate mask bits offset based on the address being 32 or 64 bits
         // and based on the per vector masking being enabled or not.
-        let (msg_data_offset, addr_hi_offset, mask_bits_offset): (u64, Option<u64>, Option<u64>) =
-            if self.addr_64_bits() {
-                let mask_bits = if self.per_vector_mask() {
-                    Some(0x10)
-                } else {
-                    None
-                };
-                (0xc, Some(0x8), mask_bits)
+        let (msg_data_offset, addr_hi_offset, mask_bits_offset): (
+            u64,
+            Option<u64>,
+            Option<u64>,
+        ) = if self.addr_64_bits() {
+            let mask_bits = if self.per_vector_mask() {
+                Some(0x10)
             } else {
-                let mask_bits = if self.per_vector_mask() {
-                    Some(0xc)
-                } else {
-                    None
-                };
-                (0x8, None, mask_bits)
+                None
             };
+            (0xc, Some(0x8), mask_bits)
+        } else {
+            let mask_bits = if self.per_vector_mask() {
+                Some(0xc)
+            } else {
+                None
+            };
+            (0x8, None, mask_bits)
+        };
 
         // Update cache without overriding the read-only bits.
         match data.len() {
             2 => {
-                let value = u16::from_le_bytes(*data.as_array().expect("data should be 2 bytes"));
+                let value = u16::from_le_bytes(
+                    *data.as_array().expect("data should be 2 bytes"),
+                );
                 match offset {
                     MSI_MSG_CTL_OFFSET => self.set_msg_ctl(value),
                     x if x == msg_data_offset => self.msg_data = value,
@@ -172,15 +187,23 @@ impl MsiCap {
                 }
             }
             4 => {
-                let value = u32::from_le_bytes(*data.as_array().expect("data should be 4 bytes"));
+                let value = u32::from_le_bytes(
+                    *data.as_array().expect("data should be 4 bytes"),
+                );
                 match offset {
                     0x0 => self.set_msg_ctl((value >> 16) as u16),
-                    MSI_MSG_ADDR_LO_OFFSET => self.msg_addr_lo = value & MSI_MSG_ADDR_LO_MASK,
+                    MSI_MSG_ADDR_LO_OFFSET => {
+                        self.msg_addr_lo = value & MSI_MSG_ADDR_LO_MASK
+                    }
                     x if x == msg_data_offset => self.msg_data = value as u16,
-                    x if addr_hi_offset.is_some() && x == addr_hi_offset.unwrap() => {
+                    x if addr_hi_offset.is_some()
+                        && x == addr_hi_offset.unwrap() =>
+                    {
                         self.msg_addr_hi = value;
                     }
-                    x if mask_bits_offset.is_some() && x == mask_bits_offset.unwrap() => {
+                    x if mask_bits_offset.is_some()
+                        && x == mask_bits_offset.unwrap() =>
+                    {
                         self.mask_bits = value;
                     }
                     _ => debug!("invalid offset"),
@@ -290,10 +313,13 @@ impl MsiConfig {
                 }
             }
 
-            if !old_enabled && let Err(e) = self.interrupt_source_group.enable() {
+            if !old_enabled && let Err(e) = self.interrupt_source_group.enable()
+            {
                 error!("Failed enabling irq_fd: {e}");
             }
-        } else if old_enabled && let Err(e) = self.interrupt_source_group.disable() {
+        } else if old_enabled
+            && let Err(e) = self.interrupt_source_group.disable()
+        {
             error!("Failed disabling irq_fd: {e}");
         }
     }
@@ -364,7 +390,10 @@ mod tests {
                 };
                 cap.update(MSI_MSG_CTL_OFFSET, &(enable << 4).to_le_bytes());
 
-                assert!(cap.num_enabled_vectors() <= msi_num_capable_vectors(cap.msg_ctl));
+                assert!(
+                    cap.num_enabled_vectors()
+                        <= msi_num_capable_vectors(cap.msg_ctl)
+                );
             }
         }
     }

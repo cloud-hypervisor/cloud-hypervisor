@@ -12,23 +12,30 @@
 //! (rendezvous-channel). If spawning fails, the VM is returned to the caller in
 //! [`MigrationWorkerSpawnError`].
 
-use std::fmt::{self, Debug, Formatter};
+use std::fmt::Debug;
+use std::fmt::Formatter;
+use std::fmt::{self};
+use std::io;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{self};
+use std::thread;
 use std::thread::JoinHandle;
-use std::{io, thread};
 
 use event_monitor::event;
 use log::warn;
-use seccompiler::{BpfProgram, apply_filter};
+use seccompiler::BpfProgram;
+use seccompiler::apply_filter;
 use vmm_sys_util::eventfd::EventFd;
 
 use crate::Vmm;
 use crate::api::VmSendMigrationData;
 use crate::migration::MigrationError;
 use crate::migration::error::MigrationSendError;
-use crate::vm::{Vm, VmState};
+use crate::vm::Vm;
+use crate::vm::VmState;
 
 #[derive(thiserror::Error)]
 #[error("Migration worker could not be spawned: {spawn_error}")]
@@ -180,7 +187,9 @@ impl MigrationWorker {
                     .expect("thread should be waiting to receive VM");
                 inner_handle
             }
-            Err(e) => return Err(MigrationWorkerSpawnError { spawn_error: e, vm }),
+            Err(e) => {
+                return Err(MigrationWorkerSpawnError { spawn_error: e, vm });
+            }
         };
 
         Ok(MigrationWorkerHandle {

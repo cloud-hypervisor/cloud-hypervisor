@@ -2,12 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 
+use std::io;
 use std::os::fd::AsRawFd;
-use std::{io, result};
+use std::result;
 
 use super::super::SocketType;
 use super::super::packet::VsockPacket;
-use super::{Error, Result};
+use super::Error;
+use super::Result;
 
 pub(crate) type SendResult = result::Result<
     usize, /* bytes forwarded */

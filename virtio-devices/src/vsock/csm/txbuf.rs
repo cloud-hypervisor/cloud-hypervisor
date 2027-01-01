@@ -6,7 +6,9 @@ use std::cmp;
 use std::io::Write;
 use std::num::Wrapping;
 
-use super::{Error, Result, defs};
+use super::Error;
+use super::Result;
+use super::defs;
 
 pub(super) trait TxBufSource {
     fn copy_to_tx_buf(&self, offset: usize, dst: &mut [u8]) -> Result<()>;
@@ -21,9 +23,9 @@ impl TxBufSource for [u8] {
     }
 }
 
-/// A simple ring-buffer implementation, used by vsock connections to buffer TX (guest -> host)
-/// data.  Memory for this buffer is allocated lazily, since buffering will only be needed when
-/// the host can't read fast enough.
+/// A simple ring-buffer implementation, used by vsock connections to buffer TX
+/// (guest -> host) data.  Memory for this buffer is allocated lazily, since
+/// buffering will only be needed when the host can't read fast enough.
 pub(crate) struct TxBuf {
     /// The actual u8 buffer - only allocated after the first push.
     data: Option<Box<[u8]>>,
@@ -46,17 +48,23 @@ impl TxBuf {
         }
     }
 
-    /// Get the used length of this buffer - number of bytes that have been pushed in, but not
-    /// yet flushed out.
+    /// Get the used length of this buffer - number of bytes that have been
+    /// pushed in, but not yet flushed out.
     pub(crate) fn len(&self) -> usize {
         (self.head - self.tail).0 as usize
     }
 
     /// Push data from a copy source into the ring-buffer.
     ///
-    /// Either the entire length will be pushed to the ring-buffer, or none of it, if there
-    /// isn't enough room, in which case `Err(Error::TxBufFull)` is returned.
-    pub(super) fn push_from<S>(&mut self, src: &S, offset: usize, len: usize) -> Result<()>
+    /// Either the entire length will be pushed to the ring-buffer, or none of
+    /// it, if there isn't enough room, in which case
+    /// `Err(Error::TxBufFull)` is returned.
+    pub(super) fn push_from<S>(
+        &mut self,
+        src: &S,
+        offset: usize,
+        len: usize,
+    ) -> Result<()>
     where
         S: TxBufSource + ?Sized,
     {
@@ -76,23 +84,29 @@ impl TxBuf {
         // Buffer head, as an offset into the data slice.
         let head_ofs = self.head.0 as usize % Self::SIZE;
 
-        // Pushing to this buffer can take either one or two copies: - one copy, if the data
-        // fits between `head_ofs` and `Self::SIZE`; or - two copies, if the
-        // ring-buffer head wraps around.
+        // Pushing to this buffer can take either one or two copies: - one copy,
+        // if the data fits between `head_ofs` and `Self::SIZE`; or -
+        // two copies, if the ring-buffer head wraps around.
 
-        // First copy length: we can only go from the head offset up to the total buffer size.
+        // First copy length: we can only go from the head offset up to the
+        // total buffer size.
         let first_len = cmp::min(Self::SIZE - head_ofs, len);
-        src.copy_to_tx_buf(offset, &mut data[head_ofs..(head_ofs + first_len)])?;
+        src.copy_to_tx_buf(
+            offset,
+            &mut data[head_ofs..(head_ofs + first_len)],
+        )?;
 
-        // If the data didn't fit, the buffer head will wrap around, and pushing continues
-        // from the start of the buffer (`&self.data[0]`).
+        // If the data didn't fit, the buffer head will wrap around, and pushing
+        // continues from the start of the buffer (`&self.data[0]`).
         if first_len < len {
-            let offset = offset.checked_add(first_len).ok_or(Error::PktBufRead)?;
+            let offset =
+                offset.checked_add(first_len).ok_or(Error::PktBufRead)?;
             src.copy_to_tx_buf(offset, &mut data[..(len - first_len)])?;
         }
 
-        // Either way, we've just pushed exactly `len` bytes, so that's the amount by
-        // which the (wrapping) buffer head needs to move forward.
+        // Either way, we've just pushed exactly `len` bytes, so that's the
+        // amount by which the (wrapping) buffer head needs to move
+        // forward.
         self.head += Wrapping(len as u32);
 
         Ok(())
@@ -100,8 +114,8 @@ impl TxBuf {
 
     /// Flush the contents of the ring-buffer to a writable stream.
     ///
-    /// Return the number of bytes that have been transferred out of the ring-buffer and into
-    /// the writable stream.
+    /// Return the number of bytes that have been transferred out of the
+    /// ring-buffer and into the writable stream.
     pub(crate) fn flush_to<W>(&mut self, sink: &mut W) -> Result<usize>
     where
         W: Write,
@@ -115,38 +129,42 @@ impl TxBuf {
         let tail_ofs = self.tail.0 as usize % Self::SIZE;
 
         // Flushing the buffer can take either one or two writes:
-        // - one write, if the tail doesn't need to wrap around to reach the head; or
-        // - two writes, if the tail would wrap around: tail to slice end, then slice end to
-        //   head.
+        // - one write, if the tail doesn't need to wrap around to reach the
+        //   head; or
+        // - two writes, if the tail would wrap around: tail to slice end, then
+        //   slice end to head.
 
         // First write length: the lesser of tail to slice end, or tail to head.
         let len_to_write = cmp::min(Self::SIZE - tail_ofs, self.len());
 
-        // It's safe to unwrap here, since we've already checked if the buffer was empty.
+        // It's safe to unwrap here, since we've already checked if the buffer
+        // was empty.
         let data = self.data.as_ref().unwrap();
 
-        // Issue the first write and absorb any `WouldBlock` error (we can just try again
-        // later).
+        // Issue the first write and absorb any `WouldBlock` error (we can just
+        // try again later).
         let written = sink
             .write(&data[tail_ofs..(tail_ofs + len_to_write)])
             .map_err(Error::TxBufFlush)?;
 
-        // Move the buffer tail ahead by the amount (of bytes) we were able to flush out.
+        // Move the buffer tail ahead by the amount (of bytes) we were able to
+        // flush out.
         self.tail += Wrapping(written as u32);
 
-        // If we weren't able to flush out as much as we tried, there's no point in attempting
-        // our second write.
+        // If we weren't able to flush out as much as we tried, there's no point
+        // in attempting our second write.
         if written < len_to_write {
             return Ok(written);
         }
 
-        // Attempt our second write. This will return immediately if a second write isn't
-        // needed, since checking for an empty buffer is the first thing we do in this
-        // function.
+        // Attempt our second write. This will return immediately if a second
+        // write isn't needed, since checking for an empty buffer is the
+        // first thing we do in this function.
         //
-        // Interesting corner case: if we've already written some data in the first pass,
-        // and then the second write fails, we will consider the flush action a success
-        // and return the number of bytes written in the first pass.
+        // Interesting corner case: if we've already written some data in the
+        // first pass, and then the second write fails, we will consider
+        // the flush action a success and return the number of bytes
+        // written in the first pass.
         Ok(written + self.flush_to(sink).unwrap_or(0))
     }
 
@@ -157,9 +175,10 @@ impl TxBuf {
 
     /// Push a byte slice onto the ring-buffer.
     ///
-    /// A thin convenience wrapper around `push_from`, used only by the unit tests to push a
-    /// plain slice without having to spell out the offset and length. Production code pushes
-    /// directly from a packet buffer via `push_from`.
+    /// A thin convenience wrapper around `push_from`, used only by the unit
+    /// tests to push a plain slice without having to spell out the offset
+    /// and length. Production code pushes directly from a packet buffer via
+    /// `push_from`.
     #[cfg(test)]
     pub(crate) fn push(&mut self, src: &[u8]) -> Result<()> {
         self.push_from(src, 0, src.len())
@@ -168,7 +187,9 @@ impl TxBuf {
 
 #[cfg(test)]
 mod tests {
-    use std::io::{Error as IoError, ErrorKind, Result as IoResult};
+    use std::io::Error as IoError;
+    use std::io::ErrorKind;
+    use std::io::Result as IoResult;
 
     use super::*;
 
@@ -194,7 +215,8 @@ mod tests {
             if self.err.is_some() {
                 return Err(self.err.take().unwrap());
             }
-            let len_to_push = cmp::min(self.capacity - self.data.len(), src.len());
+            let len_to_push =
+                cmp::min(self.capacity - self.data.len(), src.len());
             self.data.extend_from_slice(&src[..len_to_push]);
             Ok(len_to_push)
         }
@@ -287,7 +309,11 @@ mod tests {
         let io_err = IoError::from_raw_os_error(EACCESS);
         sink.set_err(io_err);
         match txbuf.flush_to(&mut sink) {
-            Err(Error::TxBufFlush(ref err)) if err.kind() == ErrorKind::PermissionDenied => (),
+            Err(Error::TxBufFlush(ref err))
+                if err.kind() == ErrorKind::PermissionDenied =>
+            {
+                ()
+            }
             other => panic!("Unexpected result: {other:?}"),
         }
     }

@@ -3,27 +3,60 @@
 
 use std::assert_matches;
 use std::collections::BTreeSet;
-use std::fs::{File, read_dir};
-use std::io::{self, ErrorKind, Read, Write};
+use std::fs::File;
+use std::fs::read_dir;
+use std::io::ErrorKind;
+use std::io::Read;
+use std::io::Write;
+use std::io::{self};
 use std::iter::once;
-use std::mem::{MaybeUninit, size_of};
+use std::mem::MaybeUninit;
+use std::mem::size_of;
 use std::os::unix::prelude::*;
 use std::process::exit;
 use std::ptr::null_mut;
 use std::sync::OnceLock;
 
 use arch::_NSIG;
-use libc::{
-    EINVAL, ENOSYS, ENOTTY, O_CLOEXEC, POLLERR, SIG_DFL, SIG_SETMASK, SIGCHLD, SIGWINCH,
-    STDERR_FILENO, SYS_close_range, TIOCSCTTY, c_int, c_void, close, fork, getpgrp, ioctl, pipe2,
-    poll, pollfd, setsid, sigemptyset, siginfo_t, signal, sigprocmask, syscall, tcgetpgrp,
-    tcsetpgrp,
-};
-use seccompiler::{BpfProgramRef, SeccompAction, apply_filter};
+use libc::EINVAL;
+use libc::ENOSYS;
+use libc::ENOTTY;
+use libc::O_CLOEXEC;
+use libc::POLLERR;
+use libc::SIG_DFL;
+use libc::SIG_SETMASK;
+use libc::SIGCHLD;
+use libc::SIGWINCH;
+use libc::STDERR_FILENO;
+use libc::SYS_close_range;
+use libc::TIOCSCTTY;
+use libc::c_int;
+use libc::c_void;
+use libc::close;
+use libc::fork;
+use libc::getpgrp;
+use libc::ioctl;
+use libc::pipe2;
+use libc::poll;
+use libc::pollfd;
+use libc::setsid;
+use libc::sigemptyset;
+use libc::siginfo_t;
+use libc::signal;
+use libc::sigprocmask;
+use libc::syscall;
+use libc::tcgetpgrp;
+use libc::tcsetpgrp;
+use seccompiler::BpfProgramRef;
+use seccompiler::SeccompAction;
+use seccompiler::apply_filter;
 use vmm_sys_util::signal::register_signal_handler;
 
-use crate::clone3::{CLONE_CLEAR_SIGHAND, clone_args, clone3};
-use crate::seccomp_filters::{Thread, get_seccomp_filter};
+use crate::clone3::CLONE_CLEAR_SIGHAND;
+use crate::clone3::clone_args;
+use crate::clone3::clone3;
+use crate::seccomp_filters::Thread;
+use crate::seccomp_filters::get_seccomp_filter;
 
 // The tty file descriptor is stored in a global variable so it
 // can be accessed by a signal handler.
@@ -44,7 +77,11 @@ fn notify() {
     }
 }
 
-extern "C" fn sigwinch_handler(_signo: c_int, _info: *mut siginfo_t, _unused: *mut c_void) {
+extern "C" fn sigwinch_handler(
+    _signo: c_int,
+    _info: *mut siginfo_t,
+    _unused: *mut c_void,
+) {
     notify();
 }
 
@@ -116,7 +153,9 @@ unsafe fn close_unused_fds(keep_fds: &mut [RawFd]) {
             let e = io::Error::last_os_error();
             if e.raw_os_error() == Some(ENOSYS) {
                 // SAFETY: FDs are valid
-                return unsafe { close_fds_fallback(&keep_fds.iter().copied().collect()) };
+                return unsafe {
+                    close_fds_fallback(&keep_fds.iter().copied().collect())
+                };
             }
 
             panic!("close_range: {e}");
@@ -161,7 +200,11 @@ fn set_foreground_process_group(tty: &File) -> io::Result<()> {
     Ok(())
 }
 
-fn sigwinch_listener_main(seccomp_filter: BpfProgramRef, tx: File, tty: File) -> ! {
+fn sigwinch_listener_main(
+    seccomp_filter: BpfProgramRef,
+    tx: File,
+    tty: File,
+) -> ! {
     // SAFETY: any references to these file descriptors are
     // unreachable, because this function never returns.
     unsafe {
@@ -242,7 +285,10 @@ unsafe fn clone_clear_sighand() -> io::Result<u64> {
     Ok(r.try_into().unwrap())
 }
 
-fn start_sigwinch_listener(seccomp_filter: BpfProgramRef, tty_sub: File) -> io::Result<File> {
+fn start_sigwinch_listener(
+    seccomp_filter: BpfProgramRef,
+    tty_sub: File,
+) -> io::Result<File> {
     let mut pipe = [-1; 2];
     // SAFETY: FFI call with valid arguments
     if unsafe { pipe2(pipe.as_mut_ptr(), O_CLOEXEC) } == -1 {
@@ -271,9 +317,12 @@ pub(crate) fn listen_for_sigwinch_on_tty(
     pty_sub: File,
     seccomp_action: &SeccompAction,
 ) -> io::Result<File> {
-    let seccomp_filter = get_seccomp_filter(seccomp_action, Thread::PtyForeground, None).unwrap();
+    let seccomp_filter =
+        get_seccomp_filter(seccomp_action, Thread::PtyForeground, None)
+            .unwrap();
 
-    let console_resize_pipe = start_sigwinch_listener(&seccomp_filter, pty_sub)?;
+    let console_resize_pipe =
+        start_sigwinch_listener(&seccomp_filter, pty_sub)?;
 
     Ok(console_resize_pipe)
 }

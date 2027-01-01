@@ -8,13 +8,19 @@ use std::sync::Arc;
 
 use vmm_sys_util::eventfd::EventFd;
 
-use super::common::{cow_write_sync, deallocate_range_result, scatter_read_sync};
+use super::common::cow_write_sync;
+use super::common::deallocate_range_result;
+use super::common::scatter_read_sync;
 use super::decoder::Decoder;
-use super::metadata::{BackingRead, QcowMetadata};
+use super::metadata::BackingRead;
+use super::metadata::QcowMetadata;
 use super::qcow_raw_file::QcowRawFile;
-use crate::async_io::{
-    AsyncIo, AsyncIoCompletion, AsyncIoError, AsyncIoOperation, AsyncIoResult, CompletionCommon,
-};
+use crate::async_io::AsyncIo;
+use crate::async_io::AsyncIoCompletion;
+use crate::async_io::AsyncIoError;
+use crate::async_io::AsyncIoOperation;
+use crate::async_io::AsyncIoResult;
+use crate::async_io::CompletionCommon;
 
 pub(super) struct QcowSync {
     metadata: Arc<QcowMetadata>,
@@ -45,7 +51,10 @@ impl QcowSync {
         }
     }
 
-    fn read_operation(&mut self, op: &mut AsyncIoOperation) -> AsyncIoResult<usize> {
+    fn read_operation(
+        &mut self,
+        op: &mut AsyncIoOperation,
+    ) -> AsyncIoResult<usize> {
         let address = op.offset() as u64;
         let total_len = op.total_len();
 
@@ -73,7 +82,10 @@ impl AsyncIo for QcowSync {
         self.completions.notifier()
     }
 
-    fn submit_data_operation(&mut self, mut op: AsyncIoOperation) -> AsyncIoResult<()> {
+    fn submit_data_operation(
+        &mut self,
+        mut op: AsyncIoOperation,
+    ) -> AsyncIoResult<()> {
         let total_len = if op.is_read() {
             self.read_operation(&mut op)?
         } else {
@@ -104,7 +116,12 @@ impl AsyncIo for QcowSync {
         self.completions.next_completed()
     }
 
-    fn punch_hole(&mut self, offset: u64, length: u64, user_data: u64) -> AsyncIoResult<()> {
+    fn punch_hole(
+        &mut self,
+        offset: u64,
+        length: u64,
+        user_data: u64,
+    ) -> AsyncIoResult<()> {
         let result = deallocate_range_result(
             &self.metadata,
             &mut self.data_file,
@@ -119,7 +136,12 @@ impl AsyncIo for QcowSync {
         Ok(())
     }
 
-    fn write_zeroes(&mut self, offset: u64, length: u64, user_data: u64) -> AsyncIoResult<()> {
+    fn write_zeroes(
+        &mut self,
+        offset: u64,
+        length: u64,
+        user_data: u64,
+    ) -> AsyncIoResult<()> {
         let result = deallocate_range_result(
             &self.metadata,
             &mut self.data_file,
@@ -137,32 +159,52 @@ impl AsyncIo for QcowSync {
 
 #[cfg(test)]
 mod tests {
-    use std::fs::{File, OpenOptions, create_dir, read};
+    use std::assert_matches;
+    use std::env;
+    use std::fs::File;
+    use std::fs::OpenOptions;
+    use std::fs::create_dir;
+    use std::fs::read;
     use std::io::Write;
-    use std::os::unix::fs::{FileExt, MetadataExt};
+    use std::os::unix::fs::FileExt;
+    use std::os::unix::fs::MetadataExt;
     use std::path::Path;
-    use std::sync::{Arc, Barrier};
-    use std::{assert_matches, env, thread};
+    use std::sync::Arc;
+    use std::sync::Barrier;
+    use std::thread;
 
-    use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
+    use vm_memory::Bytes;
+    use vm_memory::GuestAddress;
+    use vm_memory::GuestMemoryMmap;
     use vmm_sys_util::tempdir::TempDir;
     use vmm_sys_util::tempfile::TempFile;
 
-    use super::super::test_util::{DiskOptions, TestImage};
+    use super::super::test_util::DiskOptions;
+    use super::super::test_util::TestImage;
     use super::*;
     use crate::aligned_file::AlignedFile;
-    use crate::async_io::{AsyncIoCompletion, GuestMemoryTarget, OwnedIoBuffer};
-    use crate::disk_file::{AsyncDiskFile, DiskSize, MetadataSync, Resizable};
+    use crate::async_io::AsyncIoCompletion;
+    use crate::async_io::GuestMemoryTarget;
+    use crate::async_io::OwnedIoBuffer;
+    use crate::disk_file::AsyncDiskFile;
+    use crate::disk_file::DiskSize;
+    use crate::disk_file::MetadataSync;
+    use crate::disk_file::Resizable;
     use crate::error::BlockErrorKind;
     use crate::formats::qcow;
+    use crate::formats::qcow::BackingFileConfig;
+    use crate::formats::qcow::Error as QcowError;
+    use crate::formats::qcow::ImageType;
+    use crate::formats::qcow::QcowDisk;
+    use crate::formats::qcow::QcowHeader;
+    use crate::formats::qcow::QcowTempDisk;
     use crate::formats::qcow::common::apply_dealloc_action;
-    use crate::formats::qcow::metadata::{ClusterReadMapping, DeallocAction};
-    use crate::formats::qcow::test_util::{
-        compress_allocated_clusters, header_field, read_u64_at, write_u64_at,
-    };
-    use crate::formats::qcow::{
-        BackingFileConfig, Error as QcowError, ImageType, QcowDisk, QcowHeader, QcowTempDisk,
-    };
+    use crate::formats::qcow::metadata::ClusterReadMapping;
+    use crate::formats::qcow::metadata::DeallocAction;
+    use crate::formats::qcow::test_util::compress_allocated_clusters;
+    use crate::formats::qcow::test_util::header_field;
+    use crate::formats::qcow::test_util::read_u64_at;
+    use crate::formats::qcow::test_util::write_u64_at;
     use crate::test_util::require_direct_io;
     use crate::test_util::shared::QemuImgCommand;
 
@@ -174,7 +216,8 @@ mod tests {
     const TEST_OUT_OF_BOUNDS_CLUSTER: u64 = 0x0000_2000_0000_0000;
 
     fn first_l2_entry_offset(file: &mut File) -> u64 {
-        let l1_table_offset = read_u64_at(file, header_field::L1_TABLE_OFFSET as u64);
+        let l1_table_offset =
+            read_u64_at(file, header_field::L1_TABLE_OFFSET as u64);
         let l1_entry = read_u64_at(file, l1_table_offset);
         let l2_table_addr = l1_entry & TEST_L1_L2_ADDR_MASK;
         assert_ne!(l2_table_addr, 0);
@@ -217,7 +260,9 @@ mod tests {
                 .unwrap()
                 .into_tempfile()
         } else {
-            let tmp_disk = QcowTempDisk::new(file_size, None, false, sparse, false).unwrap();
+            let tmp_disk =
+                QcowTempDisk::new(file_size, None, false, sparse, false)
+                    .unwrap();
             tmp_disk.disk().write_all_at(offset, data);
             tmp_disk.into_tempfile()
         };
@@ -247,9 +292,15 @@ mod tests {
             path: backing_path,
             format: Some(ImageType::Raw),
         };
-        let overlay_temp = QcowTempDisk::new(file_size, Some(&backing_config), false, true, false)
-            .unwrap()
-            .into_tempfile();
+        let overlay_temp = QcowTempDisk::new(
+            file_size,
+            Some(&backing_config),
+            false,
+            true,
+            false,
+        )
+        .unwrap()
+        .into_tempfile();
 
         let disk = QcowDisk::new(
             overlay_temp.as_file().try_clone().unwrap(),
@@ -317,10 +368,13 @@ mod tests {
         let ranges_count = libc::UIO_MAXIOV as usize + 1;
         let total = ranges_count * chunk;
         let data: Vec<u8> = (0..total).map(|i| (i % 251) as u8).collect();
-        let (_tmp, disk) = create_disk_with_data(65536 * 4, &data, 0, true, false);
+        let (_tmp, disk) =
+            create_disk_with_data(65536 * 4, &data, 0, true, false);
 
-        let mem =
-            Arc::new(GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), total)]).unwrap());
+        let mem = Arc::new(
+            GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), total)])
+                .unwrap(),
+        );
         let ranges: Vec<(GuestAddress, u32)> = (0..ranges_count)
             .map(|i| (GuestAddress((i * chunk) as u64), chunk as u32))
             .collect();
@@ -343,7 +397,8 @@ mod tests {
     fn relocated_metadata_clusters_are_reused() {
         const CL: u64 = 65536;
         let virtual_size = 512 * 1024 * 1024; // one L2 table
-        let (temp, disk) = create_disk_with_data(virtual_size, &[], 0, false, false);
+        let (temp, disk) =
+            create_disk_with_data(virtual_size, &[], 0, false, false);
         let n: u64 = 400;
 
         for i in 0..n {
@@ -353,7 +408,8 @@ mod tests {
         }
 
         temp.as_file().sync_all().unwrap();
-        let committed = (temp.as_file().metadata().unwrap().blocks() * 512) / CL;
+        let committed =
+            (temp.as_file().metadata().unwrap().blocks() * 512) / CL;
         // Before the fix committed grew to ~2 * n.
         assert!(
             committed <= n + 64,
@@ -378,7 +434,8 @@ mod tests {
     fn freed_clusters_are_tracked_in_free_list() {
         const CL: u64 = 65536;
         let virtual_size = 512 * 1024 * 1024;
-        let (temp, disk) = create_disk_with_data(virtual_size, &[], 0, false, false);
+        let (temp, disk) =
+            create_disk_with_data(virtual_size, &[], 0, false, false);
         let n: u64 = 400;
 
         for i in 0..n {
@@ -408,7 +465,8 @@ mod tests {
     fn reopen_discovers_no_stranded_clusters() {
         const CL: u64 = 65536;
         let virtual_size = 512 * 1024 * 1024;
-        let (temp, disk) = create_disk_with_data(virtual_size, &[], 0, false, false);
+        let (temp, disk) =
+            create_disk_with_data(virtual_size, &[], 0, false, false);
         let n: u64 = 400;
 
         for i in 0..n {
@@ -444,7 +502,8 @@ mod tests {
         // Just over 2 GiB, so the file spans two refcount blocks.
         const HOST_SIZE: u64 = (2 << 30) + 64 * CL;
         let virtual_size = 1 << 30;
-        let (temp, disk) = create_disk_with_data(virtual_size, &[], 0, true, false);
+        let (temp, disk) =
+            create_disk_with_data(virtual_size, &[], 0, true, false);
         drop(disk);
         temp.as_file().set_len(HOST_SIZE).unwrap();
         let disk = QcowDisk::new(
@@ -469,7 +528,8 @@ mod tests {
             async_write(&disk, offset, &vec![i as u8; CL as usize]);
             written.push(offset);
             if i % 3 == 0 {
-                let victim = written.swap_remove((next() % written.len() as u64) as usize);
+                let victim = written
+                    .swap_remove((next() % written.len() as u64) as usize);
                 let mut async_io = disk.create_async_io(1).unwrap();
                 async_io.punch_hole(victim, CL, 3).unwrap();
                 assert_eq!(next_completion(async_io.as_mut()), (3, 0));
@@ -495,7 +555,8 @@ mod tests {
     #[test]
     fn freed_l1_table_clusters_are_tracked() {
         const CL: u64 = 65536;
-        let (temp, mut disk) = create_disk_with_data(1 << 30, &[], 0, true, false);
+        let (temp, mut disk) =
+            create_disk_with_data(1 << 30, &[], 0, true, false);
         // 2 GiB needs a larger L1 table than 1 GiB.
         disk.resize(2 << 30).unwrap();
 
@@ -519,7 +580,8 @@ mod tests {
     fn write_visible_after_sync_metadata_and_reopen() {
         const CL: u64 = 65536;
         let virtual_size = 512 * 1024 * 1024;
-        let (temp, disk) = create_disk_with_data(virtual_size, &[], 0, false, false);
+        let (temp, disk) =
+            create_disk_with_data(virtual_size, &[], 0, false, false);
         let pattern = vec![0xA5u8; CL as usize];
         async_write(&disk, 0, &pattern);
 
@@ -555,7 +617,8 @@ mod tests {
     #[test]
     fn test_qcow_sync_rejects_out_of_bounds_allocated_l2_entry_on_read() {
         let data = vec![0x5a; 4096];
-        let (temp_file, disk) = create_disk_with_data(100 * 1024 * 1024, &data, 0, true, false);
+        let (temp_file, disk) =
+            create_disk_with_data(100 * 1024 * 1024, &data, 0, true, false);
         let mut file = temp_file.as_file().try_clone().unwrap();
 
         set_first_l2_entry(
@@ -569,7 +632,9 @@ mod tests {
             .expect_err("out-of-bounds allocated L2 entry must fail");
 
         match err {
-            AsyncIoError::ReadVectored(e) => assert_eq!(e.raw_os_error(), Some(libc::EIO)),
+            AsyncIoError::ReadVectored(e) => {
+                assert_eq!(e.raw_os_error(), Some(libc::EIO))
+            }
             other => panic!("unexpected error: {other:?}"),
         }
         assert!(
@@ -581,7 +646,8 @@ mod tests {
     #[test]
     fn test_qcow_sync_rejects_out_of_bounds_allocated_l2_entry_on_write() {
         let data = vec![0x5a; 4096];
-        let (temp_file, disk) = create_disk_with_data(100 * 1024 * 1024, &data, 0, true, false);
+        let (temp_file, disk) =
+            create_disk_with_data(100 * 1024 * 1024, &data, 0, true, false);
         let mut file = temp_file.as_file().try_clone().unwrap();
 
         set_first_l2_entry(
@@ -596,7 +662,9 @@ mod tests {
             .expect_err("out-of-bounds allocated L2 entry must fail");
 
         match err {
-            AsyncIoError::WriteVectored(e) => assert_eq!(e.raw_os_error(), Some(libc::EIO)),
+            AsyncIoError::WriteVectored(e) => {
+                assert_eq!(e.raw_os_error(), Some(libc::EIO))
+            }
             other => panic!("unexpected error: {other:?}"),
         }
         assert!(
@@ -609,7 +677,13 @@ mod tests {
     fn test_qcow_async_punch_hole_completion() {
         let data = vec![0xDD; 128 * 1024];
         let offset = 0u64;
-        let (_temp, disk) = create_disk_with_data(100 * 1024 * 1024, &data, offset, true, false);
+        let (_temp, disk) = create_disk_with_data(
+            100 * 1024 * 1024,
+            &data,
+            offset,
+            true,
+            false,
+        );
 
         let mut async_io = disk.create_async_io(1).unwrap();
         async_io.punch_hole(offset, data.len() as u64, 100).unwrap();
@@ -629,7 +703,13 @@ mod tests {
     fn test_qcow_async_write_zeroes_completion() {
         let data = vec![0xEE; 256 * 1024];
         let offset = 64 * 1024u64;
-        let (_temp, disk) = create_disk_with_data(100 * 1024 * 1024, &data, offset, true, false);
+        let (_temp, disk) = create_disk_with_data(
+            100 * 1024 * 1024,
+            &data,
+            offset,
+            true,
+            false,
+        );
 
         let mut async_io = disk.create_async_io(1).unwrap();
         async_io
@@ -664,7 +744,9 @@ mod tests {
             (false, Some(backing_path)),
             (true, Some(backing_path)),
         ] {
-            let header = QcowHeader::create_for_size_and_path(2, file_size, backing).unwrap();
+            let header =
+                QcowHeader::create_for_size_and_path(2, file_size, backing)
+                    .unwrap();
             let temp = TestImage::from_header(&header);
             let open = || {
                 temp.open_with(DiskOptions {
@@ -707,11 +789,14 @@ mod tests {
     fn test_write_zeroes_compressed_entry_checks_compressed_before_zero_bit() {
         let cluster_size = 1u64 << 16;
         let data = vec![0xEE; cluster_size as usize];
-        let (temp, disk) = create_disk_with_data(100 * 1024 * 1024, &data, 0, true, false);
+        let (temp, disk) =
+            create_disk_with_data(100 * 1024 * 1024, &data, 0, true, false);
         drop(disk);
 
         compress_allocated_clusters(&mut temp.as_file().try_clone().unwrap());
-        set_low_bit_on_first_compressed_l2_entry(&mut temp.as_file().try_clone().unwrap());
+        set_low_bit_on_first_compressed_l2_entry(
+            &mut temp.as_file().try_clone().unwrap(),
+        );
 
         let disk = QcowDisk::new(
             temp.as_file().try_clone().unwrap(),
@@ -741,7 +826,8 @@ mod tests {
     #[test]
     fn test_qcow_async_multiple_operations() {
         let data = vec![0xFF; 64 * 1024];
-        let (_temp, _) = create_disk_with_data(100 * 1024 * 1024, &[], 0, true, false);
+        let (_temp, _) =
+            create_disk_with_data(100 * 1024 * 1024, &[], 0, true, false);
 
         // Populate four 64 KiB regions at 128 KiB strides so the subsequent
         // punch_hole calls have allocated clusters to operate on.
@@ -788,10 +874,17 @@ mod tests {
 
     #[test]
     fn test_qcow_disk_sync_punch_hole_with_create_async_io() {
-        // Simulates the real usage pattern of write data, punch hole, then read back.
+        // Simulates the real usage pattern of write data, punch hole, then read
+        // back.
         let data = vec![0xCD; 64 * 1024]; // one cluster
         let offset = 1024 * 1024u64; // 1MB offset
-        let (_temp, disk) = create_disk_with_data(100 * 1024 * 1024, &data, offset, true, false);
+        let (_temp, disk) = create_disk_with_data(
+            100 * 1024 * 1024,
+            &data,
+            offset,
+            true,
+            false,
+        );
 
         // Punch hole to simulate DISCARD
         let mut async_io1 = disk.create_async_io(1).unwrap();
@@ -810,7 +903,8 @@ mod tests {
     }
 
     fn test_qcow_async_read_write_roundtrip_impl(direct_io: bool) {
-        let (_temp, disk) = create_disk_with_data(100 * 1024 * 1024, &[], 0, true, direct_io);
+        let (_temp, disk) =
+            create_disk_with_data(100 * 1024 * 1024, &[], 0, true, direct_io);
 
         let data = vec![0x42u8; 64 * 1024];
         let offset = 0u64;
@@ -840,7 +934,8 @@ mod tests {
 
     fn test_qcow_async_read_unallocated_impl(direct_io: bool) {
         // Reading from an unallocated region should return zeros.
-        let (_temp, disk) = create_disk_with_data(100 * 1024 * 1024, &[], 0, true, direct_io);
+        let (_temp, disk) =
+            create_disk_with_data(100 * 1024 * 1024, &[], 0, true, direct_io);
         let read_buf = async_read(&disk, 0, 64 * 1024);
         assert!(
             read_buf.iter().all(|&b| b == 0),
@@ -859,9 +954,11 @@ mod tests {
     }
 
     fn test_qcow_async_cross_cluster_read_write_impl(direct_io: bool) {
-        let (_temp, disk) = create_disk_with_data(100 * 1024 * 1024, &[], 0, true, direct_io);
+        let (_temp, disk) =
+            create_disk_with_data(100 * 1024 * 1024, &[], 0, true, direct_io);
 
-        // Default cluster size is 64KB. Write 96KB starting at 32KB to cross the boundary.
+        // Default cluster size is 64KB. Write 96KB starting at 32KB to cross
+        // the boundary.
         let data: Vec<u8> = (0..96 * 1024).map(|i| (i % 251) as u8).collect();
         let offset = 32 * 1024u64;
 
@@ -892,7 +989,8 @@ mod tests {
         let backing_temp = TempFile::new().unwrap();
         let cluster_size = 1u64 << 16;
         let file_size = cluster_size * 4;
-        let pattern: Vec<u8> = (0..file_size as usize).map(|i| (i % 251) as u8).collect();
+        let pattern: Vec<u8> =
+            (0..file_size as usize).map(|i| (i % 251) as u8).collect();
         backing_temp.as_file().write_all(&pattern).unwrap();
         backing_temp.as_file().sync_all().unwrap();
         let backing_path = backing_temp.as_path().to_str().unwrap().to_string();
@@ -901,9 +999,15 @@ mod tests {
             path: backing_path,
             format: Some(ImageType::Raw),
         };
-        let overlay_temp = QcowTempDisk::new(file_size, Some(&backing_config), false, true, false)
-            .unwrap()
-            .into_tempfile();
+        let overlay_temp = QcowTempDisk::new(
+            file_size,
+            Some(&backing_config),
+            false,
+            true,
+            false,
+        )
+        .unwrap()
+        .into_tempfile();
 
         let file = overlay_temp.as_file().try_clone().unwrap();
         let disk = QcowDisk::new(file, direct_io, true, true, false).unwrap();
@@ -958,7 +1062,11 @@ mod tests {
         backing_file.sync_all().unwrap();
     }
 
-    fn create_qcow2_overlay(overlay_path: &Path, backing_path: &str, file_size: u64) {
+    fn create_qcow2_overlay(
+        overlay_path: &Path,
+        backing_path: &str,
+        file_size: u64,
+    ) {
         let file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -973,7 +1081,11 @@ mod tests {
         qcow::create_image(&file, file_size, Some(&backing_config)).unwrap();
     }
 
-    fn create_qcow2_overlay_header(overlay_path: &Path, backing_path: &str, file_size: u64) {
+    fn create_qcow2_overlay_header(
+        overlay_path: &Path,
+        backing_path: &str,
+        file_size: u64,
+    ) {
         let file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -981,8 +1093,12 @@ mod tests {
             .truncate(true)
             .open(overlay_path)
             .unwrap();
-        let header =
-            QcowHeader::create_for_size_and_path(3, file_size, Some(backing_path)).unwrap();
+        let header = QcowHeader::create_for_size_and_path(
+            3,
+            file_size,
+            Some(backing_path),
+        )
+        .unwrap();
         let raw = AlignedFile::new(file, false);
         header.write_to(&raw).unwrap();
         raw.sync_all().unwrap();
@@ -998,13 +1114,20 @@ mod tests {
         let overlay_path = test_dir.as_path().join("overlay.qcow2");
         let cluster_size = 1u64 << 16;
         let file_size = cluster_size * 2;
-        let pattern: Vec<u8> = (0..file_size as usize).map(|i| (i % 251) as u8).collect();
+        let pattern: Vec<u8> =
+            (0..file_size as usize).map(|i| (i % 251) as u8).collect();
 
         create_raw_backing(&backing_path, &pattern);
         create_qcow2_overlay(&overlay_path, "backing.raw", file_size);
 
-        let disk =
-            QcowDisk::new(File::open(&overlay_path).unwrap(), false, true, true, false).unwrap();
+        let disk = QcowDisk::new(
+            File::open(&overlay_path).unwrap(),
+            false,
+            true,
+            true,
+            false,
+        )
+        .unwrap();
 
         let buf = async_read(&disk, 0, cluster_size as usize);
         assert_eq!(
@@ -1023,8 +1146,14 @@ mod tests {
 
         create_qcow2_overlay_header(&overlay_path, "missing.raw", file_size);
 
-        let err = QcowDisk::new(File::open(&overlay_path).unwrap(), false, true, true, false)
-            .unwrap_err();
+        let err = QcowDisk::new(
+            File::open(&overlay_path).unwrap(),
+            false,
+            true,
+            true,
+            false,
+        )
+        .unwrap_err();
         assert_matches!(err.kind(), BlockErrorKind::Io);
 
         let expected_path = test_dir
@@ -1052,13 +1181,24 @@ mod tests {
         let overlay_path = overlay_dir.join("overlay.qcow2");
         let cluster_size = 1u64 << 16;
         let file_size = cluster_size * 2;
-        let pattern: Vec<u8> = (0..file_size as usize).map(|i| (i % 251) as u8).collect();
+        let pattern: Vec<u8> =
+            (0..file_size as usize).map(|i| (i % 251) as u8).collect();
 
         create_raw_backing(&backing_path, &pattern);
-        create_qcow2_overlay(&overlay_path, "../sibling/backing.raw", file_size);
+        create_qcow2_overlay(
+            &overlay_path,
+            "../sibling/backing.raw",
+            file_size,
+        );
 
-        let disk =
-            QcowDisk::new(File::open(&overlay_path).unwrap(), false, true, true, false).unwrap();
+        let disk = QcowDisk::new(
+            File::open(&overlay_path).unwrap(),
+            false,
+            true,
+            true,
+            false,
+        )
+        .unwrap();
 
         let buf = async_read(&disk, 0, cluster_size as usize);
         assert_eq!(
@@ -1075,13 +1215,24 @@ mod tests {
         let overlay_path = test_dir.as_path().join("overlay.qcow2");
         let cluster_size = 1u64 << 16;
         let file_size = cluster_size * 2;
-        let pattern: Vec<u8> = (0..file_size as usize).map(|i| (i % 251) as u8).collect();
+        let pattern: Vec<u8> =
+            (0..file_size as usize).map(|i| (i % 251) as u8).collect();
 
         create_raw_backing(&backing_path, &pattern);
-        create_qcow2_overlay(&overlay_path, backing_path.to_str().unwrap(), file_size);
+        create_qcow2_overlay(
+            &overlay_path,
+            backing_path.to_str().unwrap(),
+            file_size,
+        );
 
-        let disk =
-            QcowDisk::new(File::open(&overlay_path).unwrap(), false, true, true, false).unwrap();
+        let disk = QcowDisk::new(
+            File::open(&overlay_path).unwrap(),
+            false,
+            true,
+            true,
+            false,
+        )
+        .unwrap();
 
         let buf = async_read(&disk, 0, cluster_size as usize);
         assert_eq!(
@@ -1099,29 +1250,40 @@ mod tests {
 
         {
             let file = overlay_temp.as_file().try_clone().unwrap();
-            let header =
-                QcowHeader::create_for_size_and_path(3, file_size, Some("missing.raw")).unwrap();
+            let header = QcowHeader::create_for_size_and_path(
+                3,
+                file_size,
+                Some("missing.raw"),
+            )
+            .unwrap();
             let raw = AlignedFile::new(file, false);
             header.write_to(&raw).unwrap();
             raw.sync_all().unwrap();
         }
 
         let overlay_file = overlay_temp.into_file();
-        let err = QcowDisk::new(overlay_file, false, true, true, false).unwrap_err();
+        let err =
+            QcowDisk::new(overlay_file, false, true, true, false).unwrap_err();
         assert_matches!(err.kind(), BlockErrorKind::Io);
 
         match err.downcast_ref::<QcowError>() {
-            Some(QcowError::BackingFileIo(path, _)) => assert_eq!(path, "missing.raw"),
+            Some(QcowError::BackingFileIo(path, _)) => {
+                assert_eq!(path, "missing.raw")
+            }
             other => panic!("unexpected error: {other:?}"),
         }
     }
 
-    fn test_write_zeroes_unallocated_overlay_with_backing_must_read_zero_impl(direct_io: bool) {
+    fn test_write_zeroes_unallocated_overlay_with_backing_must_read_zero_impl(
+        direct_io: bool,
+    ) {
         let cluster_size = 1u64 << 16;
         let file_size = cluster_size * 4;
         let offset = cluster_size;
         let (_backing_temp, _overlay_temp, disk) =
-            create_overlay_disk_with_raw_backing_pattern(file_size, 0xAB, direct_io);
+            create_overlay_disk_with_raw_backing_pattern(
+                file_size, 0xAB, direct_io,
+            );
 
         let mut async_io = disk.create_async_io(1).unwrap();
         async_io.write_zeroes(offset, cluster_size, 42).unwrap();
@@ -1139,12 +1301,17 @@ mod tests {
 
     #[test]
     fn test_write_zeroes_unallocated_overlay_with_backing_must_read_zero() {
-        test_write_zeroes_unallocated_overlay_with_backing_must_read_zero_impl(false);
+        test_write_zeroes_unallocated_overlay_with_backing_must_read_zero_impl(
+            false,
+        );
     }
 
     #[test]
-    fn test_write_zeroes_unallocated_overlay_with_backing_must_read_zero_direct_io() {
-        test_write_zeroes_unallocated_overlay_with_backing_must_read_zero_impl(true);
+    fn test_write_zeroes_unallocated_overlay_with_backing_must_read_zero_direct_io()
+     {
+        test_write_zeroes_unallocated_overlay_with_backing_must_read_zero_impl(
+            true,
+        );
     }
 
     fn test_partial_write_after_write_zeroes_must_not_reintroduce_backing_data_impl(
@@ -1156,7 +1323,9 @@ mod tests {
         let patch_offset = 0x4000usize;
         let patch_len = 0x1000usize;
         let (_backing_temp, _overlay_temp, disk) =
-            create_overlay_disk_with_raw_backing_pattern(file_size, 0xAB, direct_io);
+            create_overlay_disk_with_raw_backing_pattern(
+                file_size, 0xAB, direct_io,
+            );
 
         let mut async_io = disk.create_async_io(1).unwrap();
         async_io.write_zeroes(offset, cluster_size, 42).unwrap();
@@ -1178,12 +1347,14 @@ mod tests {
     }
 
     #[test]
-    fn test_partial_write_after_write_zeroes_must_not_reintroduce_backing_data() {
+    fn test_partial_write_after_write_zeroes_must_not_reintroduce_backing_data()
+    {
         test_partial_write_after_write_zeroes_must_not_reintroduce_backing_data_impl(false);
     }
 
     #[test]
-    fn test_partial_write_after_write_zeroes_must_not_reintroduce_backing_data_direct_io() {
+    fn test_partial_write_after_write_zeroes_must_not_reintroduce_backing_data_direct_io()
+     {
         require_direct_io!();
         test_partial_write_after_write_zeroes_must_not_reintroduce_backing_data_impl(true);
     }
@@ -1191,8 +1362,10 @@ mod tests {
     fn test_backing_file_read_qcow2_backing_impl(direct_io: bool) {
         let cluster_size = 1u64 << 16;
         let file_size = cluster_size * 4;
-        let pattern: Vec<u8> = (0..file_size as usize).map(|i| (i % 251) as u8).collect();
-        let backing = QcowTempDisk::new(file_size, None, false, true, false).unwrap();
+        let pattern: Vec<u8> =
+            (0..file_size as usize).map(|i| (i % 251) as u8).collect();
+        let backing =
+            QcowTempDisk::new(file_size, None, false, true, false).unwrap();
         backing.disk().write_all_at(0, &pattern);
         let backing_temp = backing.into_tempfile();
         let backing_path = backing_temp.as_path().to_str().unwrap().to_string();
@@ -1201,9 +1374,15 @@ mod tests {
             path: backing_path,
             format: Some(ImageType::Qcow2),
         };
-        let overlay_temp = QcowTempDisk::new(file_size, Some(&backing_config), false, true, false)
-            .unwrap()
-            .into_tempfile();
+        let overlay_temp = QcowTempDisk::new(
+            file_size,
+            Some(&backing_config),
+            false,
+            true,
+            false,
+        )
+        .unwrap()
+        .into_tempfile();
 
         let file = overlay_temp.as_file().try_clone().unwrap();
         let disk = QcowDisk::new(file, direct_io, true, true, false).unwrap();
@@ -1223,7 +1402,8 @@ mod tests {
             "Full file from QCOW2 backing should match"
         );
 
-        // Write to first cluster, then verify second cluster still reads from backing
+        // Write to first cluster, then verify second cluster still reads from
+        // backing
         let new_data = vec![0xAB; cluster_size as usize];
         async_write(&disk, 0, &new_data);
         {
@@ -1263,8 +1443,10 @@ mod tests {
         // proceed in parallel and data reads are position independent.
         let cluster_size = 1u64 << 16;
         let file_size = cluster_size * 16;
-        let pattern: Vec<u8> = (0..file_size as usize).map(|i| (i % 251) as u8).collect();
-        let (_temp, disk) = create_disk_with_data(file_size, &pattern, 0, true, direct_io);
+        let pattern: Vec<u8> =
+            (0..file_size as usize).map(|i| (i % 251) as u8).collect();
+        let (_temp, disk) =
+            create_disk_with_data(file_size, &pattern, 0, true, direct_io);
         let disk = Arc::new(disk);
 
         let threads: Vec<_> = (0..8)
@@ -1276,10 +1458,12 @@ mod tests {
                         // Each thread reads clusters in a different order
                         let cluster_idx = (i + t * 2) % 16;
                         let offset = cluster_idx * cluster_size;
-                        let buf = async_read(&disk, offset, cluster_size as usize);
+                        let buf =
+                            async_read(&disk, offset, cluster_size as usize);
                         assert_eq!(
                             &buf[..],
-                            &pattern[offset as usize..(offset + cluster_size) as usize],
+                            &pattern[offset as usize
+                                ..(offset + cluster_size) as usize],
                             "Thread {t} cluster {cluster_idx} mismatch"
                         );
                     }
@@ -1312,7 +1496,13 @@ mod tests {
         const SHARED_OFFSET: u64 = STRIDE * QUEUES as u64;
 
         let image = {
-            let (image, disk) = create_disk_with_data(SHARED_OFFSET + 65536, &[], 0, true, false);
+            let (image, disk) = create_disk_with_data(
+                SHARED_OFFSET + 65536,
+                &[],
+                0,
+                true,
+                false,
+            );
             let start = Barrier::new(QUEUES);
             thread::scope(|scope| {
                 for queue in 0..QUEUES {
@@ -1331,8 +1521,15 @@ mod tests {
                         for step in 0..PAGES {
                             let page = (step * 7 + queue) % PAGES;
                             let page_offset = offset + (page * PAGE) as u64;
-                            assert_eq!(async_read(disk, page_offset, PAGE), [pattern; PAGE]);
-                            async_write(disk, page_offset, &[pattern + page as u8; PAGE]);
+                            assert_eq!(
+                                async_read(disk, page_offset, PAGE),
+                                [pattern; PAGE]
+                            );
+                            async_write(
+                                disk,
+                                page_offset,
+                                &[pattern + page as u8; PAGE],
+                            );
                         }
                         async_fsync(disk);
                     });
@@ -1363,7 +1560,11 @@ mod tests {
                 }
                 assert_eq!(actual[WRITE_LEN..], [0; PAGE]);
                 assert_eq!(
-                    async_read(&disk, SHARED_OFFSET + (queue * PAGE) as u64, PAGE),
+                    async_read(
+                        &disk,
+                        SHARED_OFFSET + (queue * PAGE) as u64,
+                        PAGE
+                    ),
                     [queue as u8 + 1; PAGE]
                 );
             }
@@ -1378,8 +1579,10 @@ mod tests {
         // exercising concurrent metadata resolution + pread64 in the backing.
         let cluster_size = 1u64 << 16;
         let file_size = cluster_size * 16;
-        let pattern: Vec<u8> = (0..file_size as usize).map(|i| (i % 251) as u8).collect();
-        let backing = QcowTempDisk::new(file_size, None, false, true, false).unwrap();
+        let pattern: Vec<u8> =
+            (0..file_size as usize).map(|i| (i % 251) as u8).collect();
+        let backing =
+            QcowTempDisk::new(file_size, None, false, true, false).unwrap();
         backing.disk().write_all_at(0, &pattern);
         let backing_temp = backing.into_tempfile();
         let backing_path = backing_temp.as_path().to_str().unwrap().to_string();
@@ -1388,12 +1591,20 @@ mod tests {
             path: backing_path,
             format: Some(ImageType::Qcow2),
         };
-        let overlay_temp = QcowTempDisk::new(file_size, Some(&backing_config), false, true, false)
-            .unwrap()
-            .into_tempfile();
+        let overlay_temp = QcowTempDisk::new(
+            file_size,
+            Some(&backing_config),
+            false,
+            true,
+            false,
+        )
+        .unwrap()
+        .into_tempfile();
 
         let file = overlay_temp.as_file().try_clone().unwrap();
-        let disk = Arc::new(QcowDisk::new(file, direct_io, true, true, false).unwrap());
+        let disk = Arc::new(
+            QcowDisk::new(file, direct_io, true, true, false).unwrap(),
+        );
 
         let threads: Vec<_> = (0..8)
             .map(|t| {
@@ -1437,8 +1648,13 @@ mod tests {
         const SIZE: u64 = (QUEUES * 2 * CLUSTER) as u64;
 
         let backing = {
-            let (backing, _disk) =
-                create_disk_with_data(SIZE, &vec![0xA5; SIZE as usize], 0, true, false);
+            let (backing, _disk) = create_disk_with_data(
+                SIZE,
+                &vec![0xA5; SIZE as usize],
+                0,
+                true,
+                false,
+            );
             backing
         };
         let backing_before = read(backing.as_path()).unwrap();
@@ -1446,9 +1662,10 @@ mod tests {
             path: backing.as_path().to_str().unwrap().to_owned(),
             format: Some(ImageType::Qcow2),
         };
-        let overlay = QcowTempDisk::new(SIZE, Some(&config), false, true, false)
-            .unwrap()
-            .into_tempfile();
+        let overlay =
+            QcowTempDisk::new(SIZE, Some(&config), false, true, false)
+                .unwrap()
+                .into_tempfile();
         let open = || {
             QcowDisk::new(
                 overlay.as_file().try_clone().unwrap(),
@@ -1468,9 +1685,17 @@ mod tests {
                     let (disk, start) = (&disk, &start);
                     scope.spawn(move || {
                         start.wait();
-                        async_write(disk, offset(queue), &vec![queue as u8; CLUSTER]);
+                        async_write(
+                            disk,
+                            offset(queue),
+                            &vec![queue as u8; CLUSTER],
+                        );
                         assert_eq!(
-                            async_read(disk, offset(queue) + CLUSTER as u64, CLUSTER),
+                            async_read(
+                                disk,
+                                offset(queue) + CLUSTER as u64,
+                                CLUSTER
+                            ),
                             [0xA5; CLUSTER]
                         );
                         async_fsync(disk);
@@ -1504,7 +1729,8 @@ mod tests {
         const SIZE: usize = QUEUES * REGION;
 
         let image = {
-            let (image, disk) = create_disk_with_data(SIZE as u64, &[], 0, true, false);
+            let (image, disk) =
+                create_disk_with_data(SIZE as u64, &[], 0, true, false);
             async_write(&disk, 0, &vec![0xA5; SIZE]);
             async_fsync(&disk);
             let blocks_before = image.as_file().metadata().unwrap().blocks();
@@ -1520,13 +1746,19 @@ mod tests {
                             io.punch_hole(offset, REGION as u64, 1).unwrap();
                             assert_eq!(next_completion(io.as_mut()), (1, 0));
                         } else {
-                            async_write(disk, offset, &vec![queue as u8; REGION]);
+                            async_write(
+                                disk,
+                                offset,
+                                &vec![queue as u8; REGION],
+                            );
                         }
                         async_fsync(disk);
                     });
                 }
             });
-            assert!(image.as_file().metadata().unwrap().blocks() < blocks_before);
+            assert!(
+                image.as_file().metadata().unwrap().blocks() < blocks_before
+            );
             image
         };
         {
@@ -1541,7 +1773,10 @@ mod tests {
             for queue in 0..QUEUES {
                 let expected = if queue < QUEUES / 2 { 0 } else { queue as u8 };
                 let data = async_read(&disk, (queue * REGION) as u64, REGION);
-                assert!(data.iter().all(|&byte| byte == expected), "queue {queue}");
+                assert!(
+                    data.iter().all(|&byte| byte == expected),
+                    "queue {queue}"
+                );
             }
         }
         QemuImgCommand::new()
@@ -1554,7 +1789,8 @@ mod tests {
         // Tests recursive shared_backing_from() with nested backing.
         let cluster_size = 1u64 << 16;
         let file_size = cluster_size * 4;
-        let base_pattern: Vec<u8> = (0..file_size as usize).map(|i| (i % 251) as u8).collect();
+        let base_pattern: Vec<u8> =
+            (0..file_size as usize).map(|i| (i % 251) as u8).collect();
 
         // Layer 0: raw base
         let base_temp = TempFile::new().unwrap();
@@ -1617,7 +1853,8 @@ mod tests {
         let expected_start = (cluster_size * 2) as usize;
         assert_eq!(
             &buf[..],
-            &base_pattern[expected_start..expected_start + cluster_size as usize],
+            &base_pattern
+                [expected_start..expected_start + cluster_size as usize],
             "Cluster 2 should come from raw base"
         );
 
@@ -1626,7 +1863,8 @@ mod tests {
         let expected_start = (cluster_size * 3) as usize;
         assert_eq!(
             &buf[..],
-            &base_pattern[expected_start..expected_start + cluster_size as usize],
+            &base_pattern
+                [expected_start..expected_start + cluster_size as usize],
             "Cluster 3 should come from raw base"
         );
     }
@@ -1648,9 +1886,11 @@ mod tests {
         let cluster_size = 1u64 << 16;
         let num_clusters = 8u64;
         let file_size = cluster_size * num_clusters;
-        let pattern: Vec<u8> = (0..file_size as usize).map(|i| (i % 251) as u8).collect();
+        let pattern: Vec<u8> =
+            (0..file_size as usize).map(|i| (i % 251) as u8).collect();
 
-        let backing = QcowTempDisk::new(file_size, None, false, true, false).unwrap();
+        let backing =
+            QcowTempDisk::new(file_size, None, false, true, false).unwrap();
         backing.disk().write_all_at(0, &pattern);
         let backing_temp = backing.into_tempfile();
         let backing_path = backing_temp.as_path().to_str().unwrap().to_string();
@@ -1659,9 +1899,15 @@ mod tests {
             path: backing_path,
             format: Some(ImageType::Qcow2),
         };
-        let overlay_temp = QcowTempDisk::new(file_size, Some(&backing_config), false, true, false)
-            .unwrap()
-            .into_tempfile();
+        let overlay_temp = QcowTempDisk::new(
+            file_size,
+            Some(&backing_config),
+            false,
+            true,
+            false,
+        )
+        .unwrap()
+        .into_tempfile();
 
         let file = overlay_temp.as_file().try_clone().unwrap();
         let disk = QcowDisk::new(file, direct_io, true, true, false).unwrap();
@@ -1676,7 +1922,8 @@ mod tests {
         }
 
         for &idx in &[0u64, 3, 7] {
-            let buf = async_read(&disk, idx * cluster_size, cluster_size as usize);
+            let buf =
+                async_read(&disk, idx * cluster_size, cluster_size as usize);
             assert!(
                 buf.iter().all(|&b| b == 0xFF),
                 "Cluster {idx} should be written data"
@@ -1715,7 +1962,8 @@ mod tests {
         let backing_size = cluster_size * 2;
         let overlay_size = cluster_size * 4; // overlay is larger than backing
 
-        let backing = QcowTempDisk::new(backing_size, None, false, true, false).unwrap();
+        let backing =
+            QcowTempDisk::new(backing_size, None, false, true, false).unwrap();
         backing
             .disk()
             .write_all_at(0, &vec![0xAA; backing_size as usize]);
@@ -1726,10 +1974,15 @@ mod tests {
             path: backing_path,
             format: Some(ImageType::Qcow2),
         };
-        let overlay_temp =
-            QcowTempDisk::new(overlay_size, Some(&backing_config), false, true, false)
-                .unwrap()
-                .into_tempfile();
+        let overlay_temp = QcowTempDisk::new(
+            overlay_size,
+            Some(&backing_config),
+            false,
+            true,
+            false,
+        )
+        .unwrap()
+        .into_tempfile();
 
         let file = overlay_temp.as_file().try_clone().unwrap();
         let disk = QcowDisk::new(file, direct_io, true, true, false).unwrap();
@@ -1761,7 +2014,8 @@ mod tests {
         let overlay_size = cluster_size * 4;
 
         let backing_data = vec![0xBBu8; backing_size as usize];
-        let backing = QcowTempDisk::new(backing_size, None, false, true, false).unwrap();
+        let backing =
+            QcowTempDisk::new(backing_size, None, false, true, false).unwrap();
         backing.disk().write_all_at(0, &backing_data);
         let backing_temp = backing.into_tempfile();
         let backing_path = backing_temp.as_path().to_str().unwrap().to_string();
@@ -1770,10 +2024,15 @@ mod tests {
             path: backing_path,
             format: Some(ImageType::Qcow2),
         };
-        let overlay_temp =
-            QcowTempDisk::new(overlay_size, Some(&backing_config), false, true, false)
-                .unwrap()
-                .into_tempfile();
+        let overlay_temp = QcowTempDisk::new(
+            overlay_size,
+            Some(&backing_config),
+            false,
+            true,
+            false,
+        )
+        .unwrap()
+        .into_tempfile();
 
         let file = overlay_temp.as_file().try_clone().unwrap();
         let disk = QcowDisk::new(file, direct_io, true, true, false).unwrap();
@@ -1822,10 +2081,15 @@ mod tests {
             path: backing_path,
             format: Some(ImageType::Raw),
         };
-        let overlay_temp =
-            QcowTempDisk::new(overlay_size, Some(&backing_config), false, true, false)
-                .unwrap()
-                .into_tempfile();
+        let overlay_temp = QcowTempDisk::new(
+            overlay_size,
+            Some(&backing_config),
+            false,
+            true,
+            false,
+        )
+        .unwrap()
+        .into_tempfile();
 
         let file = overlay_temp.as_file().try_clone().unwrap();
         let disk = QcowDisk::new(file, direct_io, true, true, false).unwrap();
@@ -1866,9 +2130,11 @@ mod tests {
         // Exercises the read_clusters loop in Qcow2Backing.
         let cluster_size = 1u64 << 16;
         let file_size = cluster_size * 4;
-        let pattern: Vec<u8> = (0..file_size as usize).map(|i| (i % 251) as u8).collect();
+        let pattern: Vec<u8> =
+            (0..file_size as usize).map(|i| (i % 251) as u8).collect();
 
-        let backing = QcowTempDisk::new(file_size, None, false, true, false).unwrap();
+        let backing =
+            QcowTempDisk::new(file_size, None, false, true, false).unwrap();
         backing.disk().write_all_at(0, &pattern);
         let backing_temp = backing.into_tempfile();
         let backing_path = backing_temp.as_path().to_str().unwrap().to_string();
@@ -1877,9 +2143,15 @@ mod tests {
             path: backing_path,
             format: Some(ImageType::Qcow2),
         };
-        let overlay_temp = QcowTempDisk::new(file_size, Some(&backing_config), false, true, false)
-            .unwrap()
-            .into_tempfile();
+        let overlay_temp = QcowTempDisk::new(
+            file_size,
+            Some(&backing_config),
+            false,
+            true,
+            false,
+        )
+        .unwrap()
+        .into_tempfile();
 
         let file = overlay_temp.as_file().try_clone().unwrap();
         let disk = QcowDisk::new(file, direct_io, true, true, false).unwrap();
@@ -1921,7 +2193,8 @@ mod tests {
         // instead of falling through to the backing data.
         let cluster_size = 1u64 << 16;
         let file_size = cluster_size * 4;
-        let pattern: Vec<u8> = (0..file_size as usize).map(|i| (i % 251) as u8).collect();
+        let pattern: Vec<u8> =
+            (0..file_size as usize).map(|i| (i % 251) as u8).collect();
 
         let backing_temp = TempFile::new().unwrap();
         backing_temp.as_file().write_all(&pattern).unwrap();
@@ -1932,9 +2205,15 @@ mod tests {
             path: backing_path,
             format: Some(ImageType::Raw),
         };
-        let overlay_temp = QcowTempDisk::new(file_size, Some(&backing_config), false, true, false)
-            .unwrap()
-            .into_tempfile();
+        let overlay_temp = QcowTempDisk::new(
+            file_size,
+            Some(&backing_config),
+            false,
+            true,
+            false,
+        )
+        .unwrap()
+        .into_tempfile();
 
         let file = overlay_temp.as_file().try_clone().unwrap();
         let disk = QcowDisk::new(file, direct_io, true, true, false).unwrap();
@@ -1999,7 +2278,8 @@ mod tests {
     fn test_rewrite_allocated_cluster_impl(direct_io: bool) {
         // Write to a cluster, then overwrite it. The second write should hit
         // the already allocated path in map_write (no new cluster allocation).
-        let (_temp, disk) = create_disk_with_data(100 * 1024 * 1024, &[], 0, true, direct_io);
+        let (_temp, disk) =
+            create_disk_with_data(100 * 1024 * 1024, &[], 0, true, direct_io);
         let cluster_size = 1u64 << 16;
 
         let data1 = vec![0xAAu8; cluster_size as usize];
@@ -2039,7 +2319,8 @@ mod tests {
         // The unwritten part of the cluster must be copied from backing.
         let cluster_size = 1u64 << 16;
         let file_size = cluster_size * 4;
-        let pattern: Vec<u8> = (0..file_size as usize).map(|i| (i % 251) as u8).collect();
+        let pattern: Vec<u8> =
+            (0..file_size as usize).map(|i| (i % 251) as u8).collect();
 
         let backing_temp = TempFile::new().unwrap();
         backing_temp.as_file().write_all(&pattern).unwrap();
@@ -2050,9 +2331,15 @@ mod tests {
             path: backing_path,
             format: Some(ImageType::Raw),
         };
-        let overlay_temp = QcowTempDisk::new(file_size, Some(&backing_config), false, true, false)
-            .unwrap()
-            .into_tempfile();
+        let overlay_temp = QcowTempDisk::new(
+            file_size,
+            Some(&backing_config),
+            false,
+            true,
+            false,
+        )
+        .unwrap()
+        .into_tempfile();
 
         let file = overlay_temp.as_file().try_clone().unwrap();
         let disk = QcowDisk::new(file, direct_io, true, true, false).unwrap();
@@ -2112,7 +2399,8 @@ mod tests {
         let data: Vec<u8> = (0..2 * cluster_size as usize)
             .map(|i| (i % 251) as u8)
             .collect();
-        let (_temp, disk) = create_disk_with_data(file_size, &data, 0, true, false);
+        let (_temp, disk) =
+            create_disk_with_data(file_size, &data, 0, true, false);
 
         // Punch a partial range: last 4KB of cluster 0 + first 4KB of cluster 1
         let punch_offset = cluster_size - 4096;
@@ -2155,18 +2443,21 @@ mod tests {
     fn test_partial_zero_action_failure_is_reported() {
         const CLUSTER_SIZE: u64 = 1 << 16;
         let data = vec![0xa5; CLUSTER_SIZE as usize];
-        let (temp, disk) = create_disk_with_data(4 * CLUSTER_SIZE, &data, 0, true, false);
+        let (temp, disk) =
+            create_disk_with_data(4 * CLUSTER_SIZE, &data, 0, true, false);
         drop(disk);
 
         // Open read-only so the partial-cluster zeroing write fails on the
         // host fd after mapping the already-allocated cluster.
         let read_only = File::open(temp.as_path()).unwrap();
         let raw = AlignedFile::new(read_only, false);
-        let (inner, backing, sparse) = super::super::parser::parse_qcow(raw, 0, true).unwrap();
+        let (inner, backing, sparse) =
+            super::super::parser::parse_qcow(raw, 0, true).unwrap();
         assert!(backing.is_none());
         let data_file = inner.raw_file.clone();
         let metadata = Arc::new(QcowMetadata::new(inner));
-        let mut aio = QcowSync::new(Arc::clone(&metadata), data_file, None, sparse);
+        let mut aio =
+            QcowSync::new(Arc::clone(&metadata), data_file, None, sparse);
 
         aio.write_zeroes(4096, 4096, 901).unwrap();
         let (user_data, result) = next_completion(&mut aio);
@@ -2194,11 +2485,18 @@ mod tests {
         const L1_SPAN: u64 = CLUSTER_SIZE * L2_ENTRIES;
 
         let data = vec![0x3c; CLUSTER_SIZE as usize];
-        let (temp, disk) = create_disk_with_data(L1_SPAN + 2 * CLUSTER_SIZE, &data, 0, true, false);
+        let (temp, disk) = create_disk_with_data(
+            L1_SPAN + 2 * CLUSTER_SIZE,
+            &data,
+            0,
+            true,
+            false,
+        );
         drop(disk);
 
         let raw = AlignedFile::new(temp.as_file().try_clone().unwrap(), false);
-        let (inner, backing, sparse) = super::super::parser::parse_qcow(raw, 0, true).unwrap();
+        let (inner, backing, sparse) =
+            super::super::parser::parse_qcow(raw, 0, true).unwrap();
         assert!(backing.is_none());
         let refcount_bits = 1u64 << inner.header.refcount_order;
         let writable_data_file = inner.raw_file.clone();
@@ -2220,8 +2518,12 @@ mod tests {
             refcount_bits,
         )
         .unwrap();
-        let mut failing_aio =
-            QcowSync::new(Arc::clone(&metadata), read_only_data_file, None, sparse);
+        let mut failing_aio = QcowSync::new(
+            Arc::clone(&metadata),
+            read_only_data_file,
+            None,
+            sparse,
+        );
         failing_aio.punch_hole(0, CLUSTER_SIZE, 902).unwrap();
         let (user_data, result) = next_completion(&mut failing_aio);
         assert_eq!(user_data, 902);
@@ -2230,7 +2532,12 @@ mod tests {
 
         // A FLUSH cannot make the failed-punch cluster reusable.
         metadata.flush().unwrap();
-        let mut writer = QcowSync::new(Arc::clone(&metadata), writable_data_file, None, sparse);
+        let mut writer = QcowSync::new(
+            Arc::clone(&metadata),
+            writable_data_file,
+            None,
+            sparse,
+        );
         writer
             .write_from_vec(
                 L1_SPAN as libc::off_t,
@@ -2245,8 +2552,10 @@ mod tests {
         writer.fsync(None).unwrap();
 
         let inspect = temp.as_file().try_clone().unwrap();
-        let l1_table_offset = read_u64_at(&inspect, header_field::L1_TABLE_OFFSET as u64);
-        let new_l2 = read_u64_at(&inspect, l1_table_offset + 8) & TEST_L1_L2_ADDR_MASK;
+        let l1_table_offset =
+            read_u64_at(&inspect, header_field::L1_TABLE_OFFSET as u64);
+        let new_l2 =
+            read_u64_at(&inspect, l1_table_offset + 8) & TEST_L1_L2_ADDR_MASK;
         assert_ne!(new_l2, old_host_offset);
     }
 
@@ -2255,7 +2564,8 @@ mod tests {
         let cluster_size = 1u64 << 16;
         let initial_size = cluster_size * 4;
         let data = vec![0xAA; cluster_size as usize];
-        let (_temp, mut disk) = create_disk_with_data(initial_size, &data, 0, true, false);
+        let (_temp, mut disk) =
+            create_disk_with_data(initial_size, &data, 0, true, false);
 
         assert_eq!(disk.logical_size().unwrap(), initial_size);
 
@@ -2307,9 +2617,15 @@ mod tests {
             path: backing_path,
             format: Some(ImageType::Raw),
         };
-        let overlay_temp = QcowTempDisk::new(file_size, Some(&backing_config), false, true, false)
-            .unwrap()
-            .into_tempfile();
+        let overlay_temp = QcowTempDisk::new(
+            file_size,
+            Some(&backing_config),
+            false,
+            true,
+            false,
+        )
+        .unwrap()
+        .into_tempfile();
 
         let file = overlay_temp.as_file().try_clone().unwrap();
         let mut disk = QcowDisk::new(file, false, true, true, false).unwrap();
@@ -2326,7 +2642,8 @@ mod tests {
 
     fn test_multi_iovec_read_write_impl(direct_io: bool) {
         // Exercise scatter/gather with multiple iovecs per operation.
-        let (_temp, disk) = create_disk_with_data(100 * 1024 * 1024, &[], 0, true, direct_io);
+        let (_temp, disk) =
+            create_disk_with_data(100 * 1024 * 1024, &[], 0, true, direct_io);
 
         // Write: 3 iovecs with distinct patterns
         let a = vec![0xAAu8; 16 * 1024];
@@ -2384,7 +2701,8 @@ mod tests {
     fn test_compressed_read() {
         let cluster_size = 65536usize;
         let data: Vec<u8> = (0..=255).cycle().take(cluster_size).collect();
-        let (temp, disk) = create_disk_with_data(100 * 1024 * 1024, &data, 0, false, false);
+        let (temp, disk) =
+            create_disk_with_data(100 * 1024 * 1024, &data, 0, false, false);
         drop(disk);
 
         compress_allocated_clusters(&mut temp.as_file().try_clone().unwrap());
@@ -2418,17 +2736,26 @@ mod tests {
 
         // Seed one allocated data cluster below L1[0].
         {
-            let disk = QcowDisk::new(file.try_clone().unwrap(), false, false, true, false).unwrap();
+            let disk = QcowDisk::new(
+                file.try_clone().unwrap(),
+                false,
+                false,
+                true,
+                false,
+            )
+            .unwrap();
             async_write(&disk, 0, &vec![0x11; CLUSTER_SIZE as usize]);
             async_fsync(&disk);
         }
 
         let raw = AlignedFile::new(file.try_clone().unwrap(), false);
-        let (inner, backing, sparse) = super::super::parser::parse_qcow(raw, 0, true).unwrap();
+        let (inner, backing, sparse) =
+            super::super::parser::parse_qcow(raw, 0, true).unwrap();
         assert!(backing.is_none());
         let data_file = inner.raw_file.clone();
         let metadata = Arc::new(QcowMetadata::new(inner));
-        let mut aio = QcowSync::new(Arc::clone(&metadata), data_file, None, sparse);
+        let mut aio =
+            QcowSync::new(Arc::clone(&metadata), data_file, None, sparse);
 
         // Queue A: update metadata, retain the old host side effect.
         let actions = metadata
@@ -2458,19 +2785,25 @@ mod tests {
         aio.fsync(None).unwrap();
 
         let inspect = file.try_clone().unwrap();
-        let l1_table_offset = read_u64_at(&inspect, header_field::L1_TABLE_OFFSET as u64);
-        let committed_l2 = read_u64_at(&inspect, l1_table_offset + 8) & TEST_L1_L2_ADDR_MASK;
+        let l1_table_offset =
+            read_u64_at(&inspect, header_field::L1_TABLE_OFFSET as u64);
+        let committed_l2 =
+            read_u64_at(&inspect, l1_table_offset + 8) & TEST_L1_L2_ADDR_MASK;
         assert_ne!(committed_l2, stale_punch_offset);
 
         // Queue A resumes. Completing the old action must not touch the new
         // L2, and only now may the old data cluster enter unref_clusters.
-        apply_dealloc_action(&aio.metadata, &mut aio.data_file, &actions[0]).unwrap();
+        apply_dealloc_action(&aio.metadata, &mut aio.data_file, &actions[0])
+            .unwrap();
         metadata.flush().unwrap();
         drop(aio);
         drop(metadata);
 
-        let reopened = QcowDisk::new(file.try_clone().unwrap(), false, false, true, false).unwrap();
-        let read_back = async_read(&reopened, new_guest_offset, CLUSTER_SIZE as usize);
+        let reopened =
+            QcowDisk::new(file.try_clone().unwrap(), false, false, true, false)
+                .unwrap();
+        let read_back =
+            async_read(&reopened, new_guest_offset, CLUSTER_SIZE as usize);
         assert!(read_back.iter().all(|&byte| byte == 0x5a));
     }
 }

@@ -1,35 +1,62 @@
 // Copyright 2019 Intel Corporation. All Rights Reserved.
 //
-// Portions Copyright 2018 Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// Portions Copyright 2018 Amazon.com, Inc. or its affiliates. All Rights
+// Reserved.
 //
 // Portions Copyright 2017 The Chromium OS Authors. All rights reserved.
 //
 // SPDX-License-Identifier: (Apache-2.0 AND BSD-3-Clause)
 
-use std::net::{IpAddr, Ipv4Addr};
+use std::io;
+use std::net::IpAddr;
+use std::net::Ipv4Addr;
 use std::ops::Deref;
-use std::os::unix::io::{AsRawFd, FromRawFd, IntoRawFd, RawFd};
-use std::sync::{Arc, Mutex, RwLock};
-use std::{io, process, result, slice};
+use std::os::unix::io::AsRawFd;
+use std::os::unix::io::FromRawFd;
+use std::os::unix::io::IntoRawFd;
+use std::os::unix::io::RawFd;
+use std::process;
+use std::result;
+use std::slice;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::RwLock;
 
 use libc::EFD_NONBLOCK;
-use log::{debug, error};
-use net_util::{
-    MacAddr, NetCounters, NetQueuePair, OpenTapError, RxVirtio, Tap, TapError, TxVirtio,
-    VirtioNetConfig, associate_taps, open_tap,
-};
-use option_parser::{OptionParser, OptionParserError, Toggle};
+use log::debug;
+use log::error;
+use net_util::MacAddr;
+use net_util::NetCounters;
+use net_util::NetQueuePair;
+use net_util::OpenTapError;
+use net_util::RxVirtio;
+use net_util::Tap;
+use net_util::TapError;
+use net_util::TxVirtio;
+use net_util::VirtioNetConfig;
+use net_util::associate_taps;
+use net_util::open_tap;
+use option_parser::OptionParser;
+use option_parser::OptionParserError;
+use option_parser::Toggle;
 use thiserror::Error;
+use vhost::vhost_user::Error as VhostUserError;
+use vhost::vhost_user::Listener;
 use vhost::vhost_user::message::*;
-use vhost::vhost_user::{Error as VhostUserError, Listener};
+use vhost_user_backend::VhostUserBackendMut;
+use vhost_user_backend::VhostUserDaemon;
+use vhost_user_backend::VringRwLock;
+use vhost_user_backend::VringT;
 use vhost_user_backend::bitmap::BitmapMmapRegion;
-use vhost_user_backend::{VhostUserBackendMut, VhostUserDaemon, VringRwLock, VringT};
-use virtio_bindings::virtio_config::{VIRTIO_F_NOTIFY_ON_EMPTY, VIRTIO_F_VERSION_1};
+use virtio_bindings::virtio_config::VIRTIO_F_NOTIFY_ON_EMPTY;
+use virtio_bindings::virtio_config::VIRTIO_F_VERSION_1;
 use virtio_bindings::virtio_net::*;
 use virtio_queue::QueueT;
-use vm_memory::{GuestAddressSpace, GuestMemoryAtomic};
+use vm_memory::GuestAddressSpace;
+use vm_memory::GuestMemoryAtomic;
 use vmm_sys_util::epoll::EventSet;
-use vmm_sys_util::event::{EventConsumer, EventNotifier};
+use vmm_sys_util::event::EventConsumer;
+use vmm_sys_util::event::EventNotifier;
 use vmm_sys_util::eventfd::EventFd;
 use zerocopy::IntoBytes;
 
@@ -89,7 +116,9 @@ enum StartError {
     // its Display output already includes the inner error.
     #[error("Failed to create vhost-user-net daemon: {0}")]
     CreateDaemon(vhost_user_backend::Error),
-    #[error("Failed to start daemon for vhost-user-net on socket {path:?}: {error}")]
+    #[error(
+        "Failed to start daemon for vhost-user-net on socket {path:?}: {error}"
+    )]
     StartDaemon {
         path: String,
         error: vhost_user_backend::Error,
@@ -124,7 +153,8 @@ impl VhostUserNetThread {
         associate_taps(slice::from_ref(&tap), 0).map_err(Error::SetTapQueue)?;
         Ok(VhostUserNetThread {
             tap_attached: false,
-            kill_evt: EventFd::new(EFD_NONBLOCK).map_err(Error::CreateKillEventFd)?,
+            kill_evt: EventFd::new(EFD_NONBLOCK)
+                .map_err(Error::CreateKillEventFd)?,
             net: NetQueuePair {
                 tap_for_write_epoll: tap.clone(),
                 tap,
@@ -158,7 +188,8 @@ impl VhostUserNetThread {
         // A stopped vring stays enabled, so it must also be ready.
         let rx_vring = rx_vring.get_ref();
         if rx_vring.is_enabled() && rx_vring.get_queue().ready() {
-            associate_taps(slice::from_ref(&self.net.tap), 1).map_err(Error::SetTapQueue)?;
+            associate_taps(slice::from_ref(&self.net.tap), 1)
+                .map_err(Error::SetTapQueue)?;
             self.tap_attached = true;
         }
         Ok(())
@@ -352,7 +383,10 @@ impl VhostUserBackendMut for VhostUserNetBackend {
                 }
                 if thread
                     .net
-                    .process_tx(self.mem.memory().deref(), vring.get_queue_mut())
+                    .process_tx(
+                        self.mem.memory().deref(),
+                        vring.get_queue_mut(),
+                    )
                     .map_err(Error::NetQueuePair)?
                 {
                     vring
@@ -368,7 +402,10 @@ impl VhostUserBackendMut for VhostUserNetBackend {
                 }
                 if thread
                     .net
-                    .process_rx(self.mem.memory().deref(), vring.get_queue_mut())
+                    .process_rx(
+                        self.mem.memory().deref(),
+                        vring.get_queue_mut(),
+                    )
                     .map_err(Error::NetQueuePair)?
                 {
                     vring
@@ -386,27 +423,37 @@ impl VhostUserBackendMut for VhostUserNetBackend {
         if !queue_index.is_multiple_of(2) {
             return Ok(());
         }
-        let Some(thread) = self.threads.get_mut(queue_index as usize / 2) else {
+        let Some(thread) = self.threads.get_mut(queue_index as usize / 2)
+        else {
             return Ok(());
         };
         let thread = thread.get_mut().unwrap();
         if thread.tap_attached {
-            // A detached queue polls as an error, so remove its listeners first.
+            // A detached queue polls as an error, so remove its listeners
+            // first.
             thread.unregister_rx_tap_listener()?;
             thread.unregister_tx_tap_listener()?;
-            associate_taps(slice::from_ref(&thread.net.tap), 0).map_err(Error::SetTapQueue)?;
+            associate_taps(slice::from_ref(&thread.net.tap), 0)
+                .map_err(Error::SetTapQueue)?;
             thread.tap_attached = false;
         }
         Ok(())
     }
 
-    fn exit_event(&self, thread_index: usize) -> Option<(EventConsumer, EventNotifier)> {
+    fn exit_event(
+        &self,
+        thread_index: usize,
+    ) -> Option<(EventConsumer, EventNotifier)> {
         let kill_evt = &self.threads[thread_index].lock().unwrap().kill_evt;
         // SAFETY: kill_evt is a valid eventfd
         unsafe {
             Some((
-                EventConsumer::from_raw_fd(kill_evt.try_clone().unwrap().into_raw_fd()),
-                EventNotifier::from_raw_fd(kill_evt.try_clone().unwrap().into_raw_fd()),
+                EventConsumer::from_raw_fd(
+                    kill_evt.try_clone().unwrap().into_raw_fd(),
+                ),
+                EventNotifier::from_raw_fd(
+                    kill_evt.try_clone().unwrap().into_raw_fd(),
+                ),
             ))
         }
     }
@@ -493,7 +540,8 @@ impl VhostUserNetBackendConfig {
             .convert("num_queues")
             .map_err(Error::FailedConfigParse)?
             .unwrap_or(2);
-        let socket = parser.get("socket").ok_or(Error::SocketParameterMissing)?;
+        let socket =
+            parser.get("socket").ok_or(Error::SocketParameterMissing)?;
         let client = parser
             .convert::<Toggle>("client")
             .map_err(Error::FailedConfigParse)?
@@ -524,8 +572,8 @@ pub fn start_net_backend(backend_command: &str) {
 }
 
 fn run_net_backend(backend_command: &str) -> result::Result<(), StartError> {
-    let backend_config =
-        VhostUserNetBackendConfig::parse(backend_command).map_err(StartError::ParseParameters)?;
+    let backend_config = VhostUserNetBackendConfig::parse(backend_command)
+        .map_err(StartError::ParseParameters)?;
 
     let tap = backend_config.tap.as_deref();
 
@@ -578,17 +626,17 @@ fn run_net_backend(backend_command: &str) -> result::Result<(), StartError> {
                 error: e,
             })?;
     } else {
-        let mut listener =
-            Listener::new(&backend_config.socket, true).map_err(|e| StartError::Listen {
+        let mut listener = Listener::new(&backend_config.socket, true)
+            .map_err(|e| StartError::Listen {
                 path: backend_config.socket.clone(),
                 source: e,
             })?;
-        net_daemon
-            .start(&mut listener)
-            .map_err(|e| StartError::StartDaemon {
+        net_daemon.start(&mut listener).map_err(|e| {
+            StartError::StartDaemon {
                 path: backend_config.socket.clone(),
                 error: e,
-            })?;
+            }
+        })?;
     }
 
     if let Err(e) = net_daemon.wait() {

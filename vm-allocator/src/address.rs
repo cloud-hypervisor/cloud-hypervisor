@@ -12,7 +12,9 @@ use std::result;
 
 use log::debug;
 use thiserror::Error;
-use vm_memory::{Address, GuestAddress, GuestUsize};
+use vm_memory::Address;
+use vm_memory::GuestAddress;
+use vm_memory::GuestUsize;
 
 #[derive(Debug, Error)]
 pub(crate) enum Error {
@@ -27,7 +29,8 @@ pub(crate) enum Error {
 pub(crate) type Result<T> = result::Result<T, Error>;
 
 /// Manages allocating address ranges.
-/// Use `AddressAllocator` whenever an address range needs to be allocated to different users.
+/// Use `AddressAllocator` whenever an address range needs to be allocated to
+/// different users.
 ///
 /// # Examples
 ///
@@ -72,7 +75,11 @@ impl AddressAllocator {
         Some(allocator)
     }
 
-    fn align_address(&self, address: GuestAddress, alignment: GuestUsize) -> GuestAddress {
+    fn align_address(
+        &self,
+        address: GuestAddress,
+        alignment: GuestUsize,
+    ) -> GuestAddress {
         let align_adjust = if address.raw_value().is_multiple_of(alignment) {
             0
         } else {
@@ -133,7 +140,8 @@ impl AddressAllocator {
         req_size: GuestUsize,
         alignment: GuestUsize,
     ) -> Option<GuestAddress> {
-        let reversed_ranges: Vec<(&GuestAddress, &GuestUsize)> = self.ranges.iter().rev().collect();
+        let reversed_ranges: Vec<(&GuestAddress, &GuestUsize)> =
+            self.ranges.iter().rev().collect();
 
         for (idx, (address, _size)) in reversed_ranges.iter().enumerate() {
             let next_range_idx = idx + 1;
@@ -147,17 +155,19 @@ impl AddressAllocator {
 
             // If we have enough space between this range and the previous one,
             // we return the start of this range minus the requested size.
-            // As each new range is allocated at the end of the available address space,
-            // we will tend to always allocate new ranges there as well. In other words,
+            // As each new range is allocated at the end of the available
+            // address space, we will tend to always allocate new
+            // ranges there as well. In other words,
             // ranges accumulate at the end of the address space.
-            if let Some(size_delta) =
-                address.checked_sub(self.align_address(prev_end_address, alignment).raw_value())
-            {
+            if let Some(size_delta) = address.checked_sub(
+                self.align_address(prev_end_address, alignment).raw_value(),
+            ) {
                 let adjust = alignment.saturating_sub(1);
                 if size_delta.raw_value() >= req_size {
-                    return Some(
-                        self.align_address(address.unchecked_sub(req_size + adjust), alignment),
-                    );
+                    return Some(self.align_address(
+                        address.unchecked_sub(req_size + adjust),
+                        alignment,
+                    ));
                 }
             }
         }
@@ -165,9 +175,9 @@ impl AddressAllocator {
         None
     }
 
-    /// Allocates a range of addresses from the managed region. Returns `Some(allocated_address)`
-    /// when successful, or `None` if an area of `size` can't be allocated or if alignment isn't
-    /// a power of two.
+    /// Allocates a range of addresses from the managed region. Returns
+    /// `Some(allocated_address)` when successful, or `None` if an area of
+    /// `size` can't be allocated or if alignment isn't a power of two.
     pub fn allocate(
         &mut self,
         address: Option<GuestAddress>,
@@ -181,21 +191,25 @@ impl AddressAllocator {
 
         let alignment = align_size.unwrap_or(4);
         if !alignment.is_power_of_two() {
-            debug!("Cannot allocate an address range with invalid alignment {alignment:#x}");
+            debug!(
+                "Cannot allocate an address range with invalid alignment {alignment:#x}"
+            );
             return None;
         }
 
         let new_addr = match address {
-            Some(req_address) => match self.available_range(req_address, size, alignment) {
-                Ok(addr) => addr,
-                Err(e) => {
-                    debug!(
-                        "Cannot allocate address range at {:#x} with size {size:#x}: {e}",
-                        req_address.0
-                    );
-                    return None;
+            Some(req_address) => {
+                match self.available_range(req_address, size, alignment) {
+                    Ok(addr) => addr,
+                    Err(e) => {
+                        debug!(
+                            "Cannot allocate address range at {:#x} with size {size:#x}: {e}",
+                            req_address.0
+                        );
+                        return None;
+                    }
                 }
-            },
+            }
             None => self.first_available_range(size, alignment)?,
         };
 
@@ -226,7 +240,8 @@ mod tests {
 
     #[test]
     fn allocate_fails_alignment_zero() {
-        let mut pool = AddressAllocator::new(GuestAddress(0x1000), 0x10000).unwrap();
+        let mut pool =
+            AddressAllocator::new(GuestAddress(0x1000), 0x10000).unwrap();
         assert_eq!(
             pool.allocate(Some(GuestAddress(0x1000)), 0x100, Some(0)),
             None
@@ -235,7 +250,8 @@ mod tests {
 
     #[test]
     fn allocate_fails_alignment_non_power_of_two() {
-        let mut pool = AddressAllocator::new(GuestAddress(0x1000), 0x10000).unwrap();
+        let mut pool =
+            AddressAllocator::new(GuestAddress(0x1000), 0x10000).unwrap();
         assert_eq!(
             pool.allocate(Some(GuestAddress(0x1000)), 0x100, Some(200)),
             None
@@ -244,7 +260,8 @@ mod tests {
 
     #[test]
     fn allocate_fails_not_enough_space() {
-        let mut pool = AddressAllocator::new(GuestAddress(0x1000), 0x1000).unwrap();
+        let mut pool =
+            AddressAllocator::new(GuestAddress(0x1000), 0x1000).unwrap();
         assert_eq!(
             pool.allocate(None, 0x800, Some(0x100)),
             Some(GuestAddress(0x1800))
@@ -258,7 +275,8 @@ mod tests {
 
     #[test]
     fn allocate_alignment() {
-        let mut pool = AddressAllocator::new(GuestAddress(0x1000), 0x10000).unwrap();
+        let mut pool =
+            AddressAllocator::new(GuestAddress(0x1000), 0x10000).unwrap();
         assert_eq!(
             pool.allocate(None, 0x110, Some(0x100)),
             Some(GuestAddress(0x10e00))
@@ -275,7 +293,8 @@ mod tests {
 
     #[test]
     fn allocate_address() {
-        let mut pool = AddressAllocator::new(GuestAddress(0x1000), 0x1000).unwrap();
+        let mut pool =
+            AddressAllocator::new(GuestAddress(0x1000), 0x1000).unwrap();
         assert_eq!(
             pool.allocate(Some(GuestAddress(0x1200)), 0x800, None),
             Some(GuestAddress(0x1200))
@@ -289,7 +308,8 @@ mod tests {
 
     #[test]
     fn allocate_address_alignment() {
-        let mut pool = AddressAllocator::new(GuestAddress(0x1000), 0x1000).unwrap();
+        let mut pool =
+            AddressAllocator::new(GuestAddress(0x1000), 0x1000).unwrap();
         assert_eq!(
             pool.allocate(Some(GuestAddress(0x1200)), 0x800, Some(0x100)),
             Some(GuestAddress(0x1200))
@@ -310,7 +330,8 @@ mod tests {
 
     #[test]
     fn allocate_address_not_enough_space() {
-        let mut pool = AddressAllocator::new(GuestAddress(0x1000), 0x1000).unwrap();
+        let mut pool =
+            AddressAllocator::new(GuestAddress(0x1000), 0x1000).unwrap();
 
         // First range is [0x1200:0x1a00]
         assert_eq!(

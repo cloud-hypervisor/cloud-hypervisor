@@ -5,16 +5,21 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::Mutex;
 
 use devices::interrupt_controller::InterruptController;
 use hypervisor::IrqRoutingEntry;
 use util::flatten_error_chain_to_string;
 use vm_allocator::SystemAllocator;
-use vm_device::interrupt::{
-    InterruptIndex, InterruptManager, InterruptRemapping, InterruptSourceConfig,
-    InterruptSourceGroup, LegacyIrqGroupConfig, MsiIrqGroupConfig, MsiIrqSourceConfig,
-};
+use vm_device::interrupt::InterruptIndex;
+use vm_device::interrupt::InterruptManager;
+use vm_device::interrupt::InterruptRemapping;
+use vm_device::interrupt::InterruptSourceConfig;
+use vm_device::interrupt::InterruptSourceGroup;
+use vm_device::interrupt::LegacyIrqGroupConfig;
+use vm_device::interrupt::MsiIrqGroupConfig;
+use vm_device::interrupt::MsiIrqSourceConfig;
 use vmm_sys_util::eventfd::EventFd;
 
 /// Reuse std::io::Result to simplify interoperability among crates.
@@ -55,12 +60,14 @@ impl InterruptRoute {
         match self.gsi {
             Some(existing) => Ok(existing),
             None => {
-                let new_gsi = self
-                    .allocator
-                    .lock()
-                    .unwrap()
-                    .allocate_gsi()
-                    .map_err(|e| io::Error::other(format!("Failed allocating new GSI: {e}")))?;
+                let new_gsi =
+                    self.allocator.lock().unwrap().allocate_gsi().map_err(
+                        |e| {
+                            io::Error::other(format!(
+                                "Failed allocating new GSI: {e}"
+                            ))
+                        },
+                    )?;
                 self.gsi = Some(new_gsi);
                 Ok(new_gsi)
             }
@@ -70,13 +77,16 @@ impl InterruptRoute {
     fn enable(&mut self, vm: &dyn hypervisor::Vm) -> Result<()> {
         let gsi = match self.gsi {
             Some(gsi) => gsi,
-            // Do nothing if no GSI was ever allocated for this route, which means the interrupt is still masked.
+            // Do nothing if no GSI was ever allocated for this route, which
+            // means the interrupt is still masked.
             None => return Ok(()),
         };
 
         if !self.registered {
             vm.register_irqfd(self.allocate_irqfd()?, gsi)
-                .map_err(|e| io::Error::other(format!("Failed registering irq_fd: {e}")))?;
+                .map_err(|e| {
+                    io::Error::other(format!("Failed registering irq_fd: {e}"))
+                })?;
 
             // Update internals to track the irq_fd as "registered".
             self.registered = true;
@@ -88,14 +98,18 @@ impl InterruptRoute {
     fn disable(&mut self, vm: &dyn hypervisor::Vm) -> Result<()> {
         let gsi = match self.gsi {
             Some(gsi) => gsi,
-            // Do nothing if no GSI was ever allocated for this route, which means the interrupt is still masked.
+            // Do nothing if no GSI was ever allocated for this route, which
+            // means the interrupt is still masked.
             None => return Ok(()),
         };
 
         if self.registered {
             if let Some(ref irq_fd) = self.irq_fd {
-                vm.unregister_irqfd(irq_fd, gsi)
-                    .map_err(|e| io::Error::other(format!("Failed unregistering irq_fd: {e}")))?;
+                vm.unregister_irqfd(irq_fd, gsi).map_err(|e| {
+                    io::Error::other(format!(
+                        "Failed unregistering irq_fd: {e}"
+                    ))
+                })?;
             }
 
             // Update internals to track the irq_fd as "unregistered".
@@ -179,7 +193,10 @@ impl MsiInterruptGroup {
         }
     }
 
-    fn set_gsi_routes(&self, routes: &HashMap<u32, RoutingEntry>) -> Result<()> {
+    fn set_gsi_routes(
+        &self,
+        routes: &HashMap<u32, RoutingEntry>,
+    ) -> Result<()> {
         let mut entry_vec: Vec<IrqRoutingEntry> = Vec::new();
         for entry in routes.values() {
             if entry.masked {
@@ -189,9 +206,9 @@ impl MsiInterruptGroup {
             entry_vec.push(entry.route);
         }
 
-        self.vm
-            .set_gsi_routing(&entry_vec)
-            .map_err(|e| io::Error::other(format!("Failed setting GSI routing: {e}")))
+        self.vm.set_gsi_routing(&entry_vec).map_err(|e| {
+            io::Error::other(format!("Failed setting GSI routing: {e}"))
+        })
     }
 }
 
@@ -259,8 +276,9 @@ impl InterruptSourceGroup for MsiInterruptGroup {
             };
 
             // When mask a msi irq, entry.masked is set to be true,
-            // and the gsi will not be passed to KVM through KVM_SET_GSI_ROUTING.
-            // So it's required to call disable() (which deassign KVM_IRQFD) before
+            // and the gsi will not be passed to KVM through
+            // KVM_SET_GSI_ROUTING. So it's required to call
+            // disable() (which deassign KVM_IRQFD) before
             // set_gsi_routes() to avoid kernel panic (see #3827)
             if masked {
                 route.disable(self.vm.as_ref())?;
@@ -356,7 +374,10 @@ impl LegacyUserspaceInterruptManager {
 }
 
 impl MsiInterruptManager {
-    pub fn new(allocator: Arc<Mutex<SystemAllocator>>, vm: Arc<dyn hypervisor::Vm>) -> Self {
+    pub fn new(
+        allocator: Arc<Mutex<SystemAllocator>>,
+        vm: Arc<dyn hypervisor::Vm>,
+    ) -> Self {
         // Create a shared list of GSI that can be shared through all PCI
         // devices. This way, we can maintain the full list of used GSI,
         // preventing one device from overriding interrupts setting from
@@ -371,7 +392,11 @@ impl MsiInterruptManager {
         }
     }
 
-    pub fn register_remapping(&self, dev_id: u32, remapping: Arc<dyn InterruptRemapping>) {
+    pub fn register_remapping(
+        &self,
+        dev_id: u32,
+        remapping: Arc<dyn InterruptRemapping>,
+    ) {
         self.interrupt_remapper.register(dev_id, remapping);
     }
 
@@ -383,7 +408,10 @@ impl MsiInterruptManager {
 impl InterruptManager for LegacyUserspaceInterruptManager {
     type GroupConfig = LegacyIrqGroupConfig;
 
-    fn create_group(&self, config: Self::GroupConfig) -> Result<Arc<dyn InterruptSourceGroup>> {
+    fn create_group(
+        &self,
+        config: Self::GroupConfig,
+    ) -> Result<Arc<dyn InterruptSourceGroup>> {
         Ok(Arc::new(LegacyUserspaceInterruptGroup::new(
             Arc::clone(&self.ioapic),
             config.irq,
@@ -394,7 +422,10 @@ impl InterruptManager for LegacyUserspaceInterruptManager {
 impl InterruptManager for MsiInterruptManager {
     type GroupConfig = MsiIrqGroupConfig;
 
-    fn create_group(&self, config: Self::GroupConfig) -> Result<Arc<dyn InterruptSourceGroup>> {
+    fn create_group(
+        &self,
+        config: Self::GroupConfig,
+    ) -> Result<Arc<dyn InterruptSourceGroup>> {
         let mut irq_routes: HashMap<InterruptIndex, Mutex<InterruptRoute>> =
             HashMap::with_capacity(config.count as usize);
         for i in config.base..config.base + config.count {
@@ -433,7 +464,10 @@ mod tests {
                     0x1000_0000,
                     #[cfg(target_arch = "x86_64")]
                     &[GsiApic::new(5, 19)],
-                    #[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
+                    #[cfg(any(
+                        target_arch = "aarch64",
+                        target_arch = "riscv64"
+                    ))]
                     arch::IRQ_BASE,
                 )
                 .unwrap(),

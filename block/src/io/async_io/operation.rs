@@ -5,13 +5,16 @@
 use std::io;
 use std::ops::Range;
 
-use super::{AsyncIoError, AsyncIoResult, GuestMemoryTarget, OwnedIoBuffer};
+use super::AsyncIoError;
+use super::AsyncIoResult;
+use super::GuestMemoryTarget;
+use super::OwnedIoBuffer;
 
 /// A single async IO operation.
 ///
 /// Each operation owns or retains the memory target for the duration of the
-/// operation so backends can submit it to the kernel or copy through safe helper
-/// methods.
+/// operation so backends can submit it to the kernel or copy through safe
+/// helper methods.
 #[derive(Debug)]
 pub enum AsyncIoOperation {
     /// Read from disk into guest memory.
@@ -54,7 +57,11 @@ pub enum AsyncIoOperation {
 
 impl AsyncIoOperation {
     /// Creates an operation that reads from disk into guest memory.
-    pub fn read_to_memory(offset: libc::off_t, target: GuestMemoryTarget, user_data: u64) -> Self {
+    pub fn read_to_memory(
+        offset: libc::off_t,
+        target: GuestMemoryTarget,
+        user_data: u64,
+    ) -> Self {
         Self::ReadToMemory {
             offset,
             target,
@@ -76,7 +83,11 @@ impl AsyncIoOperation {
     }
 
     /// Creates an operation that reads from disk into an owned buffer.
-    pub fn read_to_vec(offset: libc::off_t, buffer: OwnedIoBuffer, user_data: u64) -> Self {
+    pub fn read_to_vec(
+        offset: libc::off_t,
+        buffer: OwnedIoBuffer,
+        user_data: u64,
+    ) -> Self {
         Self::ReadToVec {
             offset,
             buffer,
@@ -85,7 +96,11 @@ impl AsyncIoOperation {
     }
 
     /// Creates an operation that writes from an owned buffer to disk.
-    pub fn write_from_vec(offset: libc::off_t, buffer: OwnedIoBuffer, user_data: u64) -> Self {
+    pub fn write_from_vec(
+        offset: libc::off_t,
+        buffer: OwnedIoBuffer,
+        user_data: u64,
+    ) -> Self {
         Self::WriteFromVec {
             offset,
             buffer,
@@ -128,7 +143,8 @@ impl AsyncIoOperation {
         matches!(self, Self::ReadToMemory { .. } | Self::ReadToVec { .. })
     }
 
-    /// Rejects an operation whose byte range falls outside a disk of `size` bytes.
+    /// Rejects an operation whose byte range falls outside a disk of `size`
+    /// bytes.
     ///
     /// Returns the read/write-specific `AsyncIoError` variant, carrying an
     /// `InvalidData` error, when the offset overflows or `offset + len`
@@ -151,8 +167,10 @@ impl AsyncIoOperation {
             }
         };
 
-        let offset = u64::try_from(self.offset()).map_err(|_| bounds_error())?;
-        let len = u64::try_from(self.total_len()).map_err(|_| bounds_error())?;
+        let offset =
+            u64::try_from(self.offset()).map_err(|_| bounds_error())?;
+        let len =
+            u64::try_from(self.total_len()).map_err(|_| bounds_error())?;
         let end = offset.checked_add(len).ok_or_else(bounds_error)?;
 
         if end > size {
@@ -167,26 +185,28 @@ impl AsyncIoOperation {
     /// The iovec pointers are valid while this operation is alive.
     pub fn iovecs(&self) -> &[libc::iovec] {
         match self {
-            Self::ReadToMemory { target, .. } | Self::WriteFromMemory { target, .. } => {
-                target.iovecs()
-            }
-            Self::ReadToVec { buffer, .. } | Self::WriteFromVec { buffer, .. } => buffer.iovecs(),
+            Self::ReadToMemory { target, .. }
+            | Self::WriteFromMemory { target, .. } => target.iovecs(),
+            Self::ReadToVec { buffer, .. }
+            | Self::WriteFromVec { buffer, .. } => buffer.iovecs(),
         }
     }
 
     /// Returns the total number of bytes described by the operation iovecs.
     pub fn total_len(&self) -> usize {
         match self {
-            Self::ReadToMemory { target, .. } | Self::WriteFromMemory { target, .. } => {
-                target.total_len()
-            }
-            Self::ReadToVec { buffer, .. } | Self::WriteFromVec { buffer, .. } => {
-                buffer.total_len()
-            }
+            Self::ReadToMemory { target, .. }
+            | Self::WriteFromMemory { target, .. } => target.total_len(),
+            Self::ReadToVec { buffer, .. }
+            | Self::WriteFromVec { buffer, .. } => buffer.total_len(),
         }
     }
 
-    fn checked_range(total_len: usize, start: usize, len: usize) -> io::Result<Range<usize>> {
+    fn checked_range(
+        total_len: usize,
+        start: usize,
+        len: usize,
+    ) -> io::Result<Range<usize>> {
         if start <= total_len
             && let Some(end) = start.checked_add(len)
             && end <= total_len
@@ -201,56 +221,77 @@ impl AsyncIoOperation {
     }
 
     /// Copies bytes into a read operation at `start`.
-    pub(crate) fn write_bytes_at(&mut self, start: usize, data: &[u8]) -> io::Result<()> {
+    pub(crate) fn write_bytes_at(
+        &mut self,
+        start: usize,
+        data: &[u8],
+    ) -> io::Result<()> {
         match self {
             Self::ReadToMemory { target, .. } => {
                 target.write_bytes_at(start, data).map_err(io::Error::other)
             }
             Self::ReadToVec { buffer, .. } => {
-                let range = Self::checked_range(buffer.total_len(), start, data.len())?;
+                let range =
+                    Self::checked_range(buffer.total_len(), start, data.len())?;
                 buffer.as_mut_slice()[range].copy_from_slice(data);
                 Ok(())
             }
-            Self::WriteFromMemory { .. } | Self::WriteFromVec { .. } => Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "cannot write into a write operation",
-            )),
+            Self::WriteFromMemory { .. } | Self::WriteFromVec { .. } => {
+                Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "cannot write into a write operation",
+                ))
+            }
         }
     }
 
     /// Fills a read operation with zeroes at `start`.
-    pub(crate) fn fill_zeroes_at(&mut self, start: usize, len: usize) -> io::Result<()> {
+    pub(crate) fn fill_zeroes_at(
+        &mut self,
+        start: usize,
+        len: usize,
+    ) -> io::Result<()> {
         match self {
             Self::ReadToMemory { target, .. } => {
                 target.fill_zeroes_at(start, len).map_err(io::Error::other)
             }
             Self::ReadToVec { buffer, .. } => {
-                let range = Self::checked_range(buffer.total_len(), start, len)?;
+                let range =
+                    Self::checked_range(buffer.total_len(), start, len)?;
                 buffer.as_mut_slice()[range].fill(0);
                 Ok(())
             }
-            Self::WriteFromMemory { .. } | Self::WriteFromVec { .. } => Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "cannot write into a write operation",
-            )),
+            Self::WriteFromMemory { .. } | Self::WriteFromVec { .. } => {
+                Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "cannot write into a write operation",
+                ))
+            }
         }
     }
 
     /// Copies bytes out of a write operation at `start`.
-    pub(crate) fn read_bytes_at(&self, start: usize, data: &mut [u8]) -> io::Result<()> {
+    pub(crate) fn read_bytes_at(
+        &self,
+        start: usize,
+        data: &mut [u8],
+    ) -> io::Result<()> {
         match self {
             Self::WriteFromMemory { target, .. } => {
                 target.read_bytes_at(start, data).map_err(io::Error::other)
             }
             Self::WriteFromVec { buffer, .. } => {
-                let range = Self::checked_range(buffer.total_len(), start, data.len())?;
+                let range =
+                    Self::checked_range(buffer.total_len(), start, data.len())?;
                 data.copy_from_slice(&buffer.as_slice()[range]);
                 Ok(())
             }
-            Self::ReadToMemory { .. } | Self::ReadToVec { .. } => Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "cannot read from a read operation",
-            )),
+            Self::ReadToMemory { .. } | Self::ReadToVec { .. } => {
+                Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "cannot read from a read operation",
+                ))
+            }
         }
     }
 
@@ -275,11 +316,19 @@ mod tests {
     use super::*;
 
     fn read_op(offset: libc::off_t, len: usize) -> AsyncIoOperation {
-        AsyncIoOperation::read_to_vec(offset, OwnedIoBuffer::from_vec(vec![0u8; len]), 0)
+        AsyncIoOperation::read_to_vec(
+            offset,
+            OwnedIoBuffer::from_vec(vec![0u8; len]),
+            0,
+        )
     }
 
     fn write_op(offset: libc::off_t, len: usize) -> AsyncIoOperation {
-        AsyncIoOperation::write_from_vec(offset, OwnedIoBuffer::from_vec(vec![0u8; len]), 0)
+        AsyncIoOperation::write_from_vec(
+            offset,
+            OwnedIoBuffer::from_vec(vec![0u8; len]),
+            0,
+        )
     }
 
     #[test]

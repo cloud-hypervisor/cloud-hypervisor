@@ -4,10 +4,12 @@
 
 use mshv_bindings::hv_vp_register_page;
 
+use crate::StandardRegisters;
 use crate::arch::x86::SpecialRegisters;
-use crate::cpu::{self, Vcpu};
+use crate::cpu::Vcpu;
+use crate::cpu::{self};
 use crate::mshv::MshvVcpu;
-use crate::{StandardRegisters, vm};
+use crate::vm;
 
 /// The subset of vCPU operations needed by the x86 emulator. Keep this
 /// interface private so the device-free harness can replace just the host I/O.

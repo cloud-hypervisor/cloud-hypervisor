@@ -2,20 +2,31 @@
 //
 // SPDX-License-Identifier: Apache-2.0 AND BSD-3-Clause
 
-use std::sync::{Arc, Mutex};
-use std::{io, result};
+use std::io;
+use std::result;
+use std::sync::Arc;
+use std::sync::Mutex;
 
 use arch::layout;
-use hypervisor::arch::aarch64::gic::{GicState, Vgic, VgicConfig};
-use vm_device::interrupt::{
-    InterruptIndex, InterruptManager, InterruptSourceConfig, InterruptSourceGroup,
-    LegacyIrqSourceConfig, MsiIrqGroupConfig,
-};
+use hypervisor::arch::aarch64::gic::GicState;
+use hypervisor::arch::aarch64::gic::Vgic;
+use hypervisor::arch::aarch64::gic::VgicConfig;
+use vm_device::interrupt::InterruptIndex;
+use vm_device::interrupt::InterruptManager;
+use vm_device::interrupt::InterruptSourceConfig;
+use vm_device::interrupt::InterruptSourceGroup;
+use vm_device::interrupt::LegacyIrqSourceConfig;
+use vm_device::interrupt::MsiIrqGroupConfig;
 use vm_memory::address::Address;
-use vm_migration::{ComponentError, Migratable, Pausable, Snapshot, Snapshottable};
+use vm_migration::ComponentError;
+use vm_migration::Migratable;
+use vm_migration::Pausable;
+use vm_migration::Snapshot;
+use vm_migration::Snapshottable;
 use vmm_sys_util::eventfd::EventFd;
 
-use super::interrupt_controller::{Error, InterruptController};
+use super::interrupt_controller::Error;
+use super::interrupt_controller::InterruptController;
 
 type Result<T> = result::Result<T, Error>;
 
@@ -40,7 +51,9 @@ impl Gic {
     #[expect(clippy::needless_pass_by_value)]
     pub fn new(
         vcpu_count: u32,
-        interrupt_manager: Arc<dyn InterruptManager<GroupConfig = MsiIrqGroupConfig>>,
+        interrupt_manager: Arc<
+            dyn InterruptManager<GroupConfig = MsiIrqGroupConfig>,
+        >,
         vm: Arc<dyn hypervisor::Vm>,
         maintenance_irq: Option<u32>,
         state: Option<&GicState>,
@@ -104,7 +117,10 @@ impl Gic {
     /// Create a GICv3 configuration. On restore, uses the distributor base
     /// address recorded in state, falling back to LEGACY_GIC_V3_DIST_START
     /// when the snapshot has no recorded address.
-    pub fn create_config(vcpu_count: u64, state: Option<&GicState>) -> Result<VgicConfig> {
+    pub fn create_config(
+        vcpu_count: u64,
+        state: Option<&GicState>,
+    ) -> Result<VgicConfig> {
         if vcpu_count > layout::GIC_V3_LAYOUT_MAX_VCPUS {
             return Err(Error::GicTooManyVcpus(
                 vcpu_count,
@@ -205,9 +221,14 @@ mod tests {
         );
         // Counts whose layout would have wrapped below address 0 are refused
         // too, rather than wrapping or panicking.
-        let wraps = layout::GIC_V3_DIST_START.raw_value() / layout::GIC_V3_REDIST_SIZE + 1;
+        let wraps = layout::GIC_V3_DIST_START.raw_value()
+            / layout::GIC_V3_REDIST_SIZE
+            + 1;
         for n in [wraps, u64::MAX] {
-            assert_matches!(Gic::create_config(n, None), Err(Error::GicTooManyVcpus(..)));
+            assert_matches!(
+                Gic::create_config(n, None),
+                Err(Error::GicTooManyVcpus(..))
+            );
         }
     }
 }

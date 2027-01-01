@@ -5,11 +5,16 @@
 use std::cmp;
 
 use kvm_ioctls::DeviceFd;
-use log::{debug, info};
-use serde::{Deserialize, Serialize};
+use log::debug;
+use log::info;
+use serde::Deserialize;
+use serde::Serialize;
 
 use crate::Vm;
-use crate::arch::riscv64::aia::{Error, Result, Vaia, VaiaConfig};
+use crate::arch::riscv64::aia::Error;
+use crate::arch::riscv64::aia::Result;
+use crate::arch::riscv64::aia::Vaia;
+use crate::arch::riscv64::aia::VaiaConfig;
 use crate::device::HypervisorDeviceError;
 use crate::kvm::KvmVm;
 
@@ -66,7 +71,8 @@ impl KvmAiaImsics {
         )?;
         self.imsic_num_ids = aia_nr_ids;
 
-        // Setting up the number of wired interrupt sources, clamped to KVM capacity
+        // Setting up the number of wired interrupt sources, clamped to KVM
+        // capacity
         let safe_nr_irqs = cmp::min(nr_irqs, aia_nr_ids);
         info!(
             "Configuring AIA interrupt sources: {} (requested {}, max {})",
@@ -106,9 +112,11 @@ impl KvmAiaImsics {
 
         // Helpers to calculate address and attribute of IMSIC of each vCPU
         let riscv_imsic_addr_of = |cpu_index: u32| -> u64 {
-            self.imsic_addr + (cpu_index * kvm_bindings::KVM_DEV_RISCV_IMSIC_SIZE) as u64
+            self.imsic_addr
+                + (cpu_index * kvm_bindings::KVM_DEV_RISCV_IMSIC_SIZE) as u64
         };
-        let riscv_imsic_attr_of = |cpu_index: u32| -> u64 { cpu_index as u64 + 1 };
+        let riscv_imsic_attr_of =
+            |cpu_index: u32| -> u64 { cpu_index as u64 + 1 };
 
         // Setting up RISC-V IMSICs
         for cpu_index in 0..self.vcpu_count {
@@ -170,11 +178,13 @@ impl KvmAiaImsics {
         // SAFETY: attr.addr is safe to write to.
         unsafe {
             device.get_device_attr(&mut attr).map_err(|e| {
-                Error::GetDeviceAttribute(HypervisorDeviceError::GetDeviceAttribute {
-                    group: attr.group,
-                    attr: attr.attr,
-                    source: e.into(),
-                })
+                Error::GetDeviceAttribute(
+                    HypervisorDeviceError::GetDeviceAttribute {
+                        group: attr.group,
+                        attr: attr.attr,
+                        source: e.into(),
+                    },
+                )
             })
         }
     }
@@ -194,11 +204,13 @@ impl KvmAiaImsics {
             addr,
         };
         device.set_device_attr(&attr).map_err(|e| {
-            Error::SetDeviceAttribute(HypervisorDeviceError::SetDeviceAttribute {
-                group: attr.group,
-                attr: attr.attr,
-                source: e.into(),
-            })
+            Error::SetDeviceAttribute(
+                HypervisorDeviceError::SetDeviceAttribute {
+                    group: attr.group,
+                    attr: attr.attr,
+                    source: e.into(),
+                },
+            )
         })
     }
 

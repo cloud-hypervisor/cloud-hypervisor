@@ -6,24 +6,36 @@
 //
 // SPDX-License-Identifier: Apache-2.0 AND BSD-3-Clause
 //
-// Implementation of an intel 82093AA Input/Output Advanced Programmable Interrupt Controller
-// See https://pdos.csail.mit.edu/6.828/2016/readings/ia32/ioapic.pdf for a specification.
+// Implementation of an intel 82093AA Input/Output Advanced Programmable
+// Interrupt Controller See https://pdos.csail.mit.edu/6.828/2016/readings/ia32/ioapic.pdf for a specification.
 
-use std::sync::{Arc, Barrier};
-use std::{io, result};
+use std::io;
+use std::result;
+use std::sync::Arc;
+use std::sync::Barrier;
 
-use log::{debug, error, trace};
-use serde::{Deserialize, Serialize};
+use log::debug;
+use log::error;
+use log::trace;
+use serde::Deserialize;
+use serde::Serialize;
 use vm_device::BusDevice;
-use vm_device::interrupt::{
-    InterruptIndex, InterruptManager, InterruptSourceConfig, InterruptSourceGroup,
-    MsiIrqGroupConfig, MsiIrqSourceConfig,
-};
+use vm_device::interrupt::InterruptIndex;
+use vm_device::interrupt::InterruptManager;
+use vm_device::interrupt::InterruptSourceConfig;
+use vm_device::interrupt::InterruptSourceGroup;
+use vm_device::interrupt::MsiIrqGroupConfig;
+use vm_device::interrupt::MsiIrqSourceConfig;
 use vm_memory::GuestAddress;
-use vm_migration::{ComponentError, Migratable, Pausable, Snapshot, Snapshottable};
+use vm_migration::ComponentError;
+use vm_migration::Migratable;
+use vm_migration::Pausable;
+use vm_migration::Snapshot;
+use vm_migration::Snapshottable;
 use vmm_sys_util::eventfd::EventFd;
 
-use super::interrupt_controller::{Error, InterruptController};
+use super::interrupt_controller::Error;
+use super::interrupt_controller::InterruptController;
 
 type Result<T> = result::Result<T, Error>;
 
@@ -116,8 +128,9 @@ enum DeliveryMode {
     External = 0b111,
 }
 
-/// Given an offset that was read from/written to, return a tuple of the relevant IRQ and whether
-/// the offset refers to the high bits of that register.
+/// Given an offset that was read from/written to, return a tuple of the
+/// relevant IRQ and whether the offset refers to the high bits of that
+/// register.
 fn decode_irq_from_selector(selector: u8) -> (usize, bool) {
     (
         ((selector - IOWIN_OFF) / IOWIN_SCALE) as usize,
@@ -165,7 +178,12 @@ impl BusDevice for Ioapic {
         data.copy_from_slice(&value.to_le_bytes());
     }
 
-    fn write(&mut self, _base: u64, offset: u64, data: &[u8]) -> Option<Arc<Barrier>> {
+    fn write(
+        &mut self,
+        _base: u64,
+        offset: u64,
+        data: &[u8],
+    ) -> Option<Arc<Barrier>> {
         let Some(&data) = data.as_array::<{ size_of::<u32>() }>() else {
             debug!("Invalid write size on IOAPIC: {}", data.len());
             return None;
@@ -190,7 +208,9 @@ impl Ioapic {
     pub fn new(
         id: String,
         apic_address: GuestAddress,
-        interrupt_manager: &dyn InterruptManager<GroupConfig = MsiIrqGroupConfig>,
+        interrupt_manager: &dyn InterruptManager<
+            GroupConfig = MsiIrqGroupConfig,
+        >,
         state: Option<&IoapicState>,
     ) -> Result<Ioapic> {
         let interrupt_source_group = interrupt_manager
@@ -200,24 +220,24 @@ impl Ioapic {
             })
             .map_err(Error::CreateInterruptSourceGroup)?;
 
-        let (id_reg, reg_sel, reg_entries, used_entries, apic_address) = if let Some(state) = &state
-        {
-            (
-                state.id_reg,
-                state.reg_sel,
-                state.reg_entries,
-                state.used_entries,
-                GuestAddress(state.apic_address),
-            )
-        } else {
-            (
-                0,
-                0,
-                [0x10000; NUM_IOAPIC_PINS],
-                [false; NUM_IOAPIC_PINS],
-                apic_address,
-            )
-        };
+        let (id_reg, reg_sel, reg_entries, used_entries, apic_address) =
+            if let Some(state) = &state {
+                (
+                    state.id_reg,
+                    state.reg_sel,
+                    state.reg_entries,
+                    state.used_entries,
+                    GuestAddress(state.apic_address),
+                )
+            } else {
+                (
+                    0,
+                    0,
+                    [0x10000; NUM_IOAPIC_PINS],
+                    [false; NUM_IOAPIC_PINS],
+                    apic_address,
+                )
+            };
 
         // The IOAPIC is created with entries already masked. The guest will be
         // in charge of unmasking them if/when necessary.
@@ -264,7 +284,8 @@ impl Ioapic {
             }
             IOAPIC_REG_ID => self.id_reg = (val >> 24) & 0xf,
             IOWIN_OFF..=REG_MAX_OFFSET => {
-                let (index, is_high_bits) = decode_irq_from_selector(self.reg_sel as u8);
+                let (index, is_high_bits) =
+                    decode_irq_from_selector(self.reg_sel as u8);
                 if index > NUM_IOAPIC_PINS {
                     debug!("IOAPIC index out of range: {index}");
                     return;
@@ -299,9 +320,12 @@ impl Ioapic {
 
         match self.reg_sel as u8 {
             IOAPIC_REG_VERSION => IOAPIC_VERSION_ID,
-            IOAPIC_REG_ID | IOAPIC_REG_ARBITRATION_ID => (self.id_reg & 0xf) << 24,
+            IOAPIC_REG_ID | IOAPIC_REG_ARBITRATION_ID => {
+                (self.id_reg & 0xf) << 24
+            }
             IOWIN_OFF..=REG_MAX_OFFSET => {
-                let (index, is_high_bits) = decode_irq_from_selector(self.reg_sel as u8);
+                let (index, is_high_bits) =
+                    decode_irq_from_selector(self.reg_sel as u8);
                 if index > NUM_IOAPIC_PINS {
                     debug!("IOAPIC index out of range: {index}");
                     return 0;
@@ -353,7 +377,8 @@ impl Ioapic {
         // Validate Trigger Mode value
         let trigger_mode = trigger_mode(entry);
         match trigger_mode {
-            x if (x == TriggerMode::Edge as u8) || (x == TriggerMode::Level as u8) => {}
+            x if (x == TriggerMode::Edge as u8)
+                || (x == TriggerMode::Level as u8) => {}
             _ => return Err(Error::InvalidTriggerMode),
         }
 

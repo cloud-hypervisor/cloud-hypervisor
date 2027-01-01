@@ -27,16 +27,22 @@
 //! ```
 
 use std::collections::HashMap;
-use std::fmt::{self, Display, Write};
-use std::num::{IntErrorKind, ParseIntError};
+use std::error;
+use std::fmt::Display;
+use std::fmt::Write;
+use std::fmt::{self};
+use std::mem;
+use std::num::IntErrorKind;
+use std::num::ParseIntError;
+use std::result;
 use std::str::FromStr;
-use std::{error, mem, result};
 
 use thiserror::Error;
 
 mod private_trait {
-    // Voldemort trait that dispatches to `FromStr::from_str` on externally-defined types
-    // and to custom parsing code for types in this module.
+    // Voldemort trait that dispatches to `FromStr::from_str` on
+    // externally-defined types and to custom parsing code for types in this
+    // module.
     pub trait Parseable
     where
         Self: Sized,
@@ -73,7 +79,8 @@ pub enum OptionParserError {
     /// An option name was not previously registered with [`OptionParser::add`].
     #[error("Unknown option: {0}")]
     UnknownOption(String),
-    /// The input string has invalid syntax (unbalanced quotes/brackets, missing `=`).
+    /// The input string has invalid syntax (unbalanced quotes/brackets, missing
+    /// `=`).
     #[error("Invalid syntax: {0}")]
     InvalidSyntax(String),
     /// A value could not be converted to the requested type.
@@ -136,7 +143,11 @@ impl OptionParser {
         }
     }
 
-    fn parse_inner(&mut self, input: &str, ignore_unknown: bool) -> OptionParserResult<()> {
+    fn parse_inner(
+        &mut self,
+        input: &str,
+        ignore_unknown: bool,
+    ) -> OptionParserResult<()> {
         if input.trim().is_empty() {
             return Ok(());
         }
@@ -146,13 +157,17 @@ impl OptionParser {
             match self.options.get_mut(parts[0]) {
                 None => {
                     if !ignore_unknown {
-                        return Err(OptionParserError::UnknownOption(parts[0].to_owned()));
+                        return Err(OptionParserError::UnknownOption(
+                            parts[0].to_owned(),
+                        ));
                     }
                 }
                 Some(value) => {
                     if value.requires_value {
                         if parts.len() != 2 {
-                            return Err(OptionParserError::InvalidSyntax((*option).to_owned()));
+                            return Err(OptionParserError::InvalidSyntax(
+                                (*option).to_owned(),
+                            ));
                         }
                         value.value = Some(parts[1].trim().to_owned());
                     } else {
@@ -165,7 +180,8 @@ impl OptionParser {
         Ok(())
     }
 
-    /// Parses a comma-separated `key=value` string, updating registered options.
+    /// Parses a comma-separated `key=value` string, updating registered
+    /// options.
     ///
     /// Returns an error if the input contains an unknown option name, has
     /// unbalanced quotes or brackets, or a value-requiring option lacks `=`.
@@ -280,7 +296,10 @@ impl OptionParser {
     /// `T` can be any type that implements `FromStr` (e.g. `u32`, `String`),
     /// or one of this crate's types such as [`Toggle`], [`IntegerList`],
     /// [`Tuple`], [`TupleList`] or [`StringList`].
-    pub fn convert<T: Parseable>(&self, option: &str) -> OptionParserResult<Option<T>>
+    pub fn convert<T: Parseable>(
+        &self,
+        option: &str,
+    ) -> OptionParserResult<Option<T>>
     where
         <T as Parseable>::Err: Into<Box<dyn error::Error + Send + Sync>>,
     {
@@ -289,17 +308,20 @@ impl OptionParser {
             Some(v) => Ok(if v.is_empty() {
                 None
             } else {
-                Some(T::from_str(v).map_err(|e| OptionParserError::Conversion {
-                    option: option.to_owned(),
-                    value: v.to_owned(),
-                    source: e.into(),
+                Some(T::from_str(v).map_err(|e| {
+                    OptionParserError::Conversion {
+                        option: option.to_owned(),
+                        value: v.to_owned(),
+                        source: e.into(),
+                    }
                 })?)
             }),
         }
     }
 }
 
-/// A boolean-like value that accepts `"on"`, `"true"`, `"off"`, `"false"`, or `""`.
+/// A boolean-like value that accepts `"on"`, `"true"`, `"off"`, `"false"`, or
+/// `""`.
 ///
 /// An empty string is treated as `false`.
 pub struct Toggle(pub bool);
@@ -341,7 +363,8 @@ impl Parseable for Toggle {
     }
 }
 
-/// A byte size parsed from a human-readable string with optional `K`, `M`, or `G` suffix.
+/// A byte size parsed from a human-readable string with optional `K`, `M`, or
+/// `G` suffix.
 ///
 /// The suffix is binary (1K = 1024, 1M = 1048576, 1G = 1073741824).
 /// A bare integer is treated as bytes.
@@ -350,7 +373,9 @@ pub struct ByteSized(pub u64);
 
 #[derive(Error, Debug)]
 pub enum ByteSizedParseError {
-    #[error("Invalid size {0:?}, expected a size in bytes with an optional K, M, or G suffix")]
+    #[error(
+        "Invalid size {0:?}, expected a size in bytes with an optional K, M, or G suffix"
+    )]
     InvalidValue(String),
     #[error("Size {0:?} does not fit in 64 bits")]
     Overflow(String),
@@ -373,7 +398,9 @@ impl FromStr for ByteSized {
 
         let digits = s.trim_end_matches(['K', 'M', 'G']);
         let value = digits.parse::<u64>().map_err(|e| match e.kind() {
-            IntErrorKind::PosOverflow => ByteSizedParseError::Overflow(s.to_owned()),
+            IntErrorKind::PosOverflow => {
+                ByteSizedParseError::Overflow(s.to_owned())
+            }
             _ => ByteSizedParseError::InvalidValue(s.to_owned()),
         })?;
 
@@ -427,19 +454,23 @@ impl<T: TryFrom<u64>> Parseable for IntegerList<T> {
             let items: Vec<&str> = range.split('-').collect();
 
             if items.len() > 2 {
-                return Err(IntegerListParseError::InvalidValue((*range).to_string()));
+                return Err(IntegerListParseError::InvalidValue(
+                    (*range).to_string(),
+                ));
             }
 
-            let start_range = items[0]
-                .parse::<u64>()
-                .map_err(|_| IntegerListParseError::InvalidValue(items[0].to_owned()))?;
+            let start_range = items[0].parse::<u64>().map_err(|_| {
+                IntegerListParseError::InvalidValue(items[0].to_owned())
+            })?;
 
             let end_range = if items.len() == 2 {
-                let end_range = items[1]
-                    .parse::<u64>()
-                    .map_err(|_| IntegerListParseError::InvalidValue(items[1].to_owned()))?;
+                let end_range = items[1].parse::<u64>().map_err(|_| {
+                    IntegerListParseError::InvalidValue(items[1].to_owned())
+                })?;
                 if start_range >= end_range {
-                    return Err(IntegerListParseError::InvalidValue((*range).to_string()));
+                    return Err(IntegerListParseError::InvalidValue(
+                        (*range).to_string(),
+                    ));
                 }
                 end_range
             } else {
@@ -447,8 +478,9 @@ impl<T: TryFrom<u64>> Parseable for IntegerList<T> {
             };
 
             for value in start_range..=end_range {
-                let value = T::try_from(value)
-                    .map_err(|_| IntegerListParseError::InvalidValue(value.to_string()))?;
+                let value = T::try_from(value).map_err(|_| {
+                    IntegerListParseError::InvalidValue(value.to_string())
+                })?;
                 integer_list.push(value);
             }
         }
@@ -543,11 +575,15 @@ impl<S: Parseable, T: TupleValue> Parseable for Tuple<S, T> {
                 b'"' => in_quotes = !in_quotes,
                 b'@' if !in_quotes => {
                     if last_idx != 0 {
-                        return Err(TupleError::InvalidValue((*trimmed).to_string()));
+                        return Err(TupleError::InvalidValue(
+                            (*trimmed).to_string(),
+                        ));
                     }
                     let key = &trimmed[last_idx..idx];
                     first_val = if key.is_empty() {
-                        return Err(TupleError::EmptyKey((*trimmed).to_string()));
+                        return Err(TupleError::EmptyKey(
+                            (*trimmed).to_string(),
+                        ));
                     } else {
                         Some(key)
                     };
@@ -557,7 +593,8 @@ impl<S: Parseable, T: TupleValue> Parseable for Tuple<S, T> {
             }
         }
         let item1 = <S as Parseable>::from_str(
-            first_val.ok_or(TupleError::InvalidValue((*trimmed).to_string()))?,
+            first_val
+                .ok_or(TupleError::InvalidValue((*trimmed).to_string()))?,
         )
         .map_err(|_| TupleError::InvalidValue(first_val.unwrap().to_owned()))?;
         let item2: T = TupleValue::parse_value(&trimmed[last_idx..])?;
@@ -573,7 +610,9 @@ impl<S: Parseable, T: TupleValue> Parseable for TupleList<S, T> {
             .trim()
             .strip_prefix('[')
             .and_then(|s| s.strip_suffix(']'))
-            .ok_or_else(|| TupleError::UnbalancedOutsideBrackets(s.to_string()))?;
+            .ok_or_else(|| {
+                TupleError::UnbalancedOutsideBrackets(s.to_string())
+            })?;
         let list = split_commas(body)
             .map_err(TupleError::SplitInsideBrackets)?
             .iter()
@@ -824,7 +863,10 @@ mod tests {
             parser.add("flag");
             parser.parse(&format!("flag={input}")).unwrap();
             let toggle = parser.convert::<Toggle>("flag").unwrap().unwrap();
-            assert_eq!(toggle.0, expected, "Toggle({input}) should be {expected}");
+            assert_eq!(
+                toggle.0, expected,
+                "Toggle({input}) should be {expected}"
+            );
         }
     }
 
@@ -850,7 +892,10 @@ mod tests {
             parser.add("size");
             parser.parse(&format!("size={input}")).unwrap();
             let bs = parser.convert::<ByteSized>("size").unwrap().unwrap();
-            assert_eq!(bs.0, expected, "ByteSized({input}) should be {expected}");
+            assert_eq!(
+                bs.0, expected,
+                "ByteSized({input}) should be {expected}"
+            );
         }
     }
 
@@ -981,8 +1026,9 @@ mod tests {
             "Expected \"{:?}\"; got \"{e:?}\"",
             TupleError::InvalidValue(expected_value.to_string())
         );
-        // We abuse of the fact that space can be converted to a valid string as long as the
-        // string isn't empty. We use this to check the correct error for tuple value parsing.
+        // We abuse of the fact that space can be converted to a valid string as
+        // long as the string isn't empty. We use this to check the
+        // correct error for tuple value parsing.
         let e = Tuple::<String, u64>::from_str(" foo @ 42 ").unwrap_err();
         assert_matches!(
             e,
@@ -1012,7 +1058,8 @@ mod tests {
 
     #[test]
     fn test_tuple_list_multiple_pairs() {
-        let t = TupleList::<String, Box<[u64]>>::from_str("[a@[1,2],b@[3,4]]").unwrap();
+        let t = TupleList::<String, Box<[u64]>>::from_str("[a@[1,2],b@[3,4]]")
+            .unwrap();
         assert_eq!(
             t,
             TupleList(Box::new([
@@ -1025,7 +1072,8 @@ mod tests {
     #[test]
     fn test_tuple_list_unbalanced_brackets_in_element() {
         let expected_value = "a@[1,2]],b@[3,4]";
-        let e = TupleList::<String, Box<[u64]>>::from_str("[a@[1,2]],b@[3,4]]").unwrap_err();
+        let e = TupleList::<String, Box<[u64]>>::from_str("[a@[1,2]],b@[3,4]]")
+            .unwrap_err();
         assert_matches!(
             e,
             TupleError::SplitInsideBrackets(OptionParserError::InvalidSyntax(ref s)) if s == expected_value,
@@ -1050,9 +1098,10 @@ mod tests {
 
     #[test]
     fn test_tuple_list_trim_whitespace() {
-        let t =
-            TupleList::<String, Box<[u64]>>::from_str("[a@[1,2], b@[3,4] ,\tc@[5,6],\nd@[7,8]]")
-                .unwrap();
+        let t = TupleList::<String, Box<[u64]>>::from_str(
+            "[a@[1,2], b@[3,4] ,\tc@[5,6],\nd@[7,8]]",
+        )
+        .unwrap();
         assert_eq!(
             t,
             TupleList(Box::new([

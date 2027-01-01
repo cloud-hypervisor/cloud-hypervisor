@@ -4,18 +4,25 @@
 
 use kvm_ioctls::DeviceFd;
 
-use crate::arch::aarch64::gic::{Error, Result};
+use crate::arch::aarch64::gic::Error;
+use crate::arch::aarch64::gic::Result;
 use crate::device::HypervisorDeviceError;
-use crate::kvm::kvm_bindings::{
-    KVM_DEV_ARM_VGIC_GRP_CPU_SYSREGS, KVM_REG_ARM64_SYSREG_CRM_MASK,
-    KVM_REG_ARM64_SYSREG_CRM_SHIFT, KVM_REG_ARM64_SYSREG_CRN_MASK, KVM_REG_ARM64_SYSREG_CRN_SHIFT,
-    KVM_REG_ARM64_SYSREG_OP0_MASK, KVM_REG_ARM64_SYSREG_OP0_SHIFT, KVM_REG_ARM64_SYSREG_OP1_MASK,
-    KVM_REG_ARM64_SYSREG_OP1_SHIFT, KVM_REG_ARM64_SYSREG_OP2_MASK, KVM_REG_ARM64_SYSREG_OP2_SHIFT,
-    kvm_device_attr,
-};
+use crate::kvm::kvm_bindings::KVM_DEV_ARM_VGIC_GRP_CPU_SYSREGS;
+use crate::kvm::kvm_bindings::KVM_REG_ARM64_SYSREG_CRM_MASK;
+use crate::kvm::kvm_bindings::KVM_REG_ARM64_SYSREG_CRM_SHIFT;
+use crate::kvm::kvm_bindings::KVM_REG_ARM64_SYSREG_CRN_MASK;
+use crate::kvm::kvm_bindings::KVM_REG_ARM64_SYSREG_CRN_SHIFT;
+use crate::kvm::kvm_bindings::KVM_REG_ARM64_SYSREG_OP0_MASK;
+use crate::kvm::kvm_bindings::KVM_REG_ARM64_SYSREG_OP0_SHIFT;
+use crate::kvm::kvm_bindings::KVM_REG_ARM64_SYSREG_OP1_MASK;
+use crate::kvm::kvm_bindings::KVM_REG_ARM64_SYSREG_OP1_SHIFT;
+use crate::kvm::kvm_bindings::KVM_REG_ARM64_SYSREG_OP2_MASK;
+use crate::kvm::kvm_bindings::KVM_REG_ARM64_SYSREG_OP2_SHIFT;
+use crate::kvm::kvm_bindings::kvm_device_attr;
 
 const KVM_DEV_ARM_VGIC_V3_MPIDR_SHIFT: u32 = 32;
-const KVM_DEV_ARM_VGIC_V3_MPIDR_MASK: u64 = 0xffffffff << KVM_DEV_ARM_VGIC_V3_MPIDR_SHIFT as u64;
+const KVM_DEV_ARM_VGIC_V3_MPIDR_MASK: u64 =
+    0xffffffff << KVM_DEV_ARM_VGIC_V3_MPIDR_SHIFT as u64;
 
 const ICC_CTLR_EL1_PRIBITS_SHIFT: u32 = 8;
 const ICC_CTLR_EL1_PRIBITS_MASK: u64 = 7 << ICC_CTLR_EL1_PRIBITS_SHIFT;
@@ -81,10 +88,15 @@ static VGIC_ICC_REGS: &[u64] = &[
     SYS_ICC_AP1R3_EL1,
 ];
 
-fn icc_attr_set(gic: &DeviceFd, offset: u64, typer: u64, val: u64) -> Result<()> {
+fn icc_attr_set(
+    gic: &DeviceFd,
+    offset: u64,
+    typer: u64,
+    val: u64,
+) -> Result<()> {
     let gic_icc_attr = kvm_device_attr {
         group: KVM_DEV_ARM_VGIC_GRP_CPU_SYSREGS,
-        attr: ((typer & KVM_DEV_ARM_VGIC_V3_MPIDR_MASK) | offset), // this needs the mpidr
+        attr: ((typer & KVM_DEV_ARM_VGIC_V3_MPIDR_MASK) | offset), /* this needs the mpidr */
         addr: &raw const val as u64,
         flags: 0,
     };
@@ -105,7 +117,7 @@ fn icc_attr_get(gic: &DeviceFd, offset: u64, typer: u64) -> Result<u64> {
 
     let mut gic_icc_attr = kvm_device_attr {
         group: KVM_DEV_ARM_VGIC_GRP_CPU_SYSREGS,
-        attr: ((typer & KVM_DEV_ARM_VGIC_V3_MPIDR_MASK) | offset), // this needs the mpidr
+        attr: ((typer & KVM_DEV_ARM_VGIC_V3_MPIDR_MASK) | offset), /* this needs the mpidr */
         addr: &raw mut val as u64,
         flags: 0,
     };
@@ -124,7 +136,10 @@ fn icc_attr_get(gic: &DeviceFd, offset: u64, typer: u64) -> Result<u64> {
 }
 
 /// Get ICC registers.
-pub(super) fn get_icc_regs(gic: &DeviceFd, gicr_typer: &[u64]) -> Result<Vec<u64>> {
+pub(super) fn get_icc_regs(
+    gic: &DeviceFd,
+    gicr_typer: &[u64],
+) -> Result<Vec<u64>> {
     let mut state: Vec<u64> = Vec::new();
     // We need this for the ICC_AP<m>R<n>_EL1 registers.
     let mut num_priority_bits = 0;
@@ -135,23 +150,26 @@ pub(super) fn get_icc_regs(gic: &DeviceFd, gicr_typer: &[u64]) -> Result<Vec<u64
             if *icc_offset == SYS_ICC_CTLR_EL1 {
                 // calculate priority bits by reading the ctrl_el1 register.
                 let val = icc_attr_get(gic, *icc_offset, i)?;
-                // The priority bits are found in the ICC_CTLR_EL1 register (bits from  10:8).
-                // See page 194 of the GIC architecture specification:
-                // https://developer.arm.com/documentation/ihi0069/c/?lang=en
+                // The priority bits are found in the ICC_CTLR_EL1 register
+                // (bits from  10:8). See page 194 of the GIC
+                // architecture specification: https://developer.arm.com/documentation/ihi0069/c/?lang=en
                 // Citation:
-                // "Priority bits. Read-only and writes are ignored. The number of priority bits
-                // implemented, minus one."
-                num_priority_bits =
-                    ((val & ICC_CTLR_EL1_PRIBITS_MASK) >> ICC_CTLR_EL1_PRIBITS_SHIFT) + 1;
+                // "Priority bits. Read-only and writes are ignored. The number
+                // of priority bits implemented, minus one."
+                num_priority_bits = ((val & ICC_CTLR_EL1_PRIBITS_MASK)
+                    >> ICC_CTLR_EL1_PRIBITS_SHIFT)
+                    + 1;
                 state.push(val);
             }
             // As per the GIC architecture specification, page 178:
             // https://developer.arm.com/documentation/ihi0069/c/?lang=en
-            // ICC_AP0R1_EL1 is only implemented in implementations that support 6 or more bits of
-            // priority.
-            // ICC_AP0R2_EL1 and ICC_AP0R3_EL1 are only implemented in implementations that support
-            // 7 bits of priority.
-            else if *icc_offset == SYS_ICC_AP0R1_EL1 || *icc_offset == SYS_ICC_AP1R1_EL1 {
+            // ICC_AP0R1_EL1 is only implemented in implementations that support
+            // 6 or more bits of priority.
+            // ICC_AP0R2_EL1 and ICC_AP0R3_EL1 are only implemented in
+            // implementations that support 7 bits of priority.
+            else if *icc_offset == SYS_ICC_AP0R1_EL1
+                || *icc_offset == SYS_ICC_AP1R1_EL1
+            {
                 if num_priority_bits >= 6 {
                     state.push(icc_attr_get(gic, *icc_offset, i)?);
                 }
@@ -172,7 +190,11 @@ pub(super) fn get_icc_regs(gic: &DeviceFd, gicr_typer: &[u64]) -> Result<Vec<u64
 }
 
 /// Set ICC registers.
-pub(super) fn set_icc_regs(gic: &DeviceFd, gicr_typer: &[u64], state: &[u64]) -> Result<()> {
+pub(super) fn set_icc_regs(
+    gic: &DeviceFd,
+    gicr_typer: &[u64],
+    state: &[u64],
+) -> Result<()> {
     let mut num_priority_bits = 0;
     let mut idx = 0;
     for ix in gicr_typer {
@@ -180,10 +202,13 @@ pub(super) fn set_icc_regs(gic: &DeviceFd, gicr_typer: &[u64], state: &[u64]) ->
         for icc_offset in VGIC_ICC_REGS {
             if *icc_offset == SYS_ICC_CTLR_EL1 {
                 let ctrl_el1 = state[idx];
-                num_priority_bits =
-                    ((ctrl_el1 & ICC_CTLR_EL1_PRIBITS_MASK) >> ICC_CTLR_EL1_PRIBITS_SHIFT) + 1;
+                num_priority_bits = ((ctrl_el1 & ICC_CTLR_EL1_PRIBITS_MASK)
+                    >> ICC_CTLR_EL1_PRIBITS_SHIFT)
+                    + 1;
             }
-            if *icc_offset == SYS_ICC_AP0R1_EL1 || *icc_offset == SYS_ICC_AP1R1_EL1 {
+            if *icc_offset == SYS_ICC_AP0R1_EL1
+                || *icc_offset == SYS_ICC_AP1R1_EL1
+            {
                 if num_priority_bits >= 6 {
                     icc_attr_set(gic, *icc_offset, i, state[idx])?;
                     idx += 1;

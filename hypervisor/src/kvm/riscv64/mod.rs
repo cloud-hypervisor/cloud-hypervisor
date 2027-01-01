@@ -4,18 +4,24 @@
 
 pub mod aia;
 
-use kvm_bindings::{
-    KVM_REG_RISCV_CORE, KVM_REG_RISCV_TYPE_MASK, KVM_REG_SIZE_MASK, KVM_REG_SIZE_U64, kvm_mp_state,
-    kvm_one_reg, kvm_riscv_core,
-};
-pub use kvm_ioctls::{Cap, Kvm};
-use serde::{Deserialize, Serialize};
+use kvm_bindings::KVM_REG_RISCV_CORE;
+use kvm_bindings::KVM_REG_RISCV_TYPE_MASK;
+use kvm_bindings::KVM_REG_SIZE_MASK;
+use kvm_bindings::KVM_REG_SIZE_U64;
+use kvm_bindings::kvm_mp_state;
+use kvm_bindings::kvm_one_reg;
+use kvm_bindings::kvm_riscv_core;
+pub use kvm_ioctls::Cap;
+pub use kvm_ioctls::Kvm;
+use serde::Deserialize;
+use serde::Serialize;
 
-use crate::kvm::{KvmError, KvmResult};
+use crate::kvm::KvmError;
+use crate::kvm::KvmResult;
 
-// Following are macros that help with getting the ID of a riscv64 register, including config registers, core registers and timer registers.
-// The register of core registers are wrapped in the `user_regs_struct` structure. See:
-// https://elixir.bootlin.com/linux/v6.10/source/arch/riscv/include/uapi/asm/kvm.h#L62
+// Following are macros that help with getting the ID of a riscv64 register,
+// including config registers, core registers and timer registers. The register
+// of core registers are wrapped in the `user_regs_struct` structure. See: https://elixir.bootlin.com/linux/v6.10/source/arch/riscv/include/uapi/asm/kvm.h#L62
 
 // Get the ID of a register
 #[macro_export]
@@ -107,7 +113,8 @@ pub fn check_required_kvm_extensions(kvm: &Kvm) -> KvmResult<()> {
         };
     }
 
-    // SetGuestDebug is required but some kernels have it implemented without the capability flag.
+    // SetGuestDebug is required but some kernels have it implemented without
+    // the capability flag.
     check_extension!(Cap::ImmediateExit);
     check_extension!(Cap::Ioeventfd);
     check_extension!(Cap::Irqchip);

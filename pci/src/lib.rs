@@ -14,29 +14,62 @@ mod msix;
 mod vfio;
 mod vfio_user;
 
-use std::fmt::{self, Debug, Display};
+use std::fmt::Debug;
+use std::fmt::Display;
+use std::fmt::{self};
 use std::num::ParseIntError;
 use std::str::FromStr;
 
-use serde::de::{self, Visitor};
+use serde::de::Visitor;
+use serde::de::{self};
 
-pub use self::bus::{
-    NUM_DEVICE_IDS, PCI_CONFIG_IO_SNAPSHOT_ID, PCI_ROOT_DEVICE_ID, PciBus, PciConfigIo,
-    PciConfigIoState, PciConfigMmio, PciRoot, PciRootError,
-};
-pub use self::configuration::{
-    PCI_CONFIGURATION_ID, PasidCap, PciBarConfiguration, PciBarPrefetchable, PciBarRegionType,
-    PciCapability, PciCapabilityId, PciClassCode, PciConfiguration, PciExpressCapability,
-    PciExpressCapabilityId, PciMassStorageSubclass, PciNetworkControllerSubclass,
-    PciProgrammingInterface, PciSerialBusSubClass, PciSubclass,
-};
-pub use self::device::{
-    DeviceRelocation, Error as PciDeviceError, PciBarRegion, PciDevice, UNASSIGNED_BAR_ADDRESS,
-};
-pub use self::msi::{MsiCap, MsiConfig, msi_num_capable_vectors, msi_num_enabled_vectors};
-pub use self::msix::{MSIX_CONFIG_ID, MSIX_TABLE_ENTRY_SIZE, MsixCap, MsixConfig, MsixTableEntry};
-pub use self::vfio::{VfioBar, VfioBars, VfioDmaMapping, VfioPciDevice, VfioPciError};
-pub use self::vfio_user::{VfioUserDmaMapping, VfioUserPciDevice, VfioUserPciDeviceError};
+pub use self::bus::NUM_DEVICE_IDS;
+pub use self::bus::PCI_CONFIG_IO_SNAPSHOT_ID;
+pub use self::bus::PCI_ROOT_DEVICE_ID;
+pub use self::bus::PciBus;
+pub use self::bus::PciConfigIo;
+pub use self::bus::PciConfigIoState;
+pub use self::bus::PciConfigMmio;
+pub use self::bus::PciRoot;
+pub use self::bus::PciRootError;
+pub use self::configuration::PCI_CONFIGURATION_ID;
+pub use self::configuration::PasidCap;
+pub use self::configuration::PciBarConfiguration;
+pub use self::configuration::PciBarPrefetchable;
+pub use self::configuration::PciBarRegionType;
+pub use self::configuration::PciCapability;
+pub use self::configuration::PciCapabilityId;
+pub use self::configuration::PciClassCode;
+pub use self::configuration::PciConfiguration;
+pub use self::configuration::PciExpressCapability;
+pub use self::configuration::PciExpressCapabilityId;
+pub use self::configuration::PciMassStorageSubclass;
+pub use self::configuration::PciNetworkControllerSubclass;
+pub use self::configuration::PciProgrammingInterface;
+pub use self::configuration::PciSerialBusSubClass;
+pub use self::configuration::PciSubclass;
+pub use self::device::DeviceRelocation;
+pub use self::device::Error as PciDeviceError;
+pub use self::device::PciBarRegion;
+pub use self::device::PciDevice;
+pub use self::device::UNASSIGNED_BAR_ADDRESS;
+pub use self::msi::MsiCap;
+pub use self::msi::MsiConfig;
+pub use self::msi::msi_num_capable_vectors;
+pub use self::msi::msi_num_enabled_vectors;
+pub use self::msix::MSIX_CONFIG_ID;
+pub use self::msix::MSIX_TABLE_ENTRY_SIZE;
+pub use self::msix::MsixCap;
+pub use self::msix::MsixConfig;
+pub use self::msix::MsixTableEntry;
+pub use self::vfio::VfioBar;
+pub use self::vfio::VfioBars;
+pub use self::vfio::VfioDmaMapping;
+pub use self::vfio::VfioPciDevice;
+pub use self::vfio::VfioPciError;
+pub use self::vfio_user::VfioUserDmaMapping;
+pub use self::vfio_user::VfioUserPciDevice;
+pub use self::vfio_user::VfioUserPciDeviceError;
 
 #[cfg(target_arch = "x86_64")]
 pub const PCI_CONFIG_IO_PORT: u64 = 0xcf8;

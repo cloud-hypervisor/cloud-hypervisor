@@ -3,8 +3,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::AtomicU32;
+use std::sync::atomic::Ordering;
 
 /// Allocator for KVM memory slots
 pub struct MemorySlotAllocator {
@@ -15,7 +17,8 @@ pub struct MemorySlotAllocator {
 impl MemorySlotAllocator {
     /// Next free memory slot
     pub fn next_memory_slot(&self) -> u32 {
-        if let Some(slot_id) = self.memory_slot_free_list.lock().unwrap().pop() {
+        if let Some(slot_id) = self.memory_slot_free_list.lock().unwrap().pop()
+        {
             return slot_id;
         }
         self.next_memory_slot.fetch_add(1, Ordering::SeqCst)

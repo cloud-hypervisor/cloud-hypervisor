@@ -4,9 +4,11 @@
 //
 
 use std::collections::VecDeque;
-use std::io::{self, Write};
+use std::io::Write;
+use std::io::{self};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 
 mod socket;
 pub use socket::SocketConsole;
@@ -130,7 +132,10 @@ pub struct TeeWriter {
 }
 
 impl TeeWriter {
-    pub fn new(first: Box<dyn Write + Send>, second: Box<dyn Write + Send>) -> Self {
+    pub fn new(
+        first: Box<dyn Write + Send>,
+        second: Box<dyn Write + Send>,
+    ) -> Self {
         Self { first, second }
     }
 
@@ -139,7 +144,9 @@ impl TeeWriter {
         second: Option<Box<dyn Write + Send>>,
     ) -> Option<Box<dyn Write + Send>> {
         match (first, second) {
-            (Some(first), Some(second)) => Some(Box::new(Self::new(first, second))),
+            (Some(first), Some(second)) => {
+                Some(Box::new(Self::new(first, second)))
+            }
             (Some(sink), None) | (None, Some(sink)) => Some(sink),
             (None, None) => None,
         }
@@ -162,11 +169,15 @@ impl Write for TeeWriter {
 
 #[cfg(test)]
 mod tests {
-    use std::io::{self, Write};
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, Mutex};
+    use std::io::Write;
+    use std::io::{self};
+    use std::sync::Arc;
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering;
 
-    use super::{SerialBuffer, TeeWriter};
+    use super::SerialBuffer;
+    use super::TeeWriter;
 
     // A writer that appends into a shared Vec so tests can inspect what the
     // buffer wrote through to its downstream sink.
@@ -197,7 +208,8 @@ mod tests {
     #[test]
     fn accumulates_while_detached_then_replays_on_connect() {
         let write_out = Arc::new(AtomicBool::new(false));
-        let mut buf = SerialBuffer::new(Box::new(io::sink()), Arc::clone(&write_out));
+        let mut buf =
+            SerialBuffer::new(Box::new(io::sink()), Arc::clone(&write_out));
 
         buf.write_all(b"boot: hello\n").unwrap();
         buf.write_all(b"login: ").unwrap();
@@ -216,7 +228,8 @@ mod tests {
     #[test]
     fn output_while_detached_goes_to_next_client() {
         let write_out = Arc::new(AtomicBool::new(false));
-        let mut buf = SerialBuffer::new(Box::new(io::sink()), Arc::clone(&write_out));
+        let mut buf =
+            SerialBuffer::new(Box::new(io::sink()), Arc::clone(&write_out));
 
         // First client: connects, drains "early\n", then disconnects.
         let first = TestSink::new();
@@ -243,7 +256,8 @@ mod tests {
     #[test]
     fn drained_bytes_are_not_resent_to_a_second_client() {
         let write_out = Arc::new(AtomicBool::new(false));
-        let mut buf = SerialBuffer::new(Box::new(io::sink()), Arc::clone(&write_out));
+        let mut buf =
+            SerialBuffer::new(Box::new(io::sink()), Arc::clone(&write_out));
 
         buf.write_all(b"boot log\n").unwrap();
 
@@ -281,7 +295,8 @@ mod tests {
     fn tee_writer_duplicates_to_both_sinks() {
         let first = TestSink::new();
         let second = TestSink::new();
-        let mut tee = TeeWriter::new(Box::new(first.clone()), Box::new(second.clone()));
+        let mut tee =
+            TeeWriter::new(Box::new(first.clone()), Box::new(second.clone()));
 
         tee.write_all(b"hello console\n").unwrap();
         tee.flush().unwrap();
@@ -293,7 +308,8 @@ mod tests {
     #[test]
     fn tee_writer_writes_second_even_when_first_fails() {
         let second = TestSink::new();
-        let mut tee = TeeWriter::new(Box::new(FailingSink), Box::new(second.clone()));
+        let mut tee =
+            TeeWriter::new(Box::new(FailingSink), Box::new(second.clone()));
 
         assert_eq!(
             tee.write_all(b"still logged").unwrap_err().kind(),
@@ -305,7 +321,8 @@ mod tests {
     #[test]
     fn tee_writer_writes_first_even_when_second_fails() {
         let first = TestSink::new();
-        let mut tee = TeeWriter::new(Box::new(first.clone()), Box::new(FailingSink));
+        let mut tee =
+            TeeWriter::new(Box::new(first.clone()), Box::new(FailingSink));
 
         assert_eq!(
             tee.write_all(b"still primary").unwrap_err().kind(),
@@ -319,13 +336,15 @@ mod tests {
         assert!(TeeWriter::combine(None, None).is_none());
 
         let only = TestSink::new();
-        let mut single = TeeWriter::combine(Some(Box::new(only.clone())), None).unwrap();
+        let mut single =
+            TeeWriter::combine(Some(Box::new(only.clone())), None).unwrap();
         single.write_all(b"one").unwrap();
         assert_eq!(only.taken(), b"one");
 
         let only_second = TestSink::new();
         let mut single_second =
-            TeeWriter::combine(None, Some(Box::new(only_second.clone()))).unwrap();
+            TeeWriter::combine(None, Some(Box::new(only_second.clone())))
+                .unwrap();
         single_second.write_all(b"two").unwrap();
         assert_eq!(only_second.taken(), b"two");
 

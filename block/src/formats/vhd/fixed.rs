@@ -4,9 +4,11 @@
 
 use std::fs::File;
 use std::io;
-use std::os::unix::io::{AsRawFd, RawFd};
+use std::os::unix::io::AsRawFd;
+use std::os::unix::io::RawFd;
 
-use super::footer::{VHD_FOOTER_LEN, VhdFooter};
+use super::footer::VHD_FOOTER_LEN;
+use super::footer::VhdFooter;
 
 #[derive(Debug)]
 pub(super) struct FixedVhd {

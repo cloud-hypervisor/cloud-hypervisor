@@ -23,7 +23,10 @@ pub(super) fn duplicate_user_data_error(user_data: u64) -> io::Error {
 }
 
 /// Validates that a batch has unique `user_data` not already in flight.
-pub(super) fn validate_batch<F>(mut is_in_flight: F, batch: &[AsyncIoOperation]) -> io::Result<()>
+pub(super) fn validate_batch<F>(
+    mut is_in_flight: F,
+    batch: &[AsyncIoOperation],
+) -> io::Result<()>
 where
     F: FnMut(u64) -> bool,
 {

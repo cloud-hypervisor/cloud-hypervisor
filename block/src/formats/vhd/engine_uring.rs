@@ -9,7 +9,11 @@ use std::io;
 
 use vmm_sys_util::eventfd::EventFd;
 
-use crate::async_io::{AsyncIo, AsyncIoCompletion, AsyncIoError, AsyncIoOperation, AsyncIoResult};
+use crate::async_io::AsyncIo;
+use crate::async_io::AsyncIoCompletion;
+use crate::async_io::AsyncIoError;
+use crate::async_io::AsyncIoOperation;
+use crate::async_io::AsyncIoResult;
 use crate::error::BlockResult;
 use crate::formats::raw::engine_uring::RawAsync;
 
@@ -43,7 +47,10 @@ impl AsyncIo for FixedVhdAsync {
         self.raw_file_async.alignment()
     }
 
-    fn submit_data_operation(&mut self, op: AsyncIoOperation) -> AsyncIoResult<()> {
+    fn submit_data_operation(
+        &mut self,
+        op: AsyncIoOperation,
+    ) -> AsyncIoResult<()> {
         op.validate_bounds(self.size)?;
         self.raw_file_async.submit_data_operation(op)
     }
@@ -56,13 +63,23 @@ impl AsyncIo for FixedVhdAsync {
         self.raw_file_async.next_completed_request()
     }
 
-    fn punch_hole(&mut self, _offset: u64, _length: u64, _user_data: u64) -> AsyncIoResult<()> {
+    fn punch_hole(
+        &mut self,
+        _offset: u64,
+        _length: u64,
+        _user_data: u64,
+    ) -> AsyncIoResult<()> {
         Err(AsyncIoError::PunchHole(io::Error::other(
             "punch_hole not supported for fixed VHD",
         )))
     }
 
-    fn write_zeroes(&mut self, _offset: u64, _length: u64, _user_data: u64) -> AsyncIoResult<()> {
+    fn write_zeroes(
+        &mut self,
+        _offset: u64,
+        _length: u64,
+        _user_data: u64,
+    ) -> AsyncIoResult<()> {
         Err(AsyncIoError::WriteZeroes(io::Error::other(
             "write_zeroes not supported for fixed VHD",
         )))
@@ -72,7 +89,10 @@ impl AsyncIo for FixedVhdAsync {
         true
     }
 
-    fn submit_batch_requests(&mut self, batch_request: Vec<AsyncIoOperation>) -> AsyncIoResult<()> {
+    fn submit_batch_requests(
+        &mut self,
+        batch_request: Vec<AsyncIoOperation>,
+    ) -> AsyncIoResult<()> {
         for op in &batch_request {
             op.validate_bounds(self.size)?;
         }

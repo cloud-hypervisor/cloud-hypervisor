@@ -11,20 +11,43 @@ pub mod test_utils;
 
 use std::any::Any;
 use std::collections::HashMap;
+use std::env;
 use std::ffi::OsStr;
-use std::fmt::{Display, Formatter};
+use std::fmt;
+use std::fmt::Display;
+use std::fmt::Formatter;
+use std::fs;
 use std::fs::OpenOptions;
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
-use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
+use std::io;
+use std::io::BufRead;
+use std::io::BufReader;
+use std::io::Read;
+use std::io::Seek;
+use std::io::SeekFrom;
+use std::io::Write;
+use std::net::IpAddr;
+use std::net::SocketAddr;
+use std::net::TcpListener;
+use std::net::TcpStream;
+use std::num;
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::io::{AsRawFd, FromRawFd};
+use std::os::unix::io::AsRawFd;
+use std::os::unix::io::FromRawFd;
 use std::os::unix::process::CommandExt;
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Output, Stdio};
+use std::panic;
+use std::path::Path;
+use std::path::PathBuf;
+use std::process::Child;
+use std::process::Command;
+use std::process::ExitStatus;
+use std::process::Output;
+use std::process::Stdio;
 use std::str::FromStr;
-use std::sync::{LazyLock, Mutex};
-use std::time::{Duration, Instant};
-use std::{env, fmt, fs, io, num, panic, thread};
+use std::sync::LazyLock;
+use std::sync::Mutex;
+use std::thread;
+use std::time::Duration;
+use std::time::Instant;
 
 use rand::Rng;
 use serde_json::Value;
@@ -76,7 +99,10 @@ impl ProcessRegistry {
             // discard it so the next child creates a fresh group.
             if let Some(id) = stored {
                 let probe = unsafe { libc::killpg(id as i32, 0) };
-                if probe == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+                if probe == -1
+                    && io::Error::last_os_error().raw_os_error()
+                        == Some(libc::ESRCH)
+                {
                     reg.remove(test_name);
                     None
                 } else {
@@ -114,7 +140,8 @@ impl ProcessRegistry {
     /// Kill all processes in the group for `test_name`, remove the entry,
     /// and wait for the group to exit. Errors if the group survives.
     pub fn cleanup(test_name: &str) -> Result<(), CleanupError> {
-        let Some(pgid) = PROCESS_REGISTRY.lock().unwrap().remove(test_name) else {
+        let Some(pgid) = PROCESS_REGISTRY.lock().unwrap().remove(test_name)
+        else {
             return Ok(());
         };
 
@@ -135,7 +162,9 @@ impl ProcessRegistry {
             });
         }
 
-        eprintln!("[cleanup] Sent SIGKILL to process group {pgid} (test '{test_name}')");
+        eprintln!(
+            "[cleanup] Sent SIGKILL to process group {pgid} (test '{test_name}')"
+        );
         // SIGKILL is async, so wait for the group to actually exit.
         if Self::reap_group(pgid) {
             Ok(())
@@ -150,16 +179,20 @@ impl ProcessRegistry {
     /// Wait for the process group `pgid` to exit, up to a short timeout.
     /// Returns true if it drained.
     fn reap_group(pgid: u32) -> bool {
-        let deadline = Instant::now() + Duration::from_secs(GROUP_REAP_TIMEOUT_SECS);
+        let deadline =
+            Instant::now() + Duration::from_secs(GROUP_REAP_TIMEOUT_SECS);
         loop {
             let mut status = 0;
-            let r = unsafe { libc::waitpid(-(pgid as i32), &mut status, libc::WNOHANG) };
+            let r = unsafe {
+                libc::waitpid(-(pgid as i32), &mut status, libc::WNOHANG)
+            };
             if r > 0 {
                 continue;
             }
             if r == -1 {
                 // ECHILD: nothing left in the group to reap.
-                return io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD);
+                return io::Error::last_os_error().raw_os_error()
+                    == Some(libc::ECHILD);
             }
             if Instant::now() >= deadline {
                 return false;
@@ -223,7 +256,10 @@ where
 }
 
 /// Retries an operation until it returns `Ok` or the timeout expires.
-pub fn wait_until_succeeds<F, T, E>(timeout: Duration, mut operation: F) -> Result<T, E>
+pub fn wait_until_succeeds<F, T, E>(
+    timeout: Duration,
+    mut operation: F,
+) -> Result<T, E>
 where
     F: FnMut() -> Result<T, E>,
 {
@@ -288,13 +324,14 @@ impl GuestNetworkConfig {
         let mut s = String::new();
 
         let mut closure = || -> Result<(), WaitForBootError> {
-            let listener =
-                TcpListener::bind(listen_addr.as_str()).map_err(WaitForBootError::Listen)?;
+            let listener = TcpListener::bind(listen_addr.as_str())
+                .map_err(WaitForBootError::Listen)?;
             listener
                 .set_nonblocking(true)
                 .expect("Cannot set non-blocking for tcp listener");
 
-            // Reply on epoll w/ timeout to wait for guest connections faithfully
+            // Reply on epoll w/ timeout to wait for guest connections
+            // faithfully
             let epoll_fd = epoll::create(true).expect("Cannot create epoll fd");
             // Use 'File' to enforce closing on 'epoll_fd'
             let _epoll_file = unsafe { fs::File::from_raw_fd(epoll_fd) };
@@ -327,7 +364,8 @@ impl GuestNetworkConfig {
 
             match listener.accept() {
                 Ok((_, addr)) => {
-                    // Make sure the connection is from one of the guest's addresses
+                    // Make sure the connection is from one of the guest's
+                    // addresses
                     if !expected_guest_addrs
                         .iter()
                         .any(|a| addr.ip() == IpAddr::from_str(a).unwrap())
@@ -368,8 +406,15 @@ impl GuestNetworkConfig {
         }
     }
 
-    pub fn wait_vm_boot(&self, custom_timeout: u32) -> Result<(), WaitForBootError> {
-        Self::wait_vm_boot_from(self.tcp_listener_port, &[&self.guest_ip0], custom_timeout)
+    pub fn wait_vm_boot(
+        &self,
+        custom_timeout: u32,
+    ) -> Result<(), WaitForBootError> {
+        Self::wait_vm_boot_from(
+            self.tcp_listener_port,
+            &[&self.guest_ip0],
+            custom_timeout,
+        )
     }
 }
 
@@ -379,8 +424,16 @@ pub enum DiskType {
 }
 
 pub trait DiskConfig {
-    fn prepare_files(&mut self, tmp_dir: &TempDir, network: &GuestNetworkConfig);
-    fn prepare_cloudinit(&self, tmp_dir: &TempDir, network: &GuestNetworkConfig) -> String;
+    fn prepare_files(
+        &mut self,
+        tmp_dir: &TempDir,
+        network: &GuestNetworkConfig,
+    );
+    fn prepare_cloudinit(
+        &self,
+        tmp_dir: &TempDir,
+        network: &GuestNetworkConfig,
+    ) -> String;
     fn disk(&self, disk_type: DiskType) -> Option<String>;
     fn qcow2_disk(&self) -> Option<String> {
         None
@@ -433,7 +486,9 @@ impl Drop for WindowsDiskConfig {
             .arg("remove")
             .arg(self.windows_snapshot.as_str())
             .output()
-            .expect("Expect removing Windows snapshot with 'dmsetup' to succeed");
+            .expect(
+                "Expect removing Windows snapshot with 'dmsetup' to succeed",
+            );
 
         // dmsetup remove windows-snapshot-cow-1
         Command::new("dmsetup")
@@ -477,8 +532,13 @@ fn workspace_root() -> PathBuf {
         let maybe_manifest_file = dir.join("Cargo.toml");
         if maybe_manifest_file.exists() {
             let content = fs::read_to_string(&maybe_manifest_file).unwrap();
-            if content.contains("[workspace]") && content.contains("Cloud Hypervisor Workspace") {
-                eprintln!("INFO: Found workspace root: {}", dir.to_str().unwrap());
+            if content.contains("[workspace]")
+                && content.contains("Cloud Hypervisor Workspace")
+            {
+                eprintln!(
+                    "INFO: Found workspace root: {}",
+                    dir.to_str().unwrap()
+                );
                 return dir;
             }
         }
@@ -488,11 +548,16 @@ fn workspace_root() -> PathBuf {
 }
 
 impl DiskConfig for UbuntuDiskConfig {
-    fn prepare_cloudinit(&self, tmp_dir: &TempDir, network: &GuestNetworkConfig) -> String {
+    fn prepare_cloudinit(
+        &self,
+        tmp_dir: &TempDir,
+        network: &GuestNetworkConfig,
+    ) -> String {
         let cloudinit_file_path =
             String::from(tmp_dir.as_path().join("cloudinit").to_str().unwrap());
 
-        let cloud_init_directory = tmp_dir.as_path().join("cloud-init").join("ubuntu");
+        let cloud_init_directory =
+            tmp_dir.as_path().join("cloud-init").join("ubuntu");
 
         fs::create_dir_all(&cloud_init_directory)
             .expect("Expect creating cloud-init directory to succeed");
@@ -519,9 +584,12 @@ impl DiskConfig for UbuntuDiskConfig {
             "@DEFAULT_TCP_LISTENER_MESSAGE",
             DEFAULT_TCP_LISTENER_MESSAGE,
         );
-        user_data_string = user_data_string.replace("@NOTIFY_IP", &network.notify_ip);
         user_data_string =
-            user_data_string.replace("@TCP_LISTENER_PORT", &network.tcp_listener_port.to_string());
+            user_data_string.replace("@NOTIFY_IP", &network.notify_ip);
+        user_data_string = user_data_string.replace(
+            "@TCP_LISTENER_PORT",
+            &network.tcp_listener_port.to_string(),
+        );
 
         fs::File::create(cloud_init_directory.join("user-data"))
             .unwrap()
@@ -535,23 +603,30 @@ impl DiskConfig for UbuntuDiskConfig {
             .read_to_string(&mut network_config_string)
             .expect("Expected reading network-config file to succeed");
 
-        network_config_string = network_config_string.replace("192.168.2.1", &network.host_ip0);
-        network_config_string = network_config_string.replace("192.168.2.2", &network.guest_ip0);
-        network_config_string = network_config_string.replace("192.168.2.129", &network.host_ip1);
-        network_config_string = network_config_string.replace("192.168.2.130", &network.guest_ip1);
-        network_config_string = network_config_string.replace("192.168.2.3", &network.l2_guest_ip1);
-        network_config_string = network_config_string.replace("192.168.2.4", &network.l2_guest_ip2);
-        network_config_string = network_config_string.replace("192.168.2.5", &network.l2_guest_ip3);
         network_config_string =
-            network_config_string.replace("12:34:56:78:90:ab", &network.guest_mac0);
+            network_config_string.replace("192.168.2.1", &network.host_ip0);
         network_config_string =
-            network_config_string.replace("de:ad:be:ef:78:90", &network.guest_mac1);
+            network_config_string.replace("192.168.2.2", &network.guest_ip0);
         network_config_string =
-            network_config_string.replace("de:ad:be:ef:12:34", &network.l2_guest_mac1);
+            network_config_string.replace("192.168.2.129", &network.host_ip1);
         network_config_string =
-            network_config_string.replace("de:ad:be:ef:34:56", &network.l2_guest_mac2);
+            network_config_string.replace("192.168.2.130", &network.guest_ip1);
         network_config_string =
-            network_config_string.replace("de:ad:be:ef:56:78", &network.l2_guest_mac3);
+            network_config_string.replace("192.168.2.3", &network.l2_guest_ip1);
+        network_config_string =
+            network_config_string.replace("192.168.2.4", &network.l2_guest_ip2);
+        network_config_string =
+            network_config_string.replace("192.168.2.5", &network.l2_guest_ip3);
+        network_config_string = network_config_string
+            .replace("12:34:56:78:90:ab", &network.guest_mac0);
+        network_config_string = network_config_string
+            .replace("de:ad:be:ef:78:90", &network.guest_mac1);
+        network_config_string = network_config_string
+            .replace("de:ad:be:ef:12:34", &network.l2_guest_mac1);
+        network_config_string = network_config_string
+            .replace("de:ad:be:ef:34:56", &network.l2_guest_mac2);
+        network_config_string = network_config_string
+            .replace("de:ad:be:ef:56:78", &network.l2_guest_mac3);
 
         fs::File::create(cloud_init_directory.join("network-config"))
             .unwrap()
@@ -571,7 +646,11 @@ impl DiskConfig for UbuntuDiskConfig {
                 Command::new("mcopy")
                     .arg("-o")
                     .args(["-i", cloudinit_file_path.as_str()])
-                    .args(["-s", cloud_init_directory.join(x).to_str().unwrap(), "::"])
+                    .args([
+                        "-s",
+                        cloud_init_directory.join(x).to_str().unwrap(),
+                        "::",
+                    ])
                     .output()
                     .expect("Expect copying files to disk image to succeed");
             });
@@ -579,7 +658,11 @@ impl DiskConfig for UbuntuDiskConfig {
         cloudinit_file_path
     }
 
-    fn prepare_files(&mut self, tmp_dir: &TempDir, network: &GuestNetworkConfig) {
+    fn prepare_files(
+        &mut self,
+        tmp_dir: &TempDir,
+        network: &GuestNetworkConfig,
+    ) {
         let mut workload_path = dirs::home_dir().unwrap();
         workload_path.push("workloads");
 
@@ -588,12 +671,15 @@ impl DiskConfig for UbuntuDiskConfig {
 
         // The integration test scripts copy guest images into /tmp/workloads
         // when /tmp supports reflinks, so the copy below uses a reflink.
-        let tmp_osdisk_base_path = Path::new("/tmp/workloads").join(&self.image_name);
+        let tmp_osdisk_base_path =
+            Path::new("/tmp/workloads").join(&self.image_name);
         if tmp_osdisk_base_path.exists() {
             osdisk_base_path = tmp_osdisk_base_path;
         }
 
-        let osdisk_path = String::from(tmp_dir.as_path().join("osdisk.img").to_str().unwrap());
+        let osdisk_path = String::from(
+            tmp_dir.as_path().join("osdisk.img").to_str().unwrap(),
+        );
         let cloudinit_path = self.prepare_cloudinit(tmp_dir, network);
 
         rate_limited_copy(osdisk_base_path, &osdisk_path)
@@ -612,11 +698,19 @@ impl DiskConfig for UbuntuDiskConfig {
 }
 
 impl DiskConfig for WindowsDiskConfig {
-    fn prepare_cloudinit(&self, _tmp_dir: &TempDir, _network: &GuestNetworkConfig) -> String {
+    fn prepare_cloudinit(
+        &self,
+        _tmp_dir: &TempDir,
+        _network: &GuestNetworkConfig,
+    ) -> String {
         String::new()
     }
 
-    fn prepare_files(&mut self, tmp_dir: &TempDir, _network: &GuestNetworkConfig) {
+    fn prepare_files(
+        &mut self,
+        tmp_dir: &TempDir,
+        _network: &GuestNetworkConfig,
+    ) {
         let mut workload_path = dirs::home_dir().unwrap();
         workload_path.push("workloads");
 
@@ -628,8 +722,9 @@ impl DiskConfig for WindowsDiskConfig {
             .len()
             >> 9;
 
-        let snapshot_cow_path =
-            String::from(tmp_dir.as_path().join("snapshot_cow").to_str().unwrap());
+        let snapshot_cow_path = String::from(
+            tmp_dir.as_path().join("snapshot_cow").to_str().unwrap(),
+        );
 
         // Create and truncate CoW file for device mapper
         let cow_file_size: u64 = 1 << 30;
@@ -658,7 +753,8 @@ impl DiskConfig for WindowsDiskConfig {
             random_extension.to_str().unwrap()
         );
 
-        // dmsetup create windows-snapshot-cow-1 --table '0 2097152 linear /dev/loop1 0'
+        // dmsetup create windows-snapshot-cow-1 --table '0 2097152 linear
+        // /dev/loop1 0'
         Command::new("dmsetup")
             .arg("create")
             .arg(windows_snapshot_cow.as_str())
@@ -669,7 +765,8 @@ impl DiskConfig for WindowsDiskConfig {
             .output()
             .expect("Expect creating Windows snapshot CoW with 'dmsetup' to succeed");
 
-        let windows_snapshot = format!("windows-snapshot-{}", random_extension.to_str().unwrap());
+        let windows_snapshot =
+            format!("windows-snapshot-{}", random_extension.to_str().unwrap());
 
         // dmsetup mknodes
         Command::new("dmsetup")
@@ -677,7 +774,8 @@ impl DiskConfig for WindowsDiskConfig {
             .output()
             .expect("Expect device mapper nodes to be ready");
 
-        // dmsetup create windows-snapshot-1 --table '0 41943040 snapshot /dev/mapper/windows-base /dev/mapper/windows-snapshot-cow-1 P 8'
+        // dmsetup create windows-snapshot-1 --table '0 41943040 snapshot
+        // /dev/mapper/windows-base /dev/mapper/windows-snapshot-cow-1 P 8'
         Command::new("dmsetup")
             .arg("create")
             .arg(windows_snapshot.as_str())
@@ -691,7 +789,9 @@ impl DiskConfig for WindowsDiskConfig {
                 .as_str(),
             ])
             .output()
-            .expect("Expect creating Windows snapshot with 'dmsetup' to succeed");
+            .expect(
+                "Expect creating Windows snapshot with 'dmsetup' to succeed",
+            );
 
         // dmsetup mknodes
         Command::new("dmsetup")
@@ -706,7 +806,10 @@ impl DiskConfig for WindowsDiskConfig {
         // Create a qcow2 overlay backed by the raw image.
         let mut workload_path = dirs::home_dir().unwrap();
         workload_path.push("workloads");
-        let qcow2_name = format!("windows-qcow2-{}.qcow2", random_extension.to_str().unwrap());
+        let qcow2_name = format!(
+            "windows-qcow2-{}.qcow2",
+            random_extension.to_str().unwrap()
+        );
         let qcow2_path = workload_path.join(&qcow2_name);
         QemuImgCommand::new()
             .create("qcow2", "")
@@ -733,14 +836,19 @@ impl DiskConfig for WindowsDiskConfig {
     }
 }
 
-pub fn rate_limited_copy<P: AsRef<Path>, Q: AsRef<Path>>(from: P, to: Q) -> io::Result<u64> {
+pub fn rate_limited_copy<P: AsRef<Path>, Q: AsRef<Path>>(
+    from: P,
+    to: Q,
+) -> io::Result<u64> {
     for i in 0..10 {
         match fs::copy(&from, &to) {
             Err(e) => {
                 if let Some(errno) = e.raw_os_error()
                     && errno == libc::ENOSPC
                 {
-                    eprintln!("Copy returned ENOSPC. Attempt {i} of 12. Sleeping.");
+                    eprintln!(
+                        "Copy returned ENOSPC. Attempt {i} of 12. Sleeping."
+                    );
                     thread::sleep(Duration::new(10, 0));
                     continue;
                 }
@@ -754,7 +862,10 @@ pub fn rate_limited_copy<P: AsRef<Path>, Q: AsRef<Path>>(from: P, to: Q) -> io::
 }
 
 #[expect(clippy::needless_pass_by_value)]
-pub fn handle_child_output(r: Result<(), Box<dyn Any + Send>>, output: &Output) {
+pub fn handle_child_output(
+    r: Result<(), Box<dyn Any + Send>>,
+    output: &Output,
+) {
     use std::os::unix::process::ExitStatusExt;
     if r.is_ok() && output.status.success() {
         return;
@@ -830,7 +941,9 @@ pub enum SshCommandError {
 
 #[derive(Error, Debug)]
 pub enum WaitForSshError {
-    #[error("Timed out after {timeout:?} waiting for SSH command {command:?} on {ip}: {source}")]
+    #[error(
+        "Timed out after {timeout:?} waiting for SSH command {command:?} on {ip}: {source}"
+    )]
     Timeout {
         command: String,
         ip: String,
@@ -858,8 +971,8 @@ fn scp_to_guest_with_auth(
     let mut counter = 0;
     loop {
         let closure = || -> Result<(), SshCommandError> {
-            let tcp =
-                TcpStream::connect(format!("{ip}:22")).map_err(SshCommandError::Connection)?;
+            let tcp = TcpStream::connect(format!("{ip}:22"))
+                .map_err(SshCommandError::Connection)?;
             let mut sess = Session::new().unwrap();
             sess.set_tcp_stream(tcp);
             sess.handshake().map_err(SshCommandError::Handshake)?;
@@ -946,7 +1059,8 @@ pub fn ssh_command_ip_with_auth(
     timeout: Option<Duration>,
 ) -> Result<String, SshCommandError> {
     let mut s = String::new();
-    let tcp = TcpStream::connect(format!("{ip}:22")).map_err(SshCommandError::Connection)?;
+    let tcp = TcpStream::connect(format!("{ip}:22"))
+        .map_err(SshCommandError::Connection)?;
     let mut sess = Session::new().unwrap();
     sess.set_tcp_stream(tcp);
     if let Some(timeout) = timeout {
@@ -1056,7 +1170,11 @@ pub fn wait_for_ssh(
     })
 }
 
-pub fn exec_host_command_with_retries(command: &str, retries: u32, interval: Duration) -> bool {
+pub fn exec_host_command_with_retries(
+    command: &str,
+    retries: u32,
+    interval: Duration,
+) -> bool {
     for _ in 0..retries {
         let s = exec_host_command_output(command).status;
         if s.success() {
@@ -1106,7 +1224,11 @@ pub fn check_lines_count(input: &str, line_count: usize) -> bool {
     }
 }
 
-pub fn check_matched_lines_count(input: &str, keywords: &[&str], line_count: usize) -> bool {
+pub fn check_matched_lines_count(
+    input: &str,
+    keywords: &[&str],
+    line_count: usize,
+) -> bool {
     let mut matches = String::new();
     for line in input.lines() {
         if keywords.iter().all(|k| line.contains(k)) {
@@ -1225,7 +1347,11 @@ fn next_guest_id() -> u8 {
 impl panic::RefUnwindSafe for Guest {}
 
 impl Guest {
-    pub fn new_from_ip_range(mut disk_config: Box<dyn DiskConfig>, class: &str, id: u8) -> Self {
+    pub fn new_from_ip_range(
+        mut disk_config: Box<dyn DiskConfig>,
+        class: &str,
+        id: u8,
+    ) -> Self {
         let tmp_dir = TempDir::new_with_prefix("/tmp/ch").unwrap();
 
         let network = GuestNetworkConfig {
@@ -1299,7 +1425,8 @@ impl Guest {
     }
 
     pub fn page_size(&self) -> u32 {
-        let size = env::var_os("CH_GUEST_PAGE_SIZE").unwrap_or_else(|| "4k".into());
+        let size =
+            env::var_os("CH_GUEST_PAGE_SIZE").unwrap_or_else(|| "4k".into());
         match size.to_str() {
             Some("4k") => 4096,
             #[cfg(target_arch = "aarch64")]
@@ -1332,7 +1459,10 @@ impl Guest {
         )
     }
 
-    pub fn ssh_command(&self, command: &str) -> Result<String, SshCommandError> {
+    pub fn ssh_command(
+        &self,
+        command: &str,
+    ) -> Result<String, SshCommandError> {
         ssh_command_ip(
             command,
             &self.network.guest_ip0,
@@ -1342,7 +1472,10 @@ impl Guest {
     }
 
     #[cfg(target_arch = "x86_64")]
-    pub fn ssh_command_l1(&self, command: &str) -> Result<String, SshCommandError> {
+    pub fn ssh_command_l1(
+        &self,
+        command: &str,
+    ) -> Result<String, SshCommandError> {
         ssh_command_ip(
             command,
             &self.network.guest_ip0,
@@ -1352,7 +1485,10 @@ impl Guest {
     }
 
     #[cfg(target_arch = "x86_64")]
-    pub fn ssh_command_l2_1(&self, command: &str) -> Result<String, SshCommandError> {
+    pub fn ssh_command_l2_1(
+        &self,
+        command: &str,
+    ) -> Result<String, SshCommandError> {
         ssh_command_ip(
             command,
             &self.network.l2_guest_ip1,
@@ -1362,7 +1498,10 @@ impl Guest {
     }
 
     #[cfg(target_arch = "x86_64")]
-    pub fn ssh_command_l2_2(&self, command: &str) -> Result<String, SshCommandError> {
+    pub fn ssh_command_l2_2(
+        &self,
+        command: &str,
+    ) -> Result<String, SshCommandError> {
         ssh_command_ip(
             command,
             &self.network.l2_guest_ip2,
@@ -1372,7 +1511,10 @@ impl Guest {
     }
 
     #[cfg(target_arch = "x86_64")]
-    pub fn ssh_command_l2_3(&self, command: &str) -> Result<String, SshCommandError> {
+    pub fn ssh_command_l2_3(
+        &self,
+        command: &str,
+    ) -> Result<String, SshCommandError> {
         ssh_command_ip(
             command,
             &self.network.l2_guest_ip3,
@@ -1385,7 +1527,10 @@ impl Guest {
     /// [default guest authentication] and the default guest IP.
     ///
     /// [default guest authentication]: default_guest_auth
-    pub fn wait_for_ssh(&self, timeout: Duration) -> Result<(), WaitForSshError> {
+    pub fn wait_for_ssh(
+        &self,
+        timeout: Duration,
+    ) -> Result<(), WaitForSshError> {
         wait_for_ssh(
             "true",
             &default_guest_auth(),
@@ -1462,7 +1607,8 @@ impl Guest {
             // On the KVM direct-kernel path the kernel is supplied separately
             // and read by stage0 over fw_cfg (see on_kvm_sev_snp).
             if let Some(kernel) = sev_snp_direct_kernel() {
-                body["payload"]["kernel"] = serde_json::json!(kernel.to_str().unwrap());
+                body["payload"]["kernel"] =
+                    serde_json::json!(kernel.to_str().unwrap());
                 body["payload"]["fw_cfg_config"] = serde_json::json!({
                     "initramfs": false,
                 });
@@ -1494,10 +1640,12 @@ impl Guest {
 
     #[cfg(target_arch = "x86_64")]
     pub fn get_total_memory_l2(&self) -> Result<u32, Error> {
-        self.ssh_command_l2_1("grep MemTotal /proc/meminfo | grep -o \"[0-9]*\"")?
-            .trim()
-            .parse()
-            .map_err(Error::Parsing)
+        self.ssh_command_l2_1(
+            "grep MemTotal /proc/meminfo | grep -o \"[0-9]*\"",
+        )?
+        .trim()
+        .parse()
+        .map_err(Error::Parsing)
     }
 
     pub fn get_numa_node_memory(&self, node_id: usize) -> Result<u32, Error> {
@@ -1523,7 +1671,10 @@ impl Guest {
             .map_err(Error::WaitForBoot)
     }
 
-    pub fn wait_vm_boot_custom_timeout(&self, custom_timeout: u32) -> Result<(), Error> {
+    pub fn wait_vm_boot_custom_timeout(
+        &self,
+        custom_timeout: u32,
+    ) -> Result<(), Error> {
         self.network
             .wait_vm_boot(custom_timeout)
             .map_err(Error::WaitForBoot)
@@ -1539,9 +1690,15 @@ impl Guest {
         (l2_dir, path)
     }
 
-    pub fn check_numa_node_cpus(&self, node_id: usize, cpus: &[usize]) -> Result<(), Error> {
+    pub fn check_numa_node_cpus(
+        &self,
+        node_id: usize,
+        cpus: &[usize],
+    ) -> Result<(), Error> {
         for cpu in cpus.iter() {
-            let cmd = format!("[ -d \"/sys/devices/system/node/node{node_id}/cpu{cpu}\" ]");
+            let cmd = format!(
+                "[ -d \"/sys/devices/system/node/node{node_id}/cpu{cpu}\" ]"
+            );
             self.ssh_command(cmd.as_str())?;
         }
 
@@ -1553,7 +1710,8 @@ impl Guest {
         node_id: usize,
         distances: &str,
     ) -> Result<bool, Error> {
-        let cmd = format!("cat /sys/devices/system/node/node{node_id}/distance");
+        let cmd =
+            format!("cat /sys/devices/system/node/node{node_id}/distance");
         if self.ssh_command(cmd.as_str())?.trim() == distances {
             Ok(true)
         } else {
@@ -1620,7 +1778,8 @@ impl Guest {
         device_id: &str,
         vendor_id: &str,
     ) -> Result<bool, Error> {
-        // We are checking if console device's device id and vendor id pair matches
+        // We are checking if console device's device id and vendor id pair
+        // matches
         let devices = self.get_pci_device_ids()?;
         let devices: Vec<&str> = devices.split('\n').collect();
         let vendors = self.get_pci_vendor_ids()?;
@@ -1654,7 +1813,8 @@ impl Guest {
             .unwrap();
         });
 
-        // Make sure socat is listening, which might take a few second on slow systems
+        // Make sure socat is listening, which might take a few second on slow
+        // systems
         thread::sleep(Duration::new(10, 0));
 
         // Wait for OK to keep SEQPACKET records separate.
@@ -1712,7 +1872,9 @@ impl Guest {
             .unwrap()
             .write_all(b"HelloWorld!\n")
             .unwrap();
-        assert!(wait_until(Duration::from_secs(10), || Path::new(&path).exists()));
+        assert!(
+            wait_until(Duration::from_secs(10), || Path::new(&path).exists())
+        );
         // (CID=2 PORT=16)
         let host_vsock_address = "x00x00x10x00x00x00x02x00x00x00x00x00x00x00";
         self.ssh_command(&format!(
@@ -1784,10 +1946,14 @@ impl Guest {
         pmem_path: Option<&String>,
     ) {
         // Check block devices are readable
-        self.ssh_command("sudo dd if=/dev/vda of=/dev/null bs=1M iflag=direct count=1024")
-            .unwrap();
-        self.ssh_command("sudo dd if=/dev/vdb of=/dev/null bs=1M iflag=direct count=8")
-            .unwrap();
+        self.ssh_command(
+            "sudo dd if=/dev/vda of=/dev/null bs=1M iflag=direct count=1024",
+        )
+        .unwrap();
+        self.ssh_command(
+            "sudo dd if=/dev/vdb of=/dev/null bs=1M iflag=direct count=8",
+        )
+        .unwrap();
         // Check if the rng device is readable
         self.ssh_command("sudo head -c 1000 /dev/hwrng > /dev/null")
             .unwrap();
@@ -1797,10 +1963,12 @@ impl Guest {
         }
         // Check if the console is usable
         if let Some(console_text) = console_text {
-            let console_cmd = format!("echo {console_text} | sudo tee /dev/hvc0");
+            let console_cmd =
+                format!("echo {console_text} | sudo tee /dev/hvc0");
             self.ssh_command(&console_cmd).unwrap();
         }
-        // The net device is 'automatically' exercised through the above 'ssh' commands
+        // The net device is 'automatically' exercised through the above 'ssh'
+        // commands
 
         // Check if the pmem device is usable
         if let Some(pmem_path) = pmem_path {
@@ -1858,8 +2026,8 @@ impl Guest {
                 device_id: Some("_disk0".to_string()),
             },
         ];
-        // For confidential VM, reset of the device does not trigger a VMM exit, or
-        // It is handled in the PSP
+        // For confidential VM, reset of the device does not trigger a VMM exit,
+        // or It is handled in the PSP
         // so we won't receive the "reset" event for disk0.
         if self.vm_type != GuestVmType::Confidential {
             out_evt.push(MetaEvent {
@@ -1980,13 +2148,14 @@ impl Guest {
     }
 }
 
-// A factory for creating guests with different configurations. The factory is initialized
-// with a GuestVmType, and created guests will have the same GuestVmType as the factory.
-// This allows creation of guests with different configurations (e.g. regular vs confidential)
-// without specifying the GuestVmType each time.
-// Based on the VmType, the default timeout for waiting for the VM to boot is also set,
-// which is used in the wait_vm_boot() method of the Guest struct. Additionally, nested
-// virtualization is disabled by default for confidential VMs, as it is not supported.
+// A factory for creating guests with different configurations. The factory is
+// initialized with a GuestVmType, and created guests will have the same
+// GuestVmType as the factory. This allows creation of guests with different
+// configurations (e.g. regular vs confidential) without specifying the
+// GuestVmType each time. Based on the VmType, the default timeout for waiting
+// for the VM to boot is also set, which is used in the wait_vm_boot() method of
+// the Guest struct. Additionally, nested virtualization is disabled by default
+// for confidential VMs, as it is not supported.
 pub struct GuestFactory {
     vm_type: GuestVmType,
     boot_timeout: u32,
@@ -2111,12 +2280,14 @@ impl<'a> GuestCommand<'a> {
             };
 
             let fd = child.stdout.as_ref().unwrap().as_raw_fd();
-            let pipesize = unsafe { libc::fcntl(fd, libc::F_SETPIPE_SZ, PIPE_SIZE) };
+            let pipesize =
+                unsafe { libc::fcntl(fd, libc::F_SETPIPE_SZ, PIPE_SIZE) };
             if pipesize == -1 {
                 return Err(io::Error::last_os_error());
             }
             let fd = child.stderr.as_ref().unwrap().as_raw_fd();
-            let pipesize1 = unsafe { libc::fcntl(fd, libc::F_SETPIPE_SZ, PIPE_SIZE) };
+            let pipesize1 =
+                unsafe { libc::fcntl(fd, libc::F_SETPIPE_SZ, PIPE_SIZE) };
             if pipesize1 == -1 {
                 return Err(io::Error::last_os_error());
             }
@@ -2162,7 +2333,9 @@ impl<'a> GuestCommand<'a> {
     }
 
     pub fn default_cloudinit_disk(&mut self) -> &mut Self {
-        if let Some(cloud_init) = self.guest.disk_config.disk(DiskType::CloudInit) {
+        if let Some(cloud_init) =
+            self.guest.disk_config.disk(DiskType::CloudInit)
+        {
             self.args([
                 "--disk",
                 format!("path={cloud_init},image_type=raw").as_str(),
@@ -2175,7 +2348,10 @@ impl<'a> GuestCommand<'a> {
         self.args(["--net", self.guest.default_net_string().as_str()])
     }
 
-    pub fn default_kernel_cmdline_with_platform(&mut self, platform: Option<&str>) -> &mut Self {
+    pub fn default_kernel_cmdline_with_platform(
+        &mut self,
+        platform: Option<&str>,
+    ) -> &mut Self {
         if self.guest.vm_type == GuestVmType::Confidential {
             let console_str = if let Some(c) = &self.guest.console_type {
                 c.as_str()
@@ -2238,7 +2414,8 @@ impl<'a> GuestCommand<'a> {
 
     pub fn default_cpus_with_affinity(&mut self) -> &mut Self {
         // Only support cpu affinity for 2 VCPUs for now,
-        // as it is only used in a test that validates cpu affinity is applied correctly.
+        // as it is only used in a test that validates cpu affinity is applied
+        // correctly.
         assert_eq!(self.guest.num_cpu, 2);
         self.args([
             "--cpus",
@@ -2251,14 +2428,15 @@ impl<'a> GuestCommand<'a> {
     }
 }
 
-/// Returns the absolute path into the workspaces target directory to locate the desired
-/// executable.
+/// Returns the absolute path into the workspaces target directory to locate the
+/// desired executable.
 ///
 /// # Arguments
 /// - `cmd`: workspace binary, e.g. `ch-remote` or `cloud-hypervisor`
 pub fn clh_command(cmd: &str) -> String {
     let workspace_root = workspace_root();
-    let rustc_target = env::var("BUILD_TARGET").unwrap_or("x86_64-unknown-linux-gnu".to_string());
+    let rustc_target = env::var("BUILD_TARGET")
+        .unwrap_or("x86_64-unknown-linux-gnu".to_string());
     let target_artifact_dir = format!("target/{rustc_target}/release");
     let target_cmd_path = format!("{target_artifact_dir}/{cmd}");
 
@@ -2271,7 +2449,11 @@ pub fn clh_command(cmd: &str) -> String {
     String::from(full_path.to_str().unwrap())
 }
 
-pub fn remote_command(api_socket: &str, command: &str, arg: Option<&str>) -> bool {
+pub fn remote_command(
+    api_socket: &str,
+    command: &str,
+    arg: Option<&str>,
+) -> bool {
     let mut cmd = Command::new(clh_command("ch-remote"));
     cmd.args([&format!("--api-socket={api_socket}"), command]);
 
@@ -2307,7 +2489,11 @@ pub fn remote_command_w_output(
     (output.status.success(), output.stdout, output.stderr)
 }
 
-pub fn parse_iperf3_output(output: &[u8], sender: bool, bandwidth: bool) -> Result<f64, Error> {
+pub fn parse_iperf3_output(
+    output: &[u8],
+    sender: bool,
+    bandwidth: bool,
+) -> Result<f64, Error> {
     panic::catch_unwind(|| {
         let s = String::from_utf8_lossy(output);
         let v: Value = serde_json::from_str(&s).expect("'iperf3' parse error: invalid json output");
@@ -2370,10 +2556,14 @@ impl fmt::Display for FioOps {
     }
 }
 
-pub fn parse_fio_output(output: &str, fio_ops: &FioOps, num_jobs: u32) -> Result<f64, Error> {
+pub fn parse_fio_output(
+    output: &str,
+    fio_ops: &FioOps,
+    num_jobs: u32,
+) -> Result<f64, Error> {
     panic::catch_unwind(|| {
-        let v: Value =
-            serde_json::from_str(output).expect("'fio' parse error: invalid json output");
+        let v: Value = serde_json::from_str(output)
+            .expect("'fio' parse error: invalid json output");
         let jobs = v["jobs"]
             .as_array()
             .expect("'fio' parse error: missing entry 'jobs'");
@@ -2403,9 +2593,9 @@ pub fn parse_fio_output(output: &str, fio_ops: &FioOps, num_jobs: u32) -> Result
                 total_bps += bytes as f64 / runtime;
             }
             if write {
-                let bytes = j["write"]["io_bytes"]
-                    .as_u64()
-                    .expect("'fio' parse error: missing entry 'write.io_bytes'");
+                let bytes = j["write"]["io_bytes"].as_u64().expect(
+                    "'fio' parse error: missing entry 'write.io_bytes'",
+                );
                 let runtime = j["write"]["runtime"]
                     .as_u64()
                     .expect("'fio' parse error: missing entry 'write.runtime'")
@@ -2418,15 +2608,21 @@ pub fn parse_fio_output(output: &str, fio_ops: &FioOps, num_jobs: u32) -> Result
         total_bps
     })
     .map_err(|_| {
-        eprintln!("=== Start Fio output ===\n\n{output}\n\n=== End Fio output ===\n\n");
+        eprintln!(
+            "=== Start Fio output ===\n\n{output}\n\n=== End Fio output ===\n\n"
+        );
         Error::FioOutputParse
     })
 }
 
-pub fn parse_fio_output_iops(output: &str, fio_ops: &FioOps, num_jobs: u32) -> Result<f64, Error> {
+pub fn parse_fio_output_iops(
+    output: &str,
+    fio_ops: &FioOps,
+    num_jobs: u32,
+) -> Result<f64, Error> {
     panic::catch_unwind(|| {
-        let v: Value =
-            serde_json::from_str(output).expect("'fio' parse error: invalid json output");
+        let v: Value = serde_json::from_str(output)
+            .expect("'fio' parse error: invalid json output");
         let jobs = v["jobs"]
             .as_array()
             .expect("'fio' parse error: missing entry 'jobs'");
@@ -2445,9 +2641,9 @@ pub fn parse_fio_output_iops(output: &str, fio_ops: &FioOps, num_jobs: u32) -> R
         let mut total_iops = 0_f64;
         for j in jobs {
             if read {
-                let ios = j["read"]["total_ios"]
-                    .as_u64()
-                    .expect("'fio' parse error: missing entry 'read.total_ios'");
+                let ios = j["read"]["total_ios"].as_u64().expect(
+                    "'fio' parse error: missing entry 'read.total_ios'",
+                );
                 let runtime = j["read"]["runtime"]
                     .as_u64()
                     .expect("'fio' parse error: missing entry 'read.runtime'")
@@ -2456,9 +2652,9 @@ pub fn parse_fio_output_iops(output: &str, fio_ops: &FioOps, num_jobs: u32) -> R
                 total_iops += ios as f64 / runtime;
             }
             if write {
-                let ios = j["write"]["total_ios"]
-                    .as_u64()
-                    .expect("'fio' parse error: missing entry 'write.total_ios'");
+                let ios = j["write"]["total_ios"].as_u64().expect(
+                    "'fio' parse error: missing entry 'write.total_ios'",
+                );
                 let runtime = j["write"]["runtime"]
                     .as_u64()
                     .expect("'fio' parse error: missing entry 'write.runtime'")
@@ -2471,13 +2667,18 @@ pub fn parse_fio_output_iops(output: &str, fio_ops: &FioOps, num_jobs: u32) -> R
         total_iops
     })
     .map_err(|_| {
-        eprintln!("=== Start Fio output ===\n\n{output}\n\n=== End Fio output ===\n\n");
+        eprintln!(
+            "=== Start Fio output ===\n\n{output}\n\n=== End Fio output ===\n\n"
+        );
         Error::FioOutputParse
     })
 }
 
 // Wait the child process for a given timeout
-fn child_wait_timeout(child: &mut Child, timeout: u64) -> Result<(), WaitTimeoutError> {
+fn child_wait_timeout(
+    child: &mut Child,
+    timeout: u64,
+) -> Result<(), WaitTimeoutError> {
     match child.wait_timeout(Duration::from_secs(timeout)) {
         Err(e) => {
             return Err(WaitTimeoutError::General(e));
@@ -2508,7 +2709,10 @@ pub fn measure_virtio_net_throughput(
 
     // 1. start the iperf3 server on the guest
     for n in 0..queue_pairs {
-        guest.ssh_command(&format!("iperf3 -s -p {} -D", default_port + n as u32))?;
+        guest.ssh_command(&format!(
+            "iperf3 -s -p {} -D",
+            default_port + n as u32
+        ))?;
     }
 
     thread::sleep(Duration::new(1, 0));
@@ -2568,7 +2772,11 @@ pub fn measure_virtio_net_throughput(
         } else {
             // Safe to unwrap as we know the child has terminated successfully
             let output = c.wait_with_output().unwrap();
-            results.push(parse_iperf3_output(&output.stdout, receive, bandwidth)?);
+            results.push(parse_iperf3_output(
+                &output.stdout,
+                receive,
+                bandwidth,
+            )?);
         }
     }
 
@@ -2584,12 +2792,14 @@ pub fn parse_ethr_latency_output(output: &[u8]) -> Result<Vec<f64>, Error> {
         let s = String::from_utf8_lossy(output);
         let mut latency = Vec::new();
         for l in s.lines() {
-            let v: Value = serde_json::from_str(l).expect("'ethr' parse error: invalid json line");
+            let v: Value = serde_json::from_str(l)
+                .expect("'ethr' parse error: invalid json line");
             // Skip header/summary lines
             if let Some(avg) = v["Avg"].as_str() {
                 // Normalize latency measurements to microseconds.
                 latency.push(
-                    parse_ethr_duration_us(avg).expect("'ethr' parse error: invalid 'Avg' entry"),
+                    parse_ethr_duration_us(avg)
+                        .expect("'ethr' parse error: invalid 'Avg' entry"),
                 );
             }
         }
@@ -2611,7 +2821,9 @@ pub fn parse_ethr_latency_output(output: &[u8]) -> Result<Vec<f64>, Error> {
 }
 
 fn parse_ethr_duration_us(s: &str) -> Option<f64> {
-    let re = regex::Regex::new(r"^\s*([0-9]+(?:\.[0-9]+)?)\s*(µs|us|ns|ms|s)\s*$").unwrap();
+    let re =
+        regex::Regex::new(r"^\s*([0-9]+(?:\.[0-9]+)?)\s*(µs|us|ns|ms|s)\s*$")
+            .unwrap();
     let caps = re.captures(s)?;
     let value: f64 = caps.get(1)?.as_str().parse().ok()?;
     let mult_us = match caps.get(2)?.as_str() {
@@ -2624,7 +2836,10 @@ fn parse_ethr_duration_us(s: &str) -> Option<f64> {
     Some(value * mult_us)
 }
 
-pub fn measure_virtio_net_latency(guest: &Guest, test_timeout: u32) -> Result<Vec<f64>, Error> {
+pub fn measure_virtio_net_latency(
+    guest: &Guest,
+    test_timeout: u32,
+) -> Result<Vec<f64>, Error> {
     // copy the 'ethr' tool to the guest image
     let ethr_path = "/usr/local/bin/ethr";
     let ethr_remote_path = "/tmp/ethr";
@@ -2671,7 +2886,8 @@ pub fn measure_virtio_net_latency(guest: &Guest, test_timeout: u32) -> Result<Ve
         }
     };
 
-    if let Err(e) = child_wait_timeout(&mut c, test_timeout as u64 + 5).map_err(Error::WaitTimeout)
+    if let Err(e) = child_wait_timeout(&mut c, test_timeout as u64 + 5)
+        .map_err(Error::WaitTimeout)
     {
         let _ = c.kill();
         return Err(e);
@@ -2788,7 +3004,8 @@ pub fn start_stress_in_vm(guest: &Guest) {
         .saturating_sub(1)
         .max(1);
     // Maximize memory usage (thus writes) but leave headroom to prevent OOM.
-    let stress_mem_per_worker = (memory_size_mb as f64 * 0.75 / stress_worker as f64) as u64;
+    let stress_mem_per_worker =
+        (memory_size_mb as f64 * 0.75 / stress_worker as f64) as u64;
     let stress_cmd = format!(
         "nohup stress --vm {stress_worker} --vm-bytes {stress_mem_per_worker}M --vm-keep &>/dev/null &"
     );
@@ -2809,13 +3026,18 @@ pub const MAX_NUM_PCI_SEGMENTS: u16 = 96;
 pub mod x86_64 {
     pub const JAMMY_VFIO_IMAGE_NAME: &str =
         "jammy-server-cloudimg-amd64-custom-vfio-20261216-0.raw";
-    pub const JAMMY_IMAGE_NAME: &str = "jammy-server-cloudimg-amd64-custom-20241017-0.raw";
-    pub const JAMMY_IMAGE_NAME_VHD: &str = "jammy-server-cloudimg-amd64-custom-20241017-0.vhd";
-    pub const JAMMY_IMAGE_NAME_VHDX: &str = "jammy-server-cloudimg-amd64-custom-20241017-0.vhdx";
-    pub const JAMMY_IMAGE_NAME_QCOW2: &str = "jammy-server-cloudimg-amd64-custom-20241017-0.qcow2";
+    pub const JAMMY_IMAGE_NAME: &str =
+        "jammy-server-cloudimg-amd64-custom-20241017-0.raw";
+    pub const JAMMY_IMAGE_NAME_VHD: &str =
+        "jammy-server-cloudimg-amd64-custom-20241017-0.vhd";
+    pub const JAMMY_IMAGE_NAME_VHDX: &str =
+        "jammy-server-cloudimg-amd64-custom-20241017-0.vhdx";
+    pub const JAMMY_IMAGE_NAME_QCOW2: &str =
+        "jammy-server-cloudimg-amd64-custom-20241017-0.qcow2";
     pub const WINDOWS_IMAGE_NAME: &str = "windows-server-2025-amd64-1.raw";
     pub const OVMF_NAME: &str = "CLOUDHV.fd";
-    pub const GREP_SERIAL_IRQ_CMD: &str = "grep -c 'IO-APIC.*ttyS0' /proc/interrupts || true";
+    pub const GREP_SERIAL_IRQ_CMD: &str =
+        "grep -c 'IO-APIC.*ttyS0' /proc/interrupts || true";
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -2823,14 +3045,21 @@ pub use x86_64::*;
 
 #[cfg(target_arch = "aarch64")]
 pub mod aarch64 {
-    pub const JAMMY_IMAGE_NAME: &str = "jammy-server-cloudimg-arm64-custom-20220329-0.raw";
-    pub const JAMMY_IMAGE_NAME_VHD: &str = "jammy-server-cloudimg-arm64-custom-20220329-0.vhd";
-    pub const JAMMY_IMAGE_NAME_VHDX: &str = "jammy-server-cloudimg-arm64-custom-20220329-0.vhdx";
-    pub const JAMMY_IMAGE_NAME_QCOW2: &str = "jammy-server-cloudimg-arm64-custom-20220329-0.qcow2";
-    pub const WINDOWS_IMAGE_NAME: &str = "windows-11-iot-enterprise-aarch64.raw";
+    pub const JAMMY_IMAGE_NAME: &str =
+        "jammy-server-cloudimg-arm64-custom-20220329-0.raw";
+    pub const JAMMY_IMAGE_NAME_VHD: &str =
+        "jammy-server-cloudimg-arm64-custom-20220329-0.vhd";
+    pub const JAMMY_IMAGE_NAME_VHDX: &str =
+        "jammy-server-cloudimg-arm64-custom-20220329-0.vhdx";
+    pub const JAMMY_IMAGE_NAME_QCOW2: &str =
+        "jammy-server-cloudimg-arm64-custom-20220329-0.qcow2";
+    pub const WINDOWS_IMAGE_NAME: &str =
+        "windows-11-iot-enterprise-aarch64.raw";
     pub const OVMF_NAME: &str = "CLOUDHV_EFI.fd";
-    pub const GREP_SERIAL_IRQ_CMD: &str = "grep -c 'GICv3.*uart-pl011' /proc/interrupts || true";
-    pub const GREP_PMU_IRQ_CMD: &str = "grep -c 'GICv3.*arm-pmu' /proc/interrupts || true";
+    pub const GREP_SERIAL_IRQ_CMD: &str =
+        "grep -c 'GICv3.*uart-pl011' /proc/interrupts || true";
+    pub const GREP_PMU_IRQ_CMD: &str =
+        "grep -c 'GICv3.*arm-pmu' /proc/interrupts || true";
 }
 
 #[cfg(target_arch = "aarch64")]

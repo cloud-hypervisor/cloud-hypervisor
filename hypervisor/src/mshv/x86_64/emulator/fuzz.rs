@@ -2,23 +2,31 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! Device-free backend for replaying the x86emul inputs through the MSHV adapter.
+//! Device-free backend for replaying the x86emul inputs through the MSHV
+//! adapter.
 
 use std::array;
 use std::cell::Cell;
 use std::ops::Range;
 use std::sync::Mutex;
 
-use iced_x86::{Code, Decoder, DecoderOptions, Instruction, OpKind};
-use vm_memory::{GuestAddress, GuestMemoryError};
+use iced_x86::Code;
+use iced_x86::Decoder;
+use iced_x86::DecoderOptions;
+use iced_x86::Instruction;
+use iced_x86::OpKind;
+use vm_memory::GuestAddress;
+use vm_memory::GuestMemoryError;
 
 use super::*;
 use crate::StandardRegisters as Regs;
 use crate::arch::emulator::EmulationError;
 use crate::arch::x86::SpecialRegisters as Sregs;
 use crate::arch::x86::emulator::Emulator;
-use crate::cpu::{self, HypervisorCpuError};
-use crate::vm::{self, HypervisorVmError};
+use crate::cpu::HypervisorCpuError;
+use crate::cpu::{self};
+use crate::vm::HypervisorVmError;
+use crate::vm::{self};
 
 const PAGE: usize = HV_HYP_PAGE_SIZE as usize;
 
@@ -154,9 +162,11 @@ unsafe impl EmulatorVcpu for Cpu {
     fn translate_gva(&self, gva: u64, _flags: u64) -> cpu::Result<(u64, u32)> {
         let page = gva / PAGE as u64;
         match self.memory.response {
-            TRANSLATE_ERROR => Err(HypervisorCpuError::TranslateVirtualAddress(
-                "mock translation".into(),
-            )),
+            TRANSLATE_ERROR => {
+                Err(HypervisorCpuError::TranslateVirtualAddress(
+                    "mock translation".into(),
+                ))
+            }
             UNMAPPED => Ok((0, 1)),
             SECOND_PAGE_ERROR if page != self.gva / PAGE as u64 => Ok((0, 1)),
             _ => Ok((page * PAGE as u64, 0)),
@@ -165,14 +175,18 @@ unsafe impl EmulatorVcpu for Cpu {
 
     fn get_regs(&self) -> cpu::Result<Regs> {
         if self.memory.response == GET_REGS_ERROR {
-            return Err(HypervisorCpuError::GetStandardRegs("mock get_regs".into()));
+            return Err(HypervisorCpuError::GetStandardRegs(
+                "mock get_regs".into(),
+            ));
         }
         Ok(self.regs.get())
     }
 
     fn set_regs(&self, regs: &Regs) -> cpu::Result<()> {
         if self.memory.response == SET_REGS_ERROR {
-            return Err(HypervisorCpuError::SetStandardRegs("mock set_regs".into()));
+            return Err(HypervisorCpuError::SetStandardRegs(
+                "mock set_regs".into(),
+            ));
         }
         self.regs.set(*regs);
         Ok(())
@@ -180,14 +194,18 @@ unsafe impl EmulatorVcpu for Cpu {
 
     fn get_sregs(&self) -> cpu::Result<Sregs> {
         if self.memory.response == GET_SREGS_ERROR {
-            return Err(HypervisorCpuError::GetSpecialRegs("mock get_sregs".into()));
+            return Err(HypervisorCpuError::GetSpecialRegs(
+                "mock get_sregs".into(),
+            ));
         }
         Ok(self.sregs.get())
     }
 
     fn set_sregs(&self, regs: &Sregs) -> cpu::Result<()> {
         if self.memory.response == SET_SREGS_ERROR {
-            return Err(HypervisorCpuError::SetSpecialRegs("mock set_sregs".into()));
+            return Err(HypervisorCpuError::SetSpecialRegs(
+                "mock set_sregs".into(),
+            ));
         }
         if let Some(page) = &self.page {
             page.set(register_page(*regs));
@@ -200,7 +218,11 @@ unsafe impl EmulatorVcpu for Cpu {
 // Predict each completed transfer from the input, independently of the
 // adapter's translation flags and page splitting. On a second-page error the
 // first transfer still takes effect. Reads and writes can use different GPAs.
-fn check_memory(ctx: &mut MshvEmulatorContext<'_, Cpu>, selector: u8, len: usize) {
+fn check_memory(
+    ctx: &mut MshvEmulatorContext<'_, Cpu>,
+    selector: u8,
+    len: usize,
+) {
     let cpu = ctx.vcpu;
     let gva = cpu.gva;
     let response = cpu.memory.response;
@@ -218,12 +240,15 @@ fn check_memory(ctx: &mut MshvEmulatorContext<'_, Cpu>, selector: u8, len: usize
         };
         let mut ram = cpu.memory.backing.lock().unwrap();
         let first = (PAGE - gva as usize % PAGE).min(len);
-        let cached = selector & 4 != 0 && (selector & 3 == 1 || (!write && selector & 3 == 0));
+        let cached = selector & 4 != 0
+            && (selector & 3 == 1 || (!write && selector & 3 == 0));
         let translation_error = matches!(response, TRANSLATE_ERROR | UNMAPPED);
         let mut completed = 0;
         if len == 0 {
             result.unwrap();
-        } else if len > first + PAGE || gva.checked_add(len as u64 - 1).is_none() {
+        } else if len > first + PAGE
+            || gva.checked_add(len as u64 - 1).is_none()
+        {
             assert!(matches!(result, Err(PlatformError::InvalidAddress(_))));
         } else if matches!(response, NO_VM_OPS | MMIO_ERROR) {
             assert!(matches!(
@@ -236,7 +261,9 @@ fn check_memory(ctx: &mut MshvEmulatorContext<'_, Cpu>, selector: u8, len: usize
                 result,
                 Err(PlatformError::TranslateVirtualAddress(_))
             ));
-        } else if len > first && (translation_error || response == SECOND_PAGE_ERROR) {
+        } else if len > first
+            && (translation_error || response == SECOND_PAGE_ERROR)
+        {
             assert!(matches!(
                 result,
                 Err(PlatformError::TranslateVirtualAddress(_))
@@ -274,7 +301,11 @@ fn check_memory(ctx: &mut MshvEmulatorContext<'_, Cpu>, selector: u8, len: usize
 
 // A dispatched instruction can still reference a register not supported by
 // the platform (e.g. RIP as a memory base), or span the end of the GVA space.
-fn unsupported_operand(old: &EmulatorCpuState, insn: &Instruction, error: &EmulationError) -> bool {
+fn unsupported_operand(
+    old: &EmulatorCpuState,
+    insn: &Instruction,
+    error: &EmulationError,
+) -> bool {
     let EmulationError::EmulationError(handler) = error else {
         return false;
     };
@@ -282,7 +313,9 @@ fn unsupported_operand(old: &EmulatorCpuState, insn: &Instruction, error: &Emula
         .source()
         .and_then(|e| e.downcast_ref::<EmulationError>());
     match cause {
-        Some(EmulationError::PlatformEmulationError(PlatformError::InvalidRegister(_))) => [
+        Some(EmulationError::PlatformEmulationError(
+            PlatformError::InvalidRegister(_),
+        )) => [
             insn.op0_register(),
             insn.op1_register(),
             insn.memory_base(),
@@ -290,7 +323,9 @@ fn unsupported_operand(old: &EmulatorCpuState, insn: &Instruction, error: &Emula
         ]
         .into_iter()
         .any(|reg| reg != Register::None && old.read_reg(reg).is_err()),
-        Some(EmulationError::PlatformEmulationError(PlatformError::InvalidAddress(e))) => {
+        Some(EmulationError::PlatformEmulationError(
+            PlatformError::InvalidAddress(e),
+        )) => {
             matches!(e.downcast_ref::<Error>(), Some(Error::InvalidEmulatorMemoryAccess { gva, len })
                 if u64::MAX - gva < len.saturating_sub(1) as u64)
         }
@@ -308,7 +343,8 @@ fn check_instruction(
     let response = cpu.memory.response;
     // Populate the fetch window after the data probe, which can alias RIP.
     let start = old.ip() as usize % (2 * PAGE);
-    cpu.memory.backing.lock().unwrap().bytes[start..start + bytes.len()].copy_from_slice(bytes);
+    cpu.memory.backing.lock().unwrap().bytes[start..start + bytes.len()]
+        .copy_from_slice(bytes);
     if count == 0 && matches!(response, 0 | MMIO) {
         let mut fetched = [0; 16];
         ctx.fetch(old.ip(), &mut fetched).unwrap();
@@ -324,9 +360,14 @@ fn check_instruction(
             assert!(
                 matches!(
                     response,
-                    NO_VM_OPS | MMIO_ERROR | TRANSLATE_ERROR | UNMAPPED | SECOND_PAGE_ERROR
-                ) || !Emulator::<EmulatorCpuState>::supports_code(decoded.code())
-                    || unsupported_operand(old, &decoded, &e),
+                    NO_VM_OPS
+                        | MMIO_ERROR
+                        | TRANSLATE_ERROR
+                        | UNMAPPED
+                        | SECOND_PAGE_ERROR
+                ) || !Emulator::<EmulatorCpuState>::supports_code(
+                    decoded.code()
+                ) || unsupported_operand(old, &decoded, &e),
                 "Unexpected error for {decoded:?}: {e}"
             );
             return;
@@ -334,7 +375,10 @@ fn check_instruction(
     };
     assert_eq!(new.ip(), old.ip() + decoded.len() as u64);
     match decoded.code() {
-        Code::Mov_r8_imm8 | Code::Mov_r16_imm16 | Code::Mov_r32_imm32 | Code::Mov_r64_imm64 => {
+        Code::Mov_r8_imm8
+        | Code::Mov_r16_imm16
+        | Code::Mov_r32_imm32
+        | Code::Mov_r64_imm64 => {
             assert_eq!(
                 new.read_reg(decoded.op0_register()).unwrap(),
                 decoded.immediate(1)
@@ -368,7 +412,8 @@ pub fn replay(state: &EmulatorCpuState, bytes: &[u8; 16], selector: u8) {
     let cpu = Cpu {
         regs: Cell::new(state.regs),
         sregs: Cell::new(state.sregs),
-        page: (selector & 8 != 0).then(|| Cell::new(register_page(state.sregs))),
+        page: (selector & 8 != 0)
+            .then(|| Cell::new(register_page(state.sregs))),
         memory: Memory {
             response: selector >> 4,
             backing: Mutex::new(Backing {
@@ -396,7 +441,9 @@ pub fn replay(state: &EmulatorCpuState, bytes: &[u8; 16], selector: u8) {
         set.unwrap();
     }
     let get = ctx.cpu_state(0);
-    if response == GET_REGS_ERROR || (response == GET_SREGS_ERROR && cpu.page.is_none()) {
+    if response == GET_REGS_ERROR
+        || (response == GET_SREGS_ERROR && cpu.page.is_none())
+    {
         assert!(matches!(get, Err(PlatformError::GetCpuStateFailure(_))));
         return;
     }
@@ -422,7 +469,8 @@ pub fn replay(state: &EmulatorCpuState, bytes: &[u8; 16], selector: u8) {
     let mut new = old.clone();
     new.sregs.ds.base ^= 1;
     let update = ctx.update_cpu_state(0, &old, &new);
-    let failed = response == SET_REGS_ERROR || (response == SET_SREGS_ERROR && cpu.page.is_none());
+    let failed = response == SET_REGS_ERROR
+        || (response == SET_SREGS_ERROR && cpu.page.is_none());
     if failed {
         assert!(matches!(update, Err(PlatformError::SetCpuStateFailure(_))));
     } else {

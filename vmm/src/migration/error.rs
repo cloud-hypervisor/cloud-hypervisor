@@ -10,19 +10,26 @@ use std::time::Duration;
 use thiserror::Error;
 use vm_memory::GuestMemoryError;
 use vm_migration::ComponentError;
-use vm_migration::protocol::{Command, ProtocolError};
+use vm_migration::protocol::Command;
+use vm_migration::protocol::ProtocolError;
 use vm_migration::tls::TlsError;
 use vmm_sys_util::errno;
 
-use crate::api::{MigrationMode, VmReceiveMigrationConfigError, VmSendMigrationConfigError};
+use crate::MemoryZoneUpdateError;
+use crate::ValidationError;
+use crate::api::MigrationMode;
+use crate::api::VmReceiveMigrationConfigError;
+use crate::api::VmSendMigrationConfigError;
 use crate::console_devices::ConsoleDeviceError;
 use crate::external_fds::UpdateFdsError;
 use crate::landlock::LandlockError;
 use crate::memory_manager::Error as MemoryManagerError;
 use crate::migration::SnapshotError;
-use crate::migration::transport::{ConnectionError, TransportError, WorkerError};
-use crate::vm::{Error as VmError, VmState};
-use crate::{MemoryZoneUpdateError, ValidationError};
+use crate::migration::transport::ConnectionError;
+use crate::migration::transport::TransportError;
+use crate::migration::transport::WorkerError;
+use crate::vm::Error as VmError;
+use crate::vm::VmState;
 
 /// Error of a live migration, on the sending or the receiving side.
 #[derive(Debug, Error)]
@@ -144,7 +151,9 @@ pub enum MigrationSendError {
         source: errno::Error,
     },
 
-    #[error("Unexpected memory transfer configuration: socket:{socket}, mode:{mode:?}")]
+    #[error(
+        "Unexpected memory transfer configuration: socket:{socket}, mode:{mode:?}"
+    )]
     UnexpectedMemoryTransfer { socket: String, mode: MigrationMode },
 
     #[error("Error spawning the migration worker")]
@@ -165,10 +174,14 @@ pub enum MigrationReceiveError {
     #[error("No memory FD received for memory slot {slot}")]
     MissingMemoryFd { slot: u32 },
 
-    #[error("Cannot receive memory FDs over a {socket} socket, only over a UNIX socket")]
+    #[error(
+        "Cannot receive memory FDs over a {socket} socket, only over a UNIX socket"
+    )]
     UnsupportedSocketType { socket: String },
 
-    #[error("Can't handle command {command:?} in current receive state {state}")]
+    #[error(
+        "Can't handle command {command:?} in current receive state {state}"
+    )]
     InvalidCommand {
         command: Command,
         /// See [`ReceiveMigrationState::variant_name()`].

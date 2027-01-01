@@ -1,16 +1,25 @@
 // Copyright 2025 The Cloud Hypervisor Authors. All rights reserved.
 //
 // SPDX-License-Identifier: Apache-2.0
+use std::cmp;
 use std::collections::HashMap;
+use std::fs;
 use std::fs::File;
-use std::io::{BufRead, Read};
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::io;
+use std::io::BufRead;
+use std::io::Read;
+use std::panic;
+use std::path::Path;
+use std::path::PathBuf;
+use std::process::Child;
+use std::process::Command;
+use std::process::Stdio;
 use std::string::String;
 use std::sync::mpsc;
 use std::sync::mpsc::Receiver;
-use std::time::{Duration, Instant};
-use std::{cmp, fs, io, panic, thread};
+use std::thread;
+use std::time::Duration;
+use std::time::Instant;
 
 use block::formats::qcow::ImageType as QcowImageType;
 use test_infra::*;
@@ -72,7 +81,11 @@ impl TargetApi {
         self.guest_args()
     }
 
-    pub(crate) fn remote_command(&self, command: &str, arg: Option<&str>) -> bool {
+    pub(crate) fn remote_command(
+        &self,
+        command: &str,
+        arg: Option<&str>,
+    ) -> bool {
         let mut cmd = Command::new(clh_command("ch-remote"));
         cmd.args(self.remote_args());
         cmd.arg(command);
@@ -114,7 +127,10 @@ pub(crate) fn wait_for_virtiofsd_socket(socket: &str) {
     }
 }
 
-pub(crate) fn prepare_virtiofsd(tmp_dir: &TempDir, shared_dir: &str) -> (Child, String) {
+pub(crate) fn prepare_virtiofsd(
+    tmp_dir: &TempDir,
+    shared_dir: &str,
+) -> (Child, String) {
     let mut workload_path = dirs::home_dir().unwrap();
     workload_path.push("workloads");
 
@@ -153,7 +169,8 @@ pub(crate) fn prepare_vubd(
     blk_file_path.push(blk_img);
     let blk_file_path = String::from(blk_file_path.to_str().unwrap());
 
-    let vubd_socket_path = String::from(tmp_dir.as_path().join("vub.sock").to_str().unwrap());
+    let vubd_socket_path =
+        String::from(tmp_dir.as_path().join("vub.sock").to_str().unwrap());
 
     // Start the daemon
     let child = Command::new(clh_command("vhost_user_block"))
@@ -184,7 +201,8 @@ pub(crate) fn temp_event_monitor_path(tmp_dir: &TempDir) -> String {
 
 // Creates the directory and returns the path.
 pub(crate) fn temp_snapshot_dir_path(tmp_dir: &TempDir) -> String {
-    let snapshot_dir = String::from(tmp_dir.as_path().join("snapshot").to_str().unwrap());
+    let snapshot_dir =
+        String::from(tmp_dir.as_path().join("snapshot").to_str().unwrap());
     fs::create_dir(&snapshot_dir).unwrap();
     snapshot_dir
 }
@@ -255,7 +273,8 @@ pub(crate) fn prepare_vhost_user_net_daemon(
     num_queues: u16,
     client_mode: bool,
 ) -> (Command, String) {
-    let vunet_socket_path = String::from(tmp_dir.as_path().join("vunet.sock").to_str().unwrap());
+    let vunet_socket_path =
+        String::from(tmp_dir.as_path().join("vunet.sock").to_str().unwrap());
 
     // Start the daemon
     let mut net_params = format!(
@@ -281,7 +300,8 @@ pub(crate) fn prepare_vhost_user_net_daemon(
 }
 
 pub(crate) fn prepare_swtpm_daemon(tmp_dir: &TempDir) -> (Command, String) {
-    let swtpm_tpm_dir = String::from(tmp_dir.as_path().join("swtpm").to_str().unwrap());
+    let swtpm_tpm_dir =
+        String::from(tmp_dir.as_path().join("swtpm").to_str().unwrap());
     let swtpm_socket_path = String::from(
         tmp_dir
             .as_path()
@@ -353,7 +373,11 @@ pub(crate) fn resize_command(
     ret
 }
 
-pub(crate) fn resize_zone_command(api_socket: &str, id: &str, desired_size: &str) -> bool {
+pub(crate) fn resize_zone_command(
+    api_socket: &str,
+    id: &str,
+    desired_size: &str,
+) -> bool {
     let mut cmd = Command::new(clh_command("ch-remote"));
     cmd.args([
         &format!("--api-socket={api_socket}"),
@@ -365,7 +389,11 @@ pub(crate) fn resize_zone_command(api_socket: &str, id: &str, desired_size: &str
     cmd.status().expect("Failed to launch ch-remote").success()
 }
 
-pub(crate) fn resize_disk_command(api_socket: &str, id: &str, desired_size: &str) -> bool {
+pub(crate) fn resize_disk_command(
+    api_socket: &str,
+    id: &str,
+    desired_size: &str,
+) -> bool {
     let mut cmd = Command::new(clh_command("ch-remote"));
     cmd.args([
         &format!("--api-socket={api_socket}"),
@@ -380,13 +408,20 @@ pub(crate) fn resize_disk_command(api_socket: &str, id: &str, desired_size: &str
 // setup OVS-DPDK bridge and ports
 pub(crate) fn setup_ovs_dpdk() {
     // setup OVS-DPDK
-    assert!(exec_host_command_status("service openvswitch-switch start").success());
+    assert!(
+        exec_host_command_status("service openvswitch-switch start").success()
+    );
     assert!(exec_host_command_status("ovs-vsctl init").success());
     assert!(
-        exec_host_command_status("ovs-vsctl set Open_vSwitch . other_config:dpdk-init=true")
+        exec_host_command_status(
+            "ovs-vsctl set Open_vSwitch . other_config:dpdk-init=true"
+        )
+        .success()
+    );
+    assert!(
+        exec_host_command_status("service openvswitch-switch restart")
             .success()
     );
-    assert!(exec_host_command_status("service openvswitch-switch restart").success());
 
     // Clean up any stale bridge from a previous failed run
     exec_host_command_status("ovs-vsctl --if-exists del-br ovsbr0");
@@ -401,18 +436,21 @@ pub(crate) fn setup_ovs_dpdk() {
     assert!(exec_host_command_status("ovs-vsctl add-port ovsbr0 vhost-user1 -- set Interface vhost-user1 type=dpdkvhostuserclient options:vhost-server-path=/tmp/dpdkvhostclient1").success());
     assert!(exec_host_command_status("ovs-vsctl add-port ovsbr0 vhost-user2 -- set Interface vhost-user2 type=dpdkvhostuserclient options:vhost-server-path=/tmp/dpdkvhostclient2").success());
     assert!(exec_host_command_status("ip link set up dev ovsbr0").success());
-    assert!(exec_host_command_status("service openvswitch-switch restart").success());
+    assert!(
+        exec_host_command_status("service openvswitch-switch restart")
+            .success()
+    );
 }
 
 pub(crate) fn cleanup_ovs_dpdk() {
     assert!(exec_host_command_status("ovs-vsctl del-br ovsbr0").success());
-    exec_host_command_status("rm -f ovs-vsctl /tmp/dpdkvhostclient1 /tmp/dpdkvhostclient2");
+    exec_host_command_status(
+        "rm -f ovs-vsctl /tmp/dpdkvhostclient1 /tmp/dpdkvhostclient2",
+    );
 }
 
-const OVS_DPDK_NET1: &str =
-    "vhost_user=true,socket=/tmp/dpdkvhostclient1,num_queues=2,queue_size=256,vhost_mode=server";
-const OVS_DPDK_NET2: &str =
-    "vhost_user=true,socket=/tmp/dpdkvhostclient2,num_queues=2,queue_size=256,vhost_mode=server";
+const OVS_DPDK_NET1: &str = "vhost_user=true,socket=/tmp/dpdkvhostclient1,num_queues=2,queue_size=256,vhost_mode=server";
+const OVS_DPDK_NET2: &str = "vhost_user=true,socket=/tmp/dpdkvhostclient2,num_queues=2,queue_size=256,vhost_mode=server";
 
 // Setup two guests and ensure they are connected through ovs-dpdk
 pub(crate) fn setup_ovs_dpdk_guests(
@@ -563,9 +601,12 @@ pub(crate) fn parse_event_file(event_file: &str) -> Vec<serde_json::Value> {
         .collect()
 }
 
-/// Return true if all events from the input 'expected_events' are matched sequentially
-/// with events from the 'event_file'
-pub(crate) fn check_sequential_events(expected_events: &[&MetaEvent], event_file: &str) -> bool {
+/// Return true if all events from the input 'expected_events' are matched
+/// sequentially with events from the 'event_file'
+pub(crate) fn check_sequential_events(
+    expected_events: &[&MetaEvent],
+    event_file: &str,
+) -> bool {
     check_sequential_events_with_options(expected_events, event_file, true)
 }
 
@@ -639,11 +680,15 @@ fn check_sequential_events_with_options(
 
 /// Return true if events from the input 'latest_events' are matched exactly
 /// with the most recent events from the 'event_file'
-pub(crate) fn check_latest_events_exact(latest_events: &[&MetaEvent], event_file: &str) -> bool {
+pub(crate) fn check_latest_events_exact(
+    latest_events: &[&MetaEvent],
+    event_file: &str,
+) -> bool {
     check_latest_events_exact_with_options(latest_events, event_file, true)
 }
 
-/// Wait for an exact latest-event match and print diagnostics only after timeout.
+/// Wait for an exact latest-event match and print diagnostics only after
+/// timeout.
 pub(crate) fn wait_for_latest_events_exact(
     timeout: Duration,
     latest_events: &[&MetaEvent],
@@ -659,7 +704,8 @@ pub(crate) fn wait_for_latest_events_exact(
     false
 }
 
-/// Convenient wrapper around [`wait_for_latest_events_exact`] that just takes `str`s.
+/// Convenient wrapper around [`wait_for_latest_events_exact`] that just takes
+/// `str`s.
 pub(crate) fn wait_for_latest_events_exact_str(
     timeout: Duration,
     latest_events: &[&str],
@@ -724,8 +770,15 @@ pub(super) fn get_msi_interrupt_pattern() -> String {
     }
 }
 
-pub(super) type PrepareNetDaemon =
-    dyn Fn(&TempDir, &str, Option<&str>, Option<&str>, Option<u16>, u16, bool) -> (Command, String);
+pub(super) type PrepareNetDaemon = dyn Fn(
+    &TempDir,
+    &str,
+    Option<&str>,
+    Option<&str>,
+    Option<u16>,
+    u16,
+    bool,
+) -> (Command, String);
 
 pub(super) fn process_ksm_merging_pages(pid: u32) -> u64 {
     fs::read_to_string(format!("/proc/{pid}/ksm_merging_pages"))
@@ -808,7 +861,8 @@ pub(crate) struct Counters {
 
 pub(crate) fn get_counters(api_socket: &str) -> Counters {
     // Get counters
-    let (cmd_success, cmd_output, _) = remote_command_w_output(api_socket, "counters", None);
+    let (cmd_success, cmd_output, _) =
+        remote_command_w_output(api_socket, "counters", None);
     assert!(cmd_success);
 
     let counters: HashMap<&str, HashMap<&str, serde_json::Value>> =
@@ -847,7 +901,8 @@ pub(super) fn pty_read(mut pty: fs::File) -> Receiver<String> {
             match pty.read(&mut buf) {
                 Ok(0) => break,
                 Ok(bytes) => {
-                    let output = String::from_utf8_lossy(&buf[..bytes]).into_owned();
+                    let output =
+                        String::from_utf8_lossy(&buf[..bytes]).into_owned();
                     if tx.send(output).is_err() {
                         break;
                     }
@@ -860,9 +915,11 @@ pub(super) fn pty_read(mut pty: fs::File) -> Receiver<String> {
 }
 
 pub(crate) fn get_pty_path(api_socket: &str, pty_type: &str) -> PathBuf {
-    let (cmd_success, cmd_output, _) = remote_command_w_output(api_socket, "info", None);
+    let (cmd_success, cmd_output, _) =
+        remote_command_w_output(api_socket, "info", None);
     assert!(cmd_success);
-    let info: serde_json::Value = serde_json::from_slice(&cmd_output).unwrap_or_default();
+    let info: serde_json::Value =
+        serde_json::from_slice(&cmd_output).unwrap_or_default();
     assert_eq!("Pty", info["config"][pty_type]["mode"]);
     PathBuf::from(
         info["config"][pty_type]["file"]
@@ -879,25 +936,63 @@ pub(crate) fn setup_vfio_network_interfaces() {
     cleanup_vfio_network_interfaces();
 
     // 'vfio-br0'
-    assert!(exec_host_command_status("sudo ip link add name vfio-br0 type bridge").success());
+    assert!(
+        exec_host_command_status("sudo ip link add name vfio-br0 type bridge")
+            .success()
+    );
     assert!(exec_host_command_status("sudo ip link set vfio-br0 up").success());
-    assert!(exec_host_command_status("sudo ip addr add 172.18.0.1/24 dev vfio-br0").success());
+    assert!(
+        exec_host_command_status("sudo ip addr add 172.18.0.1/24 dev vfio-br0")
+            .success()
+    );
     // 'vfio-tap0'
-    assert!(exec_host_command_status("sudo ip tuntap add vfio-tap0 mode tap").success());
-    assert!(exec_host_command_status("sudo ip link set vfio-tap0 master vfio-br0").success());
-    assert!(exec_host_command_status("sudo ip link set vfio-tap0 up").success());
+    assert!(
+        exec_host_command_status("sudo ip tuntap add vfio-tap0 mode tap")
+            .success()
+    );
+    assert!(
+        exec_host_command_status("sudo ip link set vfio-tap0 master vfio-br0")
+            .success()
+    );
+    assert!(
+        exec_host_command_status("sudo ip link set vfio-tap0 up").success()
+    );
     // 'vfio-tap1'
-    assert!(exec_host_command_status("sudo ip tuntap add vfio-tap1 mode tap").success());
-    assert!(exec_host_command_status("sudo ip link set vfio-tap1 master vfio-br0").success());
-    assert!(exec_host_command_status("sudo ip link set vfio-tap1 up").success());
+    assert!(
+        exec_host_command_status("sudo ip tuntap add vfio-tap1 mode tap")
+            .success()
+    );
+    assert!(
+        exec_host_command_status("sudo ip link set vfio-tap1 master vfio-br0")
+            .success()
+    );
+    assert!(
+        exec_host_command_status("sudo ip link set vfio-tap1 up").success()
+    );
     // 'vfio-tap2'
-    assert!(exec_host_command_status("sudo ip tuntap add vfio-tap2 mode tap").success());
-    assert!(exec_host_command_status("sudo ip link set vfio-tap2 master vfio-br0").success());
-    assert!(exec_host_command_status("sudo ip link set vfio-tap2 up").success());
+    assert!(
+        exec_host_command_status("sudo ip tuntap add vfio-tap2 mode tap")
+            .success()
+    );
+    assert!(
+        exec_host_command_status("sudo ip link set vfio-tap2 master vfio-br0")
+            .success()
+    );
+    assert!(
+        exec_host_command_status("sudo ip link set vfio-tap2 up").success()
+    );
     // 'vfio-tap3'
-    assert!(exec_host_command_status("sudo ip tuntap add vfio-tap3 mode tap").success());
-    assert!(exec_host_command_status("sudo ip link set vfio-tap3 master vfio-br0").success());
-    assert!(exec_host_command_status("sudo ip link set vfio-tap3 up").success());
+    assert!(
+        exec_host_command_status("sudo ip tuntap add vfio-tap3 mode tap")
+            .success()
+    );
+    assert!(
+        exec_host_command_status("sudo ip link set vfio-tap3 master vfio-br0")
+            .success()
+    );
+    assert!(
+        exec_host_command_status("sudo ip link set vfio-tap3 up").success()
+    );
 }
 
 // Tear VFIO test network down
@@ -911,10 +1006,12 @@ pub(crate) fn cleanup_vfio_network_interfaces() {
 }
 
 pub(crate) fn balloon_size(api_socket: &str) -> u64 {
-    let (cmd_success, cmd_output, _) = remote_command_w_output(api_socket, "info", None);
+    let (cmd_success, cmd_output, _) =
+        remote_command_w_output(api_socket, "info", None);
     assert!(cmd_success);
 
-    let info: serde_json::Value = serde_json::from_slice(&cmd_output).unwrap_or_default();
+    let info: serde_json::Value =
+        serde_json::from_slice(&cmd_output).unwrap_or_default();
     let total_mem = &info["config"]["memory"]["size"]
         .to_string()
         .parse::<u64>()
@@ -927,10 +1024,12 @@ pub(crate) fn balloon_size(api_socket: &str) -> u64 {
 }
 
 pub(crate) fn vm_state(api_socket: &str) -> String {
-    let (cmd_success, cmd_output, _) = remote_command_w_output(api_socket, "info", None);
+    let (cmd_success, cmd_output, _) =
+        remote_command_w_output(api_socket, "info", None);
     assert!(cmd_success);
 
-    let info: serde_json::Value = serde_json::from_slice(&cmd_output).unwrap_or_default();
+    let info: serde_json::Value =
+        serde_json::from_slice(&cmd_output).unwrap_or_default();
     let state = &info["state"].as_str().unwrap();
 
     state.to_string()
@@ -945,7 +1044,10 @@ pub(crate) fn pmem_backing_file(size: u64) -> TempFile {
     file
 }
 
-pub(crate) fn make_virtio_block_guest(factory: &GuestFactory, image_name: &str) -> Guest {
+pub(crate) fn make_virtio_block_guest(
+    factory: &GuestFactory,
+    image_name: &str,
+) -> Guest {
     let disk_config = UbuntuDiskConfig::new(image_name.to_string());
     factory.create_guest(Box::new(disk_config)).with_cpu(4)
 }
@@ -1017,7 +1119,9 @@ pub(crate) fn disk_check_consistency(
         Err(e) => panic!("Failed to check dirty flag: {e}"),
     }
 
-    if let Some((backing_path, format, initial_checksum)) = initial_backing_checksum {
+    if let Some((backing_path, format, initial_checksum)) =
+        initial_backing_checksum
+    {
         if format.parse::<QcowImageType>().ok() != Some(QcowImageType::Raw) {
             let output = QemuImgCommand::new()
                 .check(backing_path.to_str().unwrap())
@@ -1048,8 +1152,9 @@ fn get_image_info(path: &Path) -> Option<serde_json::Value> {
 }
 
 fn get_qcow2_v3_info(path: &Path) -> Result<Option<serde_json::Value>, String> {
-    let info = get_image_info(path)
-        .ok_or_else(|| format!("qemu-img info failed for {}", path.display()))?;
+    let info = get_image_info(path).ok_or_else(|| {
+        format!("qemu-img info failed for {}", path.display())
+    })?;
     if info["format"].as_str() != Some("qcow2") {
         return Ok(None);
     }
@@ -1076,7 +1181,10 @@ fn resolve_disk_path(path_or_image_name: impl AsRef<Path>) -> PathBuf {
     }
 }
 
-pub(crate) fn compute_file_checksum(reader: &mut dyn io::Read, size: u64) -> u32 {
+pub(crate) fn compute_file_checksum(
+    reader: &mut dyn io::Read,
+    size: u64,
+) -> u32 {
     // Read first 16MB or entire data if smaller
     let read_size = cmp::min(size, 16 * 1024 * 1024) as usize;
 
@@ -1138,7 +1246,8 @@ pub(crate) fn bdf_from_hotplug_response(
     u8,  /* Device ID */
     u8,  /* Function ID */
 ) {
-    let json: serde_json::Value = serde_json::from_str(s).expect("should be valid JSON");
+    let json: serde_json::Value =
+        serde_json::from_str(s).expect("should be valid JSON");
     let bdf_str = json["bdf"]
         .as_str()
         .expect("should contain string key `bdf`");
@@ -1186,8 +1295,12 @@ pub(crate) fn start_live_migration(
 
     if paused {
         // Test the migration of a paused VM.
-        let cmd_success =
-            remote_command_with_binary(&source_ch_remote, src_api_socket, "pause", None);
+        let cmd_success = remote_command_with_binary(
+            &source_ch_remote,
+            src_api_socket,
+            "pause",
+            None,
+        );
         if !cmd_success {
             let _ = receive_migration.kill();
             eprintln!("Failed to pause the source VM before live migration");
@@ -1216,7 +1329,8 @@ pub(crate) fn start_live_migration(
         .spawn()
         .unwrap();
 
-    // The 'send-migration' command should be executed successfully within the given timeout
+    // The 'send-migration' command should be executed successfully within the
+    // given timeout
     let send_success = if let Some(status) = send_migration
         .wait_timeout(Duration::from_secs(30))
         .unwrap()
@@ -1238,7 +1352,8 @@ pub(crate) fn start_live_migration(
         );
     }
 
-    // The 'receive-migration' command should be executed successfully within the given timeout
+    // The 'receive-migration' command should be executed successfully within
+    // the given timeout
     let receive_success = if let Some(status) = receive_migration
         .wait_timeout(Duration::from_secs(30))
         .unwrap()
@@ -1259,8 +1374,8 @@ pub(crate) fn start_live_migration(
             String::from_utf8_lossy(&output.stderr)
         );
     } else if paused {
-        // for a paused VM, we should make sure the destinations VM state is still 'Paused' after
-        // migration.
+        // for a paused VM, we should make sure the destinations VM state is
+        // still 'Paused' after migration.
         let dest_state = vm_state(dest_api_socket);
         if dest_state != "Paused" {
             eprintln!(

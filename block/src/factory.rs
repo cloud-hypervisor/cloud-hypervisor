@@ -9,25 +9,32 @@
 //! support, and constructs the appropriate backend. Callers receive
 //! a trait object that is ready for use by virtio queue workers.
 
+use std::fs;
+use std::io;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::OnceLock;
-use std::{fs, io};
 
-use log::{info, warn};
+use log::info;
+use log::warn;
 
+use crate::ImageType;
+use crate::block_aio_is_supported;
 #[cfg(feature = "io_uring")]
 use crate::block_io_uring_is_supported;
 use crate::disk_file::AsyncFullDiskFile;
-use crate::error::{BlockError, BlockErrorKind, BlockResult};
+use crate::error::BlockError;
+use crate::error::BlockErrorKind;
+use crate::error::BlockResult;
 use crate::formats::qcow::QcowDisk;
-use crate::formats::raw::{RawBackend, RawDisk};
+use crate::formats::raw::RawBackend;
+use crate::formats::raw::RawDisk;
 use crate::formats::vhd::VhdDisk;
 use crate::formats::vhdx::VhdxDisk;
 use crate::formats::vmdk::VmdkDisk;
-use crate::{
-    ImageType, block_aio_is_supported, open_disk_image, preallocate_disk, validate_image_type,
-};
+use crate::open_disk_image;
+use crate::preallocate_disk;
+use crate::validate_image_type;
 
 /// Options for opening a disk image via [`open_disk`].
 pub struct DiskOpenOptions<'a> {
@@ -62,8 +69,8 @@ fn aio_supported() -> bool {
 /// - Opens the file with the requested access mode and flags.
 /// - Checks specified format against detected format.
 /// - Probes io_uring and Linux AIO support on the running kernel.
-/// - Constructs the most capable backend available for the format,
-///   preferring io_uring over AIO over synchronous fallback.
+/// - Constructs the most capable backend available for the format, preferring
+///   io_uring over AIO over synchronous fallback.
 pub fn open_disk(
     options: &DiskOpenOptions<'_>,
     image_type: ImageType,
@@ -101,7 +108,8 @@ fn open_vhdx(
 ) -> BlockResult<Box<dyn AsyncFullDiskFile>> {
     info!("Opening VHDX disk file with synchronous backend");
     Ok(Box::new(
-        VhdxDisk::new(file, options.direct).map_err(|e| e.with_path(options.path))?,
+        VhdxDisk::new(file, options.direct)
+            .map_err(|e| e.with_path(options.path))?,
     ))
 }
 
@@ -114,15 +122,19 @@ fn open_fixed_vhd(
         if io_uring_supported() {
             info!("Opening fixed VHD disk file with io_uring backend");
             return Ok(Box::new(
-                VhdDisk::new(file, true, options.direct).map_err(|e| e.with_path(options.path))?,
+                VhdDisk::new(file, true, options.direct)
+                    .map_err(|e| e.with_path(options.path))?,
             ));
         }
-        warn!("io_uring runtime probe failed for fixed VHD, using synchronous backend");
+        warn!(
+            "io_uring runtime probe failed for fixed VHD, using synchronous backend"
+        );
     }
 
     info!("Opening fixed VHD disk file with synchronous backend");
     Ok(Box::new(
-        VhdDisk::new(file, false, options.direct).map_err(|e| e.with_path(options.path))?,
+        VhdDisk::new(file, false, options.direct)
+            .map_err(|e| e.with_path(options.path))?,
     ))
 }
 
@@ -186,7 +198,9 @@ fn open_qcow2(
                 .map_err(|e| e.with_path(options.path))?,
             ));
         }
-        warn!("io_uring runtime probe failed for QCOW2, using synchronous backend");
+        warn!(
+            "io_uring runtime probe failed for QCOW2, using synchronous backend"
+        );
     }
 
     info!("Opening QCOW2 disk file with synchronous backend");
@@ -257,9 +271,15 @@ mod tests {
 
     #[test]
     fn detect_qcow2_image() {
-        let tmp = qcow::QcowTempDisk::new(100 * 1024 * 1024, None, false, true, false)
-            .unwrap()
-            .into_tempfile();
+        let tmp = qcow::QcowTempDisk::new(
+            100 * 1024 * 1024,
+            None,
+            false,
+            true,
+            false,
+        )
+        .unwrap()
+        .into_tempfile();
         let path = tmp.as_path().to_owned();
         let options = default_options(&path);
         open_disk(&options, ImageType::Qcow2).unwrap();

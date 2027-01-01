@@ -11,11 +11,15 @@
 //! Implements virtio devices, queues, and transport mechanisms.
 
 use std::error::Error as StdError;
-use std::sync::atomic::{AtomicU8, Ordering};
-use std::{fmt, io, result};
+use std::fmt;
+use std::io;
+use std::result;
+use std::sync::atomic::AtomicU8;
+use std::sync::atomic::Ordering;
 
 use ::block::error::BlockError;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
+use serde::Serialize;
 use thiserror::Error;
 use util::flatten_error_chain_to_string;
 use vmm_sys_util::errno::Error as ErrnoError;
@@ -40,31 +44,51 @@ pub mod vhost_user;
 pub mod vsock;
 pub mod watchdog;
 
-use vm_allocator::{GuestMemory, GuestRegion};
+use vm_allocator::GuestMemory;
+use vm_allocator::GuestRegion;
+use vm_memory::GuestAddress;
+use vm_memory::GuestMemoryBackend;
+use vm_memory::GuestMemoryError;
 use vm_memory::bitmap::AtomicBitmap;
-use vm_memory::{GuestAddress, GuestMemoryBackend, GuestMemoryError};
 use vm_virtio::VirtioDeviceType;
 
-pub use self::balloon::{Balloon, BalloonStats, BalloonStatsSnapshot};
-pub use self::block::{Block, BlockState};
-pub use self::console::{Console, ConsoleResizer, Endpoint};
-pub use self::device::{
-    ActivationContext, DmaRemapping, VirtioCommon, VirtioDevice, VirtioInterrupt,
-    VirtioInterruptType, VirtioSharedMemoryList,
-};
-pub use self::epoll_helper::{
-    EPOLL_HELPER_EVENT_LAST, EpollHelper, EpollHelperError, EpollHelperHandler,
-};
-pub use self::iommu::{AccessPlatformMapping, Error as IommuError, Iommu, IommuMapping};
-pub use self::mem::{BlocksState, Mem, VirtioMemMappingSource};
-pub use self::net::{Net, NetCtrlEpollHandler};
+pub use self::balloon::Balloon;
+pub use self::balloon::BalloonStats;
+pub use self::balloon::BalloonStatsSnapshot;
+pub use self::block::Block;
+pub use self::block::BlockState;
+pub use self::console::Console;
+pub use self::console::ConsoleResizer;
+pub use self::console::Endpoint;
+pub use self::device::ActivationContext;
+pub use self::device::DmaRemapping;
+pub use self::device::VirtioCommon;
+pub use self::device::VirtioDevice;
+pub use self::device::VirtioInterrupt;
+pub use self::device::VirtioInterruptType;
+pub use self::device::VirtioSharedMemoryList;
+pub use self::epoll_helper::EPOLL_HELPER_EVENT_LAST;
+pub use self::epoll_helper::EpollHelper;
+pub use self::epoll_helper::EpollHelperError;
+pub use self::epoll_helper::EpollHelperHandler;
+pub use self::iommu::AccessPlatformMapping;
+pub use self::iommu::Error as IommuError;
+pub use self::iommu::Iommu;
+pub use self::iommu::IommuMapping;
+pub use self::mem::BlocksState;
+pub use self::mem::Mem;
+pub use self::mem::VirtioMemMappingSource;
+pub use self::net::Net;
+pub use self::net::NetCtrlEpollHandler;
 pub use self::pmem::Pmem;
 pub use self::rng::Rng;
 pub use self::rtc::Rtc;
 pub use self::thread_helper::PauseCommon;
-pub use self::vdpa::{Vdpa, VdpaDmaMapping};
+pub use self::vdpa::Vdpa;
+pub use self::vdpa::VdpaDmaMapping;
 pub use self::vsock::Vsock;
-pub use self::watchdog::{Error as WatchdogError, Watchdog};
+pub use self::watchdog::Error as WatchdogError;
+pub use self::watchdog::Watchdog;
 
 type MmapRegion = vm_memory::MmapRegion<AtomicBitmap>;
 
@@ -133,7 +157,10 @@ pub enum ActivateError {
     },
     #[error("Inflate and deflate queues must be enabled")]
     MissingBalloonQueues,
-    #[error("Enabled {actual} queues but the device supports at most {}", u16::MAX)]
+    #[error(
+        "Enabled {actual} queues but the device supports at most {}",
+        u16::MAX
+    )]
     TooManyQueues { actual: usize },
     #[error("Failed to enable {queue_pairs} tap queue pairs")]
     SetTapQueues {
@@ -175,7 +202,9 @@ pub enum Error {
     NotifyRestoredWorker(#[source] io::Error),
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(
+    Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq,
+)]
 pub struct TokenBucketConfig {
     pub size: u64,
     pub one_time_burst: Option<u64>,
@@ -187,7 +216,8 @@ pub struct TokenBucketConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub burst_seconds: Option<u64>,
     /// Seconds to regain full burst credit from empty while idle.
-    /// When absent, recharge takes burst_rate * burst_seconds / sustained rate seconds.
+    /// When absent, recharge takes burst_rate * burst_seconds / sustained rate
+    /// seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub burst_recharge_seconds: Option<u64>,
 }
@@ -213,7 +243,9 @@ impl TokenBucketConfig {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(
+    Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq,
+)]
 #[serde(deny_unknown_fields)]
 pub struct RateLimiterConfig {
     pub bandwidth: Option<TokenBucketConfig>,
@@ -223,7 +255,9 @@ pub struct RateLimiterConfig {
 impl TryInto<rate_limiter::RateLimiter> for RateLimiterConfig {
     type Error = io::Error;
 
-    fn try_into(self) -> result::Result<rate_limiter::RateLimiter, Self::Error> {
+    fn try_into(
+        self,
+    ) -> result::Result<rate_limiter::RateLimiter, Self::Error> {
         rate_limiter::RateLimiter::from_buckets(
             self.bandwidth.and_then(|b| b.token_bucket()),
             self.ops.and_then(|o| o.token_bucket()),
@@ -247,7 +281,8 @@ pub enum HostAddressRangeError {
     },
 }
 
-/// Return the host virtual address corresponding to the given guest address range
+/// Return the host virtual address corresponding to the given guest address
+/// range
 ///
 /// Convert an absolute address into an address space (GuestMemoryBackend)
 /// to a host pointer and verify that the provided size defines a valid
@@ -262,13 +297,13 @@ pub fn get_host_address_range<M: GuestMemoryBackend + ?Sized>(
     if size == 0 {
         return Err(HostAddressRangeError::ZeroSize { gpa: addr.0 });
     }
-    let slice = mem
-        .get_slice(addr, size)
-        .map_err(|source| HostAddressRangeError::GuestMemory {
+    let slice = mem.get_slice(addr, size).map_err(|source| {
+        HostAddressRangeError::GuestMemory {
             gpa: addr.0,
             size,
             source,
-        })?;
+        }
+    })?;
     Ok(slice.ptr_guard_mut().as_ptr())
 }
 

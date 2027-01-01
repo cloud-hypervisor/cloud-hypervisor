@@ -11,31 +11,78 @@
 #[cfg(feature = "sev_snp")]
 use std::io;
 
+/// Export generically-named wrappers of kvm-bindings for Unix-based
+/// platforms
+pub use kvm_bindings::CpuId;
+/// Export generically-named wrappers of kvm-bindings for Unix-based
+/// platforms
+pub use kvm_bindings::KVM_CPUID_FLAG_SIGNIFCANT_INDEX;
 #[cfg(feature = "sev_snp")]
 use kvm_bindings::KVM_MEMORY_ATTRIBUTE_PRIVATE;
+/// Export generically-named wrappers of kvm-bindings for Unix-based
+/// platforms
+pub use kvm_bindings::MsrList;
+/// Export generically-named wrappers of kvm-bindings for Unix-based
+/// platforms
+pub use kvm_bindings::Msrs as MsrEntries;
+/// Export generically-named wrappers of kvm-bindings for Unix-based
+/// platforms
+pub use kvm_bindings::Xsave as xsave2;
+/// Export generically-named wrappers of kvm-bindings for Unix-based
+/// platforms
+pub use kvm_bindings::kvm_cpuid_entry2;
+/// Export generically-named wrappers of kvm-bindings for Unix-based
+/// platforms
+pub use kvm_bindings::kvm_dtable;
+/// Export generically-named wrappers of kvm-bindings for Unix-based
+/// platforms
+pub use kvm_bindings::kvm_fpu;
+/// Export generically-named wrappers of kvm-bindings for Unix-based
+/// platforms
+pub use kvm_bindings::kvm_lapic_state;
+/// Export generically-named wrappers of kvm-bindings for Unix-based
+/// platforms
+pub use kvm_bindings::kvm_mp_state as MpState;
+/// Export generically-named wrappers of kvm-bindings for Unix-based
+/// platforms
+pub use kvm_bindings::kvm_msr_entry;
+/// Export generically-named wrappers of kvm-bindings for Unix-based
+/// platforms
+pub use kvm_bindings::kvm_regs;
+/// Export generically-named wrappers of kvm-bindings for Unix-based
+/// platforms
+pub use kvm_bindings::kvm_segment;
+/// Export generically-named wrappers of kvm-bindings for Unix-based
+/// platforms
+pub use kvm_bindings::kvm_sregs;
+/// Export generically-named wrappers of kvm-bindings for Unix-based
+/// platforms
+pub use kvm_bindings::kvm_vcpu_events as VcpuEvents;
+/// Export generically-named wrappers of kvm-bindings for Unix-based
+/// platforms
+pub use kvm_bindings::kvm_xcrs as ExtendedControlRegisters;
 use kvm_bindings::nested::KvmNestedStateBuffer;
 #[cfg(feature = "sev_snp")]
 use kvm_ioctls::VmFd;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
+use serde::Serialize;
 use vmm_sys_util::fam;
-/// Export generically-named wrappers of kvm-bindings for Unix-based platforms
-pub use {
-    kvm_bindings::CpuId, kvm_bindings::KVM_CPUID_FLAG_SIGNIFCANT_INDEX, kvm_bindings::MsrList,
-    kvm_bindings::Msrs as MsrEntries, kvm_bindings::Xsave as xsave2,
-    kvm_bindings::kvm_cpuid_entry2, kvm_bindings::kvm_dtable, kvm_bindings::kvm_fpu,
-    kvm_bindings::kvm_lapic_state, kvm_bindings::kvm_mp_state as MpState,
-    kvm_bindings::kvm_msr_entry, kvm_bindings::kvm_regs, kvm_bindings::kvm_segment,
-    kvm_bindings::kvm_sregs, kvm_bindings::kvm_vcpu_events as VcpuEvents,
-    kvm_bindings::kvm_xcrs as ExtendedControlRegisters,
-};
 
-use crate::arch::x86::{
-    CPUID_FLAG_VALID_INDEX, CpuIdEntry, DescriptorTable, FpuState, LapicState, MsrEntry,
-    SegmentRegister, SpecialRegisters, XsaveState,
-};
+use crate::arch::x86::CPUID_FLAG_VALID_INDEX;
+use crate::arch::x86::CpuIdEntry;
+use crate::arch::x86::DescriptorTable;
+use crate::arch::x86::FpuState;
+use crate::arch::x86::LapicState;
+use crate::arch::x86::MsrEntry;
+use crate::arch::x86::SegmentRegister;
+use crate::arch::x86::SpecialRegisters;
+use crate::arch::x86::XsaveState;
+use crate::kvm::Cap;
 #[cfg(feature = "sev_snp")]
 use crate::kvm::KVM_HC_MAP_GPA_RANGE_MASK;
-use crate::kvm::{Cap, Kvm, KvmError, KvmResult};
+use crate::kvm::Kvm;
+use crate::kvm::KvmError;
+use crate::kvm::KvmResult;
 
 #[cfg(feature = "sev_snp")]
 pub(crate) mod sev;
@@ -50,8 +97,8 @@ macro_rules! check_extension {
 
 /// Check KVM extension for Linux
 pub fn check_required_kvm_extensions(kvm: &Kvm) -> KvmResult<()> {
-    // DeviceCtrl, EnableCap, and SetGuestDebug are also required, but some kernels have
-    // the features implemented without the capability flags.
+    // DeviceCtrl, EnableCap, and SetGuestDebug are also required, but some
+    // kernels have the features implemented without the capability flags.
     check_extension!(kvm, Cap::AdjustClock);
     check_extension!(kvm, Cap::ExtCpuid);
     check_extension!(kvm, Cap::GetTscKhz);
@@ -337,7 +384,8 @@ impl From<MsrEntry> for kvm_msr_entry {
 
 impl From<&xsave2> for XsaveState {
     fn from(xsave: &xsave2) -> Self {
-        // SAFETY: `xsave` is a valid reference with properly initialized FAM structure.
+        // SAFETY: `xsave` is a valid reference with properly initialized FAM
+        // structure.
         let region = unsafe {
             let ptr = xsave.as_fam_struct_ptr();
             (*ptr).xsave.region
@@ -352,7 +400,8 @@ impl From<&xsave2> for XsaveState {
 impl XsaveState {
     pub fn to_xsave2(&self) -> Result<xsave2, fam::Error> {
         let mut xsave = xsave2::new(self.extra.len())?;
-        // SAFETY: `xsave` was just created via `Xsave::new()` with valid allocated memory.
+        // SAFETY: `xsave` was just created via `Xsave::new()` with valid
+        // allocated memory.
         unsafe {
             let ptr = xsave.as_mut_fam_struct_ptr();
             (*ptr).xsave.region = self.region;

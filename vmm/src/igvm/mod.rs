@@ -30,9 +30,12 @@ mod loader;
 use std::fs;
 use std::path::Path;
 
+use igvm::IgvmFile;
+use igvm::IgvmPlatformHeader;
+use igvm::IsolationType;
 use igvm::snp_defs::SevVmsa;
-use igvm::{IgvmFile, IgvmPlatformHeader, IsolationType};
-use igvm_defs::{IGVM_VHS_SNP_ID_BLOCK, IgvmPlatformType};
+use igvm_defs::IGVM_VHS_SNP_ID_BLOCK;
+use igvm_defs::IgvmPlatformType;
 use zerocopy::FromZeros;
 
 use crate::vm_config::VmType;
@@ -51,12 +54,17 @@ pub(crate) fn parse_igvm(
 ) -> Result<IgvmFile, igvm_loader::Error> {
     let platform_type = match isolation {
         IsolationType::Snp => IgvmPlatformType::SEV_SNP,
-        _ => return Err(igvm_loader::Error::UnsupportedIgvmIsolationType(isolation)),
+        _ => {
+            return Err(igvm_loader::Error::UnsupportedIgvmIsolationType(
+                isolation,
+            ));
+        }
     };
-    let file_contents = fs::read(igvm_path).map_err(|e| igvm_loader::Error::Igvm {
-        path: igvm_path.to_path_buf(),
-        source: e,
-    })?;
+    let file_contents =
+        fs::read(igvm_path).map_err(|e| igvm_loader::Error::Igvm {
+            path: igvm_path.to_path_buf(),
+            source: e,
+        })?;
     let igvm_file = IgvmFile::new_from_binary(&file_contents, Some(isolation))
         .map_err(igvm_loader::Error::InvalidIgvmFile)?;
 
@@ -67,7 +75,9 @@ pub(crate) fn parse_igvm(
         )
     });
     if !supported {
-        return Err(igvm_loader::Error::MissingIgvmPlatformHeader(platform_type));
+        return Err(igvm_loader::Error::MissingIgvmPlatformHeader(
+            platform_type,
+        ));
     }
 
     Ok(igvm_file)
@@ -96,18 +106,22 @@ impl Default for IgvmLoadedInfo {
 
 pub(crate) const HV_PAGE_SIZE: u64 = 4096;
 
-/// The page acceptance used for importing pages into the initial launch context of the guest.
+/// The page acceptance used for importing pages into the initial launch context
+/// of the guest.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum BootPageAcceptance {
-    /// The page is accepted exclusive (no host visibility) and the page data is measured.
+    /// The page is accepted exclusive (no host visibility) and the page data is
+    /// measured.
     Exclusive,
-    /// The page is accepted exclusive (no host visibility) and the page data is unmeasured.
+    /// The page is accepted exclusive (no host visibility) and the page data is
+    /// unmeasured.
     ExclusiveUnmeasured,
     /// The page contains hardware-specific VP context information.
     VpContext,
     /// This page communicates error information to the host.
     ErrorPage,
-    /// This page communicates hardware-specific secret information and the page data is unmeasured.
+    /// This page communicates hardware-specific secret information and the page
+    /// data is unmeasured.
     SecretsPage,
     /// This page includes guest-specified CPUID information.
     CpuidPage,
@@ -115,8 +129,8 @@ pub enum BootPageAcceptance {
     CpuidExtendedStatePage,
 }
 
-/// The startup memory type used to notify a well behaved host that memory should be present before attempting to
-/// start the guest.
+/// The startup memory type used to notify a well behaved host that memory
+/// should be present before attempting to start the guest.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum StartupMemoryType {
     /// The range is normal memory.

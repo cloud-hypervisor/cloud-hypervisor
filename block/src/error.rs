@@ -17,7 +17,9 @@
 //! ```
 
 use std::error::Error as StdError;
-use std::fmt::{self, Display, Formatter};
+use std::fmt::Display;
+use std::fmt::Formatter;
+use std::fmt::{self};
 use std::io;
 use std::path::PathBuf;
 
@@ -185,7 +187,9 @@ impl BlockError {
     }
 
     /// Access the underlying source error, if any.
-    pub fn source_ref(&self) -> Option<&(dyn StdError + Send + Sync + 'static)> {
+    pub fn source_ref(
+        &self,
+    ) -> Option<&(dyn StdError + Send + Sync + 'static)> {
         self.source.as_deref()
     }
 
@@ -195,7 +199,9 @@ impl BlockError {
     }
 
     /// Consume the error and return the boxed source, if any.
-    pub fn into_source(self) -> Option<Box<dyn StdError + Send + Sync + 'static>> {
+    pub fn into_source(
+        self,
+    ) -> Option<Box<dyn StdError + Send + Sync + 'static>> {
         self.source
     }
 }

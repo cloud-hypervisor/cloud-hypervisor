@@ -1,8 +1,8 @@
 // Copyright 2019 Intel Corporation. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 //
-// Portions Copyright 2018 Amazon.com, Inc. or its affiliates. All Rights Reserved.
-// SPDX-License-Identifier: Apache-2.0
+// Portions Copyright 2018 Amazon.com, Inc. or its affiliates. All Rights
+// Reserved. SPDX-License-Identifier: Apache-2.0
 //
 // Portions Copyright 2017 The Chromium OS Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style license that can be
@@ -23,7 +23,8 @@ use thiserror::Error;
 use vm_virtio::checked_descriptor::CheckedDescriptorError;
 
 pub use self::device::Vsock;
-pub use self::unix::{VsockUnixBackend, VsockUnixError};
+pub use self::unix::VsockUnixBackend;
+pub use self::unix::VsockUnixError;
 
 mod defs {
 
@@ -53,9 +54,11 @@ mod defs {
         /// Vsock packet flags.
         /// Defined in `/include/uapi/linux/virtio_vsock.h`.
         ///
-        /// Valid with a VSOCK_OP_SHUTDOWN packet: the packet sender will receive no more data.
+        /// Valid with a VSOCK_OP_SHUTDOWN packet: the packet sender will
+        /// receive no more data.
         pub(crate) const VSOCK_FLAGS_SHUTDOWN_RCV: u32 = 1;
-        /// Valid with a VSOCK_OP_SHUTDOWN packet: the packet sender will send no more data.
+        /// Valid with a VSOCK_OP_SHUTDOWN packet: the packet sender will send
+        /// no more data.
         pub(crate) const VSOCK_FLAGS_SHUTDOWN_SEND: u32 = 2;
 
         /// Vsock packet types.
@@ -76,7 +79,15 @@ pub type ConnectionInfo = (
 );
 
 #[derive(
-    Clone, Copy, Debug, Default, Eq, Hash, PartialEq, serde::Serialize, serde::Deserialize,
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    Eq,
+    Hash,
+    PartialEq,
+    serde::Serialize,
+    serde::Deserialize,
 )]
 pub enum SocketType {
     #[default]
@@ -119,7 +130,9 @@ impl TryFrom<u16> for SocketType {
 #[derive(Debug, Error)]
 pub enum VsockError {
     /// The vsock data/buffer virtio descriptor length is smaller than expected.
-    #[error("The vsock data/buffer virtio descriptor length is smaller than expected")]
+    #[error(
+        "The vsock data/buffer virtio descriptor length is smaller than expected"
+    )]
     BufDescTooSmall,
     /// The vsock data/buffer virtio descriptor is expected, but missing.
     #[error("The vsock data/buffer virtio descriptor is expected, but missing")]
@@ -143,7 +156,9 @@ pub enum VsockError {
     #[error("A data fetch was attempted when no data was available")]
     NoData,
     /// A data buffer was expected for the provided packet, but it is missing.
-    #[error("A data buffer was expected for the provided packet, but it is missing")]
+    #[error(
+        "A data buffer was expected for the provided packet, but it is missing"
+    )]
     PktBufMissing,
     /// Invalid virtio descriptor.
     #[error("Invalid virtio descriptor")]
@@ -151,11 +166,13 @@ pub enum VsockError {
 }
 type Result<T> = result::Result<T, VsockError>;
 
-/// A passive, event-driven object, that needs to be notified whenever an epoll-able event occurs.
+/// A passive, event-driven object, that needs to be notified whenever an
+/// epoll-able event occurs.
 ///
-/// An event-polling control loop will use `get_polled_fd()` and `get_polled_evset()` to query
-/// the listener for the file descriptor and the set of events it's interested in. When such an
-/// event occurs, the control loop will route the event to the listener via `notify()`.
+/// An event-polling control loop will use `get_polled_fd()` and
+/// `get_polled_evset()` to query the listener for the file descriptor and the
+/// set of events it's interested in. When such an event occurs, the control
+/// loop will route the event to the listener via `notify()`.
 pub trait VsockEpollListener {
     /// Get the file descriptor the listener needs polled.
     fn get_polled_fd(&self) -> RawFd;
@@ -167,16 +184,20 @@ pub trait VsockEpollListener {
     fn notify(&mut self, evset: epoll::Events);
 }
 
-/// Trait to describe any channel that handles vsock packet traffic (sending and receiving packets)
+/// Trait to describe any channel that handles vsock packet traffic (sending and
+/// receiving packets)
 ///
-/// Since we're implementing the device model here, our responsibility is to always process the sending of
-/// packets (i.e. the TX queue). So, any locally generated data, addressed to the driver (e.g.
-/// a connection response or RST), will have to be queued, until we get to processing the RX queue.
+/// Since we're implementing the device model here, our responsibility is to
+/// always process the sending of packets (i.e. the TX queue). So, any locally
+/// generated data, addressed to the driver (e.g. a connection response or RST),
+/// will have to be queued, until we get to processing the RX queue.
 ///
-/// Note: `recv_pkt()` and `send_pkt()` are named analogous to `Read::read()` and `Write::write()`,
-///       respectively. I.e.
-///       - `recv_pkt(&mut pkt)` will read data from the channel, and place it into `pkt`; and
-///       - `send_pkt(&pkt)` will fetch data from `pkt`, and place it into the channel.
+/// Note: `recv_pkt()` and `send_pkt()` are named analogous to `Read::read()`
+/// and `Write::write()`,       respectively. I.e.
+///       - `recv_pkt(&mut pkt)` will read data from the channel, and place it
+///         into `pkt`; and
+///       - `send_pkt(&pkt)` will fetch data from `pkt`, and place it into the
+///         channel.
 pub trait VsockChannel {
     /// Read/receive an incoming packet from the channel.
     fn recv_pkt(&mut self, pkt: &mut VsockPacket) -> Result<()>;
@@ -184,16 +205,17 @@ pub trait VsockChannel {
     /// Write/send a packet through the channel.
     fn send_pkt(&mut self, pkt: &VsockPacket) -> Result<()>;
 
-    /// Checks whether there is pending incoming data inside the channel, meaning that a subsequent
-    /// call to `recv_pkt()` won't fail.
+    /// Checks whether there is pending incoming data inside the channel,
+    /// meaning that a subsequent call to `recv_pkt()` won't fail.
     fn has_pending_rx(&self) -> bool;
 }
 
 /// The vsock backend, which is basically an epoll-event-driven vsock channel
 ///
-/// It that needs to be sendable through a mpsc channel (the latter due to how `vmm::EpollContext` works).
-/// Currently, the only implementation we have is `crate::virtio::unix::muxer::VsockMuxer`, which
-/// translates guest-side vsock connections to host-side Unix domain socket connections.
+/// It that needs to be sendable through a mpsc channel (the latter due to how
+/// `vmm::EpollContext` works). Currently, the only implementation we have is
+/// `crate::virtio::unix::muxer::VsockMuxer`, which translates guest-side vsock
+/// connections to host-side Unix domain socket connections.
 pub trait VsockBackend: VsockChannel + VsockEpollListener + Send {
     fn connections(&self) -> Vec<ConnectionInfo> {
         Vec::new()
@@ -214,20 +236,27 @@ pub mod tests {
     use std::io;
     use std::os::unix::io::AsRawFd;
     use std::path::PathBuf;
-    use std::sync::{Arc, RwLock};
+    use std::sync::Arc;
+    use std::sync::RwLock;
 
     use libc::EFD_NONBLOCK;
-    use virtio_bindings::virtio_ring::{VRING_DESC_F_NEXT, VRING_DESC_F_WRITE};
-    use vm_memory::{GuestAddress, GuestAddressSpace};
+    use virtio_bindings::virtio_ring::VRING_DESC_F_NEXT;
+    use virtio_bindings::virtio_ring::VRING_DESC_F_WRITE;
+    use vm_memory::GuestAddress;
+    use vm_memory::GuestAddressSpace;
     use vm_virtio::queue::testing::VirtQueue as GuestQ;
     use vmm_sys_util::eventfd::EventFd;
 
-    use super::device::{RX_QUEUE_EVENT, TX_QUEUE_EVENT, VsockEpollHandler};
+    use super::device::RX_QUEUE_EVENT;
+    use super::device::TX_QUEUE_EVENT;
+    use super::device::VsockEpollHandler;
     use super::packet::VSOCK_PKT_HDR_SIZE;
     use super::*;
-    use crate::device::{VirtioInterrupt, VirtioInterruptType};
+    use crate::EpollHelper;
+    use crate::GuestMemory;
+    use crate::device::VirtioInterrupt;
+    use crate::device::VirtioInterruptType;
     use crate::epoll_helper::EpollHelperHandler;
-    use crate::{EpollHelper, GuestMemory};
 
     pub struct NoopVirtioInterrupt {}
 
@@ -346,7 +375,8 @@ pub mod tests {
         pub fn new() -> Self {
             const CID: u32 = 52;
             const MEM_SIZE: usize = 1024 * 1024 * 128;
-            let mem = GuestMemory::from_ranges(&[(GuestAddress(0), MEM_SIZE)]).unwrap();
+            let mem = GuestMemory::from_ranges(&[(GuestAddress(0), MEM_SIZE)])
+                .unwrap();
             Self {
                 cid: CID as u64,
                 map: mem.memory(),
@@ -368,9 +398,12 @@ pub mod tests {
         pub fn create_epoll_handler_context(&self) -> EpollHandlerContext<'_> {
             const QSIZE: u16 = 2;
 
-            let guest_rxvq = GuestQ::new(GuestAddress(0x0010_0000), &*self.map, QSIZE);
-            let guest_txvq = GuestQ::new(GuestAddress(0x0020_0000), &*self.map, QSIZE);
-            let guest_evvq = GuestQ::new(GuestAddress(0x0030_0000), &*self.map, QSIZE);
+            let guest_rxvq =
+                GuestQ::new(GuestAddress(0x0010_0000), &*self.map, QSIZE);
+            let guest_txvq =
+                GuestQ::new(GuestAddress(0x0020_0000), &*self.map, QSIZE);
+            let guest_evvq =
+                GuestQ::new(GuestAddress(0x0030_0000), &*self.map, QSIZE);
             let rxvq = guest_rxvq.create_queue();
             let txvq = guest_txvq.create_queue();
             let evvq = guest_evvq.create_queue();
@@ -382,7 +415,12 @@ pub mod tests {
                 (VRING_DESC_F_WRITE | VRING_DESC_F_NEXT).try_into().unwrap(),
                 1,
             );
-            guest_rxvq.dtable[1].set(0x0040_1000, 4096, VRING_DESC_F_WRITE.try_into().unwrap(), 0);
+            guest_rxvq.dtable[1].set(
+                0x0040_1000,
+                4096,
+                VRING_DESC_F_WRITE.try_into().unwrap(),
+                0,
+            );
             guest_rxvq.avail.ring[0].set(0);
             guest_rxvq.avail.idx.set(1);
 
@@ -464,15 +502,21 @@ pub mod tests {
                 events,
                 data: data as u64,
             };
-            let mut epoll_helper =
-                EpollHelper::new(&self.handler.kill_evt, &self.handler.pause_evt).unwrap();
+            let mut epoll_helper = EpollHelper::new(
+                &self.handler.kill_evt,
+                &self.handler.pause_evt,
+            )
+            .unwrap();
             self.handler.handle_event(&mut epoll_helper, &event).ok();
         }
 
         #[inline]
         pub fn signal_backend_event(&mut self) {
             self.handler.backend.write().unwrap().evfd.write(1).unwrap();
-            self.dispatch_event(epoll::Events::EPOLLIN, super::device::BACKEND_EVENT);
+            self.dispatch_event(
+                epoll::Events::EPOLLIN,
+                super::device::BACKEND_EVENT,
+            );
         }
 
         #[inline]

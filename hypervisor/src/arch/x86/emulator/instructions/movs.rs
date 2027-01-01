@@ -105,7 +105,8 @@ impl<T: CpuStateManager> InstructionHandler<T> for Movsb_m8_m8 {
 mod tests {
     use super::*;
     use crate::arch::x86::emulator::mock_vmm::*;
-    use crate::arch::x86::gdt::{gdt_entry, segment_from_gdt};
+    use crate::arch::x86::gdt::gdt_entry;
+    use crate::arch::x86::gdt::segment_from_gdt;
 
     #[test]
     fn test_rep_movsq_m64_m64() {
@@ -153,7 +154,8 @@ mod tests {
             0x00, 0x00, 0x00, 0x00, // 0x00000000
         ];
         let insn = [0xf3, 0xa5]; // rep movsd
-        let regs = vec![(Register::ECX, 3), (Register::ESI, 0), (Register::EDI, 0xc)];
+        let regs =
+            vec![(Register::ECX, 3), (Register::ESI, 0), (Register::EDI, 0xc)];
         let mut data = [0u8; 4];
 
         let mut vmm = MockVmm::new(ip, regs, Some((0, &memory)));
@@ -206,7 +208,8 @@ mod tests {
             0x00, 0x00, 0x00, 0x00, // 0x00000000
         ];
         let insn = [0x66, 0xf3, 0xa5]; // rep movsw
-        let regs = vec![(Register::ECX, 6), (Register::ESI, 0), (Register::EDI, 0xc)];
+        let regs =
+            vec![(Register::ECX, 6), (Register::ESI, 0), (Register::EDI, 0xc)];
         let mut data = [0u8; 2];
 
         let mut vmm = MockVmm::new(ip, regs, Some((0, &memory)));
@@ -293,7 +296,8 @@ mod tests {
             0x00, 0x00, 0x00, 0x00, // 0x00000000
         ];
         let insn = [0x66, 0xf3, 0xa4]; // rep movsw
-        let regs = vec![(Register::ECX, 6), (Register::ESI, 0), (Register::EDI, 0x8)];
+        let regs =
+            vec![(Register::ECX, 6), (Register::ESI, 0), (Register::EDI, 0x8)];
         let mut data = [0u8; 1];
 
         let mut vmm = MockVmm::new(ip, regs, Some((0, &memory)));

@@ -8,12 +8,18 @@ pub mod iommufd;
 use std::io;
 
 #[cfg(target_arch = "aarch64")]
-use acpi_tables::{Aml, AmlSink, aml};
+use acpi_tables::Aml;
+#[cfg(target_arch = "aarch64")]
+use acpi_tables::AmlSink;
+#[cfg(target_arch = "aarch64")]
+use acpi_tables::aml;
 #[cfg(target_arch = "aarch64")]
 use pci::PciBdf;
 use thiserror::Error;
 #[cfg(target_arch = "aarch64")]
-use vm_device::interrupt::{InterruptRemapping, MsiIrqSourceConfig};
+use vm_device::interrupt::InterruptRemapping;
+#[cfg(target_arch = "aarch64")]
+use vm_device::interrupt::MsiIrqSourceConfig;
 
 #[cfg(target_arch = "aarch64")]
 use crate::smmuv3::SMMU_V3_CMDQV_OFFSET;
@@ -51,7 +57,11 @@ pub trait HwQueueGuard: Send {}
 pub trait PhysicalIommu: Send + Sync {
     fn hw_info(&self) -> Result<HwInfo, Error>;
 
-    fn install_table_entry(&self, device_id: u32, entry: TableEntry) -> Result<(), Error>;
+    fn install_table_entry(
+        &self,
+        device_id: u32,
+        entry: TableEntry,
+    ) -> Result<(), Error>;
 
     fn set_passthrough(&self, device_id: u32) -> Result<(), Error>;
 
@@ -86,7 +96,11 @@ pub struct Smmuv3AcpiInfo {
 
 #[cfg(target_arch = "aarch64")]
 impl Smmuv3AcpiInfo {
-    pub fn cmdqv_to_aml_bytes(&self, iort_node_id: u32, sink: &mut dyn AmlSink) {
+    pub fn cmdqv_to_aml_bytes(
+        &self,
+        iort_node_id: u32,
+        sink: &mut dyn AmlSink,
+    ) {
         let Some(gsiv) = self.cmdqv_gsiv else {
             return;
         };
@@ -130,7 +144,11 @@ pub struct Smmuv3MsiRemapping {
 
 #[cfg(target_arch = "aarch64")]
 impl InterruptRemapping for Smmuv3MsiRemapping {
-    fn translate_msi(&self, _dev_id: u32, cfg: MsiIrqSourceConfig) -> Option<MsiIrqSourceConfig> {
+    fn translate_msi(
+        &self,
+        _dev_id: u32,
+        cfg: MsiIrqSourceConfig,
+    ) -> Option<MsiIrqSourceConfig> {
         Some(MsiIrqSourceConfig {
             high_addr: (self.doorbell >> 32) as u32,
             low_addr: self.doorbell as u32,

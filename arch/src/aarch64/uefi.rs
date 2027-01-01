@@ -2,18 +2,25 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::Read;
+use std::io::Seek;
+use std::io::SeekFrom;
+use std::io::{self};
 use std::os::fd::AsFd;
 use std::result;
 
 use crc_any::CRCu32;
 use thiserror::Error;
 use uuid::Uuid;
-use vm_memory::{
-    Bytes, GuestAddress, GuestMemoryBackend, GuestMemoryRegion, GuestMemoryRegionBytes,
-    MemoryRegionAddress,
-};
-use zerocopy::{FromBytes, Immutable, IntoBytes};
+use vm_memory::Bytes;
+use vm_memory::GuestAddress;
+use vm_memory::GuestMemoryBackend;
+use vm_memory::GuestMemoryRegion;
+use vm_memory::GuestMemoryRegionBytes;
+use vm_memory::MemoryRegionAddress;
+use zerocopy::FromBytes;
+use zerocopy::Immutable;
+use zerocopy::IntoBytes;
 
 use super::layout;
 
@@ -42,16 +49,21 @@ type Result<T> = result::Result<T, Error>;
 /// The edk2 image on virtual platforms is smaller than 3 MiB.
 const UEFI_MAX_SIZE: usize = 0x300000;
 
-pub(super) const MEMORY_MAP_START: GuestAddress = GuestAddress(layout::EFI_TABLES_START.0 + 0x1000);
-pub(super) const MEMORY_DESCRIPTOR_SIZE: u32 = size_of::<MemoryDescriptor>() as u32;
+pub(super) const MEMORY_MAP_START: GuestAddress =
+    GuestAddress(layout::EFI_TABLES_START.0 + 0x1000);
+pub(super) const MEMORY_DESCRIPTOR_SIZE: u32 =
+    size_of::<MemoryDescriptor>() as u32;
 
 const EFI_CONVENTIONAL_MEMORY: u32 = 7;
 const EFI_ACPI_RECLAIM_MEMORY: u32 = 9;
 const EFI_MEMORY_WB: u64 = 8;
 
-const EFI_ACPI_20_TABLE_GUID: Uuid = Uuid::from_u128(0x8868e871_e4f1_11d3_bc22_0080c73c8881);
-const EFI_SMBIOS3_TABLE_GUID: Uuid = Uuid::from_u128(0xf2fd1544_9794_4a2c_992e_e5bbcf20e394);
-const EFI_RT_PROPERTIES_TABLE_GUID: Uuid = Uuid::from_u128(0xeb66918a_7eef_402a_842e_931d21c38ae9);
+const EFI_ACPI_20_TABLE_GUID: Uuid =
+    Uuid::from_u128(0x8868e871_e4f1_11d3_bc22_0080c73c8881);
+const EFI_SMBIOS3_TABLE_GUID: Uuid =
+    Uuid::from_u128(0xf2fd1544_9794_4a2c_992e_e5bbcf20e394);
+const EFI_RT_PROPERTIES_TABLE_GUID: Uuid =
+    Uuid::from_u128(0xeb66918a_7eef_402a_842e_931d21c38ae9);
 const LINUX_EFI_MEMRESERVE_TABLE_GUID: Uuid =
     Uuid::from_u128(0x888eb0c6_8ede_4ff5_a8f0_9aee5cb977c2);
 
@@ -100,8 +112,10 @@ pub(super) fn create_uefi_stub_tables<M: GuestMemoryBackend>(
     guest_mem: &M,
     rsdp: GuestAddress,
 ) -> Result<u32> {
-    let configuration_table = layout::EFI_TABLES_START.0 + size_of::<SystemTable>() as u64;
-    let runtime_properties = configuration_table + 4 * size_of::<ConfigurationTable>() as u64;
+    let configuration_table =
+        layout::EFI_TABLES_START.0 + size_of::<SystemTable>() as u64;
+    let runtime_properties =
+        configuration_table + 4 * size_of::<ConfigurationTable>() as u64;
     let memory_reserve = runtime_properties + 8;
     let firmware_vendor = memory_reserve + 16;
     let mut system_table = SystemTable {
@@ -145,7 +159,8 @@ pub(super) fn create_uefi_stub_tables<M: GuestMemoryBackend>(
             .write_slice(
                 table.as_bytes(),
                 GuestAddress(
-                    configuration_table + (index * size_of::<ConfigurationTable>()) as u64,
+                    configuration_table
+                        + (index * size_of::<ConfigurationTable>()) as u64,
                 ),
             )
             .map_err(Error::WriteTables)?;
@@ -198,14 +213,20 @@ pub(super) fn create_uefi_stub_tables<M: GuestMemoryBackend>(
         guest_mem
             .write_slice(
                 descriptor.as_bytes(),
-                GuestAddress(MEMORY_MAP_START.0 + (index * size_of::<MemoryDescriptor>()) as u64),
+                GuestAddress(
+                    MEMORY_MAP_START.0
+                        + (index * size_of::<MemoryDescriptor>()) as u64,
+                ),
             )
             .map_err(Error::WriteTables)?;
     }
     Ok(memory_map_size as u32)
 }
 
-pub fn load_uefi<F, M: GuestMemoryRegionBytes>(guest_region: &M, uefi_image: &mut F) -> Result<()>
+pub fn load_uefi<F, M: GuestMemoryRegionBytes>(
+    guest_region: &M,
+    uefi_image: &mut F,
+) -> Result<()>
 where
     F: Read + Seek + AsFd,
 {
@@ -221,6 +242,10 @@ where
     }
     uefi_image.rewind().map_err(Error::SeekUefiStart)?;
     guest_region
-        .read_exact_volatile_from(MemoryRegionAddress(0), &mut uefi_image.as_fd(), uefi_size)
+        .read_exact_volatile_from(
+            MemoryRegionAddress(0),
+            &mut uefi_image.as_fd(),
+            uefi_size,
+        )
         .map_err(Error::ReadUefiImage)
 }

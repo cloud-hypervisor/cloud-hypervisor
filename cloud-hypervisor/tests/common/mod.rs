@@ -2,7 +2,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use std::process::{Command, Output};
+use std::process::Command;
+use std::process::Output;
 
 pub struct QemuImgCommand {
     command: Command,
@@ -29,8 +30,13 @@ impl QemuImgCommand {
         destination_format: &str,
         options: &str,
     ) -> &mut Self {
-        self.command
-            .args(["convert", "-f", source_format, "-O", destination_format]);
+        self.command.args([
+            "convert",
+            "-f",
+            source_format,
+            "-O",
+            destination_format,
+        ]);
         if !options.is_empty() {
             self.command.args(["-o", options]);
         }

@@ -2,40 +2,75 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::result;
-use std::sync::atomic::{AtomicU16, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::AtomicU16;
+use std::sync::atomic::Ordering;
 
 use log::info;
-use net_util::{CtrlQueue, MacAddr, VirtioNetConfig};
+use net_util::CtrlQueue;
+use net_util::MacAddr;
+use net_util::VirtioNetConfig;
 use seccompiler::SeccompAction;
-use vhost::vhost_user::message::{VhostUserConfigFlags, VhostUserProtocolFeatures};
-use vhost::vhost_user::{FrontendReqHandler, VhostUserFrontend, VhostUserFrontendReqHandler};
-use virtio_bindings::virtio_net::{
-    VIRTIO_NET_F_CSUM, VIRTIO_NET_F_CTRL_VQ, VIRTIO_NET_F_GUEST_ANNOUNCE, VIRTIO_NET_F_GUEST_CSUM,
-    VIRTIO_NET_F_GUEST_ECN, VIRTIO_NET_F_GUEST_TSO4, VIRTIO_NET_F_GUEST_TSO6,
-    VIRTIO_NET_F_GUEST_UFO, VIRTIO_NET_F_HOST_ECN, VIRTIO_NET_F_HOST_TSO4, VIRTIO_NET_F_HOST_TSO6,
-    VIRTIO_NET_F_HOST_UFO, VIRTIO_NET_F_MAC, VIRTIO_NET_F_MQ, VIRTIO_NET_F_MRG_RXBUF,
-    VIRTIO_NET_F_MTU, VIRTIO_NET_F_STATUS, VIRTIO_NET_S_ANNOUNCE, VIRTIO_NET_S_LINK_UP,
-};
+use vhost::vhost_user::FrontendReqHandler;
+use vhost::vhost_user::VhostUserFrontend;
+use vhost::vhost_user::VhostUserFrontendReqHandler;
+use vhost::vhost_user::message::VhostUserConfigFlags;
+use vhost::vhost_user::message::VhostUserProtocolFeatures;
+use virtio_bindings::virtio_net::VIRTIO_NET_F_CSUM;
+use virtio_bindings::virtio_net::VIRTIO_NET_F_CTRL_VQ;
+use virtio_bindings::virtio_net::VIRTIO_NET_F_GUEST_ANNOUNCE;
+use virtio_bindings::virtio_net::VIRTIO_NET_F_GUEST_CSUM;
+use virtio_bindings::virtio_net::VIRTIO_NET_F_GUEST_ECN;
+use virtio_bindings::virtio_net::VIRTIO_NET_F_GUEST_TSO4;
+use virtio_bindings::virtio_net::VIRTIO_NET_F_GUEST_TSO6;
+use virtio_bindings::virtio_net::VIRTIO_NET_F_GUEST_UFO;
+use virtio_bindings::virtio_net::VIRTIO_NET_F_HOST_ECN;
+use virtio_bindings::virtio_net::VIRTIO_NET_F_HOST_TSO4;
+use virtio_bindings::virtio_net::VIRTIO_NET_F_HOST_TSO6;
+use virtio_bindings::virtio_net::VIRTIO_NET_F_HOST_UFO;
+use virtio_bindings::virtio_net::VIRTIO_NET_F_MAC;
+use virtio_bindings::virtio_net::VIRTIO_NET_F_MQ;
+use virtio_bindings::virtio_net::VIRTIO_NET_F_MRG_RXBUF;
+use virtio_bindings::virtio_net::VIRTIO_NET_F_MTU;
+use virtio_bindings::virtio_net::VIRTIO_NET_F_STATUS;
+use virtio_bindings::virtio_net::VIRTIO_NET_S_ANNOUNCE;
+use virtio_bindings::virtio_net::VIRTIO_NET_S_LINK_UP;
 use virtio_bindings::virtio_ring::VIRTIO_RING_F_EVENT_IDX;
 use virtio_queue::QueueT;
+use vm_migration::ComponentError;
+use vm_migration::Migratable;
+use vm_migration::Pausable;
+use vm_migration::Snapshot;
+use vm_migration::Snapshottable;
 use vm_migration::protocol::MemoryRangeTable;
-use vm_migration::{ComponentError, Migratable, Pausable, Snapshot, Snapshottable};
 use vmm_sys_util::eventfd::EventFd;
 use vmm_sys_util::timerfd::TimerFd;
-use zerocopy::{FromBytes, IntoBytes};
+use zerocopy::FromBytes;
+use zerocopy::IntoBytes;
 
+use crate::ActivateError;
+use crate::ActivateResult;
+use crate::FeatureResult;
+use crate::NetCtrlEpollHandler;
+use crate::VIRTIO_F_ACCESS_PLATFORM;
+use crate::VirtioCommon;
+use crate::VirtioDevice;
+use crate::VirtioDeviceType;
 use crate::device::ActivationContext;
-use crate::net::{AnnounceOps, AnnouncementState, Announcer, VirtioNetGuestAnnounceOps};
+use crate::net::AnnounceOps;
+use crate::net::AnnouncementState;
+use crate::net::Announcer;
+use crate::net::VirtioNetGuestAnnounceOps;
 use crate::seccomp_filters::Thread;
-use crate::vhost_user::vu_common_ctrl::{VhostUserConfig, VhostUserHandle};
-use crate::vhost_user::{
-    DEFAULT_VIRTIO_FEATURES, Error, PostcopyHandler, Result, VhostUserCommon, VhostUserState,
-};
-use crate::{
-    ActivateError, ActivateResult, FeatureResult, NetCtrlEpollHandler, VIRTIO_F_ACCESS_PLATFORM,
-    VirtioCommon, VirtioDevice, VirtioDeviceType,
-};
+use crate::vhost_user::DEFAULT_VIRTIO_FEATURES;
+use crate::vhost_user::Error;
+use crate::vhost_user::PostcopyHandler;
+use crate::vhost_user::Result;
+use crate::vhost_user::VhostUserCommon;
+use crate::vhost_user::VhostUserState;
+use crate::vhost_user::vu_common_ctrl::VhostUserConfig;
+use crate::vhost_user::vu_common_ctrl::VhostUserHandle;
 
 const DEFAULT_QUEUE_NUMBER: u16 = 2;
 
@@ -56,8 +91,12 @@ pub struct Net {
 impl Net {
     /// Derive the guest-visible feature set from the backend-negotiated
     /// features plus frontend only bits.
-    fn guest_avail_features(backend_acked_features: u64, advertise_mtu: bool) -> u64 {
-        let mut guest_avail_features = backend_acked_features | (1 << VIRTIO_NET_F_MAC);
+    fn guest_avail_features(
+        backend_acked_features: u64,
+        advertise_mtu: bool,
+    ) -> u64 {
+        let mut guest_avail_features =
+            backend_acked_features | (1 << VIRTIO_NET_F_MAC);
 
         // Guest announce is implemented by the frontend through config
         // changes and the locally handled control queue.
@@ -92,10 +131,14 @@ impl Net {
     ) -> Result<Net> {
         let mut num_queues = vu_cfg.num_queues;
 
-        let mut vu =
-            VhostUserHandle::connect(server, &vu_cfg.socket, num_queues, false, &exit_evt, |_| {
-                Ok(())
-            })?;
+        let mut vu = VhostUserHandle::connect(
+            server,
+            &vu_cfg.socket,
+            num_queues,
+            false,
+            &exit_evt,
+            |_| Ok(()),
+        )?;
 
         let (
             avail_features,
@@ -109,20 +152,26 @@ impl Net {
         ) = if let Some(state) = state {
             info!("Restoring vhost-user-net {id}");
 
-            vu.set_protocol_features(state.acked_protocol_features, postcopy_handler.is_some())?;
+            vu.set_protocol_features(
+                state.acked_protocol_features,
+                postcopy_handler.is_some(),
+            )?;
 
             vu.restore_state(&state)?;
 
             // If the control queue feature has been negotiated, let's
             // increase the number of queues.
             if state.acked_features & (1 << VIRTIO_NET_F_CTRL_VQ) != 0 {
-                num_queues = num_queues.checked_add(1).ok_or(Error::BadQueueNum)?;
+                num_queues =
+                    num_queues.checked_add(1).ok_or(Error::BadQueueNum)?;
             }
 
-            // Always set the announcement pending if the device was restored and
-            // VIRTIO_NET_F_GUEST_ANNOUNCE was negotiated, to make sure the device announces itself.
-            let announce_pending =
-                (state.acked_features & (1u64 << VIRTIO_NET_F_GUEST_ANNOUNCE)) != 0;
+            // Always set the announcement pending if the device was restored
+            // and VIRTIO_NET_F_GUEST_ANNOUNCE was negotiated, to
+            // make sure the device announces itself.
+            let announce_pending = (state.acked_features
+                & (1u64 << VIRTIO_NET_F_GUEST_ANNOUNCE))
+                != 0;
 
             (
                 state.avail_features,
@@ -144,9 +193,11 @@ impl Net {
                 | (1 << VIRTIO_NET_F_MQ)
                 | DEFAULT_VIRTIO_FEATURES;
 
-            // Configure TSO/UFO features when hardware checksum offload is enabled.
+            // Configure TSO/UFO features when hardware checksum offload is
+            // enabled.
             if offload_csum {
-                backend_avail_features |= (1 << VIRTIO_NET_F_CSUM) | (1 << VIRTIO_NET_F_GUEST_CSUM);
+                backend_avail_features |=
+                    (1 << VIRTIO_NET_F_CSUM) | (1 << VIRTIO_NET_F_GUEST_CSUM);
 
                 if offload_tso {
                     backend_avail_features |= (1 << VIRTIO_NET_F_HOST_ECN)
@@ -158,8 +209,8 @@ impl Net {
                 }
 
                 if offload_ufo {
-                    backend_avail_features |=
-                        (1 << VIRTIO_NET_F_HOST_UFO) | (1 << VIRTIO_NET_F_GUEST_UFO);
+                    backend_avail_features |= (1 << VIRTIO_NET_F_HOST_UFO)
+                        | (1 << VIRTIO_NET_F_GUEST_UFO);
                 }
             }
 
@@ -171,20 +222,23 @@ impl Net {
                 | VhostUserProtocolFeatures::DEVICE_STATE
                 | VhostUserProtocolFeatures::CONFIG;
 
-            let (backend_acked_features, acked_protocol_features) = vu.negotiate_features(
-                backend_avail_features,
-                avail_protocol_features,
-                postcopy_handler.is_some(),
-            )?;
+            let (backend_acked_features, acked_protocol_features) = vu
+                .negotiate_features(
+                    backend_avail_features,
+                    avail_protocol_features,
+                    postcopy_handler.is_some(),
+                )?;
 
-            let backend_num_queues =
-                if acked_protocol_features & VhostUserProtocolFeatures::MQ.bits() != 0 {
-                    vu.socket_handle()
-                        .get_queue_num()
-                        .map_err(Error::VhostUserGetQueueMaxNum)?
-                } else {
-                    DEFAULT_QUEUE_NUMBER as u64
-                };
+            let backend_num_queues = if acked_protocol_features
+                & VhostUserProtocolFeatures::MQ.bits()
+                != 0
+            {
+                vu.socket_handle()
+                    .get_queue_num()
+                    .map_err(Error::VhostUserGetQueueMaxNum)?
+            } else {
+                DEFAULT_QUEUE_NUMBER as u64
+            };
 
             if num_queues as u64 > backend_num_queues {
                 return Err(Error::TooManyQueues {
@@ -193,30 +247,33 @@ impl Net {
                 });
             }
 
-            let backend_config =
-                if acked_protocol_features & VhostUserProtocolFeatures::CONFIG.bits() != 0 {
-                    let config_len = size_of::<VirtioNetConfig>();
-                    let config_space: Vec<u8> = vec![0u8; config_len];
+            let backend_config = if acked_protocol_features
+                & VhostUserProtocolFeatures::CONFIG.bits()
+                != 0
+            {
+                let config_len = size_of::<VirtioNetConfig>();
+                let config_space: Vec<u8> = vec![0u8; config_len];
 
-                    let (_, config_space) = vu
-                        .socket_handle()
-                        .get_config(
-                            0,
-                            config_len as u32,
-                            VhostUserConfigFlags::WRITABLE,
-                            config_space.as_slice(),
-                        )
-                        .map_err(Error::VhostUserGetConfig)?;
-                    VirtioNetConfig::ref_from_bytes(config_space.as_slice())
-                        .ok()
-                        .copied()
-                } else {
-                    None
-                };
+                let (_, config_space) = vu
+                    .socket_handle()
+                    .get_config(
+                        0,
+                        config_len as u32,
+                        VhostUserConfigFlags::WRITABLE,
+                        config_space.as_slice(),
+                    )
+                    .map_err(Error::VhostUserGetConfig)?;
+                VirtioNetConfig::ref_from_bytes(config_space.as_slice())
+                    .ok()
+                    .copied()
+            } else {
+                None
+            };
 
-            let backend_provides_mac = backend_acked_features & (1 << VIRTIO_NET_F_MAC) != 0
-                && backend_config.is_some()
-                && mac_addr.is_none();
+            let backend_provides_mac =
+                backend_acked_features & (1 << VIRTIO_NET_F_MAC) != 0
+                    && backend_config.is_some()
+                    && mac_addr.is_none();
 
             let guest_mac = if backend_provides_mac {
                 None
@@ -224,9 +281,10 @@ impl Net {
                 Some(*mac_addr.get_or_insert_with(MacAddr::local_random))
             };
 
-            let backend_provides_mtu = backend_acked_features & (1 << VIRTIO_NET_F_MTU) != 0
-                && backend_config.is_some()
-                && mtu.is_none();
+            let backend_provides_mtu =
+                backend_acked_features & (1 << VIRTIO_NET_F_MTU) != 0
+                    && backend_config.is_some()
+                    && mtu.is_none();
 
             let mut config = backend_config.unwrap_or_default();
             config.populate(guest_mac, num_queues, mtu);
@@ -235,11 +293,13 @@ impl Net {
             // the number of queues.
             let vu_num_queues = num_queues;
             if backend_acked_features & (1 << VIRTIO_NET_F_CTRL_VQ) != 0 {
-                num_queues = num_queues.checked_add(1).ok_or(Error::BadQueueNum)?;
+                num_queues =
+                    num_queues.checked_add(1).ok_or(Error::BadQueueNum)?;
             }
 
-            // Build the feature set that gets exposed to the guest. Some frontend available
-            // features are dependent on the features the backend supports.
+            // Build the feature set that gets exposed to the guest. Some
+            // frontend available features are dependent on the
+            // features the backend supports.
             let mut guest_avail_features = Self::guest_avail_features(
                 backend_acked_features,
                 backend_provides_mtu || mtu.is_some(),
@@ -287,7 +347,8 @@ impl Net {
             config,
             seccomp_action,
             exit_evt,
-            announce: AnnouncementState::new(announce_pending).map_err(Error::CreateEventFd)?,
+            announce: AnnouncementState::new(announce_pending)
+                .map_err(Error::CreateEventFd)?,
         })
     }
 
@@ -373,15 +434,17 @@ impl VirtioDevice for Net {
             .vu_common
             .virtio_common
             .feature_acked(VIRTIO_NET_F_CTRL_VQ.into())
-            && let Some(position) = queues
-                .iter()
-                .position(|(index, _, _)| *index == self.vu_common.vu_num_queues)
+            && let Some(position) = queues.iter().position(|(index, _, _)| {
+                *index == self.vu_common.vu_num_queues
+            })
         {
-            let (ctrl_queue_index, mut ctrl_queue, ctrl_queue_evt) = queues.remove(position);
+            let (ctrl_queue_index, mut ctrl_queue, ctrl_queue_evt) =
+                queues.remove(position);
 
             ctrl_queue.set_event_idx(event_idx);
 
-            let (kill_evt, pause_evt) = self.vu_common.virtio_common.dup_eventfds()?;
+            let (kill_evt, pause_evt) =
+                self.vu_common.virtio_common.dup_eventfds()?;
 
             let announce_ops = VirtioNetGuestAnnounceOps::new(
                 Arc::clone(&interrupt_cb),
@@ -393,7 +456,8 @@ impl VirtioDevice for Net {
 
             let announcer = Announcer::new(
                 &self.announce,
-                vec![Box::new(announce_ops) as Box<dyn AnnounceOps>].into_boxed_slice(),
+                vec![Box::new(announce_ops) as Box<dyn AnnounceOps>]
+                    .into_boxed_slice(),
             );
 
             let mut ctrl_handler = NetCtrlEpollHandler {
@@ -417,7 +481,8 @@ impl VirtioDevice for Net {
                     .evt
                     .try_clone()
                     .map_err(ActivateError::CloneEventFd)?,
-                announce_retry_timer: TimerFd::new().map_err(ActivateError::CreateTimerFd)?,
+                announce_retry_timer: TimerFd::new()
+                    .map_err(ActivateError::CreateTimerFd)?,
                 announcer,
             };
 
@@ -432,11 +497,13 @@ impl VirtioDevice for Net {
             )?;
         }
 
-        let backend_req_handler: Option<FrontendReqHandler<BackendReqHandler>> = None;
+        let backend_req_handler: Option<FrontendReqHandler<BackendReqHandler>> =
+            None;
 
         // Run a dedicated thread for handling potential reconnections with
         // the backend.
-        let (kill_evt, pause_evt) = self.vu_common.virtio_common.dup_eventfds()?;
+        let (kill_evt, pause_evt) =
+            self.vu_common.virtio_common.dup_eventfds()?;
 
         let mut handler = self.vu_common.activate(
             mem,
@@ -519,30 +586,40 @@ impl Migratable for Net {
         self.vu_common.stop_dirty_log()
     }
 
-    fn dirty_log(&mut self) -> result::Result<MemoryRangeTable, ComponentError> {
+    fn dirty_log(
+        &mut self,
+    ) -> result::Result<MemoryRangeTable, ComponentError> {
         self.vu_common.dirty_log()
     }
 
-    fn notify_started_migration(&mut self) -> result::Result<(), ComponentError> {
+    fn notify_started_migration(
+        &mut self,
+    ) -> result::Result<(), ComponentError> {
         self.announce.invalidate();
         self.vu_common.notify_started_migration()
     }
 
-    fn notify_failed_migration(&mut self) -> result::Result<(), ComponentError> {
+    fn notify_failed_migration(
+        &mut self,
+    ) -> result::Result<(), ComponentError> {
         self.vu_common.notify_failed_migration()
     }
 
-    fn notify_completed_migration(&mut self) -> result::Result<(), ComponentError> {
+    fn notify_completed_migration(
+        &mut self,
+    ) -> result::Result<(), ComponentError> {
         self.vu_common.notify_completed_migration()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::mem::{offset_of, size_of};
+    use std::mem::offset_of;
+    use std::mem::size_of;
 
     use seccompiler::SeccompAction;
-    use virtio_bindings::virtio_net::{VIRTIO_NET_F_STATUS, VIRTIO_NET_S_LINK_UP};
+    use virtio_bindings::virtio_net::VIRTIO_NET_F_STATUS;
+    use virtio_bindings::virtio_net::VIRTIO_NET_S_LINK_UP;
     use vmm_sys_util::eventfd::EventFd;
 
     use super::*;
@@ -564,7 +641,8 @@ mod tests {
             config: VirtioNetConfig::default(),
             seccomp_action: SeccompAction::Allow,
             exit_evt: EventFd::new(libc::EFD_NONBLOCK).unwrap(),
-            announce: AnnouncementState::new(false).map_err(Error::CreateEventFd)?,
+            announce: AnnouncementState::new(false)
+                .map_err(Error::CreateEventFd)?,
         })
     }
 

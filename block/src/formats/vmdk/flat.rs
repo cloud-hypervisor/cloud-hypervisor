@@ -5,20 +5,30 @@
 //! Flat VMDK extent layout: opens the data extents referenced by the
 //! descriptor and maps the virtual disk onto them.
 
-use std::ffi::{CStr, CString, OsStr, OsString};
-use std::fs::{File, OpenOptions};
+use std::ffi::CStr;
+use std::ffi::CString;
+use std::ffi::OsStr;
+use std::ffi::OsString;
+use std::fs::File;
+use std::fs::OpenOptions;
 use std::io;
 use std::mem::replace;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::OpenOptionsExt;
-use std::os::unix::io::{AsRawFd, FromRawFd, RawFd};
-use std::path::{Component, Path};
+use std::os::unix::io::AsRawFd;
+use std::os::unix::io::FromRawFd;
+use std::os::unix::io::RawFd;
+use std::path::Component;
+use std::path::Path;
 use std::sync::Arc;
 
 use log::warn;
 
-use crate::formats::vmdk::descriptor::{ExtentAccess, VmdkDescriptor};
-use crate::{AlignedFile, DiskTopology, query_device_size};
+use crate::AlignedFile;
+use crate::DiskTopology;
+use crate::formats::vmdk::descriptor::ExtentAccess;
+use crate::formats::vmdk::descriptor::VmdkDescriptor;
+use crate::query_device_size;
 
 const VMDK_SECTOR_SIZE: u64 = 512;
 
@@ -128,7 +138,12 @@ fn open_extent(
 
     match open_extent_openat2(dir.as_raw_fd(), filename, writable, direct) {
         Ok(file) => Ok(AlignedFile::new(file, direct)),
-        Err(e) if matches!(e.raw_os_error(), Some(libc::ENOSYS) | Some(libc::EPERM)) => {
+        Err(e)
+            if matches!(
+                e.raw_os_error(),
+                Some(libc::ENOSYS) | Some(libc::EPERM)
+            ) =>
+        {
             let components = extent_components(filename)?;
             open_extent_walk(dir, &components, writable, direct, !is_absolute)
         }
@@ -175,8 +190,8 @@ fn open_extent_openat2(
     };
 
     // SAFETY: FFI syscall. `cname` is NUL-terminated and outlives the call,
-    // `how` is a correctly sized `open_how` passed by pointer, and `dir_fd` is a
-    // valid directory fd.
+    // `how` is a correctly sized `open_how` passed by pointer, and `dir_fd` is
+    // a valid directory fd.
     let ret = unsafe {
         libc::syscall(
             libc::SYS_openat2,
@@ -228,7 +243,8 @@ fn open_extent_walk(
     beneath: bool,
 ) -> io::Result<AlignedFile> {
     // Names still to resolve, next one last.
-    let mut pending: Vec<OsString> = components.iter().rev().map(|c| c.to_os_string()).collect();
+    let mut pending: Vec<OsString> =
+        components.iter().rev().map(|c| c.to_os_string()).collect();
     let mut parents: Vec<File> = Vec::new();
     let mut hops = 0;
 
@@ -264,12 +280,17 @@ fn open_extent_walk(
             }
             // SAFETY: `dir` is a valid open directory fd and `cname` is a
             // NUL-terminated C string that outlives the call.
-            let fd = unsafe { libc::openat(dir.as_raw_fd(), cname.as_ptr(), flags) };
+            let fd =
+                unsafe { libc::openat(dir.as_raw_fd(), cname.as_ptr(), flags) };
             if fd < 0 {
                 return Err(io::Error::last_os_error());
             }
-            // SAFETY: `fd` is a freshly opened descriptor we now own exclusively.
-            return Ok(AlignedFile::new(unsafe { File::from_raw_fd(fd) }, direct));
+            // SAFETY: `fd` is a freshly opened descriptor we now own
+            // exclusively.
+            return Ok(AlignedFile::new(
+                unsafe { File::from_raw_fd(fd) },
+                direct,
+            ));
         }
 
         let mut flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC;
@@ -278,22 +299,31 @@ fn open_extent_walk(
         }
         // SAFETY: `dir` is a valid open directory fd and `cname` is a
         // NUL-terminated C string that outlives the call.
-        let fd = unsafe { libc::openat(dir.as_raw_fd(), cname.as_ptr(), flags) };
+        let fd =
+            unsafe { libc::openat(dir.as_raw_fd(), cname.as_ptr(), flags) };
         if fd >= 0 {
-            // SAFETY: `fd` is a freshly opened descriptor we now own exclusively.
+            // SAFETY: `fd` is a freshly opened descriptor we now own
+            // exclusively.
             parents.push(replace(&mut dir, unsafe { File::from_raw_fd(fd) }));
             continue;
         }
 
         let err = io::Error::last_os_error();
         // O_DIRECTORY | O_NOFOLLOW on a symlink fails with ENOTDIR.
-        if !beneath || !matches!(err.raw_os_error(), Some(libc::ENOTDIR) | Some(libc::ELOOP)) {
+        if !beneath
+            || !matches!(
+                err.raw_os_error(),
+                Some(libc::ENOTDIR) | Some(libc::ELOOP)
+            )
+        {
             return Err(err);
         }
         let target = match read_link_at(&dir, &cname) {
             Ok(target) => target,
             // Not a symlink, so the original error stands.
-            Err(e) if e.raw_os_error() == Some(libc::EINVAL) => return Err(err),
+            Err(e) if e.raw_os_error() == Some(libc::EINVAL) => {
+                return Err(err);
+            }
             Err(e) => return Err(e),
         };
 
@@ -330,7 +360,12 @@ fn overflow_error(what: &str) -> io::Error {
 
 impl FlatVmdk {
     /// Opens a flat VMDK image from its already-open descriptor file.
-    pub(super) fn new(file: File, path: &Path, readonly: bool, direct: bool) -> io::Result<Self> {
+    pub(super) fn new(
+        file: File,
+        path: &Path,
+        readonly: bool,
+        direct: bool,
+    ) -> io::Result<Self> {
         let descriptor = VmdkDescriptor::new(&file, path)?;
 
         if descriptor.extents_list.extents.is_empty() {
@@ -368,8 +403,11 @@ impl FlatVmdk {
                 .checked_add(length)
                 .ok_or_else(|| overflow_error("extent file range"))?;
 
-            // Downgrade "RW" to read-only if the caller requested a read-only open.
-            let access = if readonly && matches!(extent.access, ExtentAccess::ReadWrite) {
+            // Downgrade "RW" to read-only if the caller requested a read-only
+            // open.
+            let access = if readonly
+                && matches!(extent.access, ExtentAccess::ReadWrite)
+            {
                 ExtentAccess::ReadOnly
             } else {
                 extent.access
@@ -433,7 +471,9 @@ impl FlatVmdk {
         self.extents
             .iter()
             .filter_map(|extent| extent.file.as_ref())
-            .map(|f| query_device_size(f.file()).map_or(0, |(_, physical)| physical))
+            .map(|f| {
+                query_device_size(f.file()).map_or(0, |(_, physical)| physical)
+            })
             .sum()
     }
 
@@ -540,12 +580,23 @@ mod tests {
         };
 
         let openat2_dir = open_dir(anchor);
-        let openat2_res = open_extent_openat2(openat2_dir.as_raw_fd(), filename, writable, direct);
+        let openat2_res = open_extent_openat2(
+            openat2_dir.as_raw_fd(),
+            filename,
+            writable,
+            direct,
+        );
 
         let walk_dir = open_dir(anchor);
         let beneath = !Path::new(filename).is_absolute();
         let walk_res = match extent_components(filename) {
-            Ok(components) => open_extent_walk(walk_dir, &components, writable, direct, beneath),
+            Ok(components) => open_extent_walk(
+                walk_dir,
+                &components,
+                writable,
+                direct,
+                beneath,
+            ),
             Err(e) => Err(e),
         };
 
@@ -581,7 +632,8 @@ mod tests {
         let base = dir.as_path();
         fs::write(base.join("disk-flat.vmdk"), b"data").unwrap();
 
-        let (openat2_res, walk_res) = open_both(base, "disk-flat.vmdk", false, false);
+        let (openat2_res, walk_res) =
+            open_both(base, "disk-flat.vmdk", false, false);
         check_openat2(&openat2_res, true);
         check_walk(&walk_res, true);
     }
@@ -596,7 +648,8 @@ mod tests {
         fs::create_dir(base.join("extents")).unwrap();
         fs::write(base.join("extents").join("s001.vmdk"), b"data").unwrap();
 
-        let (openat2_res, walk_res) = open_both(base, "extents/s001.vmdk", false, false);
+        let (openat2_res, walk_res) =
+            open_both(base, "extents/s001.vmdk", false, false);
         check_openat2(&openat2_res, true);
         check_walk(&walk_res, true);
     }
@@ -610,7 +663,8 @@ mod tests {
         fs::write(base.join("gpt_meta_head.img"), b"data").unwrap();
         let abs = base.join("gpt_meta_head.img");
 
-        let (openat2_res, walk_res) = open_both(base, abs.to_str().unwrap(), false, false);
+        let (openat2_res, walk_res) =
+            open_both(base, abs.to_str().unwrap(), false, false);
         check_openat2(&openat2_res, true);
         check_walk(&walk_res, true);
     }
@@ -620,7 +674,8 @@ mod tests {
         use vmm_sys_util::tempdir::TempDir;
 
         let desc_dir = TempDir::new_with_prefix("/tmp/vmdk-desc-test").unwrap();
-        let layer_dir = TempDir::new_with_prefix("/tmp/vmdk-layer-test").unwrap();
+        let layer_dir =
+            TempDir::new_with_prefix("/tmp/vmdk-layer-test").unwrap();
         fs::write(layer_dir.as_path().join("layer.erofs"), b"data").unwrap();
         let abs = layer_dir.as_path().join("layer.erofs");
 
@@ -644,7 +699,8 @@ mod tests {
         fs::write(&target, b"secret").unwrap();
         symlink(&target, base.join("disk-flat.vmdk")).unwrap();
 
-        let (openat2_res, walk_res) = open_both(base, "disk-flat.vmdk", true, false);
+        let (openat2_res, walk_res) =
+            open_both(base, "disk-flat.vmdk", true, false);
         check_openat2(&openat2_res, false);
         check_walk(&walk_res, false);
     }
@@ -656,14 +712,16 @@ mod tests {
         use vmm_sys_util::tempdir::TempDir;
 
         // Even for absolute paths, the extent file itself may not be a symlink.
-        let dir = TempDir::new_with_prefix("/tmp/vmdk-abs-finalsym-test").unwrap();
+        let dir =
+            TempDir::new_with_prefix("/tmp/vmdk-abs-finalsym-test").unwrap();
         let base = dir.as_path();
         let target = base.join("target-secret");
         fs::write(&target, b"secret").unwrap();
         let link = base.join("extent-link.vmdk");
         symlink(&target, &link).unwrap();
 
-        let (openat2_res, walk_res) = open_both(base, link.to_str().unwrap(), true, false);
+        let (openat2_res, walk_res) =
+            open_both(base, link.to_str().unwrap(), true, false);
         check_openat2(&openat2_res, false);
         check_walk(&walk_res, false);
     }
@@ -676,13 +734,15 @@ mod tests {
 
         // `latest -> v1` stays beneath the descriptor directory, so both
         // implementations must follow it, as RESOLVE_BENEATH does.
-        let dir = TempDir::new_with_prefix("/tmp/vmdk-rel-intree-test").unwrap();
+        let dir =
+            TempDir::new_with_prefix("/tmp/vmdk-rel-intree-test").unwrap();
         let base = dir.as_path();
         fs::create_dir(base.join("v1")).unwrap();
         fs::write(base.join("v1").join("disk1.vmdk"), b"data").unwrap();
         symlink("v1", base.join("latest")).unwrap();
 
-        let (openat2_res, walk_res) = open_both(base, "latest/disk1.vmdk", false, false);
+        let (openat2_res, walk_res) =
+            open_both(base, "latest/disk1.vmdk", false, false);
         check_openat2(&openat2_res, true);
         check_walk(&walk_res, true);
     }
@@ -696,7 +756,8 @@ mod tests {
         let real = TempDir::new_with_prefix("/tmp/vmdk-realbase-test").unwrap();
         fs::write(real.as_path().join("s001.vmdk"), b"data").unwrap();
 
-        let link_parent = TempDir::new_with_prefix("/tmp/vmdk-linkbase-test").unwrap();
+        let link_parent =
+            TempDir::new_with_prefix("/tmp/vmdk-linkbase-test").unwrap();
         let base_link = link_parent.as_path().join("base");
         symlink(real.as_path(), &base_link).unwrap();
 
@@ -715,7 +776,8 @@ mod tests {
 
         use vmm_sys_util::tempdir::TempDir;
 
-        let outside = TempDir::new_with_prefix("/tmp/vmdk-escape-outside").unwrap();
+        let outside =
+            TempDir::new_with_prefix("/tmp/vmdk-escape-outside").unwrap();
         fs::write(outside.as_path().join("s001.vmdk"), b"secret").unwrap();
 
         let dir = TempDir::new_with_prefix("/tmp/vmdk-escape-anchor").unwrap();
@@ -723,7 +785,12 @@ mod tests {
         symlink(outside.as_path(), base.join("sub")).unwrap();
 
         let anchor = open_dir(base);
-        let res = open_extent_openat2(anchor.as_raw_fd(), "sub/s001.vmdk", false, false);
+        let res = open_extent_openat2(
+            anchor.as_raw_fd(),
+            "sub/s001.vmdk",
+            false,
+            false,
+        );
         check_openat2(&res, false);
     }
 
@@ -735,15 +802,18 @@ mod tests {
 
         // An absolute path may likewise traverse a symlinked intermediate
         // directory (common in container deployments).
-        let real = TempDir::new_with_prefix("/tmp/vmdk-abs-realdir-test").unwrap();
+        let real =
+            TempDir::new_with_prefix("/tmp/vmdk-abs-realdir-test").unwrap();
         fs::write(real.as_path().join("layer.erofs"), b"data").unwrap();
 
-        let dir = TempDir::new_with_prefix("/tmp/vmdk-abs-linkdir-test").unwrap();
+        let dir =
+            TempDir::new_with_prefix("/tmp/vmdk-abs-linkdir-test").unwrap();
         let base = dir.as_path();
         symlink(real.as_path(), base.join("link")).unwrap();
 
         let via_symlink = base.join("link").join("layer.erofs");
-        let (openat2_res, walk_res) = open_both(base, via_symlink.to_str().unwrap(), false, false);
+        let (openat2_res, walk_res) =
+            open_both(base, via_symlink.to_str().unwrap(), false, false);
         check_openat2(&openat2_res, true);
         check_walk(&walk_res, true);
     }
@@ -752,7 +822,8 @@ mod tests {
     fn open_extent_rejects_relative_traversal() {
         use vmm_sys_util::tempdir::TempDir;
 
-        let outer = TempDir::new_with_prefix("/tmp/vmdk-traversal-test").unwrap();
+        let outer =
+            TempDir::new_with_prefix("/tmp/vmdk-traversal-test").unwrap();
         fs::write(outer.as_path().join("escape.vmdk"), b"secret").unwrap();
         let base = outer.as_path().join("descriptor-dir");
         fs::create_dir(&base).unwrap();
@@ -768,7 +839,9 @@ mod tests {
             check_walk(&walk_res, false);
         }
 
-        let err = open_extent(base.to_str().unwrap(), "../escape.vmdk", true, false).unwrap_err();
+        let err =
+            open_extent(base.to_str().unwrap(), "../escape.vmdk", true, false)
+                .unwrap_err();
         assert_eq!(
             err.raw_os_error(),
             Some(libc::EXDEV),
@@ -782,10 +855,12 @@ mod tests {
 
         use vmm_sys_util::tempdir::TempDir;
 
-        let outside = TempDir::new_with_prefix("/tmp/vmdk-walk-escape-outside").unwrap();
+        let outside =
+            TempDir::new_with_prefix("/tmp/vmdk-walk-escape-outside").unwrap();
         fs::write(outside.as_path().join("s001.vmdk"), b"secret").unwrap();
 
-        let dir = TempDir::new_with_prefix("/tmp/vmdk-walk-escape-anchor").unwrap();
+        let dir =
+            TempDir::new_with_prefix("/tmp/vmdk-walk-escape-anchor").unwrap();
         let base = dir.as_path();
         symlink(outside.as_path(), base.join("sub")).unwrap();
 

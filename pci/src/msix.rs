@@ -3,19 +3,29 @@
 // SPDX-License-Identifier: Apache-2.0 OR BSD-3-Clause
 //
 
+use std::io;
+use std::result;
 use std::sync::Arc;
-use std::{io, result};
 
-use log::{debug, error};
-use serde::{Deserialize, Serialize};
+use log::debug;
+use log::error;
+use serde::Deserialize;
+use serde::Serialize;
 use thiserror::Error;
-use vm_device::interrupt::{
-    InterruptIndex, InterruptSourceConfig, InterruptSourceGroup, MsiIrqSourceConfig,
-};
-use vm_migration::{ComponentError, Pausable, Snapshot, Snapshottable};
-use zerocopy::{FromBytes, Immutable, IntoBytes};
+use vm_device::interrupt::InterruptIndex;
+use vm_device::interrupt::InterruptSourceConfig;
+use vm_device::interrupt::InterruptSourceGroup;
+use vm_device::interrupt::MsiIrqSourceConfig;
+use vm_migration::ComponentError;
+use vm_migration::Pausable;
+use vm_migration::Snapshot;
+use vm_migration::Snapshottable;
+use zerocopy::FromBytes;
+use zerocopy::Immutable;
+use zerocopy::IntoBytes;
 
-use crate::{PciCapability, PciCapabilityId};
+use crate::PciCapability;
+use crate::PciCapabilityId;
 
 const MAX_MSIX_VECTORS_PER_DEVICE: u16 = 2048;
 const MSIX_TABLE_ENTRIES_MODULO: u64 = 16;
@@ -89,9 +99,12 @@ impl MsixConfig {
     ) -> result::Result<Self, Error> {
         assert!(msix_vectors <= MAX_MSIX_VECTORS_PER_DEVICE);
 
-        let (table_entries, pba_entries, masked, enabled) = if let Some(state) = state {
+        let (table_entries, pba_entries, masked, enabled) = if let Some(state) =
+            state
+        {
             if state.enabled && !state.masked {
-                for (idx, table_entry) in state.table_entries.iter().enumerate() {
+                for (idx, table_entry) in state.table_entries.iter().enumerate()
+                {
                     if table_entry.masked() {
                         continue;
                     }
@@ -128,7 +141,8 @@ impl MsixConfig {
             let mut table_entries: Vec<MsixTableEntry> = Vec::new();
             table_entries.resize_with(msix_vectors as usize, Default::default);
             let mut pba_entries: Vec<u64> = Vec::new();
-            let num_pba_entries: usize = ((msix_vectors as usize) / BITS_PER_PBA_ENTRY) + 1;
+            let num_pba_entries: usize =
+                ((msix_vectors as usize) / BITS_PER_PBA_ENTRY) + 1;
             pba_entries.resize_with(num_pba_entries, Default::default);
 
             (table_entries, pba_entries, true, false)
@@ -172,7 +186,8 @@ impl MsixConfig {
         if old_masked != self.masked || old_enabled != self.enabled {
             if self.enabled && !self.masked {
                 debug!("MSI-X enabled for device 0x{:x}", self.devid);
-                for (idx, table_entry) in self.table_entries.iter().enumerate() {
+                for (idx, table_entry) in self.table_entries.iter().enumerate()
+                {
                     let config = MsiIrqSourceConfig {
                         high_addr: table_entry.msg_addr_hi,
                         low_addr: table_entry.msg_addr_lo,
@@ -202,7 +217,8 @@ impl MsixConfig {
         // pending MSI-X message to inject, given that the vector is not
         // masked.
         if old_masked && !self.masked {
-            for (index, entry) in self.table_entries.clone().iter().enumerate() {
+            for (index, entry) in self.table_entries.clone().iter().enumerate()
+            {
                 if !entry.masked() && self.get_pba_bit(index as u16) == 1 {
                     self.inject_msix_and_clear_pba(index);
                 }
@@ -292,7 +308,9 @@ impl MsixConfig {
 
         match data.len() {
             4 => {
-                let value = u32::from_le_bytes(*data.as_array().expect("data should be 4 bytes"));
+                let value = u32::from_le_bytes(
+                    *data.as_array().expect("data should be 4 bytes"),
+                );
                 match modulo_offset {
                     0x0 => self.table_entries[index].msg_addr_lo = value,
                     0x4 => self.table_entries[index].msg_addr_hi = value,
@@ -306,15 +324,21 @@ impl MsixConfig {
                 debug!("MSI_W TABLE offset 0x{offset:x} data 0x{value:x}");
             }
             8 => {
-                let value = u64::from_le_bytes(*data.as_array().expect("data should be 8 bytes"));
+                let value = u64::from_le_bytes(
+                    *data.as_array().expect("data should be 8 bytes"),
+                );
                 match modulo_offset {
                     0x0 => {
-                        self.table_entries[index].msg_addr_lo = (value & 0xffff_ffffu64) as u32;
-                        self.table_entries[index].msg_addr_hi = (value >> 32) as u32;
+                        self.table_entries[index].msg_addr_lo =
+                            (value & 0xffff_ffffu64) as u32;
+                        self.table_entries[index].msg_addr_hi =
+                            (value >> 32) as u32;
                     }
                     0x8 => {
-                        self.table_entries[index].msg_data = (value & 0xffff_ffffu64) as u32;
-                        self.table_entries[index].vector_ctl = (value >> 32) as u32;
+                        self.table_entries[index].msg_data =
+                            (value & 0xffff_ffffu64) as u32;
+                        self.table_entries[index].vector_ctl =
+                            (value >> 32) as u32;
                     }
                     _ => debug!("invalid offset"),
                 }
@@ -333,8 +357,8 @@ impl MsixConfig {
 
         // Update interrupt routes
         // Optimisation: only update routes if the entry is not masked;
-        // this is safe because if the entry is masked (starts masked as per spec)
-        // in the table then it won't be triggered. (See: #4273)
+        // this is safe because if the entry is masked (starts masked as per
+        // spec) in the table then it won't be triggered. (See: #4273)
         if self.enabled && !self.masked && !table_entry.masked() {
             let config = MsiIrqSourceConfig {
                 high_addr: table_entry.msg_addr_hi,
@@ -479,7 +503,16 @@ impl Snapshottable for MsixConfig {
 }
 
 #[repr(C, packed)]
-#[derive(Clone, Copy, Default, Serialize, Deserialize, FromBytes, Immutable, IntoBytes)]
+#[derive(
+    Clone,
+    Copy,
+    Default,
+    Serialize,
+    Deserialize,
+    FromBytes,
+    Immutable,
+    IntoBytes,
+)]
 pub struct MsixCap {
     // Message Control Register
     //   10-0:  MSI-X Table size
@@ -522,13 +555,15 @@ impl MsixCap {
 
         MsixCap {
             msg_ctl,
-            table: (table_off & 0xffff_fff8u32) | u32::from(table_pci_bar & 0x7u8),
+            table: (table_off & 0xffff_fff8u32)
+                | u32::from(table_pci_bar & 0x7u8),
             pba: (pba_off & 0xffff_fff8u32) | u32::from(pba_pci_bar & 0x7u8),
         }
     }
 
     pub fn set_msg_ctl(&mut self, data: u16) {
-        self.msg_ctl = (self.msg_ctl & !(FUNCTION_MASK_MASK | MSIX_ENABLE_MASK))
+        self.msg_ctl = (self.msg_ctl
+            & !(FUNCTION_MASK_MASK | MSIX_ENABLE_MASK))
             | (data & (FUNCTION_MASK_MASK | MSIX_ENABLE_MASK));
     }
 
@@ -596,7 +631,10 @@ mod tests {
             unreachable!()
         }
 
-        fn notifier(&self, _index: InterruptIndex) -> io::Result<Option<EventFd>> {
+        fn notifier(
+            &self,
+            _index: InterruptIndex,
+        ) -> io::Result<Option<EventFd>> {
             unreachable!()
         }
 
@@ -639,7 +677,10 @@ mod tests {
             let mut expected = config.pba_entries.clone();
             expected[index] = !mask;
             config.set_pba_bit(vector, true);
-            assert_eq!(config.pba_entries, expected, "Clearing vector {vector}");
+            assert_eq!(
+                config.pba_entries, expected,
+                "Clearing vector {vector}"
+            );
         }
     }
 }

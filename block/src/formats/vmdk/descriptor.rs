@@ -12,7 +12,8 @@ use std::fs::File;
 use std::io;
 use std::os::unix::fs::FileExt;
 use std::path::Path;
-use std::str::{FromStr, Lines};
+use std::str::FromStr;
+use std::str::Lines;
 
 use crate::AlignedFile;
 
@@ -171,7 +172,9 @@ fn read_descriptor(file: &File) -> io::Result<String> {
     })
 }
 
-fn parse_header<'a>(lines: &mut Lines<'a>) -> io::Result<(VmdkDescriptorHeader, &'a str)> {
+fn parse_header<'a>(
+    lines: &mut Lines<'a>,
+) -> io::Result<(VmdkDescriptorHeader, &'a str)> {
     let header_line = lines.next().unwrap_or_default();
 
     // Reject actual disk data (or an embedded descriptor, which is
@@ -179,7 +182,9 @@ fn parse_header<'a>(lines: &mut Lines<'a>) -> io::Result<(VmdkDescriptorHeader, 
     if header_line.trim_end() != VMDK_DESCRIPTOR_HEADER {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("Not a VMDK descriptor file: missing header: {header_line}"),
+            format!(
+                "Not a VMDK descriptor file: missing header: {header_line}"
+            ),
         ));
     }
 
@@ -194,7 +199,8 @@ fn parse_header<'a>(lines: &mut Lines<'a>) -> io::Result<(VmdkDescriptorHeader, 
         }
         let parts: Vec<&str> = line.split('=').map(|s| s.trim()).collect();
         if parts.len() == 2 && parts[0] == "createType" {
-            // Tools such as qemu-img quote the value, strip quotes for comparison.
+            // Tools such as qemu-img quote the value, strip quotes for
+            // comparison.
             header.create_type = match parts[1].trim_matches('"') {
                 "monolithicFlat" => VMDKDiskType::MonolithicFlat,
                 "twoGbMaxExtentFlat" => VMDKDiskType::TwoGbMaxExtentFlat,
@@ -323,13 +329,18 @@ mod tests {
         Ok((header, last.to_string()))
     }
 
-    fn parse_body(last_comment: &str, body: &str) -> io::Result<VmdkDescriptorExtents> {
+    fn parse_body(
+        last_comment: &str,
+        body: &str,
+    ) -> io::Result<VmdkDescriptorExtents> {
         let mut lines = body.lines();
         parse_extents(&mut lines, last_comment)
     }
 
     // Two-stage parse, as `VmdkDescriptor::new` chains it.
-    fn parse_full(input: &str) -> io::Result<(VmdkDescriptorHeader, VmdkDescriptorExtents)> {
+    fn parse_full(
+        input: &str,
+    ) -> io::Result<(VmdkDescriptorHeader, VmdkDescriptorExtents)> {
         let mut lines = input.lines();
         let (header, last) = parse_header(&mut lines)?;
         let extents = parse_extents(&mut lines, last)?;
@@ -357,7 +368,10 @@ mod tests {
 
     #[test]
     fn new_is_unaffected_by_shared_file_offset() {
-        use std::io::{Read, Seek, SeekFrom, Write};
+        use std::io::Read;
+        use std::io::Seek;
+        use std::io::SeekFrom;
+        use std::io::Write;
 
         use vmm_sys_util::tempfile::TempFile;
 

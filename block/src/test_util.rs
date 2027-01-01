@@ -4,30 +4,44 @@
 
 //! Shared helpers for block unit tests.
 
-use std::ffi::{OsStr, OsString};
+use std::env;
+use std::ffi::OsStr;
+use std::ffi::OsString;
 use std::fs::OpenOptions;
 use std::os::unix::fs::OpenOptionsExt;
 use std::process::Command;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
-use std::{env, thread};
+use std::thread;
+use std::time::Duration;
+use std::time::Instant;
 
-use virtio_bindings::virtio_blk::{
-    VIRTIO_BLK_T_DISCARD, VIRTIO_BLK_T_FLUSH, VIRTIO_BLK_T_IN, VIRTIO_BLK_T_OUT,
-    VIRTIO_BLK_T_WRITE_ZEROES,
-};
-use virtio_bindings::virtio_ring::{VRING_DESC_F_NEXT, VRING_DESC_F_WRITE};
+use virtio_bindings::virtio_blk::VIRTIO_BLK_T_DISCARD;
+use virtio_bindings::virtio_blk::VIRTIO_BLK_T_FLUSH;
+use virtio_bindings::virtio_blk::VIRTIO_BLK_T_IN;
+use virtio_bindings::virtio_blk::VIRTIO_BLK_T_OUT;
+use virtio_bindings::virtio_blk::VIRTIO_BLK_T_WRITE_ZEROES;
+use virtio_bindings::virtio_ring::VRING_DESC_F_NEXT;
+use virtio_bindings::virtio_ring::VRING_DESC_F_WRITE;
 use virtio_queue::QueueT;
-use vm_memory::{Bytes, GuestAddress, GuestAddressSpace, GuestMemoryAtomic, GuestMemoryMmap};
+use vm_memory::Bytes;
+use vm_memory::GuestAddress;
+use vm_memory::GuestAddressSpace;
+use vm_memory::GuestMemoryAtomic;
+use vm_memory::GuestMemoryMmap;
 use vm_virtio::queue::testing::VirtQueue;
 use vmm_sys_util::tempdir::TempDir;
 use vmm_sys_util::tempfile::TempFile;
 
 use self::shared::QemuImgCommand;
+use crate::DiskTopology;
+use crate::ImageType;
+use crate::Request;
+use crate::SECTOR_SIZE;
 use crate::aligned_buffer::AlignedBuffer;
-use crate::async_io::{AsyncIo, AsyncIoCompletion};
-use crate::factory::{DiskOpenOptions, open_disk};
-use crate::{DiskTopology, ImageType, Request, SECTOR_SIZE};
+use crate::async_io::AsyncIo;
+use crate::async_io::AsyncIoCompletion;
+use crate::factory::DiskOpenOptions;
+use crate::factory::open_disk;
 
 #[path = "../../cloud-hypervisor/tests/common/mod.rs"]
 pub mod shared;
@@ -110,7 +124,13 @@ pub(crate) fn execute_virtio_blk_request(
     let mut request = request.unwrap();
     request.may_unmap = request_type == VIRTIO_BLK_T_WRITE_ZEROES;
     let result = request
-        .execute_async(Arc::clone(mem), disk_size / SECTOR_SIZE, io, &[], user_data)
+        .execute_async(
+            Arc::clone(mem),
+            disk_size / SECTOR_SIZE,
+            io,
+            &[],
+            user_data,
+        )
         .unwrap();
     assert!(result.async_complete);
     if let Some(operation) = result.batch_request {
@@ -205,7 +225,11 @@ macro_rules! require_direct_io {
 
 pub(crate) use require_direct_io;
 
-pub(crate) fn check_direct_io_4k(image_type: ImageType, format: &str, format_options: &str) {
+pub(crate) fn check_direct_io_4k(
+    image_type: ImageType,
+    format: &str,
+    format_options: &str,
+) {
     require_direct_io!();
     check_aligned_io_4k(image_type, format, format_options, IoMode::Direct);
 }
@@ -263,7 +287,9 @@ pub(crate) fn check_aligned_io_4k(
     let disk_size = disk.logical_size().unwrap();
     let mut io = disk.create_async_io(4).unwrap();
     let payload = GuestAddress(0xa000);
-    let mem = Arc::new(GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x12000)]).unwrap());
+    let mem = Arc::new(
+        GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x12000)]).unwrap(),
+    );
     let pattern = vec![0xA5; LENGTH];
     mem.write_slice(&pattern, payload).unwrap();
     execute_virtio_blk_request(

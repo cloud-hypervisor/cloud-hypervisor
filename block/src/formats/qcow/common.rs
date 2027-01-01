@@ -16,9 +16,14 @@ use std::sync::Arc;
 use vmm_sys_util::write_zeroes::PunchHole;
 
 use super::decoder::Decoder;
-use super::metadata::{BackingRead, ClusterReadMapping, DeallocAction, QcowMetadata};
+use super::metadata::BackingRead;
+use super::metadata::ClusterReadMapping;
+use super::metadata::DeallocAction;
+use super::metadata::QcowMetadata;
 use super::qcow_raw_file::QcowRawFile;
-use crate::async_io::{AsyncIoError, AsyncIoOperation, AsyncIoResult};
+use crate::async_io::AsyncIoError;
+use crate::async_io::AsyncIoOperation;
+use crate::async_io::AsyncIoResult;
 
 /// Decompress a full QCOW2 cluster from compressed data.
 ///
@@ -85,7 +90,9 @@ pub(super) fn deallocate_range_result(
         .and_then(|actions| {
             let mut first_error = None;
             for action in &actions {
-                if let Err(e) = apply_dealloc_action(metadata, data_file, action) {
+                if let Err(e) =
+                    apply_dealloc_action(metadata, data_file, action)
+                {
                     first_error.get_or_insert(e);
                 }
             }
@@ -149,13 +156,15 @@ pub(super) fn scatter_read_sync(
     cluster_size: u64,
     decoder: &dyn Decoder,
 ) -> AsyncIoResult<()> {
-    if let [ClusterReadMapping::Allocated { offset, length }] = mappings.as_slice()
+    if let [ClusterReadMapping::Allocated { offset, length }] =
+        mappings.as_slice()
         && op.is_read()
         && *length as usize == op.total_len()
     {
         // SAFETY: the iovecs come from op, which owns the destination
         // memory for the duration of this call.
-        let n = unsafe { data_file.file().read_vectored_at(op.iovecs(), *offset) };
+        let n =
+            unsafe { data_file.file().read_vectored_at(op.iovecs(), *offset) };
         if matches!(n, Ok(n) if n == op.total_len()) {
             return Ok(());
         }
@@ -194,8 +203,12 @@ pub(super) fn scatter_read_sync(
                     .file()
                     .read_exact_at(&mut compressed, host_offset)
                     .map_err(AsyncIoError::ReadVectored)?;
-                let decompressed = decompress_cluster(&compressed, cluster_size as usize, decoder)
-                    .map_err(AsyncIoError::ReadVectored)?;
+                let decompressed = decompress_cluster(
+                    &compressed,
+                    cluster_size as usize,
+                    decoder,
+                )
+                .map_err(AsyncIoError::ReadVectored)?;
                 op.write_bytes_at(
                     buf_offset,
                     &decompressed[cluster_offset..cluster_offset + length],
@@ -224,9 +237,12 @@ pub(super) fn scatter_read_sync(
 
 #[cfg(test)]
 mod tests {
-    use std::io::{self, Write};
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Arc, Mutex};
+    use std::io::Write;
+    use std::io::{self};
+    use std::sync::Arc;
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::Ordering;
 
     use flate2::Compression;
     use flate2::write::DeflateEncoder;
@@ -234,30 +250,38 @@ mod tests {
 
     use super::super::QcowDisk;
     use super::super::decoder::ZlibDecoder;
-    use super::super::metadata::{BackingRead, ClusterReadMapping};
+    use super::super::metadata::BackingRead;
+    use super::super::metadata::ClusterReadMapping;
     use super::super::qcow_raw_file::QcowRawFile;
     use super::super::test_util::TestImage;
-    use super::{cow_write_sync, decompress_cluster, scatter_read_sync};
+    use super::cow_write_sync;
+    use super::decompress_cluster;
+    use super::scatter_read_sync;
     use crate::aligned_file::AlignedFile;
-    use crate::async_io::{AsyncIoOperation, OwnedIoBuffer};
+    use crate::async_io::AsyncIoOperation;
+    use crate::async_io::OwnedIoBuffer;
 
     #[test]
     fn test_decompress_cluster() {
         let cluster_size = 65536;
         let original: Vec<u8> = (0..=255).cycle().take(cluster_size).collect();
 
-        let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());
+        let mut encoder =
+            DeflateEncoder::new(Vec::new(), Compression::default());
         encoder.write_all(&original).unwrap();
         let compressed = encoder.finish().unwrap();
 
-        let result = decompress_cluster(&compressed, cluster_size, &ZlibDecoder {}).unwrap();
+        let result =
+            decompress_cluster(&compressed, cluster_size, &ZlibDecoder {})
+                .unwrap();
         assert_eq!(result, original);
     }
 
     #[test]
     fn test_decompress_cluster_corrupt_input() {
         let corrupt = vec![0xffu8; 64];
-        let err = decompress_cluster(&corrupt, 65536, &ZlibDecoder {}).unwrap_err();
+        let err =
+            decompress_cluster(&corrupt, 65536, &ZlibDecoder {}).unwrap_err();
         assert_eq!(err.raw_os_error(), Some(libc::EIO));
     }
 
@@ -269,18 +293,30 @@ mod tests {
         tmp.as_file().write_all(&src).unwrap();
         tmp.as_file().sync_all().unwrap();
 
-        let aligned = AlignedFile::new(tmp.as_file().try_clone().unwrap(), false);
+        let aligned =
+            AlignedFile::new(tmp.as_file().try_clone().unwrap(), false);
         let data_file = QcowRawFile::from(aligned, 65536, 16).unwrap();
 
-        let mut op = AsyncIoOperation::read_to_vec(0, OwnedIoBuffer::from_vec(vec![0u8; 200]), 1);
+        let mut op = AsyncIoOperation::read_to_vec(
+            0,
+            OwnedIoBuffer::from_vec(vec![0u8; 200]),
+            1,
+        );
         let mappings = vec![ClusterReadMapping::Allocated {
             offset: 0,
             length: 200,
         }];
 
         assert!(
-            scatter_read_sync(mappings, &mut op, &data_file, &None, 65536, &ZlibDecoder {})
-                .is_err()
+            scatter_read_sync(
+                mappings,
+                &mut op,
+                &data_file,
+                &None,
+                65536,
+                &ZlibDecoder {}
+            )
+            .is_err()
         );
     }
 
@@ -292,11 +328,15 @@ mod tests {
         tmp.as_file().write_all(&src).unwrap();
         tmp.as_file().sync_all().unwrap();
 
-        let aligned = AlignedFile::new(tmp.as_file().try_clone().unwrap(), false);
+        let aligned =
+            AlignedFile::new(tmp.as_file().try_clone().unwrap(), false);
         let data_file = QcowRawFile::from(aligned, cluster as u64, 16).unwrap();
 
-        let mut op =
-            AsyncIoOperation::read_to_vec(0, OwnedIoBuffer::from_vec(vec![0u8; cluster]), 1);
+        let mut op = AsyncIoOperation::read_to_vec(
+            0,
+            OwnedIoBuffer::from_vec(vec![0u8; cluster]),
+            1,
+        );
         let mappings = vec![ClusterReadMapping::Allocated {
             offset: 0,
             length: cluster as u64,
@@ -369,14 +409,24 @@ mod tests {
                 OwnedIoBuffer::from_vec(data),
                 1,
             );
-            cow_write_sync(address, &op, self.disk.metadata(), &self.backing, CLUSTER).unwrap();
+            cow_write_sync(
+                address,
+                &op,
+                self.disk.metadata(),
+                &self.backing,
+                CLUSTER,
+            )
+            .unwrap();
         }
 
         fn backing_reads(&self) -> usize {
             self.counting.reads.load(Ordering::Relaxed)
         }
 
-        fn during_next_backing_read(&self, hook: impl FnOnce() + Send + 'static) {
+        fn during_next_backing_read(
+            &self,
+            hook: impl FnOnce() + Send + 'static,
+        ) {
             *self.counting.hook.lock().unwrap() = Some(Box::new(hook));
         }
 
@@ -421,7 +471,8 @@ mod tests {
         overlay.write(CLUSTER, vec![0x33; CLUSTER as usize]);
         assert_eq!(overlay.backing_reads(), 1);
 
-        // Tail of the allocated cluster 1 and head of the unallocated cluster 2.
+        // Tail of the allocated cluster 1 and head of the unallocated cluster
+        // 2.
         overlay.write(2 * CLUSTER - 4096, vec![0x44; 8192]);
         assert_eq!(overlay.backing_reads(), 2);
 
@@ -445,7 +496,13 @@ mod tests {
         overlay
             .disk
             .metadata()
-            .deallocate_bytes(0, CLUSTER as usize, true, true, overlay.backing.as_deref())
+            .deallocate_bytes(
+                0,
+                CLUSTER as usize,
+                true,
+                true,
+                overlay.backing.as_deref(),
+            )
             .unwrap();
         overlay.write(4096, vec![0x11; 4096]);
         assert_eq!(overlay.backing_reads(), 0);
@@ -460,7 +517,8 @@ mod tests {
     fn backing_data_is_dropped_if_the_cluster_is_allocated_meanwhile() {
         let overlay = Overlay::new();
 
-        // Another queue writes the whole cluster while the backing file is read.
+        // Another queue writes the whole cluster while the backing file is
+        // read.
         let metadata = Arc::clone(&overlay.disk.metadata);
         overlay.during_next_backing_read(move || {
             assert!(
@@ -483,7 +541,8 @@ mod tests {
     fn backing_data_is_dropped_if_the_cluster_is_zeroed_meanwhile() {
         let overlay = Overlay::new();
 
-        // Another queue zeroes the whole cluster while the backing file is read.
+        // Another queue zeroes the whole cluster while the backing file is
+        // read.
         let metadata = Arc::clone(&overlay.disk.metadata);
         let backing = overlay.backing.clone();
         overlay.during_next_backing_read(move || {
@@ -492,7 +551,13 @@ mod tests {
                 "the backing file must be read without the metadata lock"
             );
             metadata
-                .deallocate_bytes(0, CLUSTER as usize, true, true, backing.as_deref())
+                .deallocate_bytes(
+                    0,
+                    CLUSTER as usize,
+                    true,
+                    true,
+                    backing.as_deref(),
+                )
                 .unwrap();
         });
         overlay.write(4096, vec![0x11; 4096]);

@@ -56,7 +56,9 @@ impl PageMap {
                 }
                 let index = page + i as u64;
                 match ranges.last_mut() {
-                    Some(last) if index - last.end <= merge_gap => last.end = index + 1,
+                    Some(last) if index - last.end <= merge_gap => {
+                        last.end = index + 1
+                    }
                     _ => ranges.push(index..index + 1),
                 }
             }
@@ -79,8 +81,10 @@ fn is_private(entry: u64) -> bool {
 mod tests {
     use std::io::Write;
 
+    use vm_memory::Bytes;
+    use vm_memory::MmapRegion;
+    use vm_memory::VolatileMemory;
     use vm_memory::guest_memory::FileOffset;
-    use vm_memory::{Bytes, MmapRegion, VolatileMemory};
 
     use super::*;
 

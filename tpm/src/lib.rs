@@ -315,7 +315,9 @@ impl Ptm for PtmSetBufferSize {
                 expected: expected_len,
             });
         }
-        self.set_result_code(u32::from_be_bytes(*buf[0..4].as_array().unwrap()));
+        self.set_result_code(u32::from_be_bytes(
+            *buf[0..4].as_array().unwrap(),
+        ));
 
         let bufsize = &buf[4..8];
         self.resp.bufsize = u32::from_be_bytes(*bufsize.as_array().unwrap());
@@ -367,7 +369,7 @@ mod tests {
         Ok(())
     }
     #[test]
-    /*PtmInit Testing */
+    /* PtmInit Testing */
     fn test_ptminit() -> Result<()> {
         let mut init: PtmInit = PtmInit::new();
         init.init_flags = 0x1;

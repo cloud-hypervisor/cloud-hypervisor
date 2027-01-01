@@ -16,13 +16,20 @@ use std::io;
 use std::os::unix::io::AsRawFd;
 use std::path::Path;
 
-pub use descriptor::{has_descriptor_header, is_flat_vmdk};
+pub use descriptor::has_descriptor_header;
+pub use descriptor::is_flat_vmdk;
 
 use self::engine_sync::FlatVmdkSync;
 use self::flat::FlatVmdk;
-use crate::async_io::{AsyncIo, BorrowedDiskFd, DiskFileError};
-use crate::error::{BlockError, BlockErrorKind, BlockResult, ErrorOp};
-use crate::{DiskTopology, disk_file};
+use crate::DiskTopology;
+use crate::async_io::AsyncIo;
+use crate::async_io::BorrowedDiskFd;
+use crate::async_io::DiskFileError;
+use crate::disk_file;
+use crate::error::BlockError;
+use crate::error::BlockErrorKind;
+use crate::error::BlockResult;
+use crate::error::ErrorOp;
 
 #[derive(Debug)]
 pub struct VmdkDisk {
@@ -31,7 +38,12 @@ pub struct VmdkDisk {
 
 impl VmdkDisk {
     /// Builds a Flat VMDK disk backend.
-    pub fn new(file: File, path: &Path, readonly: bool, direct: bool) -> Result<Self, BlockError> {
+    pub fn new(
+        file: File,
+        path: &Path,
+        readonly: bool,
+        direct: bool,
+    ) -> Result<Self, BlockError> {
         let inner = FlatVmdk::new(file, path, readonly, direct)?;
         Ok(VmdkDisk { inner })
     }
@@ -71,7 +83,9 @@ impl disk_file::Resizable for VmdkDisk {
     fn resize(&mut self, _size: u64) -> BlockResult<()> {
         Err(BlockError::new(
             BlockErrorKind::UnsupportedFeature,
-            DiskFileError::ResizeError(io::Error::other("resize not supported for flat VMDK")),
+            DiskFileError::ResizeError(io::Error::other(
+                "resize not supported for flat VMDK",
+            )),
         )
         .with_op(ErrorOp::Resize))
     }
@@ -86,9 +100,12 @@ impl disk_file::AsyncDiskFile for VmdkDisk {
         }))
     }
 
-    fn create_async_io(&self, ring_depth: u32) -> BlockResult<Box<dyn AsyncIo>> {
-        // VMDK provides a synchronous, extent-aware worker, so the io_uring ring
-        // depth is unused here.
+    fn create_async_io(
+        &self,
+        ring_depth: u32,
+    ) -> BlockResult<Box<dyn AsyncIo>> {
+        // VMDK provides a synchronous, extent-aware worker, so the io_uring
+        // ring depth is unused here.
         let _ = ring_depth;
 
         Ok(Box::new(FlatVmdkSync::new(
@@ -108,28 +125,43 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
 
-    use virtio_bindings::virtio_blk::{VIRTIO_BLK_T_FLUSH, VIRTIO_BLK_T_OUT};
-    use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
+    use virtio_bindings::virtio_blk::VIRTIO_BLK_T_FLUSH;
+    use virtio_bindings::virtio_blk::VIRTIO_BLK_T_OUT;
+    use vm_memory::Bytes;
+    use vm_memory::GuestAddress;
+    use vm_memory::GuestMemoryMmap;
     use vmm_sys_util::tempdir::TempDir;
 
     use super::*;
     use crate::ImageType;
-    use crate::async_io::{AsyncIoError, OwnedIoBuffer};
-    use crate::disk_file::{AsyncDiskFile, DiskFd, DiskSize, PhysicalSize, Resizable};
-    use crate::factory::{DiskOpenOptions, open_disk};
+    use crate::async_io::AsyncIoError;
+    use crate::async_io::OwnedIoBuffer;
+    use crate::disk_file::AsyncDiskFile;
+    use crate::disk_file::DiskFd;
+    use crate::disk_file::DiskSize;
+    use crate::disk_file::PhysicalSize;
+    use crate::disk_file::Resizable;
+    use crate::factory::DiskOpenOptions;
+    use crate::factory::open_disk;
     use crate::formats::vmdk::descriptor::ExtentAccess;
+    use crate::test_util::IoMode;
+    use crate::test_util::check_direct_io_4k;
+    use crate::test_util::execute_virtio_blk_request;
+    use crate::test_util::read_disk_data;
+    use crate::test_util::read_disk_range;
+    use crate::test_util::require_direct_io;
     use crate::test_util::shared::QemuImgCommand;
-    use crate::test_util::{
-        IoMode, check_direct_io_4k, execute_virtio_blk_request, read_disk_data, read_disk_range,
-        require_direct_io,
-    };
 
     const SECTOR: u64 = 512;
     const DATA_ADDRESS: GuestAddress = GuestAddress(0x10000);
 
     #[test]
     fn direct_io_4k_vmdk() {
-        check_direct_io_4k(ImageType::FlatVmdk, "vmdk", "subformat=monolithicFlat");
+        check_direct_io_4k(
+            ImageType::FlatVmdk,
+            "vmdk",
+            "subformat=monolithicFlat",
+        );
     }
 
     // Builds a flat VMDK in `dir`: a descriptor plus one backing data file per
@@ -174,7 +206,11 @@ mod tests {
     }
 
     // Sparse extents.
-    fn write_flat_vmdk(dir: &Path, create_type: &str, extents: &[(&str, &str, u64)]) -> PathBuf {
+    fn write_flat_vmdk(
+        dir: &Path,
+        create_type: &str,
+        extents: &[(&str, &str, u64)],
+    ) -> PathBuf {
         build_flat_vmdk(dir, create_type, extents, false)
     }
 
@@ -195,7 +231,11 @@ mod tests {
     // files are created). Used to exercise `FlatVmdk::new`'s per-extent
     // validation, whose zero-size/overflow checks all run before an extent file
     // would be opened.
-    fn write_descriptor(dir: &Path, create_type: &str, extent_lines: &[&str]) -> PathBuf {
+    fn write_descriptor(
+        dir: &Path,
+        create_type: &str,
+        extent_lines: &[&str],
+    ) -> PathBuf {
         let mut desc = String::from("# Disk DescriptorFile\n");
         desc.push_str("version=1\n");
         desc.push_str("CID=fffffffe\n");
@@ -262,7 +302,8 @@ mod tests {
         const IO_SIZE: usize = 4096;
 
         let dir = TempDir::new().unwrap();
-        let mut expected: Vec<u8> = (0..DISK_SIZE).map(|offset| (offset % 251) as u8).collect();
+        let mut expected: Vec<u8> =
+            (0..DISK_SIZE).map(|offset| (offset % 251) as u8).collect();
         let image = if split {
             fs::write(
                 dir.as_path().join("first-flat.vmdk"),
@@ -295,7 +336,11 @@ mod tests {
 
         let options = round_trip_options(&image, io_mode);
         let mem = Arc::new(
-            GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), DISK_SIZE + 0x20000)]).unwrap(),
+            GuestMemoryMmap::<()>::from_ranges(&[(
+                GuestAddress(0),
+                DISK_SIZE + 0x20000,
+            )])
+            .unwrap(),
         );
         let disk = open_disk(&options, ImageType::FlatVmdk).unwrap();
         assert_eq!(disk.logical_size().unwrap(), DISK_SIZE as u64);
@@ -309,7 +354,13 @@ mod tests {
         let payload = &mut expected[offset..offset + 2 * IO_SIZE];
         payload[..IO_SIZE].fill(0xa0);
         payload[IO_SIZE..].fill(0xb1);
-        write_and_flush(io.as_mut(), &mem, offset as u64, payload, DISK_SIZE as u64);
+        write_and_flush(
+            io.as_mut(),
+            &mem,
+            offset as u64,
+            payload,
+            DISK_SIZE as u64,
+        );
         drop(io);
         drop(disk);
 
@@ -378,8 +429,10 @@ mod tests {
         let options = round_trip_options(&image, io_mode);
         let disk_size = 3 << 30;
         let offset = BOUNDARY - IO_SIZE as u64;
-        let mem =
-            Arc::new(GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), 0x20000)]).unwrap());
+        let mem = Arc::new(
+            GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), 0x20000)])
+                .unwrap(),
+        );
         let mut payload = [0xa0; 2 * IO_SIZE];
         payload[IO_SIZE..].fill(0xb1);
         let disk = open_disk(&options, ImageType::FlatVmdk).unwrap();
@@ -440,7 +493,8 @@ mod tests {
             "monolithicFlat",
             &[("disk-flat.vmdk", "RW", 2048)],
         );
-        let disk = VmdkDisk::new(open_descriptor(&path), &path, false, false).unwrap();
+        let disk =
+            VmdkDisk::new(open_descriptor(&path), &path, false, false).unwrap();
 
         assert_eq!(disk.logical_size().unwrap(), 2048 * SECTOR);
         // The extent is created sparse (`set_len`), so no blocks are allocated
@@ -456,7 +510,8 @@ mod tests {
             "twoGbMaxExtentFlat",
             &[("s001.vmdk", "RW", 2048), ("s002.vmdk", "RW", 1024)],
         );
-        let disk = VmdkDisk::new(open_descriptor(&path), &path, false, false).unwrap();
+        let disk =
+            VmdkDisk::new(open_descriptor(&path), &path, false, false).unwrap();
 
         assert_eq!(disk.logical_size().unwrap(), (2048 + 1024) * SECTOR);
         // Sparse extents: no blocks are allocated, so physical size is 0.
@@ -471,7 +526,8 @@ mod tests {
             "twoGbMaxExtentFlat",
             &[("s001.vmdk", "RW", 2048), ("s002.vmdk", "RW", 1024)],
         );
-        let disk = VmdkDisk::new(open_descriptor(&path), &path, false, false).unwrap();
+        let disk =
+            VmdkDisk::new(open_descriptor(&path), &path, false, false).unwrap();
 
         // Fully pre-allocated extents: host allocation (st_blocks) equals the
         // declared logical size.
@@ -530,7 +586,8 @@ mod tests {
             "monolithicFlat",
             &[("disk-flat.vmdk", "RW", 8)],
         );
-        let disk = VmdkDisk::new(open_descriptor(&path), &path, true, false).unwrap();
+        let disk =
+            VmdkDisk::new(open_descriptor(&path), &path, true, false).unwrap();
 
         let extents = disk.inner.extents();
         assert_eq!(extents.len(), 1);
@@ -556,7 +613,8 @@ mod tests {
             "monolithicFlat",
             &[("disk-flat.vmdk", "RW", 8)],
         );
-        let disk = VmdkDisk::new(open_descriptor(&path), &path, false, false).unwrap();
+        let disk =
+            VmdkDisk::new(open_descriptor(&path), &path, false, false).unwrap();
 
         let extents = disk.inner.extents();
         assert_eq!(extents[0].access, ExtentAccess::ReadWrite);
@@ -573,7 +631,8 @@ mod tests {
             "monolithicFlat",
             &[("disk-flat.vmdk", "RDONLY", 8)],
         );
-        let disk = VmdkDisk::new(open_descriptor(&path), &path, false, false).unwrap();
+        let disk =
+            VmdkDisk::new(open_descriptor(&path), &path, false, false).unwrap();
 
         let extents = disk.inner.extents();
         assert_eq!(extents[0].access, ExtentAccess::ReadOnly);
@@ -592,7 +651,8 @@ mod tests {
             "monolithicFlat",
             &[("disk-flat.vmdk", "RW", 64)],
         );
-        let mut disk = VmdkDisk::new(open_descriptor(&path), &path, false, false).unwrap();
+        let mut disk =
+            VmdkDisk::new(open_descriptor(&path), &path, false, false).unwrap();
 
         let err = disk.resize(4096).unwrap_err();
         assert_eq!(err.kind(), BlockErrorKind::UnsupportedFeature);
@@ -606,10 +666,14 @@ mod tests {
             "monolithicFlat",
             &[("disk-flat.vmdk", "RW", 2048)],
         );
-        let disk = VmdkDisk::new(open_descriptor(&path), &path, false, false).unwrap();
+        let disk =
+            VmdkDisk::new(open_descriptor(&path), &path, false, false).unwrap();
 
         let cloned = disk.try_clone().unwrap();
-        assert_eq!(cloned.logical_size().unwrap(), disk.logical_size().unwrap());
+        assert_eq!(
+            cloned.logical_size().unwrap(),
+            disk.logical_size().unwrap()
+        );
     }
 
     #[test]
@@ -621,7 +685,8 @@ mod tests {
             &["RW 0 FLAT \"disk-flat.vmdk\""],
         );
 
-        let err = FlatVmdk::new(open_descriptor(&path), &path, false, false).unwrap_err();
+        let err = FlatVmdk::new(open_descriptor(&path), &path, false, false)
+            .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     }
 
@@ -630,35 +695,44 @@ mod tests {
         // size_in_sectors * 512 must fit in a u64.
         let dir = TempDir::new_with_prefix("/tmp/vmdk-ovf-size-test").unwrap();
         let line = format!("RW {} FLAT \"disk-flat.vmdk\"", u64::MAX);
-        let path = write_descriptor(dir.as_path(), "monolithicFlat", &[line.as_str()]);
+        let path =
+            write_descriptor(dir.as_path(), "monolithicFlat", &[line.as_str()]);
 
-        let err = FlatVmdk::new(open_descriptor(&path), &path, false, false).unwrap_err();
+        let err = FlatVmdk::new(open_descriptor(&path), &path, false, false)
+            .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     }
 
     #[test]
     fn new_rejects_extent_file_offset_overflow() {
         // The offset * 512 must fit in a u64.
-        let dir = TempDir::new_with_prefix("/tmp/vmdk-ovf-offset-test").unwrap();
+        let dir =
+            TempDir::new_with_prefix("/tmp/vmdk-ovf-offset-test").unwrap();
         let line = format!("RW 1 FLAT \"disk-flat.vmdk\" {}", u64::MAX);
-        let path = write_descriptor(dir.as_path(), "monolithicFlat", &[line.as_str()]);
+        let path =
+            write_descriptor(dir.as_path(), "monolithicFlat", &[line.as_str()]);
 
-        let err = FlatVmdk::new(open_descriptor(&path), &path, false, false).unwrap_err();
+        let err = FlatVmdk::new(open_descriptor(&path), &path, false, false)
+            .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     }
 
     #[test]
     fn new_rejects_extent_file_range_overflow() {
-        // Each of offset*512 and size*512 fits in a u64, but their sum (the last
-        // byte the extent addresses in its backing file) overflows.
+        // Each of offset*512 and size*512 fits in a u64, but their sum (the
+        // last byte the extent addresses in its backing file)
+        // overflows.
         let dir = TempDir::new_with_prefix("/tmp/vmdk-ovf-range-test").unwrap();
-        // offset_in_sectors = floor(u64::MAX / 512) => offset bytes = u64::MAX -
-        // 511, size 1 sector (512 bytes) pushes the end one byte past u64::MAX.
+        // offset_in_sectors = floor(u64::MAX / 512) => offset bytes = u64::MAX
+        // - 511, size 1 sector (512 bytes) pushes the end one byte past
+        // u64::MAX.
         let offset = u64::MAX / 512;
         let line = format!("RW 1 FLAT \"disk-flat.vmdk\" {offset}");
-        let path = write_descriptor(dir.as_path(), "monolithicFlat", &[line.as_str()]);
+        let path =
+            write_descriptor(dir.as_path(), "monolithicFlat", &[line.as_str()]);
 
-        let err = FlatVmdk::new(open_descriptor(&path), &path, false, false).unwrap_err();
+        let err = FlatVmdk::new(open_descriptor(&path), &path, false, false)
+            .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     }
 
@@ -677,7 +751,8 @@ mod tests {
             &[l1.as_str(), l2.as_str()],
         );
 
-        let err = FlatVmdk::new(open_descriptor(&path), &path, false, false).unwrap_err();
+        let err = FlatVmdk::new(open_descriptor(&path), &path, false, false)
+            .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     }
 }

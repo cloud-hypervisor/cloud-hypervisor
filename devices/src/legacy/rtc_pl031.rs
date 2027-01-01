@@ -11,20 +11,31 @@
 //! * RTC cannot be disabled via RTCCR
 //! * no test registers
 use std::result;
-use std::sync::{Arc, Barrier};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::sync::Arc;
+use std::sync::Barrier;
+use std::time::Instant;
+use std::time::SystemTime;
+use std::time::UNIX_EPOCH;
 
-use log::{debug, warn};
-use serde::{Deserialize, Serialize};
+use log::debug;
+use log::warn;
+use serde::Deserialize;
+use serde::Serialize;
 use thiserror::Error;
 use vm_device::BusDevice;
-use vm_migration::{ComponentError, Migratable, Pausable, Snapshot, Snapshottable};
+use vm_migration::ComponentError;
+use vm_migration::Migratable;
+use vm_migration::Pausable;
+use vm_migration::Snapshot;
+use vm_migration::Snapshottable;
 
-use crate::{read_le_u32, write_le_u32};
+use crate::read_le_u32;
+use crate::write_le_u32;
 
 // As you can see in https://developer.arm.com/documentation/ddi0224/c/
-// at section 3.2 Summary of RTC registers, the total size occupied by this device is 0x000 -> 0xFFC + 4 = 0x1000.
-// From 0x0 to 0x1C we have following registers:
+// at section 3.2 Summary of RTC registers, the total size occupied by this
+// device is 0x000 -> 0xFFC + 4 = 0x1000. From 0x0 to 0x1C we have following
+// registers:
 const RTCDR: u64 = 0x0; // Data Register.
 const RTCMR: u64 = 0x4; // Match Register.
 const RTCLR: u64 = 0x8; // Load Register.
@@ -34,10 +45,12 @@ const RTCRIS: u64 = 0x14; // Raw Interrupt Status.
 const RTCMIS: u64 = 0x18; // Masked Interrupt Status.
 const RTCICR: u64 = 0x1c; // Interrupt Clear Register.
 // From 0x020 to 0xFDC => reserved space.
-// From 0xFE0 to 0x1000 => Peripheral and PrimeCell Identification Registers which are Read Only registers.
-// AMBA standard devices have CIDs (Cell IDs) and PIDs (Peripheral IDs). The linux kernel will look for these in order to assert the identity
-// of these devices (i.e look at the `amba_device_try_add` function).
-// We are putting the expected values (look at 'Reset value' column from above mentioned document) in an array.
+// From 0xFE0 to 0x1000 => Peripheral and PrimeCell Identification Registers
+// which are Read Only registers. AMBA standard devices have CIDs (Cell IDs) and
+// PIDs (Peripheral IDs). The linux kernel will look for these in order to
+// assert the identity of these devices (i.e look at the `amba_device_try_add`
+// function). We are putting the expected values (look at 'Reset value' column
+// from above mentioned document) in an array.
 const PL031_ID: [u8; 8] = [0x31, 0x10, 0x14, 0x00, 0x0d, 0xf0, 0x05, 0xb1];
 // We are only interested in the margins.
 const AMBA_ID_LOW: u64 = 0xFE0;
@@ -76,7 +89,8 @@ pub struct RtcState {
 pub struct Rtc {
     previous_now: Instant,
     tick_offset: i64,
-    // This is used for implementing the RTC alarm. However, in Firecracker we do not need it.
+    // This is used for implementing the RTC alarm. However, in Firecracker we
+    // do not need it.
     match_value: u32,
     // Writes to this register load an update value into the RTC.
     load: u32,
@@ -101,26 +115,32 @@ impl Rtc {
 
     fn get_time(&self) -> u32 {
         let ts = (self.tick_offset as i128)
-            + (Instant::now().duration_since(self.previous_now).as_nanos() as i128);
+            + (Instant::now().duration_since(self.previous_now).as_nanos()
+                as i128);
         (ts / NANOS_PER_SECOND as i128) as u32
     }
 
     fn handle_write(&mut self, offset: u64, val: u32) -> Result<()> {
         match offset {
             RTCMR => {
-                // The MR register is used for implementing the RTC alarm. A real time clock alarm is
-                // a feature that can be used to allow a computer to 'wake up' after shut down to execute
-                // tasks every day or on a certain day. It can sometimes be found in the 'Power Management'
-                // section of a motherboard's BIOS setup. This is functionality that extends beyond
-                // Firecracker intended use. However, we increment a metric just in case.
+                // The MR register is used for implementing the RTC alarm. A
+                // real time clock alarm is a feature that can
+                // be used to allow a computer to 'wake up' after shut down to
+                // execute tasks every day or on a certain day.
+                // It can sometimes be found in the 'Power Management'
+                // section of a motherboard's BIOS setup. This is functionality
+                // that extends beyond Firecracker intended use.
+                // However, we increment a metric just in case.
                 self.match_value = val;
             }
             RTCLR => {
                 self.load = val;
                 self.previous_now = Instant::now();
-                // If the unwrap fails, then the internal value of the clock has been corrupted and
-                // we want to terminate the execution of the process.
-                self.tick_offset = seconds_to_nanoseconds(i64::from(val)).unwrap();
+                // If the unwrap fails, then the internal value of the clock has
+                // been corrupted and we want to terminate the
+                // execution of the process.
+                self.tick_offset =
+                    seconds_to_nanoseconds(i64::from(val)).unwrap();
             }
             RTCIMSC => (),
             RTCICR => (),
@@ -145,9 +165,10 @@ impl Snapshottable for Rtc {
     }
 
     fn snapshot(&mut self) -> result::Result<Snapshot, ComponentError> {
-        // Keep the guest's offset from wall time so the RTC advances during downtime.
-        let guest_time =
-            i128::from(self.tick_offset) + self.previous_now.elapsed().as_nanos() as i128;
+        // Keep the guest's offset from wall time so the RTC advances during
+        // downtime.
+        let guest_time = i128::from(self.tick_offset)
+            + self.previous_now.elapsed().as_nanos() as i128;
         let host_time = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -174,7 +195,8 @@ impl BusDevice for Rtc {
             match offset {
                 RTCDR => self.get_time(),
                 RTCMR => {
-                    // Even though we are not implementing RTC alarm we return the last value
+                    // Even though we are not implementing RTC alarm we return
+                    // the last value
                     self.match_value
                 }
                 RTCLR => self.load,
@@ -199,7 +221,12 @@ impl BusDevice for Rtc {
         }
     }
 
-    fn write(&mut self, _base: u64, offset: u64, data: &[u8]) -> Option<Arc<Barrier>> {
+    fn write(
+        &mut self,
+        _base: u64,
+        offset: u64,
+        data: &[u8],
+    ) -> Option<Arc<Barrier>> {
         if data.len() <= 4 {
             let v = read_le_u32(data);
             if let Err(e) = self.handle_write(offset, v) {
@@ -222,10 +249,16 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::{
-        read_be_u16, read_be_u32, read_le_i32, read_le_u16, read_le_u64, write_be_u16,
-        write_be_u32, write_le_i32, write_le_u16, write_le_u64,
-    };
+    use crate::read_be_u16;
+    use crate::read_be_u32;
+    use crate::read_le_i32;
+    use crate::read_le_u16;
+    use crate::read_le_u64;
+    use crate::write_be_u16;
+    use crate::write_be_u32;
+    use crate::write_le_i32;
+    use crate::write_le_u16;
+    use crate::write_le_u64;
 
     const LEGACY_RTC_MAPPED_IO_START: u64 = 0x0901_0000;
 
@@ -310,7 +343,8 @@ mod tests {
 
         rtc.read(LEGACY_RTC_MAPPED_IO_START, RTCICR, &mut data);
         let v = read_le_u32(&data);
-        // ICR is a  write only register. Data received should stay equal to data sent.
+        // ICR is a  write only register. Data received should stay equal to
+        // data sent.
         assert_eq!(v, v_before);
 
         // Attempts to turn off the RTC should not go through.
@@ -320,8 +354,8 @@ mod tests {
         let v = read_le_u32(&data);
         assert_eq!(v, 1);
 
-        // Attempts to write beyond the writable space. Using here the space used to read
-        // the CID and PID from.
+        // Attempts to write beyond the writable space. Using here the space
+        // used to read the CID and PID from.
         write_le_u32(&mut data, 0);
         rtc.write(LEGACY_RTC_MAPPED_IO_START, AMBA_ID_LOW, &data);
         // However, reading from the AMBA_ID_LOW should succeed upon read.
@@ -385,10 +419,46 @@ mod tests {
         };
     }
 
-    byte_order_test_read_write!(test_le_u16, write_le_u16, read_le_u16, false, u16);
-    byte_order_test_read_write!(test_le_u32, write_le_u32, read_le_u32, false, u32);
-    byte_order_test_read_write!(test_le_u64, write_le_u64, read_le_u64, false, u64);
-    byte_order_test_read_write!(test_le_i32, write_le_i32, read_le_i32, false, i32);
-    byte_order_test_read_write!(test_be_u16, write_be_u16, read_be_u16, true, u16);
-    byte_order_test_read_write!(test_be_u32, write_be_u32, read_be_u32, true, u32);
+    byte_order_test_read_write!(
+        test_le_u16,
+        write_le_u16,
+        read_le_u16,
+        false,
+        u16
+    );
+    byte_order_test_read_write!(
+        test_le_u32,
+        write_le_u32,
+        read_le_u32,
+        false,
+        u32
+    );
+    byte_order_test_read_write!(
+        test_le_u64,
+        write_le_u64,
+        read_le_u64,
+        false,
+        u64
+    );
+    byte_order_test_read_write!(
+        test_le_i32,
+        write_le_i32,
+        read_le_i32,
+        false,
+        i32
+    );
+    byte_order_test_read_write!(
+        test_be_u16,
+        write_be_u16,
+        read_be_u16,
+        true,
+        u16
+    );
+    byte_order_test_read_write!(
+        test_be_u32,
+        write_be_u32,
+        read_be_u32,
+        true,
+        u32
+    );
 }

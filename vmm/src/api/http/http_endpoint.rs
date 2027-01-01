@@ -38,23 +38,58 @@ use std::fs::File;
 use std::result;
 use std::sync::mpsc::Sender;
 
-use micro_http::{Body, Method, Request, Response, StatusCode, Version};
+use micro_http::Body;
+use micro_http::Method;
+use micro_http::Request;
+use micro_http::Response;
+use micro_http::StatusCode;
+use micro_http::Version;
 use vmm_sys_util::eventfd::EventFd;
 
 use crate::api;
+use crate::api::AddDisk;
+use crate::api::ApiAction;
+use crate::api::ApiError;
+use crate::api::ApiRequest;
+use crate::api::DeviceConfig;
+use crate::api::NetConfig;
+use crate::api::VmAddDevice;
+use crate::api::VmAddFs;
+use crate::api::VmAddGenericVhostUser;
+use crate::api::VmAddNet;
+use crate::api::VmAddPmem;
+use crate::api::VmAddUserDevice;
+use crate::api::VmAddVdpa;
+use crate::api::VmAddVsock;
+use crate::api::VmBoot;
+use crate::api::VmCancelMigration;
+use crate::api::VmConfig;
 #[cfg(all(target_arch = "x86_64", feature = "guest_debug"))]
 use crate::api::VmCoredump;
-use crate::api::http::{EndpointHandler, HttpError, error_response};
-use crate::api::{
-    AddDisk, ApiAction, ApiError, ApiRequest, DeviceConfig, NetConfig, VmAddDevice, VmAddFs,
-    VmAddGenericVhostUser, VmAddNet, VmAddPmem, VmAddUserDevice, VmAddVdpa, VmAddVsock, VmBoot,
-    VmCancelMigration, VmConfig, VmCounters, VmDelete, VmNmi, VmPause, VmPowerButton, VmReboot,
-    VmReceiveMigration, VmReceiveMigrationData, VmRemoveDevice, VmResize, VmResizeDisk,
-    VmResizeZone, VmRestore, VmResume, VmSendMigration, VmShutdown, VmSnapshot,
-};
+use crate::api::VmCounters;
+use crate::api::VmDelete;
+use crate::api::VmNmi;
+use crate::api::VmPause;
+use crate::api::VmPowerButton;
+use crate::api::VmReboot;
+use crate::api::VmReceiveMigration;
+use crate::api::VmReceiveMigrationData;
+use crate::api::VmRemoveDevice;
+use crate::api::VmResize;
+use crate::api::VmResizeDisk;
+use crate::api::VmResizeZone;
+use crate::api::VmRestore;
+use crate::api::VmResume;
+use crate::api::VmSendMigration;
+use crate::api::VmShutdown;
+use crate::api::VmSnapshot;
+use crate::api::http::EndpointHandler;
+use crate::api::http::HttpError;
+use crate::api::http::error_response;
 use crate::config::RestoreConfig;
 use crate::cpu::Error as CpuError;
-use crate::external_fds::{ExternalFds, ScmRights};
+use crate::external_fds::ExternalFds;
+use crate::external_fds::ScmRights;
 use crate::vm::Error as VmError;
 
 // /api/v1/vm.create handler
@@ -72,14 +107,17 @@ impl EndpointHandler for VmCreate {
                 match &req.body {
                     Some(body) => {
                         // Deserialize into a VmConfig
-                        let mut vm_config: Box<VmConfig> = match serde_json::from_slice(body.raw())
-                            .map_err(HttpError::SerdeJsonDeserialize)
-                        {
-                            Ok(config) => config,
-                            Err(e) => return error_response(e),
-                        };
+                        let mut vm_config: Box<VmConfig> =
+                            match serde_json::from_slice(body.raw())
+                                .map_err(HttpError::SerdeJsonDeserialize)
+                            {
+                                Ok(config) => config,
+                                Err(e) => return error_response(e),
+                            };
 
-                        if let Err(error) = vm_config.update_fds(ExternalFds::default()) {
+                        if let Err(error) =
+                            vm_config.update_fds(ExternalFds::default())
+                        {
                             return error_response(error.into());
                         }
 
@@ -87,12 +125,17 @@ impl EndpointHandler for VmCreate {
                             .send(api_notifier, api_sender, vm_config)
                             .map_err(HttpError::ApiError)
                         {
-                            Ok(_) => Response::new(Version::Http11, StatusCode::NoContent),
+                            Ok(_) => Response::new(
+                                Version::Http11,
+                                StatusCode::NoContent,
+                            ),
                             Err(e) => error_response(e),
                         }
                     }
 
-                    None => Response::new(Version::Http11, StatusCode::BadRequest),
+                    None => {
+                        Response::new(Version::Http11, StatusCode::BadRequest)
+                    }
                 }
             }
 
@@ -231,7 +274,8 @@ impl PutHandler for VmAddDevice {
         files: Vec<File>,
     ) -> Result<Option<Body>, HttpError> {
         if let Some(body) = body {
-            let mut device_cfg: DeviceConfig = serde_json::from_slice(body.raw())?;
+            let mut device_cfg: DeviceConfig =
+                serde_json::from_slice(body.raw())?;
             device_cfg.consume_fds(files)?;
 
             self.send(api_notifier, api_sender, device_cfg)
@@ -281,9 +325,9 @@ impl PutHandler for VmResize {
                 serde_json::from_slice(body.raw())?,
             )
             .map_err(|e| match e {
-                ApiError::VmResize(VmError::CpuManager(CpuError::VcpuPendingRemovedVcpu)) => {
-                    HttpError::TooManyRequests
-                }
+                ApiError::VmResize(VmError::CpuManager(
+                    CpuError::VcpuPendingRemovedVcpu,
+                )) => HttpError::TooManyRequests,
                 _ => HttpError::ApiError(e),
             })
         } else {
@@ -303,7 +347,8 @@ impl PutHandler for VmRestore {
         files: Vec<File>,
     ) -> result::Result<Option<Body>, HttpError> {
         if let Some(body) = body {
-            let mut restore_cfg: RestoreConfig = serde_json::from_slice(body.raw())?;
+            let mut restore_cfg: RestoreConfig =
+                serde_json::from_slice(body.raw())?;
 
             restore_cfg.consume_fds(files)?;
 
@@ -326,7 +371,8 @@ impl PutHandler for VmReceiveMigration {
         files: Vec<File>,
     ) -> result::Result<Option<Body>, HttpError> {
         if let Some(body) = body {
-            let mut data: VmReceiveMigrationData = serde_json::from_slice(body.raw())?;
+            let mut data: VmReceiveMigrationData =
+                serde_json::from_slice(body.raw())?;
 
             data.consume_fds(files)?;
 
@@ -359,7 +405,13 @@ impl EndpointHandler for VmActionHandler {
         body: &Option<Body>,
         files: Vec<File>,
     ) -> result::Result<Option<Body>, HttpError> {
-        PutHandler::handle_request(self.action, api_notifier, api_sender, body, files)
+        PutHandler::handle_request(
+            self.action,
+            api_notifier,
+            api_sender,
+            body,
+            files,
+        )
     }
 
     fn get_handler(
@@ -388,7 +440,8 @@ impl EndpointHandler for VmInfo {
                 .map_err(HttpError::ApiError)
             {
                 Ok(info) => {
-                    let mut response = Response::new(Version::Http11, StatusCode::OK);
+                    let mut response =
+                        Response::new(Version::Http11, StatusCode::OK);
                     let info_serialized = serde_json::to_string(&info).unwrap();
 
                     response.set_body(Body::new(info_serialized));
@@ -417,8 +470,11 @@ impl EndpointHandler for VmBalloonStats {
                 .map_err(HttpError::ApiError)
             {
                 Ok(stats) => {
-                    let mut response = Response::new(Version::Http11, StatusCode::OK);
-                    response.set_body(Body::new(serde_json::to_string(&stats).unwrap()));
+                    let mut response =
+                        Response::new(Version::Http11, StatusCode::OK);
+                    response.set_body(Body::new(
+                        serde_json::to_string(&stats).unwrap(),
+                    ));
                     response
                 }
                 Err(e) => error_response(e),
@@ -444,7 +500,8 @@ impl EndpointHandler for VmmPing {
                 .map_err(HttpError::ApiError)
             {
                 Ok(pong) => {
-                    let mut response = Response::new(Version::Http11, StatusCode::OK);
+                    let mut response =
+                        Response::new(Version::Http11, StatusCode::OK);
                     let info_serialized = serde_json::to_string(&pong).unwrap();
 
                     response.set_body(Body::new(info_serialized));

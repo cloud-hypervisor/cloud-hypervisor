@@ -11,9 +11,16 @@
 pub mod testing {
     use std::marker::PhantomData;
 
-    use virtio_queue::{Queue, QueueT};
-    use vm_memory::{Address, Bytes, GuestAddress, GuestMemoryBackend, GuestUsize};
-    use zerocopy::{FromBytes, Immutable, IntoBytes};
+    use virtio_queue::Queue;
+    use virtio_queue::QueueT;
+    use vm_memory::Address;
+    use vm_memory::Bytes;
+    use vm_memory::GuestAddress;
+    use vm_memory::GuestMemoryBackend;
+    use vm_memory::GuestUsize;
+    use zerocopy::FromBytes;
+    use zerocopy::Immutable;
+    use zerocopy::IntoBytes;
 
     #[repr(C)]
     #[derive(Clone, Copy, Debug, Default, FromBytes, Immutable, IntoBytes)]
@@ -67,9 +74,12 @@ pub mod testing {
             self.mem.write_slice(val.as_bytes(), self.location).unwrap();
         }
 
-        // This function returns a place in memory which holds a value of type U, and starts
-        // offset bytes after the current location.
-        fn map_offset<U>(&self, offset: GuestUsize) -> SomeplaceInMemory<'a, U, M> {
+        // This function returns a place in memory which holds a value of type
+        // U, and starts offset bytes after the current location.
+        fn map_offset<U>(
+            &self,
+            offset: GuestUsize,
+        ) -> SomeplaceInMemory<'a, U, M> {
             SomeplaceInMemory {
                 location: self.location.checked_add(offset).unwrap(),
                 mem: self.mem,
@@ -77,8 +87,9 @@ pub mod testing {
             }
         }
 
-        // This function returns a place in memory which holds a value of type U, and starts
-        // immediately after the end of self (which is location + sizeof(T)).
+        // This function returns a place in memory which holds a value of type
+        // U, and starts immediately after the end of self (which is
+        // location + sizeof(T)).
         fn next_place<U>(&self) -> SomeplaceInMemory<'a, U, M> {
             self.map_offset::<U>(size_of::<T>() as u64)
         }
@@ -129,8 +140,8 @@ pub mod testing {
         }
     }
 
-    // Represents a virtio queue ring. The only difference between the used and available rings,
-    // is the ring element type.
+    // Represents a virtio queue ring. The only difference between the used and
+    // available rings, is the ring element type.
     pub struct VirtqRing<'a, T, M> {
         pub flags: SomeplaceInMemory<'a, u16, M>,
         pub idx: SomeplaceInMemory<'a, u16, M>,
@@ -142,7 +153,12 @@ pub mod testing {
     where
         T: FromBytes + IntoBytes + Immutable + Copy + Send + Sync,
     {
-        fn new(start: GuestAddress, mem: &'a M, qsize: u16, alignment: GuestUsize) -> Self {
+        fn new(
+            start: GuestAddress,
+            mem: &'a M,
+            qsize: u16,
+            alignment: GuestUsize,
+        ) -> Self {
             assert_eq!(start.0 & (alignment - 1), 0);
 
             let flags = SomeplaceInMemory::new(start, mem);
@@ -237,7 +253,8 @@ pub mod testing {
             self.used.flags.location
         }
 
-        // Creates a new Queue, using the underlying memory regions represented by the VirtQueue.
+        // Creates a new Queue, using the underlying memory regions represented
+        // by the VirtQueue.
         pub fn create_queue(&self) -> Queue {
             let mut q = Queue::new(self.size()).unwrap();
 

@@ -29,14 +29,21 @@ use vmm_sys_util::eventfd::EventFd;
 
 #[cfg(target_arch = "x86_64")]
 use crate::ClockData;
+use crate::ClockRestoreMode;
+use crate::ClockState;
+use crate::IoEventAddress;
+use crate::IrqRoutingEntry;
 #[cfg(target_arch = "aarch64")]
-use crate::arch::aarch64::gic::{Vgic, VgicConfig};
+use crate::arch::aarch64::gic::Vgic;
+#[cfg(target_arch = "aarch64")]
+use crate::arch::aarch64::gic::VgicConfig;
 #[cfg(target_arch = "riscv64")]
-use crate::arch::riscv64::aia::{Vaia, VaiaConfig};
+use crate::arch::riscv64::aia::Vaia;
+#[cfg(target_arch = "riscv64")]
+use crate::arch::riscv64::aia::VaiaConfig;
 #[cfg(target_arch = "x86_64")]
 use crate::arch::x86::VcpuMsrConfigUpdate;
 use crate::cpu::Vcpu;
-use crate::{ClockRestoreMode, ClockState, IoEventAddress, IrqRoutingEntry};
 
 /// I/O events data matches (32 or 64 bits).
 #[derive(Debug)]
@@ -105,7 +112,9 @@ pub enum HypervisorVmError {
     #[error("Failed to set GSI routing")]
     SetGsiRouting(#[source] Box<dyn StdError + Send + Sync>),
     /// Create user memory error
-    #[error("Failed to create user memory slot {slot} at {guest_phys_addr:#x} with size {size:#x}")]
+    #[error(
+        "Failed to create user memory slot {slot} at {guest_phys_addr:#x} with size {size:#x}"
+    )]
     CreateUserMemory {
         slot: u32,
         guest_phys_addr: u64,
@@ -114,13 +123,19 @@ pub enum HypervisorVmError {
         source: Box<dyn StdError + Send + Sync>,
     },
     /// Dirty page logging was requested for private memory
-    #[error("Memory slot {slot} cannot use dirty page logging with private memory")]
+    #[error(
+        "Memory slot {slot} cannot use dirty page logging with private memory"
+    )]
     DirtyLogWithPrivateMemory { slot: u32 },
     /// Dirty page logging was requested for read-only memory
-    #[error("Memory slot {slot} cannot use dirty page logging with read-only memory")]
+    #[error(
+        "Memory slot {slot} cannot use dirty page logging with read-only memory"
+    )]
     DirtyLogWithReadOnlyMemory { slot: u32 },
     /// Remove user memory region error
-    #[error("Failed to remove user memory slot {slot} at {guest_phys_addr:#x} with size {size:#x}")]
+    #[error(
+        "Failed to remove user memory slot {slot} at {guest_phys_addr:#x} with size {size:#x}"
+    )]
     RemoveUserMemory {
         slot: u32,
         guest_phys_addr: u64,
@@ -232,7 +247,8 @@ pub(crate) type Result<T> = result::Result<T, HypervisorVmError>;
 
 /// Configuration data for legacy interrupts.
 ///
-/// On x86 platforms, legacy interrupts means those interrupts routed through PICs or IOAPICs.
+/// On x86 platforms, legacy interrupts means those interrupts routed through
+/// PICs or IOAPICs.
 #[derive(Copy, Clone, Debug)]
 pub struct LegacyIrqSourceConfig {
     pub irqchip: u32,
@@ -241,7 +257,8 @@ pub struct LegacyIrqSourceConfig {
 
 /// Configuration data for MSI/MSI-X interrupts.
 ///
-/// On x86 platforms, these interrupts are vectors delivered directly to the LAPIC.
+/// On x86 platforms, these interrupts are vectors delivered directly to the
+/// LAPIC.
 #[derive(Copy, Clone, Debug, Default)]
 pub struct MsiIrqSourceConfig {
     /// High address to delivery message signaled interrupt.
@@ -306,24 +323,36 @@ pub trait Vm: Send + Sync + Any {
         &self,
         id: u32,
         vm_ops: Option<Arc<dyn VmOps>>,
-        #[cfg(target_arch = "x86_64")] msr_config_update: Option<VcpuMsrConfigUpdate>,
+        #[cfg(target_arch = "x86_64")] msr_config_update: Option<
+            VcpuMsrConfigUpdate,
+        >,
     ) -> Result<Box<dyn Vcpu>>;
     #[cfg(target_arch = "aarch64")]
     fn create_vgic(&self, config: &VgicConfig) -> Result<Arc<Mutex<dyn Vgic>>>;
     #[cfg(target_arch = "riscv64")]
     fn create_vaia(&self, config: &VaiaConfig) -> Result<Arc<Mutex<dyn Vaia>>>;
 
-    /// Registers an event to be signaled whenever a certain address is written to.
+    /// Registers an event to be signaled whenever a certain address is written
+    /// to.
     fn register_ioevent(
         &self,
         fd: &EventFd,
         addr: &IoEventAddress,
         datamatch: Option<DataMatch>,
     ) -> Result<()>;
-    /// Unregister an event from a certain address it has been previously registered to.
-    fn unregister_ioevent(&self, fd: &EventFd, addr: &IoEventAddress) -> Result<()>;
+    /// Unregister an event from a certain address it has been previously
+    /// registered to.
+    fn unregister_ioevent(
+        &self,
+        fd: &EventFd,
+        addr: &IoEventAddress,
+    ) -> Result<()>;
     /// Construct a routing entry
-    fn make_routing_entry(&self, gsi: u32, config: &InterruptSourceConfig) -> IrqRoutingEntry;
+    fn make_routing_entry(
+        &self,
+        gsi: u32,
+        config: &InterruptSourceConfig,
+    ) -> IrqRoutingEntry;
     /// Sets the GSI routing table entries, overwriting any previously set
     fn set_gsi_routing(&self, entries: &[IrqRoutingEntry]) -> Result<()>;
     /// Creates a guest physical memory slot.
@@ -331,7 +360,8 @@ pub trait Vm: Send + Sync + Any {
     /// # Safety
     ///
     /// `[userspace_addr, userspace_addr + memory_size)` must be valid memory,
-    /// and that address range must remain valid until [`Vm::remove_user_memory_region`] is called.
+    /// and that address range must remain valid until
+    /// [`Vm::remove_user_memory_region`] is called.
     #[expect(clippy::too_many_arguments)]
     unsafe fn create_user_memory_region(
         &self,
@@ -356,7 +386,8 @@ pub trait Vm: Send + Sync + Any {
         userspace_addr: *mut u8,
         readonly: bool,
     ) -> Result<()>;
-    /// Returns the preferred CPU target type which can be emulated by KVM on underlying host.
+    /// Returns the preferred CPU target type which can be emulated by KVM on
+    /// underlying host.
     #[cfg(target_arch = "aarch64")]
     fn get_preferred_target(&self, kvi: &mut crate::VcpuInit) -> Result<()>;
     /// Enable split Irq capability
@@ -369,14 +400,18 @@ pub trait Vm: Send + Sync + Any {
     #[cfg(target_arch = "x86_64")]
     fn set_clock(&self, data: &ClockData) -> Result<()>;
     /// Capture the guest clock for snapshot/migration while the VM is paused.
-    /// `Ok(None)` means this backend has no clock to preserve. `boot_vcpu` is the
-    /// boot vCPU, used by backends whose clock is per-vCPU state (e.g the aarch64
-    /// counter);
-    fn snapshot_clock(&self, _boot_vcpu: &dyn Vcpu) -> Result<Option<ClockState>> {
+    /// `Ok(None)` means this backend has no clock to preserve. `boot_vcpu` is
+    /// the boot vCPU, used by backends whose clock is per-vCPU state (e.g
+    /// the aarch64 counter);
+    fn snapshot_clock(
+        &self,
+        _boot_vcpu: &dyn Vcpu,
+    ) -> Result<Option<ClockState>> {
         Ok(None)
     }
-    /// Re-establish the guest clock before the vCPUs resume. On snapshot restore
-    /// or incoming migration, the restore mode determines whether to advance it.
+    /// Re-establish the guest clock before the vCPUs resume. On snapshot
+    /// restore or incoming migration, the restore mode determines whether
+    /// to advance it.
     fn restore_clock(
         &self,
         _vcpus: &[&dyn Vcpu],
@@ -391,8 +426,9 @@ pub trait Vm: Send + Sync + Any {
     ///
     /// # Safety
     /// The arguments must match the live mapping registered in `slot`. Keep
-    /// the mapping valid until slot removal, as for `create_user_memory_region`.
-    /// KVM requires the region to have been registered with `log_dirty_pages`.
+    /// the mapping valid until slot removal, as for
+    /// `create_user_memory_region`. KVM requires the region to have been
+    /// registered with `log_dirty_pages`.
     unsafe fn start_dirty_log_region(
         &self,
         slot: u32,
@@ -403,7 +439,8 @@ pub trait Vm: Send + Sync + Any {
     /// End the dirty logging session for one registered region.
     ///
     /// # Safety
-    /// The same slot and mapping requirements as `start_dirty_log_region` apply.
+    /// The same slot and mapping requirements as `start_dirty_log_region`
+    /// apply.
     unsafe fn stop_dirty_log_region(
         &self,
         slot: u32,
@@ -412,7 +449,12 @@ pub trait Vm: Send + Sync + Any {
         userspace_addr: *mut u8,
     ) -> Result<()>;
     /// Get dirty pages bitmap
-    fn get_dirty_log(&self, slot: u32, base_gpa: u64, memory_size: u64) -> Result<Vec<u64>>;
+    fn get_dirty_log(
+        &self,
+        slot: u32,
+        base_gpa: u64,
+        memory_size: u64,
+    ) -> Result<Vec<u64>>;
     #[cfg(feature = "sev_snp")]
     /// Initialize SEV-SNP on this VM
     fn sev_snp_init(&self, guest_policy: SnpPolicy) -> Result<()>;
@@ -442,8 +484,13 @@ pub trait Vm: Send + Sync + Any {
     }
 
     /// Register a handler invoked on guest-memory shared/private conversions.
-    fn register_memory_conversion_handler(&self, _handler: Arc<dyn MemoryConversionHandler>) {
-        unimplemented!("memory conversion handlers are only supported on the KVM backend")
+    fn register_memory_conversion_handler(
+        &self,
+        _handler: Arc<dyn MemoryConversionHandler>,
+    ) {
+        unimplemented!(
+            "memory conversion handlers are only supported on the KVM backend"
+        )
     }
 
     /// Initialize the VM

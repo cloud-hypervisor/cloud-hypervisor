@@ -11,55 +11,94 @@
 // SPDX-License-Identifier: Apache-2.0 AND BSD-3-Clause
 
 use std::cmp::max;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::BTreeMap;
+use std::collections::HashMap;
+use std::collections::VecDeque;
+use std::io;
 use std::num::Wrapping;
 use std::ops::Deref;
 use std::os::unix::io::AsRawFd;
 use std::path::PathBuf;
+use std::result;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
-use std::{io, result, thread};
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicU8;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
+use std::thread;
+use std::time::Duration;
+use std::time::Instant;
 
+use block::ExecuteAsync;
+use block::ExecuteError;
+use block::MAX_DISCARD_WRITE_ZEROES_SEG;
+use block::Request;
+use block::RequestType;
+use block::VirtioBlockConfig;
 use block::async_io::AsyncIo;
+use block::build_serial;
 use block::disk_file::AsyncFullDiskFile;
 use block::error::BlockError;
-use block::fcntl::{
-    LockError, LockGranularity, LockGranularityChoice, LockState, LockType, get_lock_state,
-};
-use block::{
-    ExecuteAsync, ExecuteError, MAX_DISCARD_WRITE_ZEROES_SEG, Request, RequestType,
-    VirtioBlockConfig, build_serial, fcntl,
-};
+use block::fcntl;
+use block::fcntl::LockError;
+use block::fcntl::LockGranularity;
+use block::fcntl::LockGranularityChoice;
+use block::fcntl::LockState;
+use block::fcntl::LockType;
+use block::fcntl::get_lock_state;
 use event_monitor::event;
-use log::{debug, error, info, warn};
+use log::debug;
+use log::error;
+use log::info;
+use log::warn;
 use rate_limiter::TokenType;
-use rate_limiter::group::{
-    Error as RateLimiterGroupError, RateLimiterGroup, RateLimiterGroupHandle,
-};
+use rate_limiter::group::Error as RateLimiterGroupError;
+use rate_limiter::group::RateLimiterGroup;
+use rate_limiter::group::RateLimiterGroupHandle;
 use seccompiler::SeccompAction;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
+use serde::Serialize;
 use thiserror::Error;
-use util::{cpu_set, flatten_error_chain_to_string};
+use util::cpu_set;
+use util::flatten_error_chain_to_string;
 use virtio_bindings::virtio_blk::*;
 use virtio_bindings::virtio_config::*;
-use virtio_bindings::virtio_ring::{VIRTIO_RING_F_EVENT_IDX, VIRTIO_RING_F_INDIRECT_DESC};
-use virtio_queue::{Queue, QueueOwnedT, QueueT};
-use vm_memory::{Bytes, GuestAddress, GuestAddressSpace, GuestMemoryError};
-use vm_migration::{ComponentError, Migratable, Pausable, Snapshot, Snapshottable};
+use virtio_bindings::virtio_ring::VIRTIO_RING_F_EVENT_IDX;
+use virtio_bindings::virtio_ring::VIRTIO_RING_F_INDIRECT_DESC;
+use virtio_queue::Queue;
+use virtio_queue::QueueOwnedT;
+use virtio_queue::QueueT;
+use vm_memory::Bytes;
+use vm_memory::GuestAddress;
+use vm_memory::GuestAddressSpace;
+use vm_memory::GuestMemoryError;
+use vm_migration::ComponentError;
+use vm_migration::Migratable;
+use vm_migration::Pausable;
+use vm_migration::Snapshot;
+use vm_migration::Snapshottable;
 use vm_virtio::AccessPlatform;
 use vmm_sys_util::eventfd::EventFd;
 use zerocopy::IntoBytes;
 
-use super::{
-    ActivateError, ActivateResult, EPOLL_HELPER_EVENT_LAST, EpollHelper, EpollHelperError,
-    EpollHelperHandler, Error as DeviceError, FeatureResult, VirtioCommon, VirtioDevice,
-    VirtioDeviceType, VirtioInterruptType,
-};
+use super::ActivateError;
+use super::ActivateResult;
+use super::EPOLL_HELPER_EVENT_LAST;
+use super::EpollHelper;
+use super::EpollHelperError;
+use super::EpollHelperHandler;
+use super::Error as DeviceError;
+use super::FeatureResult;
+use super::VirtioCommon;
+use super::VirtioDevice;
+use super::VirtioDeviceType;
+use super::VirtioInterruptType;
+use crate::GuestMemory;
+use crate::VirtioInterrupt;
 use crate::device::ActivationContext;
 use crate::seccomp_filters::Thread;
 use crate::thread_helper::PauseCommon;
-use crate::{GuestMemory, VirtioInterrupt};
 
 const SECTOR_SHIFT: u8 = 9;
 pub const SECTOR_SIZE: u64 = 0x01 << SECTOR_SHIFT;
@@ -124,7 +163,9 @@ pub enum Error {
     DiskResize(#[source] BlockError),
     #[error("Failed to get queue event")]
     ReadQueueEvent(#[source] io::Error),
-    #[error("Failed to pin the thread of queue {queue} to the configured host CPUs")]
+    #[error(
+        "Failed to pin the thread of queue {queue} to the configured host CPUs"
+    )]
     SetQueueAffinity {
         queue: u16,
         #[source]
@@ -136,7 +177,9 @@ pub enum Error {
     SignalUsedQueue(#[source] DeviceError),
     #[error("Failed to process rate limiter event")]
     HandleRateLimiterEvent(#[source] RateLimiterGroupError),
-    #[error("Unexpected rate limiter event when the rate limiter is not enabled")]
+    #[error(
+        "Unexpected rate limiter event when the rate limiter is not enabled"
+    )]
     UnexpectedRateLimiterEvent,
     #[error("Timed out draining block requests")]
     DrainRequestsTimeout,
@@ -217,8 +260,8 @@ struct BlockEpollHandler {
     counters: BlockCounters,
     queue_evt: EventFd,
     inflight_requests: VecDeque<(u16, Request, GuestAddress)>,
-    // The active count includes `inflight_requests` plus requests in transition
-    // from the queue to inflight or inflight to completion.
+    // The active count includes `inflight_requests` plus requests in
+    // transition from the queue to inflight or inflight to completion.
     active_request_count: Arc<AtomicUsize>,
     // True when draining before pause.
     draining_active_requests: Arc<AtomicBool>,
@@ -234,17 +277,23 @@ fn has_feature(features: u64, feature_flag: u64) -> bool {
 }
 
 impl BlockEpollHandler {
-    fn check_request(features: u64, request: &Request) -> result::Result<(), ExecuteError> {
+    fn check_request(
+        features: u64,
+        request: &Request,
+    ) -> result::Result<(), ExecuteError> {
         let request_type = request.request_type();
         if (has_feature(features, VIRTIO_BLK_F_RO.into()))
             && matches!(
                 request_type,
-                RequestType::Out | RequestType::Discard | RequestType::WriteZeroes
+                RequestType::Out
+                    | RequestType::Discard
+                    | RequestType::WriteZeroes
             )
         {
             // For virtio spec compliance
-            // "A device MUST set the status byte to VIRTIO_BLK_S_IOERR for a write request
-            // if the VIRTIO_BLK_F_RO feature if offered, and MUST NOT write any data."
+            // "A device MUST set the status byte to VIRTIO_BLK_S_IOERR for a
+            // write request if the VIRTIO_BLK_F_RO feature if
+            // offered, and MUST NOT write any data."
             return Err(ExecuteError::ReadOnly);
         }
 
@@ -271,16 +320,19 @@ impl BlockEpollHandler {
         batch: &[(u16, Request, GuestAddress)],
         head: u16,
     ) -> bool {
-        batch.iter().any(|(h, ..)| *h == head) || inflight.iter().any(|(h, ..)| *h == head)
+        batch.iter().any(|(h, ..)| *h == head)
+            || inflight.iter().any(|(h, ..)| *h == head)
     }
 
     fn process_queue_submit(&mut self) -> Result<()> {
-        // Artificially bump the active counter while submitting so pause doesn't
-        // race and read a zero.
+        // Artificially bump the active counter while submitting so pause
+        // doesn't race and read a zero.
         self.active_request_count.fetch_add(1, Ordering::SeqCst);
-        let _active_request = ActiveRequestGuard::new(&self.active_request_count);
+        let _active_request =
+            ActiveRequestGuard::new(&self.active_request_count);
         // Clone the Arc so the `self.queue` mutable borrow is allowed.
-        let draining_active_requests = Arc::clone(&self.draining_active_requests);
+        let draining_active_requests =
+            Arc::clone(&self.draining_active_requests);
         if draining_active_requests.load(Ordering::SeqCst) {
             return Ok(());
         }
@@ -292,8 +344,9 @@ impl BlockEpollHandler {
         let mut processed = 0;
 
         loop {
-            // Cap a single drain at the virtqueue size. A compliant driver won't submit more that
-            // queue_size, but a buggy or malicious one can keep adding as the VMM is reading.
+            // Cap a single drain at the virtqueue size. A compliant driver
+            // won't submit more that queue_size, but a buggy or
+            // malicious one can keep adding as the VMM is reading.
             if processed >= queue_size {
                 break;
             }
@@ -311,15 +364,26 @@ impl BlockEpollHandler {
             };
 
             let head = desc_chain.head_index();
-            if Self::is_head_in_flight(&self.inflight_requests, &batch_inflight_requests, head) {
-                warn!("Guest reused virtio-blk head_index {head} while the chain was used");
+            if Self::is_head_in_flight(
+                &self.inflight_requests,
+                &batch_inflight_requests,
+                head,
+            ) {
+                warn!(
+                    "Guest reused virtio-blk head_index {head} while the chain was used"
+                );
                 return Err(Error::QueueDuplicatedHeadIndex(head));
             }
 
-            let result = Request::parse(&mut desc_chain, self.access_platform.as_deref());
+            let result = Request::parse(
+                &mut desc_chain,
+                self.access_platform.as_deref(),
+            );
             let (mut request, status_addr) = match result {
                 (Ok(request), Some(status_addr)) => (request, status_addr),
-                (Ok(_), None) => unreachable!("parse() returns the status address with a request"),
+                (Ok(_), None) => unreachable!(
+                    "parse() returns the status address with a request"
+                ),
                 (Err(e), status_addr) => {
                     warn!(
                         "Failed to parse virtio-blk request at head {head}: {}",
@@ -328,7 +392,10 @@ impl BlockEpollHandler {
                     if let Some(status_addr) = status_addr {
                         desc_chain
                             .memory()
-                            .write_slice((VIRTIO_BLK_S_IOERR as u8).as_bytes(), status_addr)
+                            .write_slice(
+                                (VIRTIO_BLK_S_IOERR as u8).as_bytes(),
+                                status_addr,
+                            )
                             .map_err(Error::RequestStatus)?;
                     }
                     queue
@@ -363,15 +430,18 @@ impl BlockEpollHandler {
             }
 
             if let Some(rate_limiter) = &mut self.rate_limiter {
-                // If limiter.consume() fails it means there is no more TokenType::Ops
-                // budget and rate limiting is in effect.
+                // If limiter.consume() fails it means there is no more
+                // TokenType::Ops budget and rate limiting is in
+                // effect.
                 if !rate_limiter.consume(1, TokenType::Ops) {
-                    // Stop processing the queue and return this descriptor chain to the
-                    // avail ring, for later processing.
+                    // Stop processing the queue and return this descriptor
+                    // chain to the avail ring, for later
+                    // processing.
                     queue.go_to_previous_position();
                     break;
                 }
-                // Exercise the rate limiter only if this request is of data transfer type.
+                // Exercise the rate limiter only if this request is of data
+                // transfer type.
                 if request.request_type() == RequestType::In
                     || request.request_type() == RequestType::Out
                 {
@@ -380,13 +450,15 @@ impl BlockEpollHandler {
                         bytes += Wrapping(*data_len as u64);
                     }
 
-                    // If limiter.consume() fails it means there is no more TokenType::Bytes
-                    // budget and rate limiting is in effect.
+                    // If limiter.consume() fails it means there is no more
+                    // TokenType::Bytes budget and rate
+                    // limiting is in effect.
                     if !rate_limiter.consume(bytes.0, TokenType::Bytes) {
                         // Revert the OPS consume().
                         rate_limiter.manual_replenish(1, TokenType::Ops);
-                        // Stop processing the queue and return this descriptor chain to the
-                        // avail ring, for later processing.
+                        // Stop processing the queue and return this descriptor
+                        // chain to the avail ring, for
+                        // later processing.
                         queue.go_to_previous_position();
                         break;
                     }
@@ -411,7 +483,11 @@ impl BlockEpollHandler {
             {
                 if let Some(batch_request) = batch_request {
                     batch_requests.push(batch_request);
-                    batch_inflight_requests.push((desc_chain.head_index(), request, status_addr));
+                    batch_inflight_requests.push((
+                        desc_chain.head_index(),
+                        request,
+                        status_addr,
+                    ));
                 } else {
                     self.inflight_requests.push_back((
                         desc_chain.head_index(),
@@ -464,16 +540,22 @@ impl BlockEpollHandler {
                         .fetch_add(batch_len, Ordering::SeqCst);
                 }
                 Err(e) => {
-                    // If batch submission fails, report VIRTIO_BLK_S_IOERR for all requests.
-                    for (user_data, request, status_addr) in batch_inflight_requests {
+                    // If batch submission fails, report VIRTIO_BLK_S_IOERR for
+                    // all requests.
+                    for (user_data, request, status_addr) in
+                        batch_inflight_requests
+                    {
                         warn!(
                             "Request failed with batch submission: {request:x?} {}",
                             flatten_error_chain_to_string(&e)
                         );
                         let desc_index = user_data;
                         let mem = self.mem.memory();
-                        mem.write_slice((VIRTIO_BLK_S_IOERR as u8).as_bytes(), status_addr)
-                            .map_err(Error::RequestStatus)?;
+                        mem.write_slice(
+                            (VIRTIO_BLK_S_IOERR as u8).as_bytes(),
+                            status_addr,
+                        )
+                        .map_err(Error::RequestStatus)?;
                         queue
                             .add_used(mem.deref(), desc_index, 1)
                             .map_err(Error::QueueAddUsed)?;
@@ -488,7 +570,9 @@ impl BlockEpollHandler {
         Ok(())
     }
 
-    fn try_signal_used_queue(&mut self) -> result::Result<(), EpollHelperError> {
+    fn try_signal_used_queue(
+        &mut self,
+    ) -> result::Result<(), EpollHelperError> {
         if self
             .queue
             .needs_notification(self.mem.memory().deref())
@@ -503,10 +587,15 @@ impl BlockEpollHandler {
         Ok(())
     }
 
-    fn process_queue_submit_and_signal(&mut self) -> result::Result<(), EpollHelperError> {
+    fn process_queue_submit_and_signal(
+        &mut self,
+    ) -> result::Result<(), EpollHelperError> {
         match self.process_queue_submit() {
             Ok(()) => {}
-            Err(e @ (Error::QueueIterator(_) | Error::QueueDuplicatedHeadIndex(_))) => {
+            Err(
+                e @ (Error::QueueIterator(_)
+                | Error::QueueDuplicatedHeadIndex(_)),
+            ) => {
                 // Virtqueue is corrupted or guest driver is misbehaving; exit
                 // the worker so spawn_worker marks the device NEEDS_RESET.
                 return Err(EpollHelperError::ProcessQueue(e.into()));
@@ -524,7 +613,10 @@ impl BlockEpollHandler {
     }
 
     #[inline]
-    fn find_inflight_request(&mut self, completed_head: u16) -> Result<(Request, GuestAddress)> {
+    fn find_inflight_request(
+        &mut self,
+        completed_head: u16,
+    ) -> Result<(Request, GuestAddress)> {
         // This loop neatly handles the fast path where the completions are
         // in order (it turns into just a pop_front()) and the 1% of the time
         // (analysis during boot) where slight out of ordering has been
@@ -532,9 +624,9 @@ impl BlockEpollHandler {
         // Submissions: 1 2 3 4 5 6 7
         // Completions: 2 1 3 5 4 7 6
         // In this case find the corresponding item and swap it with the front
-        // This is a O(1) operation and is prepared for the future as it it likely
-        // the next completion would be for the one that was skipped which will
-        // now be the new front.
+        // This is a O(1) operation and is prepared for the future as it it
+        // likely the next completion would be for the one that was
+        // skipped which will now be the new front.
         for (i, (head, ..)) in self.inflight_requests.iter().enumerate() {
             if head == &completed_head {
                 let (_, request, status_addr) =
@@ -553,18 +645,23 @@ impl BlockEpollHandler {
         let mut read_ops = Wrapping(0);
         let mut write_ops = Wrapping(0);
 
-        while let Some(mut completion) = self.disk_image.next_completed_request() {
+        while let Some(mut completion) =
+            self.disk_image.next_completed_request()
+        {
             let mut result = completion.result;
             let desc_index = completion.user_data as u16;
 
-            let (mut request, status_addr) = self.find_inflight_request(desc_index)?;
-            let _active_request = ActiveRequestGuard::new(&self.active_request_count);
+            let (mut request, status_addr) =
+                self.find_inflight_request(desc_index)?;
+            let _active_request =
+                ActiveRequestGuard::new(&self.active_request_count);
 
             request
                 .complete_async(&*mem, &mut completion)
                 .map_err(Error::RequestCompleting)?;
 
-            // Generate a virtio-block error if the fsync fails and writethrough requested
+            // Generate a virtio-block error if the fsync fails and writethrough
+            // requested
             if result >= 0
                 && request.request_type() == RequestType::Out
                 && !request.writeback
@@ -576,11 +673,16 @@ impl BlockEpollHandler {
 
             let latency = request.start().elapsed().as_micros() as u64;
             let read_ops_last = self.counters.read_ops.load(Ordering::Relaxed);
-            let write_ops_last = self.counters.write_ops.load(Ordering::Relaxed);
-            let read_max = self.counters.read_latency_max.load(Ordering::Relaxed);
-            let write_max = self.counters.write_latency_max.load(Ordering::Relaxed);
-            let mut read_avg = self.counters.read_latency_avg.load(Ordering::Relaxed);
-            let mut write_avg = self.counters.write_latency_avg.load(Ordering::Relaxed);
+            let write_ops_last =
+                self.counters.write_ops.load(Ordering::Relaxed);
+            let read_max =
+                self.counters.read_latency_max.load(Ordering::Relaxed);
+            let write_max =
+                self.counters.write_latency_max.load(Ordering::Relaxed);
+            let mut read_avg =
+                self.counters.read_latency_avg.load(Ordering::Relaxed);
+            let mut write_avg =
+                self.counters.write_latency_avg.load(Ordering::Relaxed);
 
             let expected_len: usize = request
                 .data_descriptors()
@@ -594,8 +696,10 @@ impl BlockEpollHandler {
                     io::Error::from_raw_os_error(-result)
                 );
                 (VIRTIO_BLK_S_IOERR as u8, 1)
-            } else if matches!(request.request_type(), RequestType::In | RequestType::Out)
-                && result as usize != expected_len
+            } else if matches!(
+                request.request_type(),
+                RequestType::In | RequestType::Out
+            ) && result as usize != expected_len
             {
                 warn!(
                     "Unexpected completion length for {:?}: got {} bytes, expected {}",
@@ -611,7 +715,12 @@ impl BlockEpollHandler {
                             read_bytes += Wrapping(*data_len as u64);
                         }
                         read_ops += Wrapping(1);
-                        if latency < self.counters.read_latency_min.load(Ordering::Relaxed) {
+                        if latency
+                            < self
+                                .counters
+                                .read_latency_min
+                                .load(Ordering::Relaxed)
+                        {
                             self.counters
                                 .read_latency_min
                                 .store(latency, Ordering::Relaxed);
@@ -629,7 +738,8 @@ impl BlockEpollHandler {
                             // Cumulative average is guaranteed to be
                             // positive if being calculated properly
                             (read_avg as i64
-                                + ((latency * LATENCY_SCALE) as i64 - read_avg as i64)
+                                + ((latency * LATENCY_SCALE) as i64
+                                    - read_avg as i64)
                                     / (read_ops_last + read_ops.0) as i64)
                                 .try_into()
                                 .unwrap()
@@ -640,7 +750,12 @@ impl BlockEpollHandler {
                             write_bytes += Wrapping(*data_len as u64);
                         }
                         write_ops += Wrapping(1);
-                        if latency < self.counters.write_latency_min.load(Ordering::Relaxed) {
+                        if latency
+                            < self
+                                .counters
+                                .write_latency_min
+                                .load(Ordering::Relaxed)
+                        {
                             self.counters
                                 .write_latency_min
                                 .store(latency, Ordering::Relaxed);
@@ -658,7 +773,8 @@ impl BlockEpollHandler {
                             // Cumulative average is guaranteed to be
                             // positive if being calculated properly
                             (write_avg as i64
-                                + ((latency * LATENCY_SCALE) as i64 - write_avg as i64)
+                                + ((latency * LATENCY_SCALE) as i64
+                                    - write_avg as i64)
                                     / (write_ops_last + write_ops.0) as i64)
                                 .try_into()
                                 .unwrap()
@@ -725,18 +841,26 @@ impl BlockEpollHandler {
             .as_ref()
             .and_then(|host_cpus| cpu_set::from_cpus(host_cpus.iter().copied()))
         {
-            cpu_set::set_thread_affinity(&cpuset).map_err(|source| Error::SetQueueAffinity {
-                queue: self.queue_index,
-                source,
+            cpu_set::set_thread_affinity(&cpuset).map_err(|source| {
+                Error::SetQueueAffinity {
+                    queue: self.queue_index,
+                    source,
+                }
             })?;
         }
         Ok(())
     }
 
-    fn run(&mut self, pause_common: &PauseCommon) -> result::Result<(), EpollHelperError> {
+    fn run(
+        &mut self,
+        pause_common: &PauseCommon,
+    ) -> result::Result<(), EpollHelperError> {
         let mut helper = EpollHelper::new(&self.kill_evt, &self.pause_evt)?;
         helper.add_event(self.queue_evt.as_raw_fd(), QUEUE_AVAIL_EVENT)?;
-        helper.add_event(self.disk_image.notifier().as_raw_fd(), COMPLETION_EVENT)?;
+        helper.add_event(
+            self.disk_image.notifier().as_raw_fd(),
+            COMPLETION_EVENT,
+        )?;
         if let Some(rate_limiter) = &self.rate_limiter {
             helper.add_event(rate_limiter.as_raw_fd(), RATE_LIMITER_EVENT)?;
         }
@@ -762,7 +886,8 @@ impl EpollHelperHandler for BlockEpollHandler {
                     .map_err(Error::ReadQueueEvent)
                     .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
 
-                let rate_limit_reached = self.rate_limiter.as_ref().is_some_and(|r| r.is_blocked());
+                let rate_limit_reached =
+                    self.rate_limiter.as_ref().is_some_and(|r| r.is_blocked());
 
                 // Process the queue only when the rate limit is not reached
                 if !rate_limit_reached {
@@ -785,7 +910,8 @@ impl EpollHelperHandler for BlockEpollHandler {
 
                 self.try_signal_used_queue()?;
 
-                let rate_limit_reached = self.rate_limiter.as_ref().is_some_and(|r| r.is_blocked());
+                let rate_limit_reached =
+                    self.rate_limiter.as_ref().is_some_and(|r| r.is_blocked());
 
                 // Process the queue only when the rate limit is not reached
                 if !rate_limit_reached {
@@ -869,112 +995,124 @@ impl Block {
         lock_granularity: LockGranularityChoice,
         guest_block_size: Option<u32>,
     ) -> io::Result<Self> {
-        let (disk_nsectors, avail_features, acked_features, config, paused, serial) =
-            if let Some(state) = state {
-                info!("Restoring virtio-block {id}");
-                (
-                    state.disk_nsectors,
-                    state.avail_features,
-                    state.acked_features,
-                    state.config,
-                    true,
-                    state.serial,
-                )
-            } else {
-                let disk_size = disk_image
-                    .logical_size()
-                    .map_err(|e| io::Error::other(format!("Failed getting disk size: {e}")))?;
-                if !disk_size.is_multiple_of(SECTOR_SIZE) {
-                    warn!(
-                        "Disk size {disk_size} is not a multiple of sector size {SECTOR_SIZE}; \
+        let (
+            disk_nsectors,
+            avail_features,
+            acked_features,
+            config,
+            paused,
+            serial,
+        ) = if let Some(state) = state {
+            info!("Restoring virtio-block {id}");
+            (
+                state.disk_nsectors,
+                state.avail_features,
+                state.acked_features,
+                state.config,
+                true,
+                state.serial,
+            )
+        } else {
+            let disk_size = disk_image.logical_size().map_err(|e| {
+                io::Error::other(format!("Failed getting disk size: {e}"))
+            })?;
+            if !disk_size.is_multiple_of(SECTOR_SIZE) {
+                warn!(
+                    "Disk size {disk_size} is not a multiple of sector size {SECTOR_SIZE}; \
                  the remainder will not be visible to the guest."
-                    );
+                );
+            }
+
+            let mut avail_features = (1u64 << VIRTIO_F_VERSION_1)
+                | (1u64 << VIRTIO_BLK_F_FLUSH)
+                | (1u64 << VIRTIO_BLK_F_CONFIG_WCE)
+                | (1u64 << VIRTIO_BLK_F_BLK_SIZE)
+                | (1u64 << VIRTIO_BLK_F_TOPOLOGY)
+                | (1u64 << VIRTIO_BLK_F_SEG_MAX)
+                | (1u64 << VIRTIO_RING_F_EVENT_IDX)
+                | (1u64 << VIRTIO_RING_F_INDIRECT_DESC);
+
+            // When backend supports sparse operations:
+            // - Always advertise WRITE_ZEROES (safe for all drivers)
+            // - Advertise DISCARD only when sparse=true, since DISCARD
+            //   deallocates space via punch_hole and should require explicit
+            //   user opt in.
+            let mut discard_supported = false;
+            if disk_image.supports_sparse_operations() {
+                avail_features |= 1u64 << VIRTIO_BLK_F_WRITE_ZEROES;
+                if sparse {
+                    avail_features |= 1u64 << VIRTIO_BLK_F_DISCARD;
+                    discard_supported = true;
                 }
+            } else if sparse {
+                warn!(
+                    "sparse=on requested but backend does not support sparse operations"
+                );
+            }
 
-                let mut avail_features = (1u64 << VIRTIO_F_VERSION_1)
-                    | (1u64 << VIRTIO_BLK_F_FLUSH)
-                    | (1u64 << VIRTIO_BLK_F_CONFIG_WCE)
-                    | (1u64 << VIRTIO_BLK_F_BLK_SIZE)
-                    | (1u64 << VIRTIO_BLK_F_TOPOLOGY)
-                    | (1u64 << VIRTIO_BLK_F_SEG_MAX)
-                    | (1u64 << VIRTIO_RING_F_EVENT_IDX)
-                    | (1u64 << VIRTIO_RING_F_INDIRECT_DESC);
+            if access_platform_enabled {
+                avail_features |= 1u64 << VIRTIO_F_ACCESS_PLATFORM;
+            }
 
-                // When backend supports sparse operations:
-                // - Always advertise WRITE_ZEROES (safe for all drivers)
-                // - Advertise DISCARD only when sparse=true, since DISCARD
-                //   deallocates space via punch_hole and should require
-                //   explicit user opt in.
-                let mut discard_supported = false;
-                if disk_image.supports_sparse_operations() {
-                    avail_features |= 1u64 << VIRTIO_BLK_F_WRITE_ZEROES;
-                    if sparse {
-                        avail_features |= 1u64 << VIRTIO_BLK_F_DISCARD;
-                        discard_supported = true;
-                    }
-                } else if sparse {
-                    warn!("sparse=on requested but backend does not support sparse operations");
-                }
+            if read_only {
+                avail_features |= 1u64 << VIRTIO_BLK_F_RO;
+            }
 
-                if access_platform_enabled {
-                    avail_features |= 1u64 << VIRTIO_F_ACCESS_PLATFORM;
-                }
+            let mut topology = disk_image.topology();
+            if let Some(block_size) = guest_block_size {
+                topology = topology.with_block_size(block_size as u64);
+            }
+            info!("Disk topology: {topology:?}");
 
-                if read_only {
-                    avail_features |= 1u64 << VIRTIO_BLK_F_RO;
-                }
-
-                let mut topology = disk_image.topology();
-                if let Some(block_size) = guest_block_size {
-                    topology = topology.with_block_size(block_size as u64);
-                }
-                info!("Disk topology: {topology:?}");
-
-                let logical_block_size = if topology.logical_block_size > 512 {
-                    topology.logical_block_size
-                } else {
-                    512
-                };
-
-                // Calculate the exponent that maps physical block to logical block
-                let mut physical_block_exp = 0;
-                let mut size = logical_block_size;
-                while size < topology.physical_block_size {
-                    physical_block_exp += 1;
-                    size <<= 1;
-                }
-
-                let disk_nsectors = disk_size / SECTOR_SIZE;
-                let mut config = VirtioBlockConfig {
-                    capacity: disk_nsectors,
-                    writeback: 1,
-                    blk_size: topology.logical_block_size as u32,
-                    physical_block_exp,
-                    min_io_size: (topology.minimum_io_size / logical_block_size) as u16,
-                    opt_io_size: (topology.optimal_io_size / logical_block_size) as u32,
-                    seg_max: (queue_size - MINIMUM_BLOCK_QUEUE_SIZE) as u32,
-                    ..Default::default()
-                };
-
-                if avail_features & (1u64 << VIRTIO_BLK_F_WRITE_ZEROES) != 0 {
-                    config.max_write_zeroes_sectors = u32::MAX;
-                    config.max_write_zeroes_seg = MAX_DISCARD_WRITE_ZEROES_SEG;
-                    config.write_zeroes_may_unmap =
-                        u8::from(discard_supported && disk_image.punch_hole_zeroes_data());
-                }
-                if avail_features & (1u64 << VIRTIO_BLK_F_DISCARD) != 0 {
-                    config.max_discard_sectors = u32::MAX;
-                    config.max_discard_seg = MAX_DISCARD_WRITE_ZEROES_SEG;
-                    config.discard_sector_alignment = (logical_block_size / SECTOR_SIZE) as u32;
-                }
-
-                if num_queues > 1 {
-                    avail_features |= 1u64 << VIRTIO_BLK_F_MQ;
-                    config.num_queues = num_queues;
-                }
-
-                (disk_nsectors, avail_features, 0, config, false, None)
+            let logical_block_size = if topology.logical_block_size > 512 {
+                topology.logical_block_size
+            } else {
+                512
             };
+
+            // Calculate the exponent that maps physical block to logical block
+            let mut physical_block_exp = 0;
+            let mut size = logical_block_size;
+            while size < topology.physical_block_size {
+                physical_block_exp += 1;
+                size <<= 1;
+            }
+
+            let disk_nsectors = disk_size / SECTOR_SIZE;
+            let mut config = VirtioBlockConfig {
+                capacity: disk_nsectors,
+                writeback: 1,
+                blk_size: topology.logical_block_size as u32,
+                physical_block_exp,
+                min_io_size: (topology.minimum_io_size / logical_block_size)
+                    as u16,
+                opt_io_size: (topology.optimal_io_size / logical_block_size)
+                    as u32,
+                seg_max: (queue_size - MINIMUM_BLOCK_QUEUE_SIZE) as u32,
+                ..Default::default()
+            };
+
+            if avail_features & (1u64 << VIRTIO_BLK_F_WRITE_ZEROES) != 0 {
+                config.max_write_zeroes_sectors = u32::MAX;
+                config.max_write_zeroes_seg = MAX_DISCARD_WRITE_ZEROES_SEG;
+                config.write_zeroes_may_unmap = u8::from(
+                    discard_supported && disk_image.punch_hole_zeroes_data(),
+                );
+            }
+            if avail_features & (1u64 << VIRTIO_BLK_F_DISCARD) != 0 {
+                config.max_discard_sectors = u32::MAX;
+                config.max_discard_seg = MAX_DISCARD_WRITE_ZEROES_SEG;
+                config.discard_sector_alignment =
+                    (logical_block_size / SECTOR_SIZE) as u32;
+            }
+
+            if num_queues > 1 {
+                avail_features |= 1u64 << VIRTIO_BLK_F_MQ;
+                config.num_queues = num_queues;
+            }
+
+            (disk_nsectors, avail_features, 0, config, false, None)
+        };
 
         let serial = serial
             .unwrap_or_else(|| build_serial(user_serial, &disk_path))
@@ -1009,8 +1147,10 @@ impl Block {
 
     fn wait_for_active_requests(&self) -> Result<()> {
         const BLOCK_PAUSE_DRAIN_TIMEOUT: Duration = Duration::from_secs(30);
-        const BLOCK_PAUSE_FIRST_DRAIN_WARNING: Duration = Duration::from_secs(1);
-        const BLOCK_PAUSE_DRAIN_WARNING_INTERVAL: Duration = Duration::from_secs(5);
+        const BLOCK_PAUSE_FIRST_DRAIN_WARNING: Duration =
+            Duration::from_secs(1);
+        const BLOCK_PAUSE_DRAIN_WARNING_INTERVAL: Duration =
+            Duration::from_secs(5);
 
         let started = Instant::now();
         let mut next_warning = BLOCK_PAUSE_FIRST_DRAIN_WARNING;
@@ -1027,7 +1167,9 @@ impl Block {
             }
 
             if elapsed >= next_warning {
-                warn!("pause: still waiting for {active} active block requests after {elapsed:?}");
+                warn!(
+                    "pause: still waiting for {active} active block requests after {elapsed:?}"
+                );
                 next_warning += BLOCK_PAUSE_DRAIN_WARNING_INTERVAL;
             }
 
@@ -1082,29 +1224,35 @@ impl Block {
             self.disk_path.display()
         );
         let fd = self.disk_image.fd();
-        fcntl::try_acquire_lock(&fd, lock_type, granularity).map_err(|error| {
-            // Only a conflicting lock fails with AlreadyLocked. Its holder may
-            // have released it before we could query it.
-            let current_lock = match error {
-                LockError::AlreadyLocked => get_lock_state(&fd, granularity).ok(),
-                LockError::Io(_) => None,
-            };
-            match current_lock {
-                Some(current_lock @ (LockState::SharedRead | LockState::ExclusiveWrite)) => {
-                    Error::DiskImageAlreadyLocked {
+        fcntl::try_acquire_lock(&fd, lock_type, granularity).map_err(
+            |error| {
+                // Only a conflicting lock fails with AlreadyLocked. Its holder
+                // may have released it before we could query
+                // it.
+                let current_lock = match error {
+                    LockError::AlreadyLocked => {
+                        get_lock_state(&fd, granularity).ok()
+                    }
+                    LockError::Io(_) => None,
+                };
+                match current_lock {
+                    Some(
+                        current_lock @ (LockState::SharedRead
+                        | LockState::ExclusiveWrite),
+                    ) => Error::DiskImageAlreadyLocked {
                         path: self.disk_path.clone(),
                         lock_type,
                         current_lock,
                         source: error,
-                    }
+                    },
+                    _ => Error::LockDiskImage {
+                        path: self.disk_path.clone(),
+                        error,
+                        lock_type,
+                    },
                 }
-                _ => Error::LockDiskImage {
-                    path: self.disk_path.clone(),
-                    error,
-                    lock_type,
-                },
-            }
-        })?;
+            },
+        )?;
         info!(
             "Acquired {lock_type:?} lock for disk image id={},path={}",
             self.id,
@@ -1121,10 +1269,12 @@ impl Block {
         // Should we remove the Result to simplify the error propagation on
         // higher levels?
         let fd = self.disk_image.fd();
-        fcntl::clear_lock(&fd, granularity).map_err(|error| Error::LockDiskImage {
-            path: self.disk_path.clone(),
-            error,
-            lock_type: LockType::Unlock,
+        fcntl::clear_lock(&fd, granularity).map_err(|error| {
+            Error::LockDiskImage {
+                path: self.disk_path.clone(),
+                error,
+                lock_type: LockType::Unlock,
+            }
         })
     }
 
@@ -1219,9 +1369,11 @@ impl VirtioDevice for Block {
 
     fn write_config(&mut self, offset: u64, data: &[u8]) {
         // The "writeback" field is the only mutable field
-        let writeback_offset =
-            (&raw const self.config.writeback as u64) - (&raw const self.config as u64);
-        if offset != writeback_offset || data.len() != size_of_val(&self.config.writeback) {
+        let writeback_offset = (&raw const self.config.writeback as u64)
+            - (&raw const self.config as u64);
+        if offset != writeback_offset
+            || data.len() != size_of_val(&self.config.writeback)
+        {
             error!(
                 "Attempt to write to read-only field: offset {:x} length {}",
                 offset,
@@ -1246,19 +1398,24 @@ impl VirtioDevice for Block {
         // See if the guest didn't ack the device being read-only.
         // If so, warn and pretend it did.
         let original_acked_features = self.common.acked_features;
-        self.common.acked_features |= self.common.avail_features & (1u64 << VIRTIO_BLK_F_RO);
+        self.common.acked_features |=
+            self.common.avail_features & (1u64 << VIRTIO_BLK_F_RO);
         if original_acked_features != self.common.acked_features {
-            warn!("Guest did not acknowledge that device is read-only, acting as if it did!");
+            warn!(
+                "Guest did not acknowledge that device is read-only, acting as if it did!"
+            );
         }
         self.common.activate(&queues, Arc::clone(&interrupt_cb))?;
 
         let writeback = self.is_writeback_enabled(self.config.writeback == 1);
         self.set_writeback_mode(writeback);
 
-        let event_idx = self.common.feature_acked(VIRTIO_RING_F_EVENT_IDX.into());
+        let event_idx =
+            self.common.feature_acked(VIRTIO_RING_F_EVENT_IDX.into());
 
-        // `queue_idx` is the virtqueue number the driver configured. It differs from
-        // the position in `queues`, which only holds the enabled queues.
+        // `queue_idx` is the virtqueue number the driver configured. It differs
+        // from the position in `queues`, which only holds the enabled
+        // queues.
         for (queue_idx, mut queue, queue_evt) in queues.drain(..) {
             queue.set_event_idx(event_idx);
 
@@ -1269,12 +1426,13 @@ impl VirtioDevice for Block {
                 queue_index: queue_idx,
                 queue,
                 mem: mem.clone(),
-                disk_image: self.disk_image.create_async_io(queue_size as u32).map_err(
-                    |source| ActivateError::CreateAsyncIo {
+                disk_image: self
+                    .disk_image
+                    .create_async_io(queue_size as u32)
+                    .map_err(|source| ActivateError::CreateAsyncIo {
                         queue: queue_idx,
                         source,
-                    },
-                )?,
+                    })?,
                 disk_nsectors: Arc::clone(&self.disk_nsectors),
                 interrupt_cb: Arc::clone(&interrupt_cb),
                 serial: self.serial.clone(),
@@ -1298,7 +1456,9 @@ impl VirtioDevice for Block {
                 acked_features: self.common.acked_features,
                 write_zeroes_may_unmap: self.config.write_zeroes_may_unmap != 0,
                 active_request_count: Arc::clone(&self.active_request_count),
-                draining_active_requests: Arc::clone(&self.draining_active_requests),
+                draining_active_requests: Arc::clone(
+                    &self.draining_active_requests,
+                ),
             };
 
             self.common.spawn_worker(
@@ -1346,40 +1506,58 @@ impl VirtioDevice for Block {
         counters.insert("read_ops", Wrapping(read_ops));
         counters.insert("write_ops", Wrapping(write_ops));
 
-        // Don't publish read/write operations counters until the first operation
+        // Don't publish read/write operations counters until the first
+        // operation
         if write_ops > 0 {
             counters.insert(
                 "write_latency_min",
-                Wrapping(self.counters.write_latency_min.load(Ordering::Acquire)),
+                Wrapping(
+                    self.counters.write_latency_min.load(Ordering::Acquire),
+                ),
             );
             counters.insert(
                 "write_latency_max",
-                Wrapping(self.counters.write_latency_max.load(Ordering::Acquire)),
+                Wrapping(
+                    self.counters.write_latency_max.load(Ordering::Acquire),
+                ),
             );
             counters.insert(
                 "write_latency_avg",
-                Wrapping(self.counters.write_latency_avg.load(Ordering::Acquire) / LATENCY_SCALE),
+                Wrapping(
+                    self.counters.write_latency_avg.load(Ordering::Acquire)
+                        / LATENCY_SCALE,
+                ),
             );
         }
         if read_ops > 0 {
             counters.insert(
                 "read_latency_min",
-                Wrapping(self.counters.read_latency_min.load(Ordering::Acquire)),
+                Wrapping(
+                    self.counters.read_latency_min.load(Ordering::Acquire),
+                ),
             );
             counters.insert(
                 "read_latency_max",
-                Wrapping(self.counters.read_latency_max.load(Ordering::Acquire)),
+                Wrapping(
+                    self.counters.read_latency_max.load(Ordering::Acquire),
+                ),
             );
             counters.insert(
                 "read_latency_avg",
-                Wrapping(self.counters.read_latency_avg.load(Ordering::Acquire) / LATENCY_SCALE),
+                Wrapping(
+                    self.counters.read_latency_avg.load(Ordering::Acquire)
+                        / LATENCY_SCALE,
+                ),
             );
         }
 
         Some(counters)
     }
 
-    fn set_access_platform(&mut self, access_platform: Arc<dyn AccessPlatform>) {
+    fn set_access_platform(
+        &mut self,
+        access_platform: Arc<dyn AccessPlatform>,
+    ) {
         self.common.set_access_platform(access_platform);
     }
 
@@ -1403,9 +1581,10 @@ impl Pausable for Block {
             .wait_for_active_requests()
             .map_err(|e| ComponentError::Pause(e.into()))
             .and_then(|()| {
-                // Flush cached format metadata (e.g. qcow2 L2/refcount tables) so
-                // the on-disk image is self-consistent while paused: snapshot
-                // copies and migration disk-lock handoff read the file directly.
+                // Flush cached format metadata (e.g. qcow2 L2/refcount tables)
+                // so the on-disk image is self-consistent while
+                // paused: snapshot copies and migration
+                // disk-lock handoff read the file directly.
                 self.disk_image
                     .sync_metadata()
                     .map_err(|source| Error::SyncDiskMetadata {
@@ -1436,7 +1615,9 @@ impl Snapshottable for Block {
     }
 }
 impl Migratable for Block {
-    fn notify_started_migration(&mut self) -> result::Result<(), ComponentError> {
+    fn notify_started_migration(
+        &mut self,
+    ) -> result::Result<(), ComponentError> {
         if let Err(e) = self.disk_image.sync_metadata() {
             warn!(
                 "Failed to flush disk {} before migration: {}",
@@ -1451,17 +1632,25 @@ impl Migratable for Block {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::io::{self, Result as IoResult};
+    use std::io::Result as IoResult;
+    use std::io::{self};
     use std::path::Path;
     use std::process::Command;
-    use std::sync::{Mutex, mpsc};
+    use std::sync::Mutex;
+    use std::sync::mpsc;
 
     use block::ImageType;
-    use block::async_io::{AsyncIoCompletion, AsyncIoError, AsyncIoOperation, AsyncIoResult};
-    use block::factory::{DiskOpenOptions, open_disk};
-    use virtio_bindings::virtio_ring::{VRING_DESC_F_NEXT, VRING_DESC_F_WRITE};
+    use block::async_io::AsyncIoCompletion;
+    use block::async_io::AsyncIoError;
+    use block::async_io::AsyncIoOperation;
+    use block::async_io::AsyncIoResult;
+    use block::factory::DiskOpenOptions;
+    use block::factory::open_disk;
+    use virtio_bindings::virtio_ring::VRING_DESC_F_NEXT;
+    use virtio_bindings::virtio_ring::VRING_DESC_F_WRITE;
     use virtio_queue::desc::split::Descriptor;
-    use vm_memory::{GuestAddress, GuestMemoryBackend};
+    use vm_memory::GuestAddress;
+    use vm_memory::GuestMemoryBackend;
     use vm_virtio::AccessType;
     use vm_virtio::queue::testing::VirtQueue as GuestQ;
     use vmm_sys_util::eventfd::EFD_NONBLOCK;
@@ -1479,7 +1668,10 @@ mod tests {
         fn notifier(&self) -> &EventFd {
             &self.0
         }
-        fn submit_data_operation(&mut self, _: AsyncIoOperation) -> AsyncIoResult<()> {
+        fn submit_data_operation(
+            &mut self,
+            _: AsyncIoOperation,
+        ) -> AsyncIoResult<()> {
             unreachable!()
         }
         fn fsync(&mut self, _: Option<u64>) -> AsyncIoResult<()> {
@@ -1488,7 +1680,12 @@ mod tests {
         fn punch_hole(&mut self, _: u64, _: u64, _: u64) -> AsyncIoResult<()> {
             unreachable!()
         }
-        fn write_zeroes(&mut self, _: u64, _: u64, _: u64) -> AsyncIoResult<()> {
+        fn write_zeroes(
+            &mut self,
+            _: u64,
+            _: u64,
+            _: u64,
+        ) -> AsyncIoResult<()> {
             unreachable!()
         }
         fn next_completed_request(&mut self) -> Option<AsyncIoCompletion> {
@@ -1496,7 +1693,11 @@ mod tests {
         }
     }
 
-    fn make_block_with_serial(dir: &Path, serial: Option<&str>, num_queues: u16) -> Block {
+    fn make_block_with_serial(
+        dir: &Path,
+        serial: Option<&str>,
+        num_queues: u16,
+    ) -> Block {
         let path = dir.join("serial.raw");
         fs::write(&path, vec![0u8; 4096]).unwrap();
         make_block(&path, ImageType::Raw, true, serial, num_queues, None)
@@ -1563,8 +1764,12 @@ mod tests {
             (&raw_path, ImageType::Raw, Some(4096), 4096),
             (&qcow_path, ImageType::Qcow2, Some(4096), 4096),
         ] {
-            let block = make_block(path, image_type, true, None, 1, guest_block_size);
-            assert!(has_feature(block.features(), VIRTIO_BLK_F_BLK_SIZE.into()));
+            let block =
+                make_block(path, image_type, true, None, 1, guest_block_size);
+            assert!(has_feature(
+                block.features(),
+                VIRTIO_BLK_F_BLK_SIZE.into()
+            ));
             let mut size = [0; 4];
             block.read_config(
                 std::mem::offset_of!(VirtioBlockConfig, blk_size) as u64,
@@ -1573,10 +1778,14 @@ mod tests {
             assert_eq!(u32::from_le_bytes(size), expected);
 
             if guest_block_size.is_some() {
-                assert!(has_feature(block.features(), VIRTIO_BLK_F_TOPOLOGY.into()));
+                assert!(has_feature(
+                    block.features(),
+                    VIRTIO_BLK_F_TOPOLOGY.into()
+                ));
                 let mut physical_block_exp = [u8::MAX];
                 block.read_config(
-                    std::mem::offset_of!(VirtioBlockConfig, physical_block_exp) as u64,
+                    std::mem::offset_of!(VirtioBlockConfig, physical_block_exp)
+                        as u64,
                     &mut physical_block_exp,
                 );
                 assert_eq!(physical_block_exp, [0]);
@@ -1593,7 +1802,8 @@ mod tests {
 
     #[test]
     fn sparse_features_by_disk_format() {
-        let dir = TempDir::new_with_prefix("/dev/shm/ch-sparse-features").unwrap();
+        let dir =
+            TempDir::new_with_prefix("/dev/shm/ch-sparse-features").unwrap();
         for (image_type, format, options, supports_sparse) in [
             (ImageType::Raw, "raw", &[][..], true),
             (ImageType::Qcow2, "qcow2", &[][..], true),
@@ -1620,7 +1830,8 @@ mod tests {
             );
 
             for sparse in [false, true] {
-                let block = make_block(&path, image_type, sparse, None, 1, None);
+                let block =
+                    make_block(&path, image_type, sparse, None, 1, None);
                 let features = block.features();
                 let discard = supports_sparse && sparse;
                 assert_eq!(
@@ -1659,7 +1870,11 @@ mod tests {
         assert_eq!(&block.serial[..], serial.as_bytes());
     }
 
-    fn make_handler(queue: Queue, mem: &GuestMemory, acked_features: u64) -> BlockEpollHandler {
+    fn make_handler(
+        queue: Queue,
+        mem: &GuestMemory,
+        acked_features: u64,
+    ) -> BlockEpollHandler {
         let evt = || EventFd::new(EFD_NONBLOCK).unwrap();
         make_handler_with_io(queue, mem, acked_features, Box::new(Noop(evt())))
     }
@@ -1703,7 +1918,8 @@ mod tests {
     /// data descriptor and a 1 byte status descriptor. Returns the status
     /// byte and the 3 bytes after it, which are poisoned with 0xff before.
     fn process_one_request(request_type: u32, acked_features: u64) -> [u8; 4] {
-        let guest_memory = GuestMemory::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
+        let guest_memory =
+            GuestMemory::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
         let mem = guest_memory.memory();
         let vq = GuestQ::new(GuestAddress(0x1000), &*mem, 4);
         mem.write_slice(request_type.as_bytes(), GuestAddress(REQ_HDR_ADDR))
@@ -1718,7 +1934,8 @@ mod tests {
         vq.avail.ring[0].set(0);
         vq.avail.idx.set(1);
 
-        let mut handler = make_handler(vq.create_queue(), &guest_memory, acked_features);
+        let mut handler =
+            make_handler(vq.create_queue(), &guest_memory, acked_features);
         handler.process_queue_submit().unwrap();
 
         assert_eq!(vq.used.idx.get(), 1);
@@ -1748,11 +1965,15 @@ mod tests {
         // driver only enabled queue 1.
         let dir = TempDir::new_with_prefix("/dev/shm/ch-sparse-queue").unwrap();
         let mut block = make_block_with_serial(dir.as_path(), None, 2);
-        let guest_memory = GuestMemory::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
+        let guest_memory =
+            GuestMemory::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
         let mem = guest_memory.memory();
         let vq = GuestQ::new(GuestAddress(0x1000), &*mem, 4);
-        mem.write_slice(VIRTIO_BLK_T_GET_ID.as_bytes(), GuestAddress(REQ_HDR_ADDR))
-            .unwrap();
+        mem.write_slice(
+            VIRTIO_BLK_T_GET_ID.as_bytes(),
+            GuestAddress(REQ_HDR_ADDR),
+        )
+        .unwrap();
         let next = VRING_DESC_F_NEXT as u16;
         let write = VRING_DESC_F_WRITE as u16;
         vq.dtable[0].set(REQ_HDR_ADDR, 16, next, 1);
@@ -1767,7 +1988,11 @@ mod tests {
             .activate(ActivationContext {
                 mem: guest_memory,
                 interrupt_cb: Arc::new(QueueInterruptSender(Mutex::new(tx))),
-                queues: vec![(1, vq.create_queue(), queue_evt.try_clone().unwrap())],
+                queues: vec![(
+                    1,
+                    vq.create_queue(),
+                    queue_evt.try_clone().unwrap(),
+                )],
                 device_status: Arc::new(AtomicU8::new(0)),
                 restoring: false,
             })
@@ -1782,7 +2007,8 @@ mod tests {
 
     #[test]
     fn parse_failure_reclaims_head() {
-        let guest_memory = GuestMemory::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
+        let guest_memory =
+            GuestMemory::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
         let mem = guest_memory.memory();
         let vq = GuestQ::new(GuestAddress(0x1000), &*mem, 4);
         vq.dtable[0].set(0x2000, 16, 0, 0);
@@ -1800,7 +2026,8 @@ mod tests {
     // not write past it.
     #[test]
     fn rejected_request_writes_one_status_byte() {
-        let status = process_one_request(VIRTIO_BLK_T_OUT, 1 << VIRTIO_BLK_F_RO);
+        let status =
+            process_one_request(VIRTIO_BLK_T_OUT, 1 << VIRTIO_BLK_F_RO);
         assert_eq!(status, [VIRTIO_BLK_S_IOERR as u8, 0xff, 0xff, 0xff]);
     }
 
@@ -1812,14 +2039,20 @@ mod tests {
     /// Processes the chain `descs`, which holds a read request that fails to
     /// parse, and returns the 4 bytes at `probe`, poisoned with 0xff before.
     fn process_rejected(descs: &[Descriptor], probe: u64) -> [u8; 4] {
-        let guest_memory = GuestMemory::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
+        let guest_memory =
+            GuestMemory::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
         let mem = guest_memory.memory();
         let vq = GuestQ::new(GuestAddress(0x1000), &*mem, 4);
         mem.write_slice(VIRTIO_BLK_T_IN.as_bytes(), GuestAddress(REQ_HDR_ADDR))
             .unwrap();
         mem.write_slice(&[0xff; 4], GuestAddress(probe)).unwrap();
         for (i, desc) in descs.iter().enumerate() {
-            vq.dtable[i].set(desc.addr().0, desc.len(), desc.flags(), desc.next());
+            vq.dtable[i].set(
+                desc.addr().0,
+                desc.len(),
+                desc.flags(),
+                desc.next(),
+            );
         }
         vq.avail.ring[0].set(0);
         vq.avail.idx.set(1);
@@ -1856,7 +2089,12 @@ mod tests {
         let status = process_rejected(
             &[
                 Descriptor::new(REQ_HDR_ADDR, 16, VRING_DESC_F_NEXT as u16, 1),
-                Descriptor::new(REQ_STATUS_ADDR, 1, VRING_DESC_F_WRITE as u16, 0),
+                Descriptor::new(
+                    REQ_STATUS_ADDR,
+                    1,
+                    VRING_DESC_F_WRITE as u16,
+                    0,
+                ),
             ],
             REQ_STATUS_ADDR,
         );
@@ -1899,7 +2137,10 @@ mod tests {
         fn notifier(&self) -> &EventFd {
             &self.0
         }
-        fn submit_data_operation(&mut self, op: AsyncIoOperation) -> AsyncIoResult<()> {
+        fn submit_data_operation(
+            &mut self,
+            op: AsyncIoOperation,
+        ) -> AsyncIoResult<()> {
             let len = op.total_len() as i32;
             self.1.push(AsyncIoCompletion::from_operation(op, len));
             Ok(())
@@ -1910,7 +2151,12 @@ mod tests {
         fn punch_hole(&mut self, _: u64, _: u64, _: u64) -> AsyncIoResult<()> {
             unreachable!()
         }
-        fn write_zeroes(&mut self, _: u64, _: u64, _: u64) -> AsyncIoResult<()> {
+        fn write_zeroes(
+            &mut self,
+            _: u64,
+            _: u64,
+            _: u64,
+        ) -> AsyncIoResult<()> {
             unreachable!()
         }
         fn next_completed_request(&mut self) -> Option<AsyncIoCompletion> {
@@ -1920,11 +2166,15 @@ mod tests {
 
     #[test]
     fn writethrough_write_fails_when_fsync_fails() {
-        let guest_memory = GuestMemory::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
+        let guest_memory =
+            GuestMemory::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
         let mem = guest_memory.memory();
         let vq = GuestQ::new(GuestAddress(0x1000), &*mem, 4);
-        mem.write_slice(VIRTIO_BLK_T_OUT.as_bytes(), GuestAddress(REQ_HDR_ADDR))
-            .unwrap();
+        mem.write_slice(
+            VIRTIO_BLK_T_OUT.as_bytes(),
+            GuestAddress(REQ_HDR_ADDR),
+        )
+        .unwrap();
         let next = VRING_DESC_F_NEXT as u16;
         let write = VRING_DESC_F_WRITE as u16;
         vq.dtable[0].set(REQ_HDR_ADDR, 16, next, 1);
@@ -1975,8 +2225,12 @@ mod tests {
             &self.notifier
         }
 
-        fn submit_data_operation(&mut self, op: AsyncIoOperation) -> AsyncIoResult<()> {
-            self.completion = Some(AsyncIoCompletion::from_operation(op, self.result));
+        fn submit_data_operation(
+            &mut self,
+            op: AsyncIoOperation,
+        ) -> AsyncIoResult<()> {
+            self.completion =
+                Some(AsyncIoCompletion::from_operation(op, self.result));
             Ok(())
         }
 
@@ -1988,7 +2242,12 @@ mod tests {
             unreachable!()
         }
 
-        fn write_zeroes(&mut self, _: u64, _: u64, _: u64) -> AsyncIoResult<()> {
+        fn write_zeroes(
+            &mut self,
+            _: u64,
+            _: u64,
+            _: u64,
+        ) -> AsyncIoResult<()> {
             unreachable!()
         }
 
@@ -1998,7 +2257,8 @@ mod tests {
     }
 
     fn completion_status(request_type: u32, result: i32) -> (u8, u32) {
-        let guest_memory = GuestMemory::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
+        let guest_memory =
+            GuestMemory::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
         let mem = guest_memory.memory();
         let vq = GuestQ::new(GuestAddress(0x1000), &*mem, 4);
         mem.write_slice(request_type.as_bytes(), GuestAddress(REQ_HDR_ADDR))
@@ -2088,7 +2348,12 @@ mod tests {
     #[derive(Debug)]
     struct Offset;
     impl AccessPlatform for Offset {
-        fn translate_gva(&self, base: u64, _size: u64, _access_type: AccessType) -> IoResult<u64> {
+        fn translate_gva(
+            &self,
+            base: u64,
+            _size: u64,
+            _access_type: AccessType,
+        ) -> IoResult<u64> {
             base.checked_sub(0x8000_0000)
                 .ok_or_else(|| io::Error::other("unmapped"))
         }
@@ -2099,7 +2364,8 @@ mod tests {
 
     #[test]
     fn parse_failure_reports_ioerr_through_access_platform() {
-        let guest_memory = GuestMemory::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
+        let guest_memory =
+            GuestMemory::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
         let mem = guest_memory.memory();
         let vq = GuestQ::new(GuestAddress(0x1000), &*mem, 4);
         mem.write_slice(VIRTIO_BLK_T_IN.as_bytes(), GuestAddress(REQ_HDR_ADDR))

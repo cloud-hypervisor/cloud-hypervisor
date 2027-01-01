@@ -9,7 +9,8 @@
 //
 // MOV-Move
 // SDM Volume 1, Chapter 4.3
-//   Copies the second operand (source operand) to the first operand (destination operand).
+//   Copies the second operand (source operand) to the first operand
+// (destination operand).
 //
 
 use crate::arch::x86::emulator::instructions::*;
@@ -22,8 +23,9 @@ macro_rules! mov_rm_r {
             state: &mut T,
             platform: &mut dyn PlatformEmulator<CpuState = T>,
         ) -> Result<(), EmulationError> {
-            let src_reg_value = get_op(&insn, 1, size_of::<$bound>(), state, platform)
-                .map_err(EmulationError::PlatformEmulationError)?;
+            let src_reg_value =
+                get_op(&insn, 1, size_of::<$bound>(), state, platform)
+                    .map_err(EmulationError::PlatformEmulationError)?;
 
             set_op(
                 &insn,
@@ -67,8 +69,9 @@ macro_rules! movzx {
             state: &mut T,
             platform: &mut dyn PlatformEmulator<CpuState = T>,
         ) -> Result<(), EmulationError> {
-            let src_value = get_op(&insn, 1, size_of::<$src_op_size>(), state, platform)
-                .map_err(EmulationError::PlatformEmulationError)?;
+            let src_value =
+                get_op(&insn, 1, size_of::<$src_op_size>(), state, platform)
+                    .map_err(EmulationError::PlatformEmulationError)?;
 
             set_op(
                 &insn,
@@ -297,7 +300,11 @@ mod tests {
         let cpu_id = 0;
         let memory: [u8; 8] = target_rax.to_le_bytes();
         let insn = [0x48, 0x8b, 0x04, 0x00];
-        let mut vmm = MockVmm::new(ip, vec![(Register::RAX, rax)], Some((rax + rax, &memory)));
+        let mut vmm = MockVmm::new(
+            ip,
+            vec![(Register::RAX, rax)],
+            Some((rax + rax, &memory)),
+        );
         vmm.emulate_first_insn(cpu_id, &insn).unwrap();
 
         rax = vmm
@@ -510,7 +517,8 @@ mod tests {
             0x48, 0xc7, 0xc0, 0x00, 0x02, 0x00, 0x00, // mov rax, 0x200
         ];
 
-        let mut vmm = MockVmm::new(ip, vec![], Some((rax + displacement, &memory)));
+        let mut vmm =
+            MockVmm::new(ip, vec![], Some((rax + displacement, &memory)));
         // Run the 2 first instructions.
         vmm.emulate_insn(cpu_id, &insn, Some(2)).unwrap();
 
@@ -577,7 +585,8 @@ mod tests {
         let cpu_id = 0;
         let insn = [0x0f, 0xb7, 0x03];
         let memory: [u8; 1] = value.to_le_bytes();
-        let mut vmm = MockVmm::new(ip, vec![(Register::RBX, rbx)], Some((rbx, &memory)));
+        let mut vmm =
+            MockVmm::new(ip, vec![(Register::RBX, rbx)], Some((rbx, &memory)));
         vmm.emulate_first_insn(cpu_id, &insn).unwrap();
 
         let eax: u64 = vmm
@@ -625,7 +634,8 @@ mod tests {
             let mut vmm = MockVmm::new(ip, vec![], Some((mem_addr, &memory)));
             vmm.emulate_first_insn(cpu_id, &instruction_bytes).unwrap();
 
-            let ax: u64 = vmm.cpu_state(cpu_id).unwrap().read_reg(register).unwrap();
+            let ax: u64 =
+                vmm.cpu_state(cpu_id).unwrap().read_reg(register).unwrap();
 
             match register {
                 Register::AX => {

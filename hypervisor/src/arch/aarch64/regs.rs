@@ -4,7 +4,8 @@
 //
 
 use bitfield_struct::bitfield;
-use zerocopy::{FromBytes, IntoBytes};
+use zerocopy::FromBytes;
+use zerocopy::IntoBytes;
 
 /// ESR_EL2, exception syndrome register.
 #[bitfield(u64)]
@@ -231,4 +232,5 @@ pub const AARCH64_PMU_PPI_INDEX: u32 = 7;
 pub const AARCH64_MIN_PPI_IRQ: u32 = 16;
 pub const AARCH64_PMU_IRQ: u32 = AARCH64_MIN_PPI_IRQ + AARCH64_PMU_PPI_INDEX;
 pub const AARCH64_GIC_MAINT_PPI_INDEX: u32 = 9;
-pub const AARCH64_GIC_MAINT_IRQ: u32 = AARCH64_MIN_PPI_IRQ + AARCH64_GIC_MAINT_PPI_INDEX;
+pub const AARCH64_GIC_MAINT_IRQ: u32 =
+    AARCH64_MIN_PPI_IRQ + AARCH64_GIC_MAINT_PPI_INDEX;

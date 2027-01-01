@@ -5,12 +5,16 @@
 
 use std::error::Error as StdError;
 use std::result;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::Weak;
 
 use hypervisor::MemoryConversionHandler;
 use log::error;
 use util::flatten_error_chain_to_string;
-use vm_device::dma_mapping::{DmaMappingPermissions, ExternalDmaMapping, ExternalDmaMappingError};
+use vm_device::dma_mapping::DmaMappingPermissions;
+use vm_device::dma_mapping::ExternalDmaMapping;
+use vm_device::dma_mapping::ExternalDmaMappingError;
 
 /// Minimum private/shared conversion granularity.
 pub(crate) const PAGE_SIZE_4K: u64 = 4096;
@@ -88,7 +92,12 @@ impl CvmSharedPageTracker {
         let mut inner = self.inner.lock().unwrap();
         let shared = inner.regions.iter().flat_map(TrackedRegion::shared_gpas);
         for (mapped, gpa) in shared.enumerate() {
-            if let Err(e) = handler.map(gpa, gpa, PAGE_SIZE_4K, DmaMappingPermissions::ReadWrite) {
+            if let Err(e) = handler.map(
+                gpa,
+                gpa,
+                PAGE_SIZE_4K,
+                DmaMappingPermissions::ReadWrite,
+            ) {
                 // The handler stays unregistered, so no later conversion would
                 // ever unmap what the replay already mapped.
                 Self::undo_replay(handler.as_ref(), &inner.regions, mapped);
@@ -100,7 +109,11 @@ impl CvmSharedPageTracker {
         Ok(())
     }
 
-    fn undo_replay(handler: &dyn ExternalDmaMapping, regions: &[TrackedRegion], count: usize) {
+    fn undo_replay(
+        handler: &dyn ExternalDmaMapping,
+        regions: &[TrackedRegion],
+        count: usize,
+    ) {
         let shared = regions.iter().flat_map(TrackedRegion::shared_gpas);
         for gpa in shared.take(count) {
             if let Err(e) = handler.unmap(gpa, PAGE_SIZE_4K) {
@@ -135,9 +148,19 @@ impl CvmSharedPageTracker {
             let end_page = (end - region.base).div_ceil(PAGE_SIZE_4K) as usize;
 
             if shared {
-                Self::map_pages(handler.as_deref(), region, first_page, end_page)?;
+                Self::map_pages(
+                    handler.as_deref(),
+                    region,
+                    first_page,
+                    end_page,
+                )?;
             } else {
-                Self::unmap_pages(handler.as_deref(), region, first_page, end_page)?;
+                Self::unmap_pages(
+                    handler.as_deref(),
+                    region,
+                    first_page,
+                    end_page,
+                )?;
             }
         }
         Ok(())
@@ -160,15 +183,20 @@ impl CvmSharedPageTracker {
             }
             let gpa = region.base + i as u64 * PAGE_SIZE_4K;
             if let Some(handler) = handler {
-                handler.map(gpa, gpa, PAGE_SIZE_4K, DmaMappingPermissions::ReadWrite)?;
+                handler.map(
+                    gpa,
+                    gpa,
+                    PAGE_SIZE_4K,
+                    DmaMappingPermissions::ReadWrite,
+                )?;
             }
             region.shared[i / BITS_PER_U64] |= 1 << (i % BITS_PER_U64);
         }
         Ok(())
     }
 
-    /// Clear each shared page in `[first_page, end_page)`, coalescing contiguous runs
-    /// into a single unmap.
+    /// Clear each shared page in `[first_page, end_page)`, coalescing
+    /// contiguous runs into a single unmap.
     fn unmap_pages(
         handler: Option<&dyn ExternalDmaMapping>,
         region: &mut TrackedRegion,
@@ -192,7 +220,8 @@ impl CvmSharedPageTracker {
                 handler.unmap(gpa, len)?;
             }
             for page in run..i {
-                region.shared[page / BITS_PER_U64] &= !(1 << (page % BITS_PER_U64));
+                region.shared[page / BITS_PER_U64] &=
+                    !(1 << (page % BITS_PER_U64));
             }
         }
         Ok(())
@@ -244,7 +273,11 @@ mod tests {
             self.maps.lock().unwrap().push((gpa, size));
             Ok(())
         }
-        fn unmap(&self, iova: u64, size: u64) -> result::Result<(), ExternalDmaMappingError> {
+        fn unmap(
+            &self,
+            iova: u64,
+            size: u64,
+        ) -> result::Result<(), ExternalDmaMappingError> {
             self.unmaps.lock().unwrap().push((iova, size));
             Ok(())
         }
@@ -254,12 +287,17 @@ mod tests {
         n * PAGE_SIZE_4K
     }
 
-    fn tracker_with_region(base: u64, size: u64) -> (CvmSharedPageTracker, Arc<Recorder>) {
+    fn tracker_with_region(
+        base: u64,
+        size: u64,
+    ) -> (CvmSharedPageTracker, Arc<Recorder>) {
         let t = CvmSharedPageTracker::new();
         t.register_region(base, size);
         let rec = Arc::new(Recorder::default());
-        t.add_dma_mapping_handler(&(Arc::clone(&rec) as Arc<dyn ExternalDmaMapping>))
-            .unwrap();
+        t.add_dma_mapping_handler(
+            &(Arc::clone(&rec) as Arc<dyn ExternalDmaMapping>),
+        )
+        .unwrap();
         (t, rec)
     }
 
@@ -319,8 +357,10 @@ mod tests {
         assert!(weak.upgrade().is_none());
         t.set_shared(page(2), PAGE_SIZE_4K, true).unwrap();
         let late = Arc::new(Recorder::default());
-        t.add_dma_mapping_handler(&(Arc::clone(&late) as Arc<dyn ExternalDmaMapping>))
-            .unwrap();
+        t.add_dma_mapping_handler(
+            &(Arc::clone(&late) as Arc<dyn ExternalDmaMapping>),
+        )
+        .unwrap();
         assert_eq!(
             *late.maps.lock().unwrap(),
             vec![(page(1), PAGE_SIZE_4K), (page(2), PAGE_SIZE_4K)]
@@ -334,8 +374,10 @@ mod tests {
 
         // An operation on another memory device can still hold the old handler.
         let next = Arc::new(Recorder::default());
-        t.add_dma_mapping_handler(&(Arc::clone(&next) as Arc<dyn ExternalDmaMapping>))
-            .unwrap();
+        t.add_dma_mapping_handler(
+            &(Arc::clone(&next) as Arc<dyn ExternalDmaMapping>),
+        )
+        .unwrap();
         t.set_shared(page(2), PAGE_SIZE_4K, true).unwrap();
         assert_eq!(
             *previous.maps.lock().unwrap(),
@@ -363,8 +405,10 @@ mod tests {
             ..Default::default()
         });
         assert!(
-            t.add_dma_mapping_handler(&(Arc::clone(&failed) as Arc<dyn ExternalDmaMapping>))
-                .is_err()
+            t.add_dma_mapping_handler(
+                &(Arc::clone(&failed) as Arc<dyn ExternalDmaMapping>)
+            )
+            .is_err()
         );
         assert_eq!(
             *failed.unmaps.lock().unwrap(),
@@ -373,8 +417,10 @@ mod tests {
 
         // The shared set is untouched, so a later attach replays all of it.
         let late = Arc::new(Recorder::default());
-        t.add_dma_mapping_handler(&(Arc::clone(&late) as Arc<dyn ExternalDmaMapping>))
-            .unwrap();
+        t.add_dma_mapping_handler(
+            &(Arc::clone(&late) as Arc<dyn ExternalDmaMapping>),
+        )
+        .unwrap();
         assert_eq!(late.maps.lock().unwrap().len(), 4);
     }
 

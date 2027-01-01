@@ -5,12 +5,16 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the THIRD-PARTY file.
 
+use std::fmt;
+use std::io;
 use std::str::FromStr;
-use std::{fmt, io};
 
 use log::error;
-use serde::de::{Deserialize, Deserializer, Error};
-use serde::ser::{Serialize, Serializer};
+use serde::de::Deserialize;
+use serde::de::Deserializer;
+use serde::de::Error;
+use serde::ser::Serialize;
+use serde::ser::Serializer;
 
 pub const MAC_ADDR_LEN: usize = 6;
 
@@ -51,15 +55,17 @@ impl MacAddr {
     // Does not check whether src.len() == MAC_ADDR_LEN.
     #[inline]
     pub fn from_bytes_unchecked(src: &[u8]) -> MacAddr {
-        // TODO: using something like std::mem::uninitialized could avoid the extra initialization,
-        // if this ever becomes a performance bottleneck.
+        // TODO: using something like std::mem::uninitialized could avoid the
+        // extra initialization, if this ever becomes a performance
+        // bottleneck.
         let mut bytes = [0u8; MAC_ADDR_LEN];
         bytes[..].copy_from_slice(src);
 
         MacAddr { bytes }
     }
 
-    // An error can only occur if the slice length is different from MAC_ADDR_LEN.
+    // An error can only occur if the slice length is different from
+    // MAC_ADDR_LEN.
     #[inline]
     pub fn from_bytes(src: &[u8]) -> Result<MacAddr, io::Error> {
         if src.len() != MAC_ADDR_LEN {
@@ -119,8 +125,11 @@ impl<'de> Deserialize<'de> for MacAddr {
         D: Deserializer<'de>,
     {
         let s = String::deserialize(deserializer)?;
-        MacAddr::parse_str(&s)
-            .map_err(|e| D::Error::custom(format!("The provided MAC address is invalid: {e}")))
+        MacAddr::parse_str(&s).map_err(|e| {
+            D::Error::custom(format!(
+                "The provided MAC address is invalid: {e}"
+            ))
+        })
     }
 }
 
@@ -134,7 +143,8 @@ impl FromStr for MacAddr {
     type Err = MacAddrParseError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        MacAddr::parse_str(s).map_err(|_| MacAddrParseError::InvalidValue(s.to_owned()))
+        MacAddr::parse_str(s)
+            .map_err(|_| MacAddrParseError::InvalidValue(s.to_owned()))
     }
 }
 
@@ -180,15 +190,16 @@ mod tests {
 
     #[test]
     fn test_mac_addr_serialization_and_deserialization() {
-        let mac: MacAddr =
-            serde_json::from_str("\"12:34:56:78:9a:bc\"").expect("MacAddr deserialization failed.");
+        let mac: MacAddr = serde_json::from_str("\"12:34:56:78:9a:bc\"")
+            .expect("MacAddr deserialization failed.");
 
         let bytes = mac.get_bytes();
         assert_eq!(bytes, [0x12u8, 0x34, 0x56, 0x78, 0x9a, 0xbc]);
 
         MacAddr::parse_str("12:34:56:78:9a:+c").unwrap_err();
 
-        let s = serde_json::to_string(&mac).expect("MacAddr serialization failed.");
+        let s =
+            serde_json::to_string(&mac).expect("MacAddr serialization failed.");
         assert_eq!(s, "\"12:34:56:78:9a:bc\"");
     }
 }

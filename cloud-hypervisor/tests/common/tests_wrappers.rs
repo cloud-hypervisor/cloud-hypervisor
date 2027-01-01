@@ -1,17 +1,26 @@
 // Copyright 2025 The Cloud Hypervisor Authors. All rights reserved.
 //
 // SPDX-License-Identifier: Apache-2.0
-use std::ffi::{CStr, CString};
-use std::fs::{self, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
-use std::net::{IpAddr, Ipv4Addr};
+use std::ffi::CStr;
+use std::ffi::CString;
+use std::fs::OpenOptions;
+use std::fs::{self};
+use std::io::Read;
+use std::io::Seek;
+use std::io::SeekFrom;
+use std::io::Write;
+use std::net::IpAddr;
+use std::net::Ipv4Addr;
 use std::os::unix::io::AsRawFd;
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::panic;
+use std::path::Path;
+use std::path::PathBuf;
+use std::process::Child;
+use std::process::Command;
 use std::string::String;
 use std::sync::mpsc;
+use std::thread;
 use std::time::Duration;
-use std::{panic, thread};
 
 use block::ImageType;
 use net_util::MacAddr;
@@ -21,7 +30,8 @@ use vmm_sys_util::tempdir::TempDir;
 use wait_timeout::ChildExt;
 
 use crate::common::QemuImgCommand;
-use crate::common::utils::{TargetApi, *};
+use crate::common::utils::TargetApi;
+use crate::common::utils::*;
 
 // Start cloud-hypervisor with no VM parameters, only the API server running.
 // From the API: Create a VM, boot it and check that it looks as expected.
@@ -126,8 +136,8 @@ pub(crate) fn _test_api_shutdown(target_api: &TargetApi, guest: &Guest) {
 }
 
 // Start cloud-hypervisor with no VM parameters, only the API server running.
-// From the API: Create a VM, boot it and check it can be deleted and then recreated
-// booted again.
+// From the API: Create a VM, boot it and check it can be deleted and then
+// recreated booted again.
 pub(crate) fn _test_api_delete(target_api: &TargetApi, guest: &Guest) {
     let event_path = temp_event_monitor_path(&guest.tmp_dir);
     let mut child = GuestCommand::new(guest)
@@ -353,7 +363,8 @@ pub(crate) fn test_cpu_topology(
         #[cfg(target_arch = "x86_64")]
         let cores_per_package_grep = "per socket";
         #[cfg(target_arch = "aarch64")]
-        let cores_per_package_grep = if use_fw { "per socket" } else { "per cluster" };
+        let cores_per_package_grep =
+            if use_fw { "per socket" } else { "per cluster" };
 
         assert_eq!(
             guest
@@ -637,12 +648,16 @@ pub(crate) fn test_vhost_user_net(
         guest.wait_vm_boot().unwrap();
 
         if let Some(tap_name) = tap {
-            let tap_count = exec_host_command_output(&format!("ip link | grep -c {tap_name}"));
+            let tap_count = exec_host_command_output(&format!(
+                "ip link | grep -c {tap_name}"
+            ));
             assert_eq!(String::from_utf8_lossy(&tap_count.stdout).trim(), "1");
         }
 
         if let Some(host_mac) = tap {
-            let mac_count = exec_host_command_output(&format!("ip link | grep -c {host_mac}"));
+            let mac_count = exec_host_command_output(&format!(
+                "ip link | grep -c {host_mac}"
+            ));
             assert_eq!(String::from_utf8_lossy(&mac_count.stdout).trim(), "1");
         }
 
@@ -661,7 +676,9 @@ pub(crate) fn test_vhost_user_net(
 
         assert_eq!(
             guest
-                .ssh_command(format!("cat /sys/class/net/{iface}/address").as_str())
+                .ssh_command(
+                    format!("cat /sys/class/net/{iface}/address").as_str()
+                )
                 .unwrap()
                 .trim(),
             guest.network.guest_mac0
@@ -692,7 +709,8 @@ pub(crate) fn test_vhost_user_net(
         // Since virtio-net has 2 queue pairs, its vectors is as follows:
         // 1 virtio-net     with 5 vectors: config, Rx (2), Tx (2)
         // Based on the above, the total vectors should 14.
-        let grep_cmd = format!("grep -c {} /proc/interrupts", get_msi_interrupt_pattern());
+        let grep_cmd =
+            format!("grep -c {} /proc/interrupts", get_msi_interrupt_pattern());
 
         assert_eq!(
             guest
@@ -732,7 +750,8 @@ pub(crate) fn test_vhost_user_net(
     handle_child_output(r, &output);
 }
 
-type PrepareBlkDaemon = dyn Fn(&TempDir, &str, u16, bool, bool) -> (Child, String);
+type PrepareBlkDaemon =
+    dyn Fn(&TempDir, &str, u16, bool, bool) -> (Child, String);
 
 pub(crate) fn test_vhost_user_blk(
     num_queues: u16,
@@ -747,8 +766,13 @@ pub(crate) fn test_vhost_user_blk(
     let (blk_params, daemon_child) = {
         let prepare_daemon = prepare_vhost_user_blk_daemon.unwrap();
         // Start the daemon
-        let (daemon_child, vubd_socket_path) =
-            prepare_daemon(&guest.tmp_dir, "blk.img", num_queues, readonly, direct);
+        let (daemon_child, vubd_socket_path) = prepare_daemon(
+            &guest.tmp_dir,
+            "blk.img",
+            num_queues,
+            readonly,
+            direct,
+        );
 
         (
             format!(
@@ -909,7 +933,10 @@ pub(crate) fn test_boot_from_vhost_user_blk(
         guest.wait_vm_boot().unwrap();
 
         // Just check the VM booted correctly.
-        assert_eq!(guest.get_cpu_count().unwrap_or_default(), num_queues as u32);
+        assert_eq!(
+            guest.get_cpu_count().unwrap_or_default(),
+            num_queues as u32
+        );
         assert!(guest.get_total_memory().unwrap_or_default() > 480_000);
     });
     kill_child(&mut child);
@@ -1012,8 +1039,9 @@ pub(crate) fn _test_virtio_fs(
                 )));
             } else {
                 assert!(
-                    String::from_utf8_lossy(&cmd_output)
-                        .contains("{\"id\":\"myfs0\",\"bdf\":\"0000:00:06.0\"}")
+                    String::from_utf8_lossy(&cmd_output).contains(
+                        "{\"id\":\"myfs0\",\"bdf\":\"0000:00:06.0\"}"
+                    )
                 );
             }
         }
@@ -1067,7 +1095,11 @@ pub(crate) fn _test_virtio_fs(
         if hotplug {
             // Remove from VM
             guest.ssh_command("sudo umount mount_dir").unwrap();
-            assert!(remote_command(&api_socket, "remove-device", Some("myfs0")));
+            assert!(remote_command(
+                &api_socket,
+                "remove-device",
+                Some("myfs0")
+            ));
 
             // Wait for the device to be fully removed before re-adding
             let removed_event = MetaEvent {
@@ -1125,8 +1157,9 @@ pub(crate) fn _test_virtio_fs(
                 )));
             } else {
                 assert!(
-                    String::from_utf8_lossy(&cmd_output)
-                        .contains("{\"id\":\"myfs0\",\"bdf\":\"0000:00:06.0\"}")
+                    String::from_utf8_lossy(&cmd_output).contains(
+                        "{\"id\":\"myfs0\",\"bdf\":\"0000:00:06.0\"}"
+                    )
                 );
             }
 
@@ -1210,7 +1243,10 @@ pub(crate) fn test_virtio_pmem(discard_writes: bool, specify_size: bool) {
         );
 
         // Check changes persist after reboot
-        assert_eq!(guest.ssh_command("sudo mount /dev/pmem0 /mnt").unwrap(), "");
+        assert_eq!(
+            guest.ssh_command("sudo mount /dev/pmem0 /mnt").unwrap(),
+            ""
+        );
         assert_eq!(guest.ssh_command("ls /mnt").unwrap(), "lost+found\n");
         guest
             .ssh_command("echo test123 | sudo tee /mnt/test")
@@ -1219,7 +1255,10 @@ pub(crate) fn test_virtio_pmem(discard_writes: bool, specify_size: bool) {
         assert_eq!(guest.ssh_command("ls /mnt").unwrap(), "");
 
         guest.reboot_linux(0);
-        assert_eq!(guest.ssh_command("sudo mount /dev/pmem0 /mnt").unwrap(), "");
+        assert_eq!(
+            guest.ssh_command("sudo mount /dev/pmem0 /mnt").unwrap(),
+            ""
+        );
         assert_eq!(
             guest
                 .ssh_command("sudo cat /mnt/test || true")
@@ -1239,7 +1278,11 @@ pub(crate) fn _test_virtio_vsock(guest: &Guest, hotplug: bool) {
     _test_virtio_vsock_with_type(guest, hotplug, SocketType::Stream);
 }
 
-pub(crate) fn _test_virtio_vsock_with_type(guest: &Guest, hotplug: bool, socket_type: SocketType) {
+pub(crate) fn _test_virtio_vsock_with_type(
+    guest: &Guest,
+    hotplug: bool,
+    socket_type: SocketType,
+) {
     let socket = temp_vsock_path(&guest.tmp_dir);
     let api_socket = temp_api_path(&guest.tmp_dir);
     let (type_name, sock_type) = match socket_type {
@@ -1300,7 +1343,11 @@ pub(crate) fn _test_virtio_vsock_with_type(guest: &Guest, hotplug: bool, socket_
         guest.check_vsock(socket.as_str(), sock_type);
 
         if hotplug {
-            assert!(remote_command(&api_socket, "remove-device", Some("test0")));
+            assert!(remote_command(
+                &api_socket,
+                "remove-device",
+                Some("test0")
+            ));
         }
     });
 
@@ -1389,7 +1436,8 @@ pub(crate) fn _test_virtio_iommu(use_acpi: bool) {
     let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
     let mut guest = Guest::new(Box::new(disk_config));
     if use_acpi {
-        guest.kernel_cmdline = Some(format!("{DIRECT_KERNEL_BOOT_CMDLINE} acpi=on"));
+        guest.kernel_cmdline =
+            Some(format!("{DIRECT_KERNEL_BOOT_CMDLINE} acpi=on"));
     }
 
     let mut cmd = GuestCommand::new(&guest);
@@ -1424,11 +1472,12 @@ pub(crate) fn _test_virtio_iommu(use_acpi: bool) {
                 .unwrap_or_default()
         );
 
-        // On AArch64, if the guest system boots from FDT, the behavior of IOMMU is a bit
-        // different with ACPI.
-        // All devices on the PCI bus will be attached to the virtual IOMMU, except the
-        // virtio-iommu device itself. So these devices will all be added to IOMMU groups,
-        // and appear under folder '/sys/kernel/iommu_groups/'.
+        // On AArch64, if the guest system boots from FDT, the behavior of IOMMU
+        // is a bit different with ACPI.
+        // All devices on the PCI bus will be attached to the virtual IOMMU,
+        // except the virtio-iommu device itself. So these devices will
+        // all be added to IOMMU groups, and appear under folder
+        // '/sys/kernel/iommu_groups/'.
         //
         // Verify the first disk is in an iommu group.
         assert!(
@@ -1462,12 +1511,16 @@ pub(crate) fn _test_virtio_iommu(use_acpi: bool) {
 }
 
 // ivshmem test
-// This case validates that read data from host(host write data to ivshmem backend file,
-// guest read data from ivshmem pci bar2 memory)
-// and write data to host(guest write data to ivshmem pci bar2 memory, host read it from
-// ivshmem backend file).
+// This case validates that read data from host(host write data to ivshmem
+// backend file, guest read data from ivshmem pci bar2 memory)
+// and write data to host(guest write data to ivshmem pci bar2 memory, host read
+// it from ivshmem backend file).
 // It also checks the size of the shared memory region.
-pub(crate) fn _test_ivshmem(guest: &Guest, ivshmem_file_path: impl AsRef<Path>, file_size: &str) {
+pub(crate) fn _test_ivshmem(
+    guest: &Guest,
+    ivshmem_file_path: impl AsRef<Path>,
+    file_size: &str,
+) {
     let ivshmem_file_path = ivshmem_file_path.as_ref();
     let test_message_read = String::from("ivshmem device test data read");
     // Modify backend file data before function test
@@ -1483,7 +1536,8 @@ pub(crate) fn _test_ivshmem(guest: &Guest, ivshmem_file_path: impl AsRef<Path>, 
 
     let output = fs::read_to_string(ivshmem_file_path).unwrap();
     let nul_pos = output.as_bytes().iter().position(|&b| b == 0).unwrap();
-    let c_str = CStr::from_bytes_until_nul(&output.as_bytes()[..=nul_pos]).unwrap();
+    let c_str =
+        CStr::from_bytes_until_nul(&output.as_bytes()[..=nul_pos]).unwrap();
     let file_message = c_str.to_string_lossy().to_string();
     // Check if the backend file data is correct
     assert_eq!(test_message_read, file_message);
@@ -1512,7 +1566,8 @@ pub(crate) fn _test_ivshmem(guest: &Guest, ivshmem_file_path: impl AsRef<Path>, 
     );
 
     // guest don't have gcc or g++, try to use python to test :(
-    // This python program try to mmap the ivshmem pci bar2 memory and read the data from it.
+    // This python program try to mmap the ivshmem pci bar2 memory and read the
+    // data from it.
     let ivshmem_test_read = format!(
         r#"
 import os
@@ -1602,7 +1657,8 @@ EOF
 
     let output = fs::read_to_string(ivshmem_file_path).unwrap();
     let nul_pos = output.as_bytes().iter().position(|&b| b == 0).unwrap();
-    let c_str = CStr::from_bytes_until_nul(&output.as_bytes()[..=nul_pos]).unwrap();
+    let c_str =
+        CStr::from_bytes_until_nul(&output.as_bytes()[..=nul_pos]).unwrap();
     let file_message = c_str.to_string_lossy().to_string();
     // Check to send data from guest to host
     assert_eq!(test_message_write, file_message);
@@ -1633,7 +1689,10 @@ pub(crate) fn _test_simple_launch(guest: &Guest, use_fw: bool) {
 
         guest.validate_cpu_count(None);
         guest.validate_memory(None);
-        assert_eq!(guest.get_pci_bridge_class().unwrap_or_default(), "0x060000");
+        assert_eq!(
+            guest.get_pci_bridge_class().unwrap_or_default(),
+            "0x060000"
+        );
         assert!(check_sequential_events(
             &guest
                 .get_expected_seq_events_for_simple_launch()
@@ -1724,9 +1783,15 @@ pub(crate) fn _test_cpu_affinity(guest: &Guest) {
         guest.wait_vm_boot().unwrap();
         let pid = child.id();
         let taskset_vcpu0 = exec_host_command_output(format!("taskset -pc $(ps -T -p {pid} | grep vcpu0 | xargs | cut -f 2 -d \" \") | cut -f 6 -d \" \"").as_str());
-        assert_eq!(String::from_utf8_lossy(&taskset_vcpu0.stdout).trim(), "0,2");
+        assert_eq!(
+            String::from_utf8_lossy(&taskset_vcpu0.stdout).trim(),
+            "0,2"
+        );
         let taskset_vcpu1 = exec_host_command_output(format!("taskset -pc $(ps -T -p {pid} | grep vcpu1 | xargs | cut -f 2 -d \" \") | cut -f 6 -d \" \"").as_str());
-        assert_eq!(String::from_utf8_lossy(&taskset_vcpu1.stdout).trim(), "1,3");
+        assert_eq!(
+            String::from_utf8_lossy(&taskset_vcpu1.stdout).trim(),
+            "1,3"
+        );
     });
 
     kill_child(&mut child);
@@ -1795,7 +1860,8 @@ pub(crate) fn _test_pci_msi(guest: &Guest) {
 
     guest.wait_vm_boot().unwrap();
 
-    let grep_cmd = format!("grep -c {} /proc/interrupts", get_msi_interrupt_pattern());
+    let grep_cmd =
+        format!("grep -c {} /proc/interrupts", get_msi_interrupt_pattern());
 
     let r = panic::catch_unwind(|| {
         assert_eq!(
@@ -1837,7 +1903,10 @@ pub(crate) fn _test_virtio_net_ctrl_queue(guest: &Guest) {
         assert_eq!(
             guest
                 .ssh_command(
-                    format!("sudo ethtool -K {iface} rx-gro-hw off && echo success").as_str()
+                    format!(
+                        "sudo ethtool -K {iface} rx-gro-hw off && echo success"
+                    )
+                    .as_str()
                 )
                 .unwrap()
                 .trim(),
@@ -1873,9 +1942,17 @@ pub(crate) fn _test_pci_multiple_segments(
             .unwrap(),
     );
     assert!(
-        exec_host_command_status(format!("truncate {test_disk_path} -s 4M").as_str()).success()
+        exec_host_command_status(
+            format!("truncate {test_disk_path} -s 4M").as_str()
+        )
+        .success()
     );
-    assert!(exec_host_command_status(format!("mkfs.ext4 {test_disk_path}").as_str()).success());
+    assert!(
+        exec_host_command_status(
+            format!("mkfs.ext4 {test_disk_path}").as_str()
+        )
+        .success()
+    );
 
     let mut cmd = GuestCommand::new(guest);
     cmd.default_cpus()
@@ -1967,7 +2044,8 @@ pub(crate) fn _test_direct_kernel_boot(guest: &Guest) {
         guest.validate_cpu_count(None);
         guest.validate_memory(None);
 
-        let grep_cmd = format!("grep -c {} /proc/interrupts", get_msi_interrupt_pattern());
+        let grep_cmd =
+            format!("grep -c {} /proc/interrupts", get_msi_interrupt_pattern());
         assert_eq!(
             guest
                 .ssh_command(&grep_cmd)
@@ -2000,7 +2078,9 @@ pub(crate) fn _test_virtio_block(
     blk_file_path.push("blk.img");
 
     let initial_backing_checksum = if verify_os_disk {
-        compute_backing_checksum(guest.disk_config.disk(DiskType::OperatingSystem).unwrap())
+        compute_backing_checksum(
+            guest.disk_config.disk(DiskType::OperatingSystem).unwrap(),
+        )
     } else {
         None
     };
@@ -2095,7 +2175,8 @@ pub(crate) fn _test_virtio_block(
 }
 
 pub(crate) fn _test_virtio_block_vmdk(guest: &Guest, subformat: &str) {
-    let raw_os_disk = guest.disk_config.disk(DiskType::OperatingSystem).unwrap();
+    let raw_os_disk =
+        guest.disk_config.disk(DiskType::OperatingSystem).unwrap();
     let vmdk_path = guest.tmp_dir.as_path().join("osdisk.vmdk");
     let vmdk_path_str = vmdk_path.to_str().unwrap();
 
@@ -2116,7 +2197,8 @@ pub(crate) fn _test_virtio_block_vmdk(guest: &Guest, subformat: &str) {
             "--disk",
             // Force the flat VMDK backend explicitly instead of relying on
             // image-format auto-detection.
-            format!("path={vmdk_path_str},image_type=vmdk,backing_files=on").as_str(),
+            format!("path={vmdk_path_str},image_type=vmdk,backing_files=on")
+                .as_str(),
         ])
         .default_cloudinit_disk()
         .default_net()
@@ -2180,7 +2262,9 @@ pub(crate) fn _test_split_irqchip(guest: &Guest) {
         );
         assert_eq!(
             guest
-                .ssh_command("grep -c IO-APIC.*cascade /proc/interrupts || true")
+                .ssh_command(
+                    "grep -c IO-APIC.*cascade /proc/interrupts || true"
+                )
                 .unwrap()
                 .trim()
                 .parse::<u32>()
@@ -2200,7 +2284,9 @@ pub(crate) fn _test_dmi_serial_number(guest: &Guest) {
     let mut child = GuestCommand::new(guest)
         .default_cpus()
         .default_memory()
-        .default_kernel_cmdline_with_platform(Some("system_serial_number=a=b;c=d"))
+        .default_kernel_cmdline_with_platform(Some(
+            "system_serial_number=a=b;c=d",
+        ))
         .default_disks()
         .default_net()
         .capture_output()
@@ -2339,7 +2425,9 @@ pub(crate) fn _test_dmi_system_and_chassis(guest: &Guest) {
         for (_, dmidecode_field, expected) in fields {
             assert_eq!(
                 guest
-                    .ssh_command(&format!("sudo dmidecode -s {dmidecode_field}"))
+                    .ssh_command(&format!(
+                        "sudo dmidecode -s {dmidecode_field}"
+                    ))
                     .unwrap()
                     .trim(),
                 expected,
@@ -2440,7 +2528,8 @@ pub(crate) fn _test_virtio_console(guest: &Guest) {
         .spawn()
         .unwrap();
 
-    let text = String::from("On a branch floating down river a cricket, singing.");
+    let text =
+        String::from("On a branch floating down river a cricket, singing.");
     let cmd = format!("echo {text} | sudo tee /dev/hvc0");
 
     let r = panic::catch_unwind(|| {
@@ -2574,8 +2663,11 @@ pub(crate) fn _test_pci_bar_reprogramming(guest: &Guest) {
 
         // Request an alignment that the current address does not meet, so
         // that the rescan has to move the BAR.
-        let init_bar =
-            u64::from_str_radix(init_bar_addr.trim().trim_start_matches("0x"), 16).unwrap();
+        let init_bar = u64::from_str_radix(
+            init_bar_addr.trim().trim_start_matches("0x"),
+            16,
+        )
+        .unwrap();
         guest
             .ssh_command(&format!(
                 "echo {}@0000:00:05.0 | sudo tee /sys/bus/pci/resource_alignment",
@@ -2585,7 +2677,9 @@ pub(crate) fn _test_pci_bar_reprogramming(guest: &Guest) {
 
         // Remove the PCI device
         guest
-            .ssh_command("echo 1 | sudo tee /sys/bus/pci/devices/0000:00:05.0/remove")
+            .ssh_command(
+                "echo 1 | sudo tee /sys/bus/pci/devices/0000:00:05.0/remove",
+            )
             .unwrap();
 
         // Only 1 network interface left + default localhost ==> 2 interfaces
@@ -2718,7 +2812,11 @@ pub(crate) fn _test_landlock(guest: &Guest) {
     handle_child_output(r, &output);
 }
 
-pub(crate) fn _test_disk_hotplug(guest: &Guest, landlock_enabled: bool, use_fw: bool) {
+pub(crate) fn _test_disk_hotplug(
+    guest: &Guest,
+    landlock_enabled: bool,
+    use_fw: bool,
+) {
     let api_socket = temp_api_path(&guest.tmp_dir);
 
     let mut blk_file_path = dirs::home_dir().unwrap();
@@ -2785,7 +2883,9 @@ pub(crate) fn _test_disk_hotplug(guest: &Guest, landlock_enabled: bool, use_fw: 
         }));
         // And check the block device can be read.
         guest
-            .ssh_command("sudo dd if=/dev/vdc of=/dev/null bs=1M iflag=direct count=16")
+            .ssh_command(
+                "sudo dd if=/dev/vdc of=/dev/null bs=1M iflag=direct count=16",
+            )
             .unwrap();
 
         // Let's remove it the extra disk.
@@ -2821,7 +2921,9 @@ pub(crate) fn _test_disk_hotplug(guest: &Guest, landlock_enabled: bool, use_fw: 
         }));
         // And check the block device can be read.
         guest
-            .ssh_command("sudo dd if=/dev/vdc of=/dev/null bs=1M iflag=direct count=16")
+            .ssh_command(
+                "sudo dd if=/dev/vdc of=/dev/null bs=1M iflag=direct count=16",
+            )
             .unwrap();
 
         // Reboot the VM.
@@ -3155,7 +3257,9 @@ pub(crate) fn _test_watchdog(guest: &Guest) {
         assert_eq!(get_reboot_count(guest), expected_reboot_count);
         assert_eq!(
             guest
-                .ssh_command("sudo journalctl | grep -c -- \"Watchdog started\"")
+                .ssh_command(
+                    "sudo journalctl | grep -c -- \"Watchdog started\""
+                )
                 .unwrap()
                 .trim()
                 .parse::<u32>()
@@ -3163,14 +3267,17 @@ pub(crate) fn _test_watchdog(guest: &Guest) {
             1
         );
 
-        // Allow some normal time to elapse to check we don't get spurious reboots
+        // Allow some normal time to elapse to check we don't get spurious
+        // reboots
         thread::sleep(Duration::new(40, 0));
         // Check no reboot
         assert_eq!(get_reboot_count(guest), expected_reboot_count);
 
-        // Trigger a panic (sync first). We need to do this inside a screen with a delay so the SSH command returns.
+        // Trigger a panic (sync first). We need to do this inside a screen with
+        // a delay so the SSH command returns.
         guest.ssh_command("screen -dmS reboot sh -c \"sleep 5; echo s | tee /proc/sysrq-trigger; echo c | sudo tee /proc/sysrq-trigger\"").unwrap();
-        // Allow some time for the watchdog to trigger (max 30s) and reboot to happen
+        // Allow some time for the watchdog to trigger (max 30s) and reboot to
+        // happen
         guest.wait_vm_boot_custom_timeout(120).unwrap();
         // Check a reboot is triggered by the watchdog
         expected_reboot_count += 1;
@@ -3334,7 +3441,9 @@ pub(crate) fn _test_macvtap(
     exec_host_command_status(&format!(
         "sudo ip link del {guest_macvtap_name} 2>/dev/null"
     ));
-    exec_host_command_status(&format!("sudo ip link del {host_macvtap_name} 2>/dev/null"));
+    exec_host_command_status(&format!(
+        "sudo ip link del {host_macvtap_name} 2>/dev/null"
+    ));
 
     // Create a macvtap interface for the guest VM to use
     assert!(
@@ -3350,13 +3459,23 @@ pub(crate) fn _test_macvtap(
         ))
         .success()
     );
-    assert!(exec_host_command_status(&format!("sudo ip link show {guest_macvtap_name}")).success());
+    assert!(
+        exec_host_command_status(&format!(
+            "sudo ip link show {guest_macvtap_name}"
+        ))
+        .success()
+    );
 
-    let tap_index =
-        fs::read_to_string(format!("/sys/class/net/{guest_macvtap_name}/ifindex")).unwrap();
+    let tap_index = fs::read_to_string(format!(
+        "/sys/class/net/{guest_macvtap_name}/ifindex"
+    ))
+    .unwrap();
     let tap_device = format!("/dev/tap{}", tap_index.trim());
 
-    assert!(exec_host_command_status(&format!("sudo chown $UID.$UID {tap_device}")).success());
+    assert!(
+        exec_host_command_status(&format!("sudo chown $UID.$UID {tap_device}"))
+            .success()
+    );
 
     let cstr_tap_device = CString::new(tap_device).unwrap();
     let tap_fd1 = unsafe { libc::open(cstr_tap_device.as_ptr(), libc::O_RDWR) };
@@ -3381,7 +3500,10 @@ pub(crate) fn _test_macvtap(
         .success()
     );
     assert!(
-        exec_host_command_status(&format!("sudo ip link set dev {host_macvtap_name} up")).success()
+        exec_host_command_status(&format!(
+            "sudo ip link set dev {host_macvtap_name} up"
+        ))
+        .success()
     );
 
     let mut guest_command = GuestCommand::new(guest);
@@ -3407,7 +3529,8 @@ pub(crate) fn _test_macvtap(
         // Wait for the VMM to boot the VM, as a device added before that only
         // goes into the VM's configuration, without being hotplugged.
         assert!(wait_until(Duration::from_secs(10), || {
-            let (success, output, _) = remote_command_w_output(&api_socket, "info", None);
+            let (success, output, _) =
+                remote_command_w_output(&api_socket, "info", None);
             success
                 && serde_json::from_slice::<serde_json::Value>(&output)
                     .is_ok_and(|info| info["state"] == "Running")
@@ -3468,7 +3591,9 @@ pub(crate) fn _test_vdpa_block(guest: &Guest) {
     let mut child = GuestCommand::new(guest)
         .default_cpus()
         .args(["--memory", "size=1G,hugepages=on"])
-        .default_kernel_cmdline_with_platform(Some("num_pci_segments=2,iommu_segments=1"))
+        .default_kernel_cmdline_with_platform(Some(
+            "num_pci_segments=2,iommu_segments=1",
+        ))
         .default_disks()
         .default_net()
         .args(["--vdpa", "path=/dev/vhost-vdpa-0,num_queues=1"])
@@ -3506,7 +3631,9 @@ pub(crate) fn _test_vdpa_block(guest: &Guest) {
         let (cmd_success, cmd_output, _) = remote_command_w_output(
             &api_socket,
             "add-vdpa",
-            Some("id=myvdpa0,path=/dev/vhost-vdpa-1,num_queues=1,pci_segment=1,iommu=on"),
+            Some(
+                "id=myvdpa0,path=/dev/vhost-vdpa-1,num_queues=1,pci_segment=1,iommu=on",
+            ),
         );
         assert!(cmd_success);
         assert!(
@@ -3548,7 +3675,8 @@ pub(crate) fn _test_vdpa_block(guest: &Guest) {
         );
 
         // Unplug the device
-        let cmd_success = remote_command(&api_socket, "remove-device", Some("myvdpa0"));
+        let cmd_success =
+            remote_command(&api_socket, "remove-device", Some("myvdpa0"));
         assert!(cmd_success);
 
         // Wait for the device to disappear

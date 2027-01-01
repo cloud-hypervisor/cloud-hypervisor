@@ -7,15 +7,18 @@
 //
 // SPDX-License-Identifier: Apache-2.0 AND BSD-3-Clause
 
-use vm_memory::{GuestAddress, GuestUsize};
+use vm_memory::GuestAddress;
+use vm_memory::GuestUsize;
 
 use crate::address::AddressAllocator;
+use crate::gsi::GsiAllocator;
 #[cfg(target_arch = "x86_64")]
 use crate::gsi::GsiApic;
-use crate::gsi::{GsiAllocator, InterruptAllocError};
+use crate::gsi::InterruptAllocError;
 use crate::page_size::get_page_size;
 
-/// Manages allocating system resources such as address space and interrupt numbers.
+/// Manages allocating system resources such as address space and interrupt
+/// numbers.
 ///
 /// # Example - Use the `SystemAddress` builder.
 ///
@@ -45,7 +48,6 @@ use crate::page_size::get_page_size;
 ///   #[cfg(target_arch = "riscv64")]
 ///   assert_eq!(allocator.allocate_irq(), Ok(1));
 ///   assert_eq!(allocator.allocate_platform_mmio_addresses(None, 0x1000, Some(0x1000)), Some(GuestAddress(0x1fff_f000)));
-///
 /// ```
 pub struct SystemAllocator {
     io_address_space: AddressAllocator,
@@ -106,8 +108,11 @@ impl SystemAllocator {
         size: GuestUsize,
         align_size: Option<GuestUsize>,
     ) -> Option<GuestAddress> {
-        self.io_address_space
-            .allocate(address, size, Some(align_size.unwrap_or(0x1)))
+        self.io_address_space.allocate(
+            address,
+            size,
+            Some(align_size.unwrap_or(0x1)),
+        )
     }
 
     /// Reserves a section of `size` bytes of platform MMIO address space.

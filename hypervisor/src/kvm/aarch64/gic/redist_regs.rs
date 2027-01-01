@@ -4,10 +4,12 @@
 
 use kvm_ioctls::DeviceFd;
 
-use crate::arch::aarch64::gic::{Error, Result};
+use crate::arch::aarch64::gic::Error;
+use crate::arch::aarch64::gic::Result;
 use crate::arch::aarch64::mpidr_from_vcpu_id;
 use crate::device::HypervisorDeviceError;
-use crate::kvm::kvm_bindings::{KVM_DEV_ARM_VGIC_GRP_REDIST_REGS, kvm_device_attr};
+use crate::kvm::kvm_bindings::KVM_DEV_ARM_VGIC_GRP_REDIST_REGS;
+use crate::kvm::kvm_bindings::kvm_device_attr;
 
 // Relevant redistributor registers that we want to save/restore.
 const GICR_CTLR: u32 = 0x0000;
@@ -32,7 +34,8 @@ const GICR_IPRIORITYR0: u32 = GICR_SGI_OFFSET + 0x0400;
 const GICR_ICFGR0: u32 = GICR_SGI_OFFSET + 0x0C00;
 
 const KVM_DEV_ARM_VGIC_V3_MPIDR_SHIFT: u32 = 32;
-const KVM_DEV_ARM_VGIC_V3_MPIDR_MASK: u64 = 0xffffffff << KVM_DEV_ARM_VGIC_V3_MPIDR_SHIFT as u64;
+const KVM_DEV_ARM_VGIC_V3_MPIDR_MASK: u64 =
+    0xffffffff << KVM_DEV_ARM_VGIC_V3_MPIDR_SHIFT as u64;
 
 /// This is how we represent the registers of a distributor.
 /// It is relevant their offset from the base address of the
@@ -85,10 +88,15 @@ static VGIC_SGI_REGS: &[RdistReg] = &[
     VGIC_RDIST_REG!(GICR_IPRIORITYR0, 32),
 ];
 
-fn redist_attr_set(gic: &DeviceFd, offset: u32, typer: u64, val: u32) -> Result<()> {
+fn redist_attr_set(
+    gic: &DeviceFd,
+    offset: u32,
+    typer: u64,
+    val: u32,
+) -> Result<()> {
     let gic_redist_attr = kvm_device_attr {
         group: KVM_DEV_ARM_VGIC_GRP_REDIST_REGS,
-        attr: (typer & KVM_DEV_ARM_VGIC_V3_MPIDR_MASK) | (offset as u64), // this needs the mpidr
+        attr: (typer & KVM_DEV_ARM_VGIC_V3_MPIDR_MASK) | (offset as u64), /* this needs the mpidr */
         addr: &raw const val as u64,
         flags: 0,
     };
@@ -109,7 +117,7 @@ fn redist_attr_get(gic: &DeviceFd, offset: u32, typer: u64) -> Result<u32> {
 
     let mut gic_redist_attr = kvm_device_attr {
         group: KVM_DEV_ARM_VGIC_GRP_REDIST_REGS,
-        attr: (typer & KVM_DEV_ARM_VGIC_V3_MPIDR_MASK) | (offset as u64), // this needs the mpidr
+        attr: (typer & KVM_DEV_ARM_VGIC_V3_MPIDR_MASK) | (offset as u64), /* this needs the mpidr */
         addr: &raw mut val as u64,
         flags: 0,
     };
@@ -158,7 +166,10 @@ fn access_redists_aux(
 }
 
 /// Get redistributor registers.
-pub(super) fn get_redist_regs(gic: &DeviceFd, gicr_typer: &[u64]) -> Result<Vec<u32>> {
+pub(super) fn get_redist_regs(
+    gic: &DeviceFd,
+    gicr_typer: &[u64],
+) -> Result<Vec<u32>> {
     let mut state = Vec::new();
     let mut idx: usize = 0;
     access_redists_aux(
@@ -170,12 +181,23 @@ pub(super) fn get_redist_regs(gic: &DeviceFd, gicr_typer: &[u64]) -> Result<Vec<
         false,
     )?;
 
-    access_redists_aux(gic, gicr_typer, &mut state, VGIC_SGI_REGS, &mut idx, false)?;
+    access_redists_aux(
+        gic,
+        gicr_typer,
+        &mut state,
+        VGIC_SGI_REGS,
+        &mut idx,
+        false,
+    )?;
     Ok(state)
 }
 
 /// Set redistributor registers.
-pub(super) fn set_redist_regs(gic: &DeviceFd, gicr_typer: &[u64], state: &[u32]) -> Result<()> {
+pub(super) fn set_redist_regs(
+    gic: &DeviceFd,
+    gicr_typer: &[u64],
+    state: &[u32],
+) -> Result<()> {
     let mut idx: usize = 0;
     let mut mut_state = state.to_owned();
     access_redists_aux(
@@ -216,7 +238,8 @@ pub(super) fn get_gicr_typers(vcpu_count: u64) -> Vec<u64> {
         // Calculate affinity.
         let mut cpu_affid = mpidr & 0xff_00ff_ffff;
         cpu_affid = ((cpu_affid & 0xFF00000000) >> 8) | (cpu_affid & 0xFFFFFF);
-        gicr_typers.push((cpu_affid << 32) | (1 << 24) | (vcpu_id << 8) | (last << 4));
+        gicr_typers
+            .push((cpu_affid << 32) | (1 << 24) | (vcpu_id << 8) | (last << 4));
     }
 
     gicr_typers

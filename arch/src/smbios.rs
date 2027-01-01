@@ -10,12 +10,18 @@ use std::result;
 
 use thiserror::Error;
 use uuid::Uuid;
-use vm_memory::{Address, Bytes, GuestAddress, GuestMemoryBackend};
+use vm_memory::Address;
+use vm_memory::Bytes;
+use vm_memory::GuestAddress;
+use vm_memory::GuestMemoryBackend;
+use zerocopy::FromBytes;
 #[cfg(test)]
 use zerocopy::FromZeros;
-use zerocopy::{FromBytes, Immutable, IntoBytes};
+use zerocopy::Immutable;
+use zerocopy::IntoBytes;
 
-use crate::layout::{SMBIOS_MAX_SIZE, SMBIOS_START};
+use crate::layout::SMBIOS_MAX_SIZE;
+use crate::layout::SMBIOS_START;
 
 #[derive(Debug, Error)]
 pub enum Error {
@@ -86,7 +92,11 @@ impl SmbiosConfig {
     }
 }
 
-fn compute_checksum<T: FromBytes + IntoBytes + Immutable + Copy + Send + Sync>(v: &T) -> u8 {
+fn compute_checksum<
+    T: FromBytes + IntoBytes + Immutable + Copy + Send + Sync,
+>(
+    v: &T,
+) -> u8 {
     let mut checksum: u8 = 0;
     for i in v.as_bytes().iter() {
         checksum = checksum.wrapping_add(*i);
@@ -466,16 +476,18 @@ mod tests {
 
     use super::*;
 
-    /// Collects all strings after a SMBIOS structure, stopping at the double-NUL terminator and returns next addr.
+    /// Collects all strings after a SMBIOS structure, stopping at the
+    /// double-NUL terminator and returns next addr.
     fn read_string_set<M: GuestMemoryBackend>(
         mem: &M,
         addr: GuestAddress,
     ) -> (Vec<String>, GuestAddress) {
         let mut cur = addr;
-        let read_byte = |addr: GuestAddress| -> u8 { mem.read_obj(addr).unwrap() };
+        let read_byte =
+            |addr: GuestAddress| -> u8 { mem.read_obj(addr).unwrap() };
 
-        // SMBIOS string-set: NUL-terminated strings, terminated by an extra NUL.
-        // Empty string-set is exactly "\0\0".
+        // SMBIOS string-set: NUL-terminated strings, terminated by an extra
+        // NUL. Empty string-set is exactly "\0\0".
         if read_byte(cur) == 0 {
             let next = cur.checked_add(1).unwrap();
             assert_eq!(read_byte(next), 0);
@@ -746,9 +758,12 @@ mod tests {
         // The region is deliberately larger than SMBIOS_MAX_SIZE so that the
         // rejection comes from the size check below, not from running out of
         // guest memory.
-        let mem = GuestMemory::from_ranges(&[(SMBIOS_START, (SMBIOS_MAX_SIZE * 2) as usize)])
-            .unwrap()
-            .memory();
+        let mem = GuestMemory::from_ranges(&[(
+            SMBIOS_START,
+            (SMBIOS_MAX_SIZE * 2) as usize,
+        )])
+        .unwrap()
+        .memory();
 
         // A single OEM string larger than the whole reservation. Reachable
         // via `--platform oem_strings=...`, which places no bound on length.
@@ -763,9 +778,12 @@ mod tests {
 
     #[test]
     fn smbios_write_fails_with_too_small_memory() {
-        let mem = GuestMemory::from_ranges(&[(SMBIOS_START, size_of::<Smbios30Entrypoint>())])
-            .unwrap()
-            .memory();
+        let mem = GuestMemory::from_ranges(&[(
+            SMBIOS_START,
+            size_of::<Smbios30Entrypoint>(),
+        )])
+        .unwrap()
+        .memory();
 
         let err = setup_smbios(&*mem, None).unwrap_err();
         assert_matches!(err, Error::WriteData(_));
@@ -784,7 +802,8 @@ mod tests {
             .unwrap();
         let type0_addr = GuestAddress(smbios_ep.physptr);
 
-        let characteristics_ext2: u8 = mem.read_obj(type0_addr.checked_add(0x13).unwrap()).unwrap();
+        let characteristics_ext2: u8 =
+            mem.read_obj(type0_addr.checked_add(0x13).unwrap()).unwrap();
         assert_eq!(
             characteristics_ext2 & IS_VIRTUAL_MACHINE,
             IS_VIRTUAL_MACHINE

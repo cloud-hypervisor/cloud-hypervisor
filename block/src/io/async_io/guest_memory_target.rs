@@ -7,7 +7,11 @@ use std::fmt;
 use std::sync::Arc;
 
 use smallvec::SmallVec;
-use vm_memory::{Address, Bytes, GuestAddress, GuestMemoryBackend, GuestMemoryError};
+use vm_memory::Address;
+use vm_memory::Bytes;
+use vm_memory::GuestAddress;
+use vm_memory::GuestMemoryBackend;
+use vm_memory::GuestMemoryError;
 
 trait GuestMemoryTargetOwner: Send + Sync {
     fn iovec_for_range(
@@ -15,8 +19,16 @@ trait GuestMemoryTargetOwner: Send + Sync {
         addr: GuestAddress,
         len: usize,
     ) -> Result<libc::iovec, GuestMemoryError>;
-    fn write_guest_slice(&self, buf: &[u8], addr: GuestAddress) -> Result<(), GuestMemoryError>;
-    fn read_guest_slice(&self, buf: &mut [u8], addr: GuestAddress) -> Result<(), GuestMemoryError>;
+    fn write_guest_slice(
+        &self,
+        buf: &[u8],
+        addr: GuestAddress,
+    ) -> Result<(), GuestMemoryError>;
+    fn read_guest_slice(
+        &self,
+        buf: &mut [u8],
+        addr: GuestAddress,
+    ) -> Result<(), GuestMemoryError>;
 }
 
 impl<M> GuestMemoryTargetOwner for M
@@ -37,11 +49,19 @@ where
         })
     }
 
-    fn write_guest_slice(&self, buf: &[u8], addr: GuestAddress) -> Result<(), GuestMemoryError> {
+    fn write_guest_slice(
+        &self,
+        buf: &[u8],
+        addr: GuestAddress,
+    ) -> Result<(), GuestMemoryError> {
         <Self as Bytes<GuestAddress>>::write_slice(self, buf, addr)
     }
 
-    fn read_guest_slice(&self, buf: &mut [u8], addr: GuestAddress) -> Result<(), GuestMemoryError> {
+    fn read_guest_slice(
+        &self,
+        buf: &mut [u8],
+        addr: GuestAddress,
+    ) -> Result<(), GuestMemoryError> {
         <Self as Bytes<GuestAddress>>::read_slice(self, buf, addr)
     }
 }
@@ -67,7 +87,10 @@ impl GuestMemoryTarget {
     ///
     /// The memory Arc is retained for the life of `Self`, making this
     /// appropriate for asynchronous I/O operations on the specified ranges.
-    pub fn new<M>(mem: Arc<M>, ranges: &[(GuestAddress, u32)]) -> Result<Self, GuestMemoryError>
+    pub fn new<M>(
+        mem: Arc<M>,
+        ranges: &[(GuestAddress, u32)],
+    ) -> Result<Self, GuestMemoryError>
     where
         M: GuestMemoryBackend + Send + Sync + 'static,
     {
@@ -109,7 +132,11 @@ impl GuestMemoryTarget {
         self.ranges.iter().map(|(_, len)| len).sum()
     }
 
-    pub(crate) fn write_bytes_at(&self, start: usize, data: &[u8]) -> Result<(), GuestMemoryError> {
+    pub(crate) fn write_bytes_at(
+        &self,
+        start: usize,
+        data: &[u8],
+    ) -> Result<(), GuestMemoryError> {
         self.for_each_range(start, data.len(), |addr, offset, len| {
             self.owner
                 .write_guest_slice(&data[offset..offset + len], addr)
@@ -127,7 +154,11 @@ impl GuestMemoryTarget {
         })
     }
 
-    pub(crate) fn fill_zeroes_at(&self, start: usize, len: usize) -> Result<(), GuestMemoryError> {
+    pub(crate) fn fill_zeroes_at(
+        &self,
+        start: usize,
+        len: usize,
+    ) -> Result<(), GuestMemoryError> {
         let zeroes = [0u8; 4096];
         self.for_each_range(start, len, |addr, _, mut len| {
             let mut offset = 0usize;
@@ -144,7 +175,12 @@ impl GuestMemoryTarget {
         })
     }
 
-    fn for_each_range<F>(&self, start: usize, len: usize, mut f: F) -> Result<(), GuestMemoryError>
+    fn for_each_range<F>(
+        &self,
+        start: usize,
+        len: usize,
+        mut f: F,
+    ) -> Result<(), GuestMemoryError>
     where
         F: FnMut(GuestAddress, usize, usize) -> Result<(), GuestMemoryError>,
     {
@@ -183,7 +219,11 @@ impl GuestMemoryTarget {
         Ok(())
     }
 
-    fn validate_range(&self, start: usize, len: usize) -> Result<(), GuestMemoryError> {
+    fn validate_range(
+        &self,
+        start: usize,
+        len: usize,
+    ) -> Result<(), GuestMemoryError> {
         let total_len = self.total_len();
         if start <= total_len
             && let Some(end) = start.checked_add(len)
@@ -213,7 +253,8 @@ impl fmt::Debug for GuestMemoryTarget {
 mod tests {
     use std::sync::Arc;
 
-    use vm_memory::{GuestAddress, GuestMemoryMmap};
+    use vm_memory::GuestAddress;
+    use vm_memory::GuestMemoryMmap;
 
     use super::GuestMemoryTarget;
 
@@ -223,8 +264,12 @@ mod tests {
         // after the GuestMemoryTarget (and the AsyncIoOperation that owns it)
         // is moved into an in-flight map. Capture the addresses before the
         // move and confirm they still match afterwards.
-        let mem = Arc::new(GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), 4096)]).unwrap());
-        let target = GuestMemoryTarget::new(mem, &[(GuestAddress(0), 512)]).unwrap();
+        let mem = Arc::new(
+            GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), 4096)])
+                .unwrap(),
+        );
+        let target =
+            GuestMemoryTarget::new(mem, &[(GuestAddress(0), 512)]).unwrap();
         let iovec_ptr_before = target.iovecs().as_ptr() as usize;
         let iov_base_before = target.iovecs()[0].iov_base as usize;
 

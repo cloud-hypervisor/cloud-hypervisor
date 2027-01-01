@@ -8,11 +8,15 @@ use std::io;
 use std::ops::Deref;
 
 use thiserror::Error;
+use virtio_queue::DescriptorChain;
+use virtio_queue::Queue;
+use virtio_queue::QueueT;
 use virtio_queue::desc::split::Descriptor;
-use virtio_queue::{DescriptorChain, Queue, QueueT};
-use vm_memory::{GuestAddress, GuestMemoryBackend};
+use vm_memory::GuestAddress;
+use vm_memory::GuestMemoryBackend;
 
-use crate::{AccessPlatform, AccessType};
+use crate::AccessPlatform;
+use crate::AccessType;
 
 #[derive(Debug, Error)]
 pub enum CheckedDescriptorError {
@@ -56,8 +60,14 @@ impl CheckedDescriptor {
         let addr = match access_platform {
             Some(access_platform) => GuestAddress(
                 access_platform
-                    .translate_gva(desc_addr.0, u64::from(desc.len()), access_type)
-                    .map_err(|e| CheckedDescriptorError::Translation(desc_addr, e))?,
+                    .translate_gva(
+                        desc_addr.0,
+                        u64::from(desc.len()),
+                        access_type,
+                    )
+                    .map_err(|e| {
+                        CheckedDescriptorError::Translation(desc_addr, e)
+                    })?,
             ),
             None => desc_addr,
         };
@@ -165,7 +175,14 @@ where
         access_type: AccessType,
     ) -> Result<Option<CheckedDescriptor>, CheckedDescriptorError> {
         self.next()
-            .map(|desc| CheckedDescriptor::new(desc, self.memory(), access_platform, access_type))
+            .map(|desc| {
+                CheckedDescriptor::new(
+                    desc,
+                    self.memory(),
+                    access_platform,
+                    access_type,
+                )
+            })
             .transpose()
     }
 }
@@ -245,10 +262,15 @@ impl QueueExt for Queue {}
 mod tests {
     use std::assert_matches;
 
-    use virtio_bindings::virtio_ring::{VRING_DESC_F_NEXT, VRING_DESC_F_WRITE};
-    use virtio_queue::{Queue, QueueT};
+    use virtio_bindings::virtio_ring::VRING_DESC_F_NEXT;
+    use virtio_bindings::virtio_ring::VRING_DESC_F_WRITE;
+    use virtio_queue::Queue;
+    use virtio_queue::QueueT;
+    use vm_memory::GuestAddress;
+    use vm_memory::GuestAddressSpace;
+    use vm_memory::GuestMemoryAtomic;
+    use vm_memory::GuestMemoryMmap;
     use vm_memory::bitmap::AtomicBitmap;
-    use vm_memory::{GuestAddress, GuestAddressSpace, GuestMemoryAtomic, GuestMemoryMmap};
 
     use super::*;
     use crate::queue::testing::VirtQueue as GuestQ;
@@ -266,7 +288,8 @@ mod tests {
     ) -> (TestMmap, GuestMemoryAtomic<TestMmap>, Queue) {
         const QSIZE: u16 = 2;
 
-        let mem = TestMmap::from_ranges(&[(GuestAddress(0), mem_size)]).unwrap();
+        let mem =
+            TestMmap::from_ranges(&[(GuestAddress(0), mem_size)]).unwrap();
         let guest_vq = GuestQ::new(GuestAddress(0x1_0000), &mem, QSIZE);
         let queue = guest_vq.create_queue();
 
@@ -289,7 +312,8 @@ mod tests {
         let qsize = descs.len() as u16;
         assert!(qsize >= 1);
 
-        let mem = TestMmap::from_ranges(&[(GuestAddress(0), mem_size)]).unwrap();
+        let mem =
+            TestMmap::from_ranges(&[(GuestAddress(0), mem_size)]).unwrap();
         let guest_vq = GuestQ::new(GuestAddress(0x1_0000), &mem, qsize);
         let queue = guest_vq.create_queue();
 
@@ -330,7 +354,8 @@ mod tests {
 
     #[test]
     fn rejects_out_of_range_descriptor() {
-        let (_mem, mem_atomic, mut queue) = setup_vq(128 * 1024, 0x4000, 1 << 30, 0);
+        let (_mem, mem_atomic, mut queue) =
+            setup_vq(128 * 1024, 0x4000, 1 << 30, 0);
         let mem_guard = mem_atomic.memory();
         let mut chain = queue.pop_descriptor_chain(mem_guard).unwrap();
         let mut it = chain.checked_iter(None, AccessType::Read);
@@ -356,8 +381,10 @@ mod tests {
 
     #[test]
     fn yields_valid_prefix_then_err_on_invalid() {
-        let (_mem, mem_atomic, mut queue) =
-            setup_vq_chain(128 * 1024, &[(0x4000, 256, 0), (0x8000, 1 << 30, 0)]);
+        let (_mem, mem_atomic, mut queue) = setup_vq_chain(
+            128 * 1024,
+            &[(0x4000, 256, 0), (0x8000, 1 << 30, 0)],
+        );
         let mem_guard = mem_atomic.memory();
         let mut chain = queue.pop_descriptor_chain(mem_guard).unwrap();
         let mut it = chain.checked_iter(None, AccessType::Read);
@@ -371,7 +398,8 @@ mod tests {
 
     #[test]
     fn next_checked_returns_valid_descriptor() {
-        let (_mem, mem_atomic, mut queue) = setup_vq(128 * 1024, 0x4000, 256, 0);
+        let (_mem, mem_atomic, mut queue) =
+            setup_vq(128 * 1024, 0x4000, 256, 0);
         let mem_guard = mem_atomic.memory();
         let mut chain = queue.pop_descriptor_chain(mem_guard).unwrap();
         let desc = chain
@@ -384,7 +412,8 @@ mod tests {
 
     #[test]
     fn next_checked_returns_none_when_exhausted() {
-        let (_mem, mem_atomic, mut queue) = setup_vq(128 * 1024, 0x4000, 256, 0);
+        let (_mem, mem_atomic, mut queue) =
+            setup_vq(128 * 1024, 0x4000, 256, 0);
         let mem_guard = mem_atomic.memory();
         let mut chain = queue.pop_descriptor_chain(mem_guard).unwrap();
         // Consume the single descriptor.
@@ -396,7 +425,8 @@ mod tests {
 
     #[test]
     fn next_checked_returns_err_on_invalid_descriptor() {
-        let (_mem, mem_atomic, mut queue) = setup_vq(128 * 1024, 0x4000, 1 << 30, 0);
+        let (_mem, mem_atomic, mut queue) =
+            setup_vq(128 * 1024, 0x4000, 1 << 30, 0);
         let mem_guard = mem_atomic.memory();
         let mut chain = queue.pop_descriptor_chain(mem_guard).unwrap();
         let err = chain
@@ -607,7 +637,12 @@ mod tests {
     struct PanickingTranslator;
 
     impl AccessPlatform for PanickingTranslator {
-        fn translate_gva(&self, base: u64, size: u64, access_type: AccessType) -> io::Result<u64> {
+        fn translate_gva(
+            &self,
+            base: u64,
+            size: u64,
+            access_type: AccessType,
+        ) -> io::Result<u64> {
             panic!(
                 "translate_gva should not be called: base={base:#x} size={size} {access_type:?}"
             );
@@ -619,24 +654,41 @@ mod tests {
 
     #[test]
     fn new_rejects_invalid_descriptors_before_translation() {
-        let mem = TestMmap::from_ranges(&[(GuestAddress(0), 128 * 1024)]).unwrap();
+        let mem =
+            TestMmap::from_ranges(&[(GuestAddress(0), 128 * 1024)]).unwrap();
         let ap = PanickingTranslator;
 
-        let write_desc = Descriptor::new(0x4000, 256, VRING_DESC_F_WRITE as u16, 0);
+        let write_desc =
+            Descriptor::new(0x4000, 256, VRING_DESC_F_WRITE as u16, 0);
         assert_matches!(
-            CheckedDescriptor::new(write_desc, &mem, Some(&ap), AccessType::Read),
+            CheckedDescriptor::new(
+                write_desc,
+                &mem,
+                Some(&ap),
+                AccessType::Read
+            ),
             Err(CheckedDescriptorError::WrongDirection(GuestAddress(0x4000)))
         );
 
         let read_desc = Descriptor::new(0x5000, 256, 0, 0);
         assert_matches!(
-            CheckedDescriptor::new(read_desc, &mem, Some(&ap), AccessType::Write),
+            CheckedDescriptor::new(
+                read_desc,
+                &mem,
+                Some(&ap),
+                AccessType::Write
+            ),
             Err(CheckedDescriptorError::WrongDirection(GuestAddress(0x5000)))
         );
 
         let empty_desc = Descriptor::new(0x6000, 0, 0, 0);
         assert_matches!(
-            CheckedDescriptor::new(empty_desc, &mem, Some(&ap), AccessType::Read),
+            CheckedDescriptor::new(
+                empty_desc,
+                &mem,
+                Some(&ap),
+                AccessType::Read
+            ),
             Err(CheckedDescriptorError::ZeroLength(GuestAddress(0x6000)))
         );
     }

@@ -3,13 +3,17 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
+use serde::Serialize;
 
 mod bus;
 pub mod dma_mapping;
 pub mod interrupt;
 
-pub use self::bus::{Bus, BusDevice, BusDeviceSync, Error as BusError};
+pub use self::bus::Bus;
+pub use self::bus::BusDevice;
+pub use self::bus::BusDeviceSync;
+pub use self::bus::Error as BusError;
 
 #[derive(Copy, Clone, PartialEq, Eq, Serialize, Deserialize, Debug)]
 pub enum PciBarType {

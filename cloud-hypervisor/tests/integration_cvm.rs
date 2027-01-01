@@ -27,7 +27,8 @@ mod common_cvm {
     macro_rules! basic_cvm_guest {
         ($image_name:expr) => {{
             let disk_config = UbuntuDiskConfig::new($image_name.to_string());
-            GuestFactory::new_confidential_guest_factory().create_guest(Box::new(disk_config))
+            GuestFactory::new_confidential_guest_factory()
+                .create_guest(Box::new(disk_config))
         }};
     }
 
@@ -73,22 +74,26 @@ mod common_cvm {
     }
 
     fn test_virtio_fs(hotplug: bool) {
+        use std::fs;
+        use std::panic;
         use std::time::Duration;
-        use std::{fs, panic};
 
         let guest = basic_cvm_guest!(JAMMY_IMAGE_NAME);
         let api_socket = temp_api_path(&guest.tmp_dir);
         let event_path = temp_event_monitor_path(&guest.tmp_dir);
         let shared_dir = guest.tmp_dir.as_path().join("virtiofs_shared");
         fs::create_dir(&shared_dir).unwrap();
-        // Exercise transfers spanning multiple pages, with a partial final page.
-        let data: Vec<u8> = (0..128 * 1024 + 17).map(|i| (i % 251) as u8).collect();
+        // Exercise transfers spanning multiple pages, with a partial final
+        // page.
+        let data: Vec<u8> =
+            (0..128 * 1024 + 17).map(|i| (i % 251) as u8).collect();
         fs::write(shared_dir.join("input"), &data).unwrap();
 
         let (mut daemon_child, socket_path) =
             prepare_virtiofsd(&guest.tmp_dir, shared_dir.to_str().unwrap());
-        let fs_params =
-            format!("socket={socket_path},tag=myfs,id=myfs0,num_queues=1,queue_size=1024");
+        let fs_params = format!(
+            "socket={socket_path},tag=myfs,id=myfs0,num_queues=1,queue_size=1024"
+        );
         let mut command = GuestCommand::new(&guest);
         command
             .default_cpus()
@@ -109,7 +114,11 @@ mod common_cvm {
         let r = panic::catch_unwind(|| {
             guest.wait_vm_boot().unwrap();
             if hotplug {
-                assert!(remote_command(&api_socket, "add-fs", Some(&fs_params)));
+                assert!(remote_command(
+                    &api_socket,
+                    "add-fs",
+                    Some(&fs_params)
+                ));
             }
             guest
                 .wait_for_ssh_command(
@@ -133,12 +142,18 @@ mod common_cvm {
             assert!(!shared_dir.join("output").exists());
             assert_eq!(fs::read(shared_dir.join("renamed")).unwrap(), data);
             guest
-                .ssh_command("sudo rm mount_dir/renamed && sudo umount mount_dir")
+                .ssh_command(
+                    "sudo rm mount_dir/renamed && sudo umount mount_dir",
+                )
                 .unwrap();
             assert!(!shared_dir.join("renamed").exists());
 
             if hotplug {
-                assert!(remote_command(&api_socket, "remove-device", Some("myfs0")));
+                assert!(remote_command(
+                    &api_socket,
+                    "remove-device",
+                    Some("myfs0")
+                ));
                 let removed_event = MetaEvent {
                     event: "device-removed".to_string(),
                     device_id: Some("myfs0".to_string()),
@@ -187,7 +202,8 @@ mod common_cvm {
                 format!("0-{}", vcpus - 1)
             }
         };
-        let guest = basic_cvm_guest!(JAMMY_IMAGE_NAME).with_cpu(u32::from(boot_vcpus));
+        let guest =
+            basic_cvm_guest!(JAMMY_IMAGE_NAME).with_cpu(u32::from(boot_vcpus));
         let api_socket = temp_api_path(&guest.tmp_dir);
         let mut command = GuestCommand::new(&guest);
         command
@@ -244,7 +260,8 @@ mod common_cvm {
                     }
                 }
                 assert!(wait_until(Duration::from_secs(10), || {
-                    guest.get_cpu_count().unwrap_or_default() == u32::from(desired_vcpus)
+                    guest.get_cpu_count().unwrap_or_default()
+                        == u32::from(desired_vcpus)
                 }));
                 // Run work on every CPU to check that inserted CPUs execute.
                 guest
@@ -294,9 +311,10 @@ mod common_cvm {
     #[test]
     #[cfg(not(feature = "kvm"))]
     fn test_pci_multiple_segments() {
-        // Use 8 segments to test the multiple segment support since it's more than the default 6
-        //  supported by Linux
-        // IGVM file used by Sev-Snp Guest now support up to 8 segments, so we can use 8 segments for testing.
+        // Use 8 segments to test the multiple segment support since it's more
+        // than the default 6  supported by Linux
+        // IGVM file used by Sev-Snp Guest now support up to 8 segments, so we
+        // can use 8 segments for testing.
         let guest = basic_cvm_guest!(JAMMY_IMAGE_NAME);
         _test_pci_multiple_segments(&guest, NUM_PCI_SEGMENTS, 5);
     }
@@ -409,8 +427,8 @@ mod common_cvm {
     #[test]
     fn test_memory_overhead() {
         let guest_memory_size_kb: u32 = 512 * 1024;
-        let guest =
-            basic_cvm_guest!(JAMMY_IMAGE_NAME).with_memory(&format!("{guest_memory_size_kb}K"));
+        let guest = basic_cvm_guest!(JAMMY_IMAGE_NAME)
+            .with_memory(&format!("{guest_memory_size_kb}K"));
         _test_memory_overhead(&guest, guest_memory_size_kb);
     }
 
@@ -471,7 +489,9 @@ mod common_cvm {
     #[test]
     #[cfg(not(feature = "kvm"))]
     fn test_vdpa_block() {
-        assert!(exec_host_command_status("lsmod | grep vdpa_sim_blk").success());
+        assert!(
+            exec_host_command_status("lsmod | grep vdpa_sim_blk").success()
+        );
 
         let guest = basic_cvm_guest!(JAMMY_IMAGE_NAME).with_cpu(2);
         _test_vdpa_block(&guest);

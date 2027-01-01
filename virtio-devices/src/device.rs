@@ -6,30 +6,43 @@
 //
 // SPDX-License-Identifier: Apache-2.0 AND BSD-3-Clause
 
+use std::cmp;
 use std::collections::HashMap;
+use std::io;
 use std::io::Write;
 use std::num::Wrapping;
+use std::result;
+use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::AtomicU8;
-use std::sync::{Arc, Mutex};
-use std::{cmp, io, result, thread};
+use std::thread;
 
 use libc::EFD_NONBLOCK;
-use log::{error, info, warn};
+use log::error;
+use log::info;
+use log::warn;
 use pci::PciBarRegion;
 use seccompiler::SeccompAction;
 use virtio_bindings::virtio_config::VIRTIO_F_ACCESS_PLATFORM;
 use virtio_queue::Queue;
-use vm_migration::{ComponentError, Pausable};
-use vm_virtio::{AccessPlatform, AccessType, VirtioDeviceType};
+use vm_migration::ComponentError;
+use vm_migration::Pausable;
+use vm_virtio::AccessPlatform;
+use vm_virtio::AccessType;
+use vm_virtio::VirtioDeviceType;
 use vmm_sys_util::eventfd::EventFd;
 
+use crate::ActivateError;
+use crate::ActivateResult;
+use crate::Error;
+use crate::FeatureError;
+use crate::FeatureResult;
+use crate::GuestMemory;
+use crate::PauseCommon;
+use crate::VIRTIO_F_RING_INDIRECT_DESC;
 use crate::epoll_helper::EpollHelperError;
 use crate::seccomp_filters::Thread;
 use crate::thread_helper::spawn_virtio_thread;
-use crate::{
-    ActivateError, ActivateResult, Error, FeatureError, FeatureResult, GuestMemory, PauseCommon,
-    VIRTIO_F_RING_INDIRECT_DESC,
-};
 
 #[derive(Debug)]
 pub enum VirtioInterruptType {
@@ -39,7 +52,10 @@ pub enum VirtioInterruptType {
 
 pub trait VirtioInterrupt: Send + Sync {
     fn trigger(&self, int_type: VirtioInterruptType) -> io::Result<()>;
-    fn notifier(&self, _int_type: VirtioInterruptType) -> io::Result<Option<EventFd>> {
+    fn notifier(
+        &self,
+        _int_type: VirtioInterruptType,
+    ) -> io::Result<Option<EventFd>> {
         Ok(None)
     }
 }
@@ -66,11 +82,12 @@ pub struct ActivationContext {
 
 /// Trait for virtio devices to be driven by a virtio transport.
 ///
-/// The lifecycle of a virtio device is to be moved to a virtio transport, which will then query the
-/// device. Once the guest driver has configured the device, `VirtioDevice::activate` will be called
-/// and all the events, memory, and queues for device operation will be moved into the device.
-/// Optionally, a virtio device can implement device reset in which it returns said resources and
-/// resets its internal.
+/// The lifecycle of a virtio device is to be moved to a virtio transport, which
+/// will then query the device. Once the guest driver has configured the device,
+/// `VirtioDevice::activate` will be called and all the events, memory, and
+/// queues for device operation will be moved into the device. Optionally, a
+/// virtio device can implement device reset in which it returns said resources
+/// and resets its internal.
 pub trait VirtioDevice: Send {
     /// The virtio device type.
     fn device_type(&self) -> u32;
@@ -147,7 +164,12 @@ pub trait VirtioDevice: Send {
     }
 
     /// Helper to allow common implementation of read_config
-    fn read_config_from_slice(&self, config: &[u8], offset: u64, mut data: &mut [u8]) {
+    fn read_config_from_slice(
+        &self,
+        config: &[u8],
+        offset: u64,
+        mut data: &mut [u8],
+    ) {
         let config_len = config.len() as u64;
         let data_len = data.len() as u64;
         if offset + data_len > config_len {
@@ -161,14 +183,20 @@ pub trait VirtioDevice: Send {
             return;
         }
         if let Some(end) = offset.checked_add(data.len() as u64) {
-            data.write_all(&config[offset as usize..cmp::min(end, config_len) as usize])
-                .unwrap();
+            data.write_all(
+                &config[offset as usize..cmp::min(end, config_len) as usize],
+            )
+            .unwrap();
         }
     }
 
     /// Set the access platform trait to let the device perform address
     /// translations if needed.
-    fn set_access_platform(&mut self, _access_platform: Arc<dyn AccessPlatform>) {}
+    fn set_access_platform(
+        &mut self,
+        _access_platform: Arc<dyn AccessPlatform>,
+    ) {
+    }
 
     /// Returns the access platform only if VIRTIO_F_ACCESS_PLATFORM was
     /// negotiated with the guest.
@@ -298,7 +326,8 @@ impl VirtioCommon {
 
     pub fn check_features(&self) -> FeatureResult {
         let access_platform = 1u64 << VIRTIO_F_ACCESS_PLATFORM;
-        if self.avail_features & access_platform != 0 && self.acked_features & access_platform == 0
+        if self.avail_features & access_platform != 0
+            && self.acked_features & access_platform == 0
         {
             return Err(FeatureError::AccessPlatformNotAcknowledged);
         }
@@ -334,10 +363,12 @@ impl VirtioCommon {
             })
             .collect::<Result<Vec<_>, _>>()?;
 
-        let kill_evt = EventFd::new(EFD_NONBLOCK).map_err(ActivateError::CreateEventFd)?;
+        let kill_evt =
+            EventFd::new(EFD_NONBLOCK).map_err(ActivateError::CreateEventFd)?;
         // Create the worker collection up front so it owns the kill event;
         // handlers clone it via dup_eventfds() before any worker is spawned.
-        self.workers = Some(WorkerThreads::new(kill_evt, Arc::clone(&self.pause_common)));
+        self.workers =
+            Some(WorkerThreads::new(kill_evt, Arc::clone(&self.pause_common)));
 
         // Save the interrupt EventFD as we need to return it on reset
         // but clone it to pass into the thread.
@@ -368,7 +399,9 @@ impl VirtioCommon {
         f: F,
     ) -> Result<(), ActivateError>
     where
-        F: FnOnce(&PauseCommon) -> Result<(), EpollHelperError> + Send + 'static,
+        F: FnOnce(&PauseCommon) -> Result<(), EpollHelperError>
+            + Send
+            + 'static,
     {
         // Scope the borrow of `workers` so it ends before the reset() below.
         let res = {
@@ -394,7 +427,10 @@ impl VirtioCommon {
         Ok(())
     }
 
-    pub fn trigger_interrupt(&self, int_type: VirtioInterruptType) -> io::Result<()> {
+    pub fn trigger_interrupt(
+        &self,
+        int_type: VirtioInterruptType,
+    ) -> io::Result<()> {
         if let Some(interrupt_cb) = &self.interrupt_cb {
             interrupt_cb.trigger(int_type)
         } else {
@@ -422,7 +458,10 @@ impl VirtioCommon {
         Ok((kill_evt, pause_evt))
     }
 
-    pub fn set_access_platform(&mut self, access_platform: Arc<dyn AccessPlatform>) {
+    pub fn set_access_platform(
+        &mut self,
+        access_platform: Arc<dyn AccessPlatform>,
+    ) {
         self.access_platform = Some(access_platform);
         // Indirect descriptors feature is not supported when the device
         // requires the addresses held by the descriptors to be translated.
@@ -458,8 +497,8 @@ impl Pausable for VirtioCommon {
         );
         self.pause_common.resume();
 
-        // Signal each activated queue eventfd so workers process restored queues
-        // that may already contain pending requests.
+        // Signal each activated queue eventfd so workers process restored
+        // queues that may already contain pending requests.
         for (_, queue_evt) in &self.queue_evts {
             queue_evt
                 .write(1)
@@ -467,10 +506,13 @@ impl Pausable for VirtioCommon {
                 .map_err(|e| ComponentError::Resume(e.into()))?;
         }
 
-        // Also trigger interrupts into the guest to wake up the driver to avoid a "livelock"
+        // Also trigger interrupts into the guest to wake up the driver to avoid
+        // a "livelock"
         for (queue_index, _) in &self.queue_evts {
-            self.trigger_interrupt(crate::VirtioInterruptType::Queue(*queue_index))
-                .ok();
+            self.trigger_interrupt(crate::VirtioInterruptType::Queue(
+                *queue_index,
+            ))
+            .ok();
         }
 
         Ok(())
@@ -481,16 +523,20 @@ impl Pausable for VirtioCommon {
 mod tests {
     use std::assert_matches;
     use std::os::fd::AsRawFd;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Mutex, mpsc};
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::Ordering;
+    use std::sync::mpsc;
     use std::time::Duration;
 
     use virtio_queue::QueueT;
     use vmm_sys_util::eventfd::EFD_NONBLOCK;
 
     use super::*;
+    use crate::EPOLL_HELPER_EVENT_LAST;
+    use crate::EpollHelper;
+    use crate::EpollHelperHandler;
     use crate::epoll_helper::EPOLL_HELPER_EVENT_PAUSE;
-    use crate::{EPOLL_HELPER_EVENT_LAST, EpollHelper, EpollHelperHandler};
 
     #[derive(Default)]
     struct RecordingInterrupt {
@@ -530,7 +576,10 @@ mod tests {
             self.entered.send(()).unwrap();
             self.ready.recv().unwrap();
             let mut helper = EpollHelper::new(kill_evt, pause_evt)?;
-            helper.add_event(self.queue_evt.as_raw_fd(), EPOLL_HELPER_EVENT_LAST + 1)?;
+            helper.add_event(
+                self.queue_evt.as_raw_fd(),
+                EPOLL_HELPER_EVENT_LAST + 1,
+            )?;
             helper.run(pause_common, self)
         }
     }
@@ -592,7 +641,9 @@ mod tests {
                         &exit_evt,
                         Arc::clone(&status),
                         Arc::new(NoopInterrupt),
-                        move |pause_common| handler.run(&kill_evt, &pause_evt, pause_common),
+                        move |pause_common| {
+                            handler.run(&kill_evt, &pause_evt, pause_common)
+                        },
                     )
                     .unwrap();
             }
@@ -617,7 +668,8 @@ mod tests {
             }
             let pause_common = Arc::clone(&self.common.pause_common);
             let pause_evt = self.common.pause_common.pause_evt();
-            let pause_monitor = EpollHelper::new(&self.exit_evt, pause_evt).unwrap();
+            let pause_monitor =
+                EpollHelper::new(&self.exit_evt, pause_evt).unwrap();
             let (paused, completed) = mpsc::channel();
             let pausing = thread::spawn(move || {
                 self.common.pause().unwrap();
@@ -667,7 +719,8 @@ mod tests {
         let kill_evt = EventFd::new(EFD_NONBLOCK).unwrap();
         let kill_evt_clone = kill_evt.try_clone().unwrap();
         let common = VirtioCommon::new(false).unwrap();
-        let workers = WorkerThreads::new(kill_evt, Arc::clone(&common.pause_common));
+        let workers =
+            WorkerThreads::new(kill_evt, Arc::clone(&common.pause_common));
         let common = VirtioCommon {
             workers: Some(workers),
             ..common
@@ -702,8 +755,14 @@ mod tests {
                     "offered={offered}, acknowledged={acknowledged}"
                 );
             } else {
-                assert_eq!(check, Err(FeatureError::AccessPlatformNotAcknowledged));
-                assert_matches!(result, Err(ActivateError::AccessPlatformNotAcknowledged));
+                assert_eq!(
+                    check,
+                    Err(FeatureError::AccessPlatformNotAcknowledged)
+                );
+                assert_matches!(
+                    result,
+                    Err(ActivateError::AccessPlatformNotAcknowledged)
+                );
                 assert!(common.workers.is_none());
             }
         }

@@ -13,22 +13,31 @@ pub mod uefi;
 use std::collections::HashMap;
 use std::fmt::Debug;
 use std::fs::File;
-use std::io::{BufRead, BufReader};
-use std::sync::{Arc, Mutex};
+use std::io::BufRead;
+use std::io::BufReader;
+use std::sync::Arc;
+use std::sync::Mutex;
 
 use hypervisor::arch::riscv64::aia::Vaia;
-use log::{Level, log_enabled};
+use log::Level;
+use log::log_enabled;
 use thiserror::Error;
-use vm_memory::{Address, GuestAddress, GuestMemoryBackend};
+use vm_memory::Address;
+use vm_memory::GuestAddress;
+use vm_memory::GuestMemoryBackend;
 
 pub use self::fdt::DeviceInfoForFdt;
-use crate::{DeviceType, GuestMemory, PciSpaceInfo, RegionType};
+use crate::DeviceType;
+use crate::GuestMemory;
+use crate::PciSpaceInfo;
+use crate::RegionType;
 
 pub const CLOUDHV_IRQCHIP_NUM_MSIS: u16 = 255;
 pub const CLOUDHV_IRQCHIP_NUM_SOURCES: u8 = 96;
 pub const CLOUDHV_IRQCHIP_NUM_PRIO_BITS: u8 = 3;
 pub const CLOUDHV_IRQCHIP_MAX_GUESTS_BITS: u8 = 3;
-pub const CLOUDHV_IRQCHIP_MAX_GUESTS: u8 = (1 << CLOUDHV_IRQCHIP_MAX_GUESTS_BITS) - 1;
+pub const CLOUDHV_IRQCHIP_MAX_GUESTS: u8 =
+    (1 << CLOUDHV_IRQCHIP_MAX_GUESTS_BITS) - 1;
 pub const _NSIG: i32 = 65;
 
 /// Errors thrown while configuring riscv64 system.
@@ -118,8 +127,8 @@ pub fn arch_memory_regions() -> Vec<(GuestAddress, usize, RegionType)> {
     ]
 }
 
-// Read the first "isa" string from /proc/cpuinfo and filter out the H extension,
-// while correctly preserving multi-letter extensions.
+// Read the first "isa" string from /proc/cpuinfo and filter out the H
+// extension, while correctly preserving multi-letter extensions.
 fn isa_string_from_host() -> Result<String, Error> {
     let file = File::open("/proc/cpuinfo").map_err(Error::OpenCpuInfo)?;
     let reader = BufReader::new(file);
@@ -133,17 +142,20 @@ fn isa_string_from_host() -> Result<String, Error> {
             if parts.len() == 2 {
                 let isa_string = parts[1].trim();
 
-                // Split the string by underscores to separate single letter vs long-form
-                // extensions
+                // Split the string by underscores to separate single letter vs
+                // long-form extensions
                 let mut components: Vec<String> =
                     isa_string.split('_').map(|s| s.to_string()).collect();
 
                 if components.is_empty() {
-                    return Err(Error::InvalidIsaString(isa_string.to_string()));
+                    return Err(Error::InvalidIsaString(
+                        isa_string.to_string(),
+                    ));
                 }
 
                 // Remove H extension if present in single letter extensions
-                let first_component = components[0].chars().filter(|&c| c != 'h').collect();
+                let first_component =
+                    components[0].chars().filter(|&c| c != 'h').collect();
 
                 components[0] = first_component;
 
@@ -155,7 +167,8 @@ fn isa_string_from_host() -> Result<String, Error> {
     Err(Error::CpuInfoParsing)
 }
 
-/// Configures the system and should be called once per vm before starting vcpu threads.
+/// Configures the system and should be called once per vm before starting vcpu
+/// threads.
 pub fn configure_system<
     T: DeviceInfoForFdt + Clone + Debug,
     S: ::std::hash::BuildHasher,
@@ -188,7 +201,8 @@ pub fn configure_system<
         fdt::print_fdt(&fdt_final);
     }
 
-    fdt::write_fdt_to_memory(&fdt_final, guest_mem).map_err(Error::WriteFdtToMemory)?;
+    fdt::write_fdt_to_memory(&fdt_final, guest_mem)
+        .map_err(Error::WriteFdtToMemory)?;
 
     Ok(())
 }
@@ -198,7 +212,8 @@ pub fn initramfs_load_addr<M: GuestMemoryBackend>(
     guest_mem: &M,
     initramfs_size: usize,
 ) -> super::Result<u64> {
-    let round_to_pagesize = |size| (size + (super::PAGE_SIZE - 1)) & !(super::PAGE_SIZE - 1);
+    let round_to_pagesize =
+        |size| (size + (super::PAGE_SIZE - 1)) & !(super::PAGE_SIZE - 1);
     match guest_mem
         .last_addr()
         .checked_sub(round_to_pagesize(initramfs_size) as u64 - 1)

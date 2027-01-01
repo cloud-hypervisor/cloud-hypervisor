@@ -5,8 +5,12 @@
 // SPDX-License-Identifier: Apache-2.0 AND BSD-3-Clause
 
 use std::fmt::Debug;
-use std::io::{self, Write};
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, RawFd};
+use std::io::Write;
+use std::io::{self};
+use std::os::fd::AsFd;
+use std::os::fd::AsRawFd;
+use std::os::fd::BorrowedFd;
+use std::os::fd::RawFd;
 use std::os::unix::fs::FileExt;
 
 use vmm_sys_util::write_zeroes::WriteZeroesAt;
@@ -66,7 +70,8 @@ impl BeUint for u64 {
     #[inline(always)]
     fn from_be_slice(bytes: &[u8]) -> u64 {
         u64::from_be_bytes([
-            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5],
+            bytes[6], bytes[7],
         ])
     }
     #[inline(always)]
@@ -102,8 +107,9 @@ where
     let bytes_per_entry = size_of::<T>();
     let mut buffer = Vec::with_capacity(table.len() * bytes_per_entry);
     for &val in table {
-        let converted = T::try_from(val)
-            .map_err(|_| io::Error::other(format!("Refcount value out of range: {val}")))?;
+        let converted = T::try_from(val).map_err(|_| {
+            io::Error::other(format!("Refcount value out of range: {val}"))
+        })?;
         T::write_be(&mut buffer, converted)?;
     }
     file.write_all_at(&buffer, offset)
@@ -165,24 +171,30 @@ pub(super) struct QcowRawFile {
 }
 
 impl QcowRawFile {
-    /// Creates a `QcowRawFile` from the given `File`, `None` is returned if `cluster_size` is not
-    /// a power of two or refcount_bits is invalid.
-    pub(super) fn from(file: AlignedFile, cluster_size: u64, refcount_bits: u64) -> Option<Self> {
+    /// Creates a `QcowRawFile` from the given `File`, `None` is returned if
+    /// `cluster_size` is not a power of two or refcount_bits is invalid.
+    pub(super) fn from(
+        file: AlignedFile,
+        cluster_size: u64,
+        refcount_bits: u64,
+    ) -> Option<Self> {
         if !cluster_size.is_power_of_two() {
             return None;
         }
 
-        let (read_refcount_fn, write_refcount_fn): (RefcountReader, RefcountWriter) =
-            match refcount_bits {
-                1 => (read_refcount_subbyte::<1>, write_refcount_subbyte::<1>),
-                2 => (read_refcount_subbyte::<2>, write_refcount_subbyte::<2>),
-                4 => (read_refcount_subbyte::<4>, write_refcount_subbyte::<4>),
-                8 => (read_refcount::<u8>, write_refcount::<u8>),
-                16 => (read_refcount::<u16>, write_refcount::<u16>),
-                32 => (read_refcount::<u32>, write_refcount::<u32>),
-                64 => (read_refcount::<u64>, write_refcount::<u64>),
-                _ => return None,
-            };
+        let (read_refcount_fn, write_refcount_fn): (
+            RefcountReader,
+            RefcountWriter,
+        ) = match refcount_bits {
+            1 => (read_refcount_subbyte::<1>, write_refcount_subbyte::<1>),
+            2 => (read_refcount_subbyte::<2>, write_refcount_subbyte::<2>),
+            4 => (read_refcount_subbyte::<4>, write_refcount_subbyte::<4>),
+            8 => (read_refcount::<u8>, write_refcount::<u8>),
+            16 => (read_refcount::<u16>, write_refcount::<u16>),
+            32 => (read_refcount::<u32>, write_refcount::<u32>),
+            64 => (read_refcount::<u64>, write_refcount::<u64>),
+            _ => return None,
+        };
 
         // For sub-byte refcounts (1,2,4 bits), entries pack multiple per byte
         let refcount_block_entries = cluster_size * 8 / refcount_bits;
@@ -239,7 +251,8 @@ impl QcowRawFile {
         entries: impl Iterator<Item = &'a T>,
         mut f: impl FnMut(&mut QcowRawFile, T) -> io::Result<u64>,
     ) -> io::Result<()> {
-        let mut buffer = Vec::with_capacity(entries.size_hint().0 * size_of::<u64>());
+        let mut buffer =
+            Vec::with_capacity(entries.size_hint().0 * size_of::<u64>());
         for addr in entries {
             let entry = f(self, *addr)?;
             buffer.extend_from_slice(&entry.to_be_bytes());
@@ -267,14 +280,20 @@ impl QcowRawFile {
         total_entries: u64,
     ) -> io::Result<()> {
         let entry_size = size_of::<u64>() as u64;
-        let mut buffer = Vec::with_capacity(POINTER_TABLE_CHUNK_ENTRIES * entry_size as usize);
-        for (i, chunk) in entries.chunks(POINTER_TABLE_CHUNK_ENTRIES).enumerate() {
+        let mut buffer = Vec::with_capacity(
+            POINTER_TABLE_CHUNK_ENTRIES * entry_size as usize,
+        );
+        for (i, chunk) in
+            entries.chunks(POINTER_TABLE_CHUNK_ENTRIES).enumerate()
+        {
             buffer.clear();
             for entry in chunk {
                 buffer.extend_from_slice(&entry.to_be_bytes());
             }
             let chunk_offset = offset
-                .checked_add((i * POINTER_TABLE_CHUNK_ENTRIES) as u64 * entry_size)
+                .checked_add(
+                    (i * POINTER_TABLE_CHUNK_ENTRIES) as u64 * entry_size,
+                )
                 .ok_or_else(|| io::Error::from_raw_os_error(libc::EINVAL))?;
             self.file.write_all_at(&buffer, chunk_offset)?;
         }
@@ -282,7 +301,8 @@ impl QcowRawFile {
         let tail_start = offset
             .checked_add(entries.len() as u64 * entry_size)
             .ok_or_else(|| io::Error::from_raw_os_error(libc::EINVAL))?;
-        let declared_end = offset.saturating_add(total_entries.saturating_mul(entry_size));
+        let declared_end =
+            offset.saturating_add(total_entries.saturating_mul(entry_size));
         let tail_end = declared_end.min(self.file.metadata()?.len());
         if tail_end > tail_start {
             let is_blkdev = is_block_device(self.file.file());
@@ -305,7 +325,8 @@ impl QcowRawFile {
         offset: u64,
         entries: impl Iterator<Item = &'a u64>,
     ) -> io::Result<()> {
-        let mut buffer = Vec::with_capacity(entries.size_hint().0 * size_of::<u64>());
+        let mut buffer =
+            Vec::with_capacity(entries.size_hint().0 * size_of::<u64>());
         for &entry in entries {
             buffer.extend_from_slice(&entry.to_be_bytes());
         }
@@ -313,23 +334,35 @@ impl QcowRawFile {
     }
 
     /// Reads `count` refcounts from the file.
-    pub(super) fn read_refcounts(&mut self, offset: u64, count: usize) -> io::Result<Vec<u64>> {
+    pub(super) fn read_refcounts(
+        &mut self,
+        offset: u64,
+        count: usize,
+    ) -> io::Result<Vec<u64>> {
         (self.read_refcount_fn)(&mut self.file, offset, count)
     }
 
     /// Reads one cluster of refcounts.
     #[inline]
-    pub(super) fn read_refcount_block(&mut self, offset: u64) -> io::Result<Vec<u64>> {
+    pub(super) fn read_refcount_block(
+        &mut self,
+        offset: u64,
+    ) -> io::Result<Vec<u64>> {
         self.read_refcounts(offset, self.refcount_block_entries as usize)
     }
 
     /// Writes a refcount block to the file.
     #[inline]
-    pub(super) fn write_refcount_block(&mut self, offset: u64, table: &[u64]) -> io::Result<()> {
+    pub(super) fn write_refcount_block(
+        &mut self,
+        offset: u64,
+        table: &[u64],
+    ) -> io::Result<()> {
         (self.write_refcount_fn)(&mut self.file, offset, table)
     }
 
-    /// Allocates a new cluster at the end of the current file, return the address.
+    /// Allocates a new cluster at the end of the current file, return the
+    /// address.
     pub(super) fn add_cluster_end(
         &mut self,
         max_valid_cluster_offset: u64,
@@ -388,7 +421,11 @@ impl QcowRawFile {
     }
 
     /// Writes
-    pub(super) fn write_cluster(&mut self, address: u64, data: &[u8]) -> io::Result<()> {
+    pub(super) fn write_cluster(
+        &mut self,
+        address: u64,
+        data: &[u8],
+    ) -> io::Result<()> {
         let cluster_size = self.cluster_size as usize;
         self.file.write_all_at(&data[0..cluster_size], address)
     }
@@ -582,7 +619,8 @@ mod tests {
     fn write_cluster_then_zero_cluster_round_trips() {
         let (temp_file, mut qcow) = make_qcow_raw();
         let cluster_size = CLUSTER_SIZE as usize;
-        let data: Vec<u8> = (0..cluster_size).map(|i| (i % 251) as u8).collect();
+        let data: Vec<u8> =
+            (0..cluster_size).map(|i| (i % 251) as u8).collect();
 
         qcow.write_cluster(CLUSTER_SIZE, &data)
             .expect("write_cluster");

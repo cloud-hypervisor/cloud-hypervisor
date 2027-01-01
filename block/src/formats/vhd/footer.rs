@@ -7,7 +7,8 @@ use std::io;
 use std::ops::Range;
 use std::os::unix::fs::FileExt;
 
-use crate::{AlignedFile, query_device_size};
+use crate::AlignedFile;
+use crate::query_device_size;
 
 /// A VHD footer occupies the last sector of the file.
 pub(super) const VHD_FOOTER_LEN: u64 = 512;
@@ -80,24 +81,44 @@ impl VhdFooter {
     pub(super) fn new(file: &mut File) -> io::Result<VhdFooter> {
         let aligned = AlignedFile::new(file.try_clone()?, true);
         let size = query_device_size(file)?.0;
-        let footer_offset = size.checked_sub(VHD_FOOTER_LEN).ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "file too small for VHD footer")
-        })?;
+        let footer_offset =
+            size.checked_sub(VHD_FOOTER_LEN).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "file too small for VHD footer",
+                )
+            })?;
         let mut sector = [0u8; VHD_FOOTER_LEN as usize];
         aligned.read_exact_at(&mut sector, footer_offset)?;
 
         Ok(VhdFooter {
             cookie: u64::from_be_bytes(*sector[0..8].as_array().unwrap()),
             features: u32::from_be_bytes(*sector[8..12].as_array().unwrap()),
-            file_format_version: u32::from_be_bytes(*sector[12..16].as_array().unwrap()),
-            data_offset: u64::from_be_bytes(*sector[16..24].as_array().unwrap()),
+            file_format_version: u32::from_be_bytes(
+                *sector[12..16].as_array().unwrap(),
+            ),
+            data_offset: u64::from_be_bytes(
+                *sector[16..24].as_array().unwrap(),
+            ),
             time_stamp: u32::from_be_bytes(*sector[24..28].as_array().unwrap()),
-            creator_application: u32::from_be_bytes(*sector[28..32].as_array().unwrap()),
-            creator_version: u32::from_be_bytes(*sector[32..36].as_array().unwrap()),
-            creator_host_os: u32::from_be_bytes(*sector[36..40].as_array().unwrap()),
-            original_size: u64::from_be_bytes(*sector[40..48].as_array().unwrap()),
-            current_size: u64::from_be_bytes(*sector[48..56].as_array().unwrap()),
-            disk_geometry: u32::from_be_bytes(*sector[56..60].as_array().unwrap()),
+            creator_application: u32::from_be_bytes(
+                *sector[28..32].as_array().unwrap(),
+            ),
+            creator_version: u32::from_be_bytes(
+                *sector[32..36].as_array().unwrap(),
+            ),
+            creator_host_os: u32::from_be_bytes(
+                *sector[36..40].as_array().unwrap(),
+            ),
+            original_size: u64::from_be_bytes(
+                *sector[40..48].as_array().unwrap(),
+            ),
+            current_size: u64::from_be_bytes(
+                *sector[48..56].as_array().unwrap(),
+            ),
+            disk_geometry: u32::from_be_bytes(
+                *sector[56..60].as_array().unwrap(),
+            ),
             disk_type: u32::from_be_bytes(*sector[60..64].as_array().unwrap()),
             checksum: u32::from_be_bytes(*sector[64..68].as_array().unwrap()),
             computed_checksum: footer_checksum(&sector),
@@ -221,11 +242,15 @@ pub fn is_fixed_vhd(f: &mut File) -> io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use std::fs::File;
-    use std::io::{Seek, SeekFrom, Write};
+    use std::io::Seek;
+    use std::io::SeekFrom;
+    use std::io::Write;
 
     use vmm_sys_util::tempfile::TempFile;
 
-    use super::{VhdFooter, checksummed_footer, is_fixed_vhd};
+    use super::VhdFooter;
+    use super::checksummed_footer;
+    use super::is_fixed_vhd;
 
     fn valid_fixed_vhd_footer() -> Vec<u8> {
         vec![
@@ -237,13 +262,15 @@ mod tests {
             0x71, 0x65, 0x6d, 0x75, // creator application
             0x00, 0x05, 0x00, 0x03, // creator version
             0x57, 0x69, 0x32, 0x6b, // creator host os
-            0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, // original size
-            0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, // current size
+            0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00,
+            0x00, // original size
+            0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00,
+            0x00, // current size
             0x11, 0xe0, 0x10, 0x3f, // disk geometry
             0x00, 0x00, 0x00, 0x02, // disk type
             0x00, 0x00, 0x00, 0x00, // checksum
-            0x98, 0x7b, 0xb1, 0xcd, 0x84, 0x14, 0x41, 0xfc, 0xa4, 0xab, 0xd0, 0x69, 0x45, 0x2b,
-            0xf2, 0x23, // unique id
+            0x98, 0x7b, 0xb1, 0xcd, 0x84, 0x14, 0x41, 0xfc, 0xa4, 0xab, 0xd0,
+            0x69, 0x45, 0x2b, 0xf2, 0x23, // unique id
             0x00, // saved state
         ]
     }
@@ -258,13 +285,15 @@ mod tests {
             0x71, 0x65, 0x6d, 0x75, // creator application
             0x00, 0x05, 0x00, 0x03, // creator version
             0x57, 0x69, 0x32, 0x6b, // creator host os
-            0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, // original size
-            0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, // current size
+            0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00,
+            0x00, // original size
+            0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00,
+            0x00, // current size
             0x11, 0xe0, 0x10, 0x3f, // disk geometry
             0x00, 0x00, 0x00, 0x03, // disk type
             0x00, 0x00, 0x00, 0x00, // checksum
-            0x98, 0x7b, 0xb1, 0xcd, 0x84, 0x14, 0x41, 0xfc, 0xa4, 0xab, 0xd0, 0x69, 0x45, 0x2b,
-            0xf2, 0x23, // unique id
+            0x98, 0x7b, 0xb1, 0xcd, 0x84, 0x14, 0x41, 0xfc, 0xa4, 0xab, 0xd0,
+            0x69, 0x45, 0x2b, 0xf2, 0x23, // unique id
             0x00, // saved state
         ]
     }
@@ -286,7 +315,8 @@ mod tests {
         with_file(
             &checksummed_footer(&valid_fixed_vhd_footer()),
             |mut file: File| {
-                let vhd_footer = VhdFooter::new(&mut file).expect("Failed to create VHD footer");
+                let vhd_footer = VhdFooter::new(&mut file)
+                    .expect("Failed to create VHD footer");
                 assert_eq!(vhd_footer.cookie(), 0x636f_6e65_6374_6978);
                 assert_eq!(vhd_footer.features(), 0x0000_0002);
                 assert_eq!(vhd_footer.file_format_version(), 0x0001_0000);

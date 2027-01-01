@@ -6,13 +6,16 @@
 use std::any::type_name;
 use std::collections::BTreeMap;
 use std::error::Error as StdError;
-use std::{io, result};
+use std::io;
+use std::result;
 
-pub use context::{
-    CompletedMigrationContext, DowntimeContext, MemoryMigrationContext, MigrationContextError,
-    OngoingMigrationContext,
-};
-use serde::{Deserialize, Serialize};
+pub use context::CompletedMigrationContext;
+pub use context::DowntimeContext;
+pub use context::MemoryMigrationContext;
+pub use context::MigrationContextError;
+pub use context::OngoingMigrationContext;
+use serde::Deserialize;
+use serde::Serialize;
 use thiserror::Error;
 
 use crate::protocol::MemoryRangeTable;
@@ -242,11 +245,17 @@ impl Snapshot {
     }
 }
 
-pub fn snapshot_from_id<'a>(snapshot: Option<&'a Snapshot>, id: &str) -> Option<&'a Snapshot> {
+pub fn snapshot_from_id<'a>(
+    snapshot: Option<&'a Snapshot>,
+    id: &str,
+) -> Option<&'a Snapshot> {
     snapshot.and_then(|s| s.snapshots.get(id))
 }
 
-pub fn state_from_id<'a, T>(s: Option<&'a Snapshot>, id: &str) -> Result<Option<T>, ComponentError>
+pub fn state_from_id<'a, T>(
+    s: Option<&'a Snapshot>,
+    id: &str,
+) -> Result<Option<T>, ComponentError>
 where
     T: Deserialize<'a>,
 {
@@ -285,19 +294,27 @@ pub trait Migratable: Send + Pausable + Snapshottable {
         Ok(())
     }
 
-    fn dirty_log(&mut self) -> result::Result<MemoryRangeTable, ComponentError> {
+    fn dirty_log(
+        &mut self,
+    ) -> result::Result<MemoryRangeTable, ComponentError> {
         Ok(MemoryRangeTable::default())
     }
 
-    fn notify_started_migration(&mut self) -> result::Result<(), ComponentError> {
+    fn notify_started_migration(
+        &mut self,
+    ) -> result::Result<(), ComponentError> {
         Ok(())
     }
 
-    fn notify_failed_migration(&mut self) -> result::Result<(), ComponentError> {
+    fn notify_failed_migration(
+        &mut self,
+    ) -> result::Result<(), ComponentError> {
         Ok(())
     }
 
-    fn notify_completed_migration(&mut self) -> result::Result<(), ComponentError> {
+    fn notify_completed_migration(
+        &mut self,
+    ) -> result::Result<(), ComponentError> {
         Ok(())
     }
 }

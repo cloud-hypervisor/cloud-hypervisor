@@ -6,14 +6,25 @@ mod dist_regs;
 mod icc_regs;
 mod redist_regs;
 
-use dist_regs::{get_dist_regs, read_ctlr, set_dist_regs, write_ctlr};
-use icc_regs::{get_icc_regs, set_icc_regs};
+use dist_regs::get_dist_regs;
+use dist_regs::read_ctlr;
+use dist_regs::set_dist_regs;
+use dist_regs::write_ctlr;
+use icc_regs::get_icc_regs;
+use icc_regs::set_icc_regs;
 use kvm_ioctls::DeviceFd;
-use redist_regs::{get_gicr_typers, get_redist_regs, set_redist_regs};
-use serde::{Deserialize, Serialize};
+use redist_regs::get_gicr_typers;
+use redist_regs::get_redist_regs;
+use redist_regs::set_redist_regs;
+use serde::Deserialize;
+use serde::Serialize;
 
 use crate::Vm;
-use crate::arch::aarch64::gic::{Error, GicState, Result, Vgic, VgicConfig};
+use crate::arch::aarch64::gic::Error;
+use crate::arch::aarch64::gic::GicState;
+use crate::arch::aarch64::gic::Result;
+use crate::arch::aarch64::gic::Vgic;
+use crate::arch::aarch64::gic::VgicConfig;
 use crate::arch::aarch64::regs::AARCH64_GIC_MAINT_PPI_INDEX;
 use crate::device::HypervisorDeviceError;
 use crate::kvm::KvmVm;
@@ -25,7 +36,12 @@ const GITS_CWRITER: u32 = 0x0088;
 const GITS_CREADR: u32 = 0x0090;
 const GITS_BASER: u32 = 0x0100;
 
-fn gicv3_its_attr_set(its_device: &DeviceFd, group: u32, attr: u32, val: u64) -> Result<()> {
+fn gicv3_its_attr_set(
+    its_device: &DeviceFd,
+    group: u32,
+    attr: u32,
+    val: u64,
+) -> Result<()> {
     let gicv3_its_attr = kvm_bindings::kvm_device_attr {
         group,
         attr: attr as u64,
@@ -42,7 +58,11 @@ fn gicv3_its_attr_set(its_device: &DeviceFd, group: u32, attr: u32, val: u64) ->
     })
 }
 
-fn gicv3_its_attr_get(its_device: &DeviceFd, group: u32, attr: u32) -> Result<u64> {
+fn gicv3_its_attr_get(
+    its_device: &DeviceFd,
+    group: u32,
+    attr: u32,
+) -> Result<u64> {
     let mut val = 0;
 
     let mut gicv3_its_attr = kvm_bindings::kvm_device_attr {
@@ -53,13 +73,17 @@ fn gicv3_its_attr_get(its_device: &DeviceFd, group: u32, attr: u32) -> Result<u6
     };
 
     // SAFETY: gicv3_its_attr.addr is safe to write to.
-    unsafe { its_device.get_device_attr(&mut gicv3_its_attr) }.map_err(|e| {
-        Error::GetDeviceAttribute(HypervisorDeviceError::GetDeviceAttribute {
-            group: gicv3_its_attr.group,
-            attr: gicv3_its_attr.attr,
-            source: e.into(),
-        })
-    })?;
+    unsafe { its_device.get_device_attr(&mut gicv3_its_attr) }.map_err(
+        |e| {
+            Error::GetDeviceAttribute(
+                HypervisorDeviceError::GetDeviceAttribute {
+                    group: gicv3_its_attr.group,
+                    attr: gicv3_its_attr.attr,
+                    source: e.into(),
+                },
+            )
+        },
+    )?;
 
     Ok(val)
 }
@@ -67,7 +91,10 @@ fn gicv3_its_attr_get(its_device: &DeviceFd, group: u32, attr: u32) -> Result<u6
 /// Function that saves/restores ITS tables into guest RAM.
 ///
 /// The tables get flushed to guest RAM whenever the VM gets stopped.
-pub fn gicv3_its_tables_access(its_device: &DeviceFd, save: bool) -> Result<()> {
+pub fn gicv3_its_tables_access(
+    its_device: &DeviceFd,
+    save: bool,
+) -> Result<()> {
     let attr = if save {
         u64::from(kvm_bindings::KVM_DEV_ARM_ITS_SAVE_TABLES)
     } else {
@@ -223,8 +250,8 @@ impl KvmGicV3Its {
 
         self.its_device = Some(its_fd);
 
-        /* We need to tell the kernel how many irqs to support with this vgic.
-         * See the `layout` module for details.
+        /* We need to tell the kernel how many irqs to support with this
+         * vgic. See the `layout` module for details.
          */
         let nr_irqs_ptr = &raw const nr_irqs;
         Self::set_device_attribute(
@@ -287,11 +314,13 @@ impl KvmGicV3Its {
             addr,
         };
         device.set_device_attr(&attr).map_err(|e| {
-            Error::SetDeviceAttribute(HypervisorDeviceError::SetDeviceAttribute {
-                group: attr.group,
-                attr: attr.attr,
-                source: e.into(),
-            })
+            Error::SetDeviceAttribute(
+                HypervisorDeviceError::SetDeviceAttribute {
+                    group: attr.group,
+                    attr: attr.attr,
+                    source: e.into(),
+                },
+            )
         })
     }
 
@@ -314,7 +343,11 @@ impl KvmGicV3Its {
             vcpu_count: config.vcpu_count,
         };
 
-        gic_device.init_device_attributes(vm, config.nr_irqs, config.maintenance_irq)?;
+        gic_device.init_device_attributes(
+            vm,
+            config.nr_irqs,
+            config.maintenance_irq,
+        )?;
 
         Ok(gic_device)
     }
@@ -512,11 +545,13 @@ impl Vgic for KvmGicV3Its {
             flags: 0,
         };
         self.device.set_device_attr(&init_gic_attr).map_err(|e| {
-            Error::SetDeviceAttribute(HypervisorDeviceError::SetDeviceAttribute {
-                group: init_gic_attr.group,
-                attr: init_gic_attr.attr,
-                source: e.into(),
-            })
+            Error::SetDeviceAttribute(
+                HypervisorDeviceError::SetDeviceAttribute {
+                    group: init_gic_attr.group,
+                    attr: init_gic_attr.attr,
+                    source: e.into(),
+                },
+            )
         })?;
         // Flush ITS tables to guest RAM.
         gicv3_its_tables_access(self.its_device.as_ref().unwrap(), true)
@@ -526,11 +561,15 @@ impl Vgic for KvmGicV3Its {
 #[cfg(test)]
 mod tests {
     use crate::HypervisorVmConfig;
-    use crate::aarch64::gic::{
-        get_dist_regs, get_gicr_typers, get_icc_regs, get_redist_regs, set_dist_regs, set_icc_regs,
-        set_redist_regs,
-    };
-    use crate::arch::aarch64::gic::{Vgic, VgicConfig};
+    use crate::aarch64::gic::get_dist_regs;
+    use crate::aarch64::gic::get_gicr_typers;
+    use crate::aarch64::gic::get_icc_regs;
+    use crate::aarch64::gic::get_redist_regs;
+    use crate::aarch64::gic::set_dist_regs;
+    use crate::aarch64::gic::set_icc_regs;
+    use crate::aarch64::gic::set_redist_regs;
+    use crate::arch::aarch64::gic::Vgic;
+    use crate::arch::aarch64::gic::VgicConfig;
     use crate::kvm::KvmGicV3Its;
 
     fn create_test_vgic_config() -> VgicConfig {
@@ -563,7 +602,8 @@ mod tests {
         let hv = crate::new().unwrap();
         let vm = hv.create_vm(HypervisorVmConfig::default()).unwrap();
         let _ = vm.create_vcpu(0, None).unwrap();
-        let gic = KvmGicV3Its::new(&*vm, &create_test_vgic_config()).expect("Cannot create gic");
+        let gic = KvmGicV3Its::new(&*vm, &create_test_vgic_config())
+            .expect("Cannot create gic");
 
         let state = get_dist_regs(&gic.device).unwrap();
         assert_eq!(state.len(), 568);
@@ -576,7 +616,8 @@ mod tests {
         let hv = crate::new().unwrap();
         let vm = hv.create_vm(HypervisorVmConfig::default()).unwrap();
         let _ = vm.create_vcpu(0, None).unwrap();
-        let gic = KvmGicV3Its::new(&*vm, &create_test_vgic_config()).expect("Cannot create gic");
+        let gic = KvmGicV3Its::new(&*vm, &create_test_vgic_config())
+            .expect("Cannot create gic");
 
         let gicr_typer = vec![123];
         let state = get_redist_regs(&gic.device, &gicr_typer).unwrap();
@@ -591,7 +632,8 @@ mod tests {
         let hv = crate::new().unwrap();
         let vm = hv.create_vm(HypervisorVmConfig::default()).unwrap();
         let _ = vm.create_vcpu(0, None).unwrap();
-        let gic = KvmGicV3Its::new(&*vm, &create_test_vgic_config()).expect("Cannot create gic");
+        let gic = KvmGicV3Its::new(&*vm, &create_test_vgic_config())
+            .expect("Cannot create gic");
 
         let gicr_typer = vec![123];
         let state = get_icc_regs(&gic.device, &gicr_typer).unwrap();
@@ -647,8 +689,9 @@ mod tests {
         let typer0 = vec![gicr_typers[0]];
         let typer1 = vec![gicr_typers[1]];
 
-        let mut gic = KvmGicV3Its::new(&*vm, &create_test_multi_vcpu_vgic_config())
-            .expect("Cannot create gic");
+        let mut gic =
+            KvmGicV3Its::new(&*vm, &create_test_multi_vcpu_vgic_config())
+                .expect("Cannot create gic");
 
         // Give vCPU0 redistributor state that differs from vCPU1's.
         let mut regs0 = get_redist_regs(&gic.device, &typer0).unwrap();

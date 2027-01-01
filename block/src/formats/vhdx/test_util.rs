@@ -10,13 +10,17 @@ use std::path::Path;
 
 use vmm_sys_util::tempfile::TempFile;
 
-use super::dynamic::{Result, Vhdx};
+use super::dynamic::Result;
+use super::dynamic::Vhdx;
 use super::header::REGION_TABLE_1_START;
 use crate::aligned_file::AlignedFile;
 use crate::test_util::shared::QemuImgCommand;
 
 /// Generate a dynamic VHDX with `qemu-img`.
-pub(crate) fn create_dynamic_vhdx(size_mib: u64, block_size_mib: Option<u32>) -> TempFile {
+pub(crate) fn create_dynamic_vhdx(
+    size_mib: u64,
+    block_size_mib: Option<u32>,
+) -> TempFile {
     let tf = TempFile::new().unwrap();
     let options = match block_size_mib {
         Some(size) => format!("subformat=dynamic,block_size={size}M"),
@@ -59,7 +63,11 @@ pub(super) fn edit_header(
 
 /// Builds the 32-byte on-disk region table entry for `guid` describing
 /// the region `[file_offset, file_offset + length)`.
-pub(super) fn region_entry(guid: [u8; 16], file_offset: u64, length: u32) -> [u8; 32] {
+pub(super) fn region_entry(
+    guid: [u8; 16],
+    file_offset: u64,
+    length: u32,
+) -> [u8; 32] {
     let mut e = [0u8; 32];
     e[0..16].copy_from_slice(&guid);
     e[16..24].copy_from_slice(&file_offset.to_le_bytes());

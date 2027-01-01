@@ -8,16 +8,23 @@
 // found in the LICENSE-BSD-3-Clause file.
 use std::result;
 
-use hypervisor::arch::x86::gdt::{gdt_entry, segment_from_gdt};
+use hypervisor::arch::x86::FpuState;
+use hypervisor::arch::x86::SpecialRegisters;
+use hypervisor::arch::x86::gdt::gdt_entry;
+use hypervisor::arch::x86::gdt::segment_from_gdt;
 use hypervisor::arch::x86::regs::CR0_PE;
-use hypervisor::arch::x86::{FpuState, SpecialRegisters};
 use thiserror::Error;
-use vm_memory::{Address, Bytes, GuestMemoryBackend, GuestMemoryError};
+use vm_memory::Address;
+use vm_memory::Bytes;
+use vm_memory::GuestMemoryBackend;
+use vm_memory::GuestMemoryError;
 
 use crate::EntryPoint;
-use crate::layout::{
-    BOOT_GDT_START, BOOT_IDT_START, BOOT_STACK_POINTER, PVH_INFO_START, ZERO_PAGE_START,
-};
+use crate::layout::BOOT_GDT_START;
+use crate::layout::BOOT_IDT_START;
+use crate::layout::BOOT_STACK_POINTER;
+use crate::layout::PVH_INFO_START;
+use crate::layout::ZERO_PAGE_START;
 
 #[derive(Debug, Error)]
 pub enum Error {
@@ -104,7 +111,10 @@ pub fn setup_msrs(vcpu: &dyn hypervisor::Vcpu) -> Result<()> {
 ///
 /// * `vcpu` - Structure for the VCPU that holds the VCPU's fd.
 /// * `entry_point` - Description of the boot entry to set up.
-pub fn setup_regs(vcpu: &dyn hypervisor::Vcpu, entry_point: EntryPoint) -> Result<()> {
+pub fn setup_regs(
+    vcpu: &dyn hypervisor::Vcpu,
+    entry_point: EntryPoint,
+) -> Result<()> {
     let mut regs = vcpu.create_standard_regs();
     match entry_point.setup_header {
         None => {
@@ -133,14 +143,18 @@ pub fn setup_sregs<M: GuestMemoryBackend>(
     vcpu: &dyn hypervisor::Vcpu,
     enable_x2_apic_mode: bool,
 ) -> Result<()> {
-    let mut sregs: SpecialRegisters = vcpu.get_sregs().map_err(Error::GetStatusRegisters)?;
+    let mut sregs: SpecialRegisters =
+        vcpu.get_sregs().map_err(Error::GetStatusRegisters)?;
     configure_segments_and_sregs(mem, &mut sregs, enable_x2_apic_mode)?;
     vcpu.set_sregs(&sregs).map_err(Error::SetStatusRegisters)
 }
 
 const BOOT_GDT_MAX: usize = 4;
 
-fn write_gdt_table<M: GuestMemoryBackend>(table: &[u64], guest_mem: &M) -> Result<()> {
+fn write_gdt_table<M: GuestMemoryBackend>(
+    table: &[u64],
+    guest_mem: &M,
+) -> Result<()> {
     let boot_gdt_addr = BOOT_GDT_START;
     for (index, entry) in table.iter().enumerate() {
         let addr = guest_mem
@@ -151,7 +165,10 @@ fn write_gdt_table<M: GuestMemoryBackend>(table: &[u64], guest_mem: &M) -> Resul
     Ok(())
 }
 
-fn write_idt_value<M: GuestMemoryBackend>(val: u64, guest_mem: &M) -> Result<()> {
+fn write_idt_value<M: GuestMemoryBackend>(
+    val: u64,
+    guest_mem: &M,
+) -> Result<()> {
     let boot_idt_addr = BOOT_IDT_START;
     guest_mem
         .write_obj(val, boot_idt_addr)
@@ -208,7 +225,8 @@ pub fn configure_segments_and_sregs<M: GuestMemoryBackend>(
 #[cfg(test)]
 mod tests {
     use vm_allocator::GuestMemory;
-    use vm_memory::{GuestAddress, GuestAddressSpace};
+    use vm_memory::GuestAddress;
+    use vm_memory::GuestAddressSpace;
 
     use super::*;
 

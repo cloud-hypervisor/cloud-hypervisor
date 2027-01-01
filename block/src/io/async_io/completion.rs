@@ -6,7 +6,8 @@ use std::collections::VecDeque;
 
 use vmm_sys_util::eventfd::EventFd;
 
-use super::{AsyncIoOperation, OwnedIoBuffer};
+use super::AsyncIoOperation;
+use super::OwnedIoBuffer;
 
 /// Completion returned by an owned async I/O backend.
 ///
@@ -27,7 +28,11 @@ pub struct AsyncIoCompletion {
 
 impl AsyncIoCompletion {
     /// Creates a completion from its parts.
-    pub fn new(user_data: u64, result: i32, buffer: Option<OwnedIoBuffer>) -> Self {
+    pub fn new(
+        user_data: u64,
+        result: i32,
+        buffer: Option<OwnedIoBuffer>,
+    ) -> Self {
         Self {
             user_data,
             result,

@@ -5,17 +5,25 @@
 // SPDX-License-Identifier: Apache-2.0 AND BSD-3-Clause
 
 use std::cmp::min;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Barrier};
+use std::sync::Arc;
+use std::sync::Barrier;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::Duration;
 
 use jiff::Timestamp;
 use jiff::tz::Offset;
-use log::{debug, info};
-use serde::{Deserialize, Serialize};
+use log::debug;
+use log::info;
+use serde::Deserialize;
+use serde::Serialize;
 use vm_device::BusDevice;
-use vm_migration::{ComponentError, Migratable, Pausable, Snapshot, Snapshottable};
+use vm_migration::ComponentError;
+use vm_migration::Migratable;
+use vm_migration::Pausable;
+use vm_migration::Snapshot;
+use vm_migration::Snapshottable;
 use vmm_sys_util::eventfd::EventFd;
 
 // Bits 0-6 of the index port select the register.
@@ -99,7 +107,12 @@ impl Pausable for Cmos {}
 impl Migratable for Cmos {}
 
 impl BusDevice for Cmos {
-    fn write(&mut self, _base: u64, offset: u64, data: &[u8]) -> Option<Arc<Barrier>> {
+    fn write(
+        &mut self,
+        _base: u64,
+        offset: u64,
+        data: &[u8],
+    ) -> Option<Arc<Barrier>> {
         if data.len() != 1 {
             debug!("Invalid write size on CMOS device: {}", data.len());
             return None;
@@ -111,8 +124,9 @@ impl BusDevice for Cmos {
                 if self.index == 0x8f && data[0] == 0 {
                     info!("CMOS reset");
                     self.reset_evt.write(1).unwrap();
-                    // Spin until we are sure the reset_evt has been handled and that when
-                    // we return from the KVM_RUN we will exit rather than re-enter the guest.
+                    // Spin until we are sure the reset_evt has been handled and
+                    // that when we return from the KVM_RUN
+                    // we will exit rather than re-enter the guest.
                     while !self.vcpus_kill_signalled.load(Ordering::SeqCst) {
                         // This is more effective than thread::yield_now() at
                         // avoiding a priority inversion with the VMM thread
@@ -143,11 +157,12 @@ impl BusDevice for Cmos {
             DATA_OFFSET => {
                 let now = Offset::UTC.to_datetime(Timestamp::now());
 
-                // Update in Progress is set for the last eight 32.768 kHz ticks of each second.
+                // Update in Progress is set for the last eight 32.768 kHz ticks
+                // of each second.
                 const NANOSECONDS_PER_SECOND: i64 = 1_000_000_000;
                 const UIP_HOLD_LENGTH: i64 = 8 * NANOSECONDS_PER_SECOND / 32768;
-                let update_in_progress =
-                    i64::from(now.subsec_nanosecond()) >= NANOSECONDS_PER_SECOND - UIP_HOLD_LENGTH;
+                let update_in_progress = i64::from(now.subsec_nanosecond())
+                    >= NANOSECONDS_PER_SECOND - UIP_HOLD_LENGTH;
                 match self.index & INDEX_MASK {
                     0x00 => to_bcd(now.second() as u8),
                     0x02 => to_bcd(now.minute() as u8),
@@ -163,7 +178,8 @@ impl BusDevice for Cmos {
                     0x0d => 1 << 7,
                     0x32 => to_bcd((now.year() / 100) as u8),
                     _ => {
-                        // self.index is always guaranteed to be in range via INDEX_MASK.
+                        // self.index is always guaranteed to be in range via
+                        // INDEX_MASK.
                         self.data[(self.index & INDEX_MASK) as usize]
                     }
                 }
@@ -184,7 +200,13 @@ mod tests {
     fn restore_preserves_selected_register_and_data() {
         let kill = Arc::new(AtomicBool::new(false));
         let reset = EventFd::new(libc::EFD_NONBLOCK).unwrap();
-        let mut cmos = Cmos::new(0, 0, reset.try_clone().unwrap(), Arc::clone(&kill), None);
+        let mut cmos = Cmos::new(
+            0,
+            0,
+            reset.try_clone().unwrap(),
+            Arc::clone(&kill),
+            None,
+        );
         cmos.write(0, INDEX_OFFSET, &[0x41]);
         cmos.write(0, DATA_OFFSET, &[0xab]);
 

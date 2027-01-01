@@ -5,16 +5,25 @@
 // SPDX-License-Identifier: Apache-2.0 AND BSD-3-Clause
 
 use std::collections::HashMap;
-use std::os::fd::{AsRawFd, RawFd};
-use std::{io, mem};
+use std::io;
+use std::mem;
+use std::os::fd::AsRawFd;
+use std::os::fd::RawFd;
 
+use io_uring::IoUring;
+use io_uring::opcode;
 use io_uring::register::Restriction;
-use io_uring::{IoUring, opcode, squeue, types};
-use log::{error, warn};
+use io_uring::squeue;
+use io_uring::types;
+use log::error;
+use log::warn;
 use vmm_sys_util::eventfd::EventFd;
 
-use super::common::{duplicate_user_data_error, validate_batch};
-use super::{AsyncIoCompletion, AsyncIoOperation, CompletionCommon};
+use super::AsyncIoCompletion;
+use super::AsyncIoOperation;
+use super::CompletionCommon;
+use super::common::duplicate_user_data_error;
+use super::common::validate_batch;
 
 // Linux UAPI constant for enabling a ring created with IORING_SETUP_R_DISABLED
 const IORING_REGISTER_ENABLE_RINGS: u8 = 12;
@@ -37,7 +46,8 @@ pub struct UringDataIo {
 impl UringDataIo {
     /// Creates an io_uring queue and registers its completion eventfd.
     pub fn new(ring_depth: u32) -> io::Result<Self> {
-        let io_uring = IoUring::builder().setup_r_disabled().build(ring_depth)?;
+        let io_uring =
+            IoUring::builder().setup_r_disabled().build(ring_depth)?;
         let completions = CompletionCommon::new();
         io_uring
             .submitter()
@@ -67,7 +77,11 @@ impl UringDataIo {
     }
 
     /// Submits one owned read or write operation to the queue.
-    pub fn submit_operation(&mut self, fd: RawFd, op: AsyncIoOperation) -> io::Result<()> {
+    pub fn submit_operation(
+        &mut self,
+        fd: RawFd,
+        op: AsyncIoOperation,
+    ) -> io::Result<()> {
         self.submit_batch(fd, vec![op])
     }
 
@@ -80,7 +94,11 @@ impl UringDataIo {
         Ok(())
     }
 
-    fn submit_kernel_entry(&mut self, user_data: u64, entry: &squeue::Entry) -> io::Result<()> {
+    fn submit_kernel_entry(
+        &mut self,
+        user_data: u64,
+        entry: &squeue::Entry,
+    ) -> io::Result<()> {
         self.reserve_user_data(user_data)?;
 
         let (submitter, mut sq, _) = self.io_uring.split();
@@ -109,12 +127,19 @@ impl UringDataIo {
     /// If the io_uring submission queue cannot accept the whole batch, each
     /// operation is completed locally with `-EAGAIN` so callers can observe
     /// every request through the normal completion path.
-    pub fn submit_batch(&mut self, fd: RawFd, batch: Vec<AsyncIoOperation>) -> io::Result<()> {
+    pub fn submit_batch(
+        &mut self,
+        fd: RawFd,
+        batch: Vec<AsyncIoOperation>,
+    ) -> io::Result<()> {
         if batch.is_empty() {
             return Ok(());
         }
 
-        validate_batch(|user_data| self.in_flight.contains_key(&user_data), &batch)?;
+        validate_batch(
+            |user_data| self.in_flight.contains_key(&user_data),
+            &batch,
+        )?;
 
         let (submitter, mut sq, _) = self.io_uring.split();
         let available = sq.capacity() - sq.len();
@@ -123,8 +148,10 @@ impl UringDataIo {
             // Drop sq, which will re-publish an unmodified tail pointer
             drop(sq);
             for op in batch {
-                self.completions
-                    .complete(AsyncIoCompletion::from_operation(op, -libc::EAGAIN));
+                self.completions.complete(AsyncIoCompletion::from_operation(
+                    op,
+                    -libc::EAGAIN,
+                ));
             }
             return Ok(());
         }
@@ -136,8 +163,9 @@ impl UringDataIo {
             let entry = Self::build_entry(fd, &op);
             self.in_flight.insert(user_data, Some(op));
 
-            // SAFETY: the SQ capacity was just checked. Every iovec's pointer is retained in
-            // self.in_flight before the SQ tail is advanced by sync or drop. in_flight only
+            // SAFETY: the SQ capacity was just checked. Every iovec's pointer
+            // is retained in self.in_flight before the SQ tail is
+            // advanced by sync or drop. in_flight only
             // drops the memory after a completion.
             if let Err(e) = unsafe { sq.push(&entry) } {
                 Self::handle_push_failure(
@@ -183,11 +211,15 @@ impl UringDataIo {
             .remove(&user_data)
             .flatten()
             .expect("pending operation missing after failed push");
-        completions.complete(AsyncIoCompletion::from_operation(op, -libc::EAGAIN));
+        completions
+            .complete(AsyncIoCompletion::from_operation(op, -libc::EAGAIN));
         for op in remaining {
-            completions.complete(AsyncIoCompletion::from_operation(op, -libc::EAGAIN));
+            completions
+                .complete(AsyncIoCompletion::from_operation(op, -libc::EAGAIN));
         }
-        warn!("io_uring submission queue became full after capacity check: {error}");
+        warn!(
+            "io_uring submission queue became full after capacity check: {error}"
+        );
     }
 
     fn build_entry(fd: RawFd, op: &AsyncIoOperation) -> squeue::Entry {
@@ -208,11 +240,18 @@ impl UringDataIo {
 
     /// Submits an io_uring NOP carrying `user_data`.
     pub fn submit_nop(&mut self, user_data: u64) -> io::Result<()> {
-        self.submit_kernel_entry(user_data, &opcode::Nop::new().build().user_data(user_data))
+        self.submit_kernel_entry(
+            user_data,
+            &opcode::Nop::new().build().user_data(user_data),
+        )
     }
 
     /// Submits an fsync operation carrying `user_data`.
-    pub fn submit_fsync(&mut self, fd: RawFd, user_data: u64) -> io::Result<()> {
+    pub fn submit_fsync(
+        &mut self,
+        fd: RawFd,
+        user_data: u64,
+    ) -> io::Result<()> {
         self.submit_kernel_entry(
             user_data,
             &opcode::Fsync::new(types::Fd(fd))
@@ -237,7 +276,9 @@ impl UringDataIo {
         if self.needs_submit_retry {
             match self.io_uring.submitter().submit() {
                 Ok(_) => self.needs_submit_retry = false,
-                Err(e) => warn!("io_uring retry submit failed for retained SQEs: {e}"),
+                Err(e) => {
+                    warn!("io_uring retry submit failed for retained SQEs: {e}")
+                }
             }
         }
 
@@ -307,16 +348,23 @@ impl Drop for UringDataIo {
 
 #[cfg(test)]
 mod tests {
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::io;
+    use std::os::fd::AsRawFd;
+    use std::os::fd::FromRawFd;
+    use std::os::fd::OwnedFd;
+    use std::ptr;
     use std::thread::sleep;
     use std::time::Duration;
-    use std::{io, ptr};
 
-    use io_uring::{opcode, squeue, types};
+    use io_uring::opcode;
+    use io_uring::squeue;
+    use io_uring::types;
     use vmm_sys_util::tempfile::TempFile;
 
     use super::UringDataIo;
-    use crate::async_io::{AsyncIoCompletion, AsyncIoOperation, OwnedIoBuffer};
+    use crate::async_io::AsyncIoCompletion;
+    use crate::async_io::AsyncIoOperation;
+    use crate::async_io::OwnedIoBuffer;
 
     fn wait_for_completion(data_io: &mut UringDataIo) -> AsyncIoCompletion {
         for _ in 0..1000 {
@@ -388,7 +436,11 @@ mod tests {
         data_io
             .submit_operation(
                 fd,
-                AsyncIoOperation::read_to_vec(0, OwnedIoBuffer::from_vec(vec![0; 512]), 7),
+                AsyncIoOperation::read_to_vec(
+                    0,
+                    OwnedIoBuffer::from_vec(vec![0; 512]),
+                    7,
+                ),
             )
             .unwrap();
 
@@ -441,7 +493,11 @@ mod tests {
         let batch_len = available + 1;
         let batch: Vec<_> = (0..batch_len as u64)
             .map(|user_data| {
-                AsyncIoOperation::read_to_vec(0, OwnedIoBuffer::from_vec(vec![0; 512]), user_data)
+                AsyncIoOperation::read_to_vec(
+                    0,
+                    OwnedIoBuffer::from_vec(vec![0; 512]),
+                    user_data,
+                )
             })
             .collect();
 

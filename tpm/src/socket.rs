@@ -3,8 +3,13 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 
-use std::io::{self, ErrorKind, Read, Write};
-use std::os::unix::io::{AsRawFd, OwnedFd, RawFd};
+use std::io::ErrorKind;
+use std::io::Read;
+use std::io::Write;
+use std::io::{self};
+use std::os::unix::io::AsRawFd;
+use std::os::unix::io::OwnedFd;
+use std::os::unix::io::RawFd;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::result;
@@ -22,7 +27,9 @@ pub enum Error {
     NotInitialised,
     #[error("TPM socket is not connected")]
     NotConnected,
-    #[error("Buffer too small for socket read: have {have} bytes, need {need}")]
+    #[error(
+        "Buffer too small for socket read: have {have} bytes, need {need}"
+    )]
     BufferTooSmall { have: usize, need: usize },
     #[error("Unexpected EOF reading from TPM socket: got {got} bytes, expected {expected}")]
     UnexpectedEof { got: usize, expected: usize },
@@ -78,7 +85,8 @@ impl SocketDev {
         self.state = SocketDevState::Connecting;
 
         let socket_path_s = socket_path.to_str().unwrap();
-        let s = UnixStream::connect(socket_path).map_err(Error::ConnectToSocket)?;
+        let s =
+            UnixStream::connect(socket_path).map_err(Error::ConnectToSocket)?;
         self.control_fd = s.as_raw_fd();
         self.stream = Some(s);
         self.state = SocketDevState::Connected;
@@ -140,7 +148,11 @@ impl SocketDev {
     /// underlying SOCK_STREAM, so a single `read()` is not guaranteed to
     /// return the full response in one shot. This helper loops until the
     /// expected number of bytes have been collected (or an error is hit).
-    pub fn read_exact(&mut self, buf: &mut [u8], expected: usize) -> Result<usize> {
+    pub fn read_exact(
+        &mut self,
+        buf: &mut [u8],
+        expected: usize,
+    ) -> Result<usize> {
         let Some(mut socket) = self.stream.as_ref() else {
             return Err(Error::NotInitialised);
         };

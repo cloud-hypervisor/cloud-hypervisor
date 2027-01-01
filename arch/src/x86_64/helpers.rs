@@ -3,7 +3,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 
-use serde::{Deserialize, Deserializer, Serializer, de};
+use serde::Deserialize;
+use serde::Deserializer;
+use serde::Serializer;
+use serde::de;
 
 /// Serializes the given `input` as a hex string (starting with "0x").
 ///
@@ -21,9 +24,13 @@ pub(crate) fn deserialize_u32_hex<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<u32, D::Error> {
     let hex: &str = <&str>::deserialize(deserializer)?;
-    u32::from_str_radix(hex.strip_prefix("0x").unwrap_or(""), 16).map_err(|_| {
-        <D::Error as de::Error>::custom(format!("{hex} is not a hex encoded 32 bit integer"))
-    })
+    u32::from_str_radix(hex.strip_prefix("0x").unwrap_or(""), 16).map_err(
+        |_| {
+            <D::Error as de::Error>::custom(format!(
+                "{hex} is not a hex encoded 32 bit integer"
+            ))
+        },
+    )
 }
 
 /// 64-bit version of `serialize_u32_hex`
@@ -39,9 +46,13 @@ pub(crate) fn deserialize_u64_hex<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<u64, D::Error> {
     let hex: &str = <&str>::deserialize(deserializer)?;
-    u64::from_str_radix(hex.strip_prefix("0x").unwrap_or(""), 16).map_err(|_| {
-        <D::Error as de::Error>::custom(format!("{hex} is not a hex encoded 64 bit integer"))
-    })
+    u64::from_str_radix(hex.strip_prefix("0x").unwrap_or(""), 16).map_err(
+        |_| {
+            <D::Error as de::Error>::custom(format!(
+                "{hex} is not a hex encoded 64 bit integer"
+            ))
+        },
+    )
 }
 
 #[cfg(test)]
@@ -49,7 +60,8 @@ mod tests {
     use std::fmt::Debug;
 
     use proptest::prelude::*;
-    use serde::{Deserialize, Serialize};
+    use serde::Deserialize;
+    use serde::Serialize;
 
     use super::*;
 
@@ -83,8 +95,10 @@ mod tests {
 
     // Check that our hex serializers satisfy the two following invariants
     // 1. Serialization followed by deserialization is the identity.
-    // 2. Values of type u32/u64 are serialized to strings starting with "0x" and then
-    // a sub-string where all characters are ascii hex digits (with the letters [a-f] always in lowercase).
+    // 2. Values of type u32/u64 are serialized to strings starting with "0x"
+    //    and then
+    // a sub-string where all characters are ascii hex digits (with the letters
+    // [a-f] always in lowercase).
     fn test_hex_serialization<T>(t: T) -> Result<(), TestCaseError>
     where
         T: Serialize + Debug + Eq + Copy,
@@ -98,8 +112,12 @@ mod tests {
 
         let check_str_invariants = |value: &str| {
             prop_assert!(value.starts_with("0x"));
-            prop_assert!(value.as_bytes()[2..].iter().all(u8::is_ascii_hexdigit));
-            prop_assert!(!value.as_bytes()[2..].iter().any(u8::is_ascii_uppercase));
+            prop_assert!(
+                value.as_bytes()[2..].iter().all(u8::is_ascii_hexdigit)
+            );
+            prop_assert!(
+                !value.as_bytes()[2..].iter().any(u8::is_ascii_uppercase)
+            );
             Ok(())
         };
 

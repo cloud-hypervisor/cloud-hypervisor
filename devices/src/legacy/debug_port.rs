@@ -4,10 +4,12 @@
 //
 
 use std::fmt;
-use std::sync::{Arc, Barrier};
+use std::sync::Arc;
+use std::sync::Barrier;
 use std::time::Instant;
 
-use log::{error, warn};
+use log::error;
+use log::warn;
 use vm_device::BusDevice;
 
 /// Debug I/O port, see:
@@ -43,11 +45,21 @@ impl DebugIoPortRange {
 impl fmt::Display for DebugIoPortRange {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
-            DebugIoPortRange::Firmware => write!(f, "{DEBUG_IOPORT_PREFIX}: Firmware"),
-            DebugIoPortRange::Bootloader => write!(f, "{DEBUG_IOPORT_PREFIX}: Bootloader"),
-            DebugIoPortRange::Kernel => write!(f, "{DEBUG_IOPORT_PREFIX}: Kernel"),
-            DebugIoPortRange::Userspace => write!(f, "{DEBUG_IOPORT_PREFIX}: Userspace"),
-            DebugIoPortRange::Custom => write!(f, "{DEBUG_IOPORT_PREFIX}: Custom"),
+            DebugIoPortRange::Firmware => {
+                write!(f, "{DEBUG_IOPORT_PREFIX}: Firmware")
+            }
+            DebugIoPortRange::Bootloader => {
+                write!(f, "{DEBUG_IOPORT_PREFIX}: Bootloader")
+            }
+            DebugIoPortRange::Kernel => {
+                write!(f, "{DEBUG_IOPORT_PREFIX}: Kernel")
+            }
+            DebugIoPortRange::Userspace => {
+                write!(f, "{DEBUG_IOPORT_PREFIX}: Userspace")
+            }
+            DebugIoPortRange::Custom => {
+                write!(f, "{DEBUG_IOPORT_PREFIX}: Custom")
+            }
         }
     }
 }
@@ -67,7 +79,12 @@ impl BusDevice for DebugPort {
         error!("Invalid read to debug port");
     }
 
-    fn write(&mut self, _base: u64, _offset: u64, data: &[u8]) -> Option<Arc<Barrier>> {
+    fn write(
+        &mut self,
+        _base: u64,
+        _offset: u64,
+        data: &[u8],
+    ) -> Option<Arc<Barrier>> {
         let elapsed = self.timestamp.elapsed();
 
         let code = data[0];

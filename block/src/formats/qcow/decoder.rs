@@ -2,7 +2,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use std::{io, result};
+use std::io;
+use std::result;
 
 use thiserror::Error;
 
@@ -30,7 +31,9 @@ pub(super) struct ZlibDecoder {}
 
 impl Decoder for ZlibDecoder {
     fn decode(&self, input: &[u8], output: &mut [u8]) -> Result<usize> {
-        use flate2::{Decompress, FlushDecompress, Status};
+        use flate2::Decompress;
+        use flate2::FlushDecompress;
+        use flate2::Status;
 
         let mut decompressor = Decompress::new(false);
         let status = decompressor
@@ -51,7 +54,8 @@ impl Decoder for ZstdDecoder {
     fn decode(&self, input: &[u8], output: &mut [u8]) -> Result<usize> {
         use std::io::Read;
 
-        let mut decoder = zstd::stream::read::Decoder::new(input).map_err(Error::ZstdDecompress)?;
+        let mut decoder = zstd::stream::read::Decoder::new(input)
+            .map_err(Error::ZstdDecompress)?;
         decoder.read_exact(output).map_err(Error::ZstdFillBuffer)?;
         Ok(output.len())
     }

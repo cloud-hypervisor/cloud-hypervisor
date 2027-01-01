@@ -36,12 +36,19 @@ pub mod tpm;
 
 use bitflags::bitflags;
 
-pub use self::acpi::{AcpiGedDevice, AcpiPmTimerDevice, AcpiShutdownDevice};
+pub use self::acpi::AcpiGedDevice;
+pub use self::acpi::AcpiPmTimerDevice;
+pub use self::acpi::AcpiShutdownDevice;
 #[cfg(not(target_arch = "riscv64"))]
-pub use self::acpi::{VMGENID_SIZE, VmGenIdDevice, VmGenIdError};
+pub use self::acpi::VMGENID_SIZE;
+#[cfg(not(target_arch = "riscv64"))]
+pub use self::acpi::VmGenIdDevice;
+#[cfg(not(target_arch = "riscv64"))]
+pub use self::acpi::VmGenIdError;
 #[cfg(feature = "ivshmem")]
 pub use self::ivshmem::IvshmemDevice;
-pub use self::pvpanic::{PVPANIC_DEVICE_MMIO_SIZE, PvPanicDevice};
+pub use self::pvpanic::PVPANIC_DEVICE_MMIO_SIZE;
+pub use self::pvpanic::PvPanicDevice;
 
 bitflags! {
     pub struct AcpiNotificationFlags: u8 {

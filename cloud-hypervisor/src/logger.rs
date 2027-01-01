@@ -4,11 +4,15 @@
 //
 
 use std::cell::LazyCell;
-use std::io::{self, BufWriter, Write};
+use std::io::BufWriter;
+use std::io::Write;
+use std::io::{self};
+use std::mem;
+use std::process;
 use std::str::FromStr;
 use std::sync::Mutex;
+use std::thread;
 use std::time::Instant;
-use std::{mem, process, thread};
 
 use jiff::tz::TimeZone;
 use thiserror::Error;
@@ -129,7 +133,9 @@ fn write_time_field<W: Write + ?Sized>(
         TimeField::Hour => write!(out, "{:02}", zoned.hour()),
         TimeField::Minute => write!(out, "{:02}", zoned.minute()),
         TimeField::Second => write!(out, "{:02}", zoned.second()),
-        TimeField::Micros => write!(out, "{:06}", zoned.subsec_nanosecond() / 1000),
+        TimeField::Micros => {
+            write!(out, "{:06}", zoned.subsec_nanosecond() / 1000)
+        }
         TimeField::Offset => write!(out, "{}", zoned.strftime("%:z")),
     }
 }
@@ -186,13 +192,17 @@ pub(crate) struct Logger {
     start: Instant,
     pid: u32,
     tokens: Vec<Token>,
-    // Saving the timezone when Logger is constructed avoids potential seccomp violations when the
-    // internal libc timezone cache expires as the affected thread is unpredictable.
+    // Saving the timezone when Logger is constructed avoids potential seccomp
+    // violations when the internal libc timezone cache expires as the
+    // affected thread is unpredictable.
     local_tz: TimeZone,
 }
 
 impl Logger {
-    pub(crate) fn new(output: Box<dyn Write + Send>, format: &str) -> Result<Self, Error> {
+    pub(crate) fn new(
+        output: Box<dyn Write + Send>,
+        format: &str,
+    ) -> Result<Self, Error> {
         Ok(Self {
             output: Mutex::new(BufWriter::new(output)),
             start: Instant::now(),
@@ -213,39 +223,59 @@ impl log::Log for Logger {
             return;
         }
 
-        let duration_s = Instant::now().duration_since(self.start).as_secs_f32();
-        // Compute the wallclock timestamps lazily, but at most once per record so
-        // that multiple `{hour}`/`{minute}`/`{second}`/etc. fields stay coherent.
-        let zoned_utc = LazyCell::new(|| jiff::Timestamp::now().to_zoned_datetime(TimeZone::UTC));
-        let zoned_local =
-            LazyCell::new(|| jiff::Timestamp::now().to_zoned_datetime(self.local_tz.clone()));
+        let duration_s =
+            Instant::now().duration_since(self.start).as_secs_f32();
+        // Compute the wallclock timestamps lazily, but at most once per record
+        // so that multiple `{hour}`/`{minute}`/`{second}`/etc. fields
+        // stay coherent.
+        let zoned_utc = LazyCell::new(|| {
+            jiff::Timestamp::now().to_zoned_datetime(TimeZone::UTC)
+        });
+        let zoned_local = LazyCell::new(|| {
+            jiff::Timestamp::now().to_zoned_datetime(self.local_tz.clone())
+        });
         let mut out = self.output.lock().unwrap();
         for token in &self.tokens {
             let _ = match token {
                 Token::Literal(s) => out.write_all(s.as_bytes()),
-                // 10: 6 decimal places + sep => whole seconds in range `0..=999` properly aligned
+                // 10: 6 decimal places + sep => whole seconds in range
+                // `0..=999` properly aligned
                 Token::BootTime => write!(&mut *out, "{duration_s:>10.6?}"),
                 Token::WallClock => {
                     write!(&mut *out, "{:.6}", zoned_utc.timestamp())
                 }
                 Token::Glog => {
-                    write!(&mut *out, "{}", zoned_utc.strftime("%m%d %H:%M:%S%.6f"))
+                    write!(
+                        &mut *out,
+                        "{}",
+                        zoned_utc.strftime("%m%d %H:%M:%S%.6f")
+                    )
                 }
                 Token::LocalGlog => {
-                    write!(&mut *out, "{}", zoned_local.strftime("%m%d %H:%M:%S%.6f"))
+                    write!(
+                        &mut *out,
+                        "{}",
+                        zoned_local.strftime("%m%d %H:%M:%S%.6f")
+                    )
                 }
                 Token::Pid => write!(&mut *out, "{}", self.pid),
                 // SAFETY: gettid(2) always succeeds
-                Token::Tid => write!(&mut *out, "{}", unsafe { libc::gettid() }),
+                Token::Tid => {
+                    write!(&mut *out, "{}", unsafe { libc::gettid() })
+                }
                 Token::Thread => write!(
                     &mut *out,
                     "{}",
                     thread::current().name().unwrap_or("anonymous")
                 ),
                 Token::Level => write!(&mut *out, "{}", record.level()),
-                Token::LevelChar => write!(&mut *out, "{}", level_char(record.level())),
+                Token::LevelChar => {
+                    write!(&mut *out, "{}", level_char(record.level()))
+                }
                 Token::Location => match (record.file(), record.line()) {
-                    (Some(file), Some(line)) => write!(&mut *out, "{file}:{line}"),
+                    (Some(file), Some(line)) => {
+                        write!(&mut *out, "{file}:{line}")
+                    }
                     _ => write!(&mut *out, "{}", record.target()),
                 },
                 Token::Msg => write!(&mut *out, "{}", record.args()),
@@ -414,7 +444,8 @@ mod tests {
     #[test]
     fn logger_new_uses_default_format() {
         let buf = SharedBuffer::default();
-        let logger = Logger::new(Box::new(buf.clone()), DEFAULT_FORMAT).unwrap();
+        let logger =
+            Logger::new(Box::new(buf.clone()), DEFAULT_FORMAT).unwrap();
         // The default format has all 5 dynamic tokens.
         assert_eq!(
             logger
@@ -429,7 +460,8 @@ mod tests {
     #[test]
     fn logger_writes_expected_fields() {
         let buf = SharedBuffer::default();
-        let logger = Logger::new(Box::new(buf.clone()), DEFAULT_FORMAT).unwrap();
+        let logger =
+            Logger::new(Box::new(buf.clone()), DEFAULT_FORMAT).unwrap();
 
         logger.log(
             &log::Record::builder()
@@ -452,7 +484,8 @@ mod tests {
     #[test]
     fn logger_uses_target_when_no_file() {
         let buf = SharedBuffer::default();
-        let logger = Logger::new(Box::new(buf.clone()), DEFAULT_FORMAT).unwrap();
+        let logger =
+            Logger::new(Box::new(buf.clone()), DEFAULT_FORMAT).unwrap();
 
         logger.log(
             &log::Record::builder()
@@ -496,9 +529,12 @@ mod tests {
 
     #[test]
     fn logger_glog_style_output() {
-        // `{levelchar}{localglog}` => glog-style header like `I0521 08:02:15.542701`.
+        // `{levelchar}{localglog}` => glog-style header like `I0521
+        // 08:02:15.542701`.
         let buf = SharedBuffer::default();
-        let logger = Logger::new(Box::new(buf.clone()), "{levelchar}{localglog}").unwrap();
+        let logger =
+            Logger::new(Box::new(buf.clone()), "{levelchar}{localglog}")
+                .unwrap();
 
         logger.log(
             &log::Record::builder()
@@ -551,8 +587,10 @@ mod tests {
 
     #[test]
     fn parse_utc_time_fields() {
-        let tokens =
-            parse_format("{year}-{month}-{day}T{hour}:{minute}:{second}.{micros}{offset}").unwrap();
+        let tokens = parse_format(
+            "{year}-{month}-{day}T{hour}:{minute}:{second}.{micros}{offset}",
+        )
+        .unwrap();
         assert_eq!(
             render(&tokens),
             "T(u:Y)|L(-)|T(u:Mo)|L(-)|T(u:D)|L(T)|T(u:H)|L(:)|T(u:Mi)|L(:)|T(u:S)|L(.)|T(u:U)|T(u:Z)"
@@ -614,7 +652,8 @@ mod tests {
             (log::Level::Trace, "T"),
         ] {
             let buf = SharedBuffer::default();
-            let logger = Logger::new(Box::new(buf.clone()), "{levelchar}").unwrap();
+            let logger =
+                Logger::new(Box::new(buf.clone()), "{levelchar}").unwrap();
             logger.log(
                 &log::Record::builder()
                     .args(format_args!(""))
@@ -670,7 +709,8 @@ mod tests {
     #[test]
     fn logger_appends_each_record() {
         let buf = SharedBuffer::default();
-        let logger = Logger::new(Box::new(buf.clone()), DEFAULT_FORMAT).unwrap();
+        let logger =
+            Logger::new(Box::new(buf.clone()), DEFAULT_FORMAT).unwrap();
 
         for i in 0..3 {
             logger.log(

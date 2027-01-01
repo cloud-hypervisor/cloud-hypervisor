@@ -7,33 +7,52 @@
 #[path = "../test_util.rs"]
 mod test_util;
 
-use std::io::{self, Read};
+use std::error;
+use std::fs;
+use std::io::Read;
+use std::io::{self};
+use std::iter;
 use std::marker::PhantomData;
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::mem;
+use std::os::fd::AsRawFd;
+use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
+use std::process;
 use std::sync::Arc;
-use std::{error, fs, iter, mem, process};
 
-use api_client::{
-    Error as ApiClientError, simple_api_command, simple_api_command_with_fds,
-    simple_api_full_command,
-};
-use clap::{Parser, Subcommand};
+use api_client::Error as ApiClientError;
+use api_client::simple_api_command;
+use api_client::simple_api_command_with_fds;
+use api_client::simple_api_full_command;
+use clap::Parser;
+use clap::Subcommand;
 use log::error;
 use option_parser::ByteSized;
 use thiserror::Error;
 #[cfg(feature = "dbus_api")]
 use util::flatten_error_chain_to_string;
 use vmm::api;
-use vmm::config::{self, RestoreConfig};
+use vmm::config::RestoreConfig;
+use vmm::config::{self};
 use vmm::external_fds::ScmRights;
-use vmm::vm_config::{
-    DeviceConfig, DiskConfig, FsConfig, GenericVhostUserConfig, NetConfig, PmemConfig,
-    UserDeviceConfig, VdpaConfig, VsockConfig,
-};
+use vmm::vm_config::DeviceConfig;
+use vmm::vm_config::DiskConfig;
+use vmm::vm_config::FsConfig;
+use vmm::vm_config::GenericVhostUserConfig;
+use vmm::vm_config::NetConfig;
+use vmm::vm_config::PmemConfig;
+use vmm::vm_config::UserDeviceConfig;
+use vmm::vm_config::VdpaConfig;
+use vmm::vm_config::VsockConfig;
 #[cfg(feature = "dbus_api")]
-use zbus::{Connection, block_on, proxy, wire::Optional};
+use zbus::Connection;
+#[cfg(feature = "dbus_api")]
+use zbus::block_on;
+#[cfg(feature = "dbus_api")]
+use zbus::proxy;
+#[cfg(feature = "dbus_api")]
+use zbus::wire::Optional;
 
 type ApiResult = Result<(), Error>;
 type FdCommand = (String, Vec<Arc<OwnedFd>>);
@@ -90,7 +109,10 @@ enum TargetApi<'a> {
 trait DBusApi1 {
     fn vmm_ping(&self) -> zbus::Result<String>;
     fn vmm_shutdown(&self) -> zbus::Result<()>;
-    fn vm_add_device(&self, device_config: &str) -> zbus::Result<Optional<String>>;
+    fn vm_add_device(
+        &self,
+        device_config: &str,
+    ) -> zbus::Result<Optional<String>>;
     fn vm_add_disk(&self, disk_config: &str) -> zbus::Result<Optional<String>>;
     fn vm_add_fs(&self, fs_config: &str) -> zbus::Result<Optional<String>>;
     fn vm_add_generic_vhost_user(
@@ -99,9 +121,15 @@ trait DBusApi1 {
     ) -> zbus::Result<Optional<String>>;
     fn vm_add_net(&self, net_config: &str) -> zbus::Result<Optional<String>>;
     fn vm_add_pmem(&self, pmem_config: &str) -> zbus::Result<Optional<String>>;
-    fn vm_add_user_device(&self, vm_add_user_device: &str) -> zbus::Result<Optional<String>>;
+    fn vm_add_user_device(
+        &self,
+        vm_add_user_device: &str,
+    ) -> zbus::Result<Optional<String>>;
     fn vm_add_vdpa(&self, vdpa_config: &str) -> zbus::Result<Optional<String>>;
-    fn vm_add_vsock(&self, vsock_config: &str) -> zbus::Result<Optional<String>>;
+    fn vm_add_vsock(
+        &self,
+        vsock_config: &str,
+    ) -> zbus::Result<Optional<String>>;
     fn vm_balloon_stats(&self) -> zbus::Result<String>;
     fn vm_boot(&self) -> zbus::Result<()>;
     fn vm_coredump(&self, vm_coredump_data: &str) -> zbus::Result<()>;
@@ -119,8 +147,14 @@ trait DBusApi1 {
     fn vm_resize_zone(&self, vm_resize_zone: &str) -> zbus::Result<()>;
     fn vm_restore(&self, restore_config: &str) -> zbus::Result<()>;
     fn vm_cancel_migration(&self) -> zbus::Result<()>;
-    fn vm_receive_migration(&self, receive_migration_data: &str) -> zbus::Result<()>;
-    fn vm_send_migration(&self, receive_migration_data: &str) -> zbus::Result<()>;
+    fn vm_receive_migration(
+        &self,
+        receive_migration_data: &str,
+    ) -> zbus::Result<()>;
+    fn vm_send_migration(
+        &self,
+        receive_migration_data: &str,
+    ) -> zbus::Result<()>;
     fn vm_resume(&self) -> zbus::Result<()>;
     fn vm_shutdown(&self) -> zbus::Result<()>;
     fn vm_snapshot(&self, vm_snapshot_config: &str) -> zbus::Result<()>;
@@ -128,7 +162,11 @@ trait DBusApi1 {
 
 #[cfg(feature = "dbus_api")]
 impl<'a> DBusApi1Proxy<'a> {
-    fn new_connection(name: &'a str, path: &'a str, system_bus: bool) -> Result<Self, zbus::Error> {
+    fn new_connection(
+        name: &'a str,
+        path: &'a str,
+        system_bus: bool,
+    ) -> Result<Self, zbus::Error> {
         block_on(async {
             let connection = if system_bus {
                 Connection::system().await?
@@ -144,7 +182,10 @@ impl<'a> DBusApi1Proxy<'a> {
         })
     }
 
-    fn print_response(&self, result: zbus::Result<Optional<String>>) -> ApiResult {
+    fn print_response(
+        &self,
+        result: zbus::Result<Optional<String>>,
+    ) -> ApiResult {
         result
             .map(|ret| {
                 if let Some(ref output) = *ret {
@@ -176,7 +217,10 @@ impl<'a> DBusApi1Proxy<'a> {
         self.print_response(block_on(self.vm_add_fs(fs_config)))
     }
 
-    fn api_vm_add_generic_vhost_user(&self, generic_vhost_user_config: &str) -> ApiResult {
+    fn api_vm_add_generic_vhost_user(
+        &self,
+        generic_vhost_user_config: &str,
+    ) -> ApiResult {
         self.print_response(block_on(
             self.vm_add_generic_vhost_user(generic_vhost_user_config),
         ))
@@ -191,7 +235,9 @@ impl<'a> DBusApi1Proxy<'a> {
     }
 
     fn api_vm_add_user_device(&self, vm_add_user_device: &str) -> ApiResult {
-        self.print_response(block_on(self.vm_add_user_device(vm_add_user_device)))
+        self.print_response(block_on(
+            self.vm_add_user_device(vm_add_user_device),
+        ))
     }
 
     fn api_vm_add_vdpa(&self, vdpa_config: &str) -> ApiResult {
@@ -213,7 +259,8 @@ impl<'a> DBusApi1Proxy<'a> {
     }
 
     fn api_vm_coredump(&self, vm_coredump_data: &str) -> ApiResult {
-        block_on(self.vm_coredump(vm_coredump_data)).map_err(Error::DBusApiClient)
+        block_on(self.vm_coredump(vm_coredump_data))
+            .map_err(Error::DBusApiClient)
     }
 
     fn api_vm_counters(&self) -> ApiResult {
@@ -247,7 +294,8 @@ impl<'a> DBusApi1Proxy<'a> {
     }
 
     fn api_vm_remove_device(&self, vm_remove_device: &str) -> ApiResult {
-        block_on(self.vm_remove_device(vm_remove_device)).map_err(Error::DBusApiClient)
+        block_on(self.vm_remove_device(vm_remove_device))
+            .map_err(Error::DBusApiClient)
     }
 
     fn api_vm_nmi(&self) -> ApiResult {
@@ -259,11 +307,13 @@ impl<'a> DBusApi1Proxy<'a> {
     }
 
     fn api_vm_resize_disk(&self, vm_resize_disk: &str) -> ApiResult {
-        block_on(self.vm_resize_disk(vm_resize_disk)).map_err(Error::DBusApiClient)
+        block_on(self.vm_resize_disk(vm_resize_disk))
+            .map_err(Error::DBusApiClient)
     }
 
     fn api_vm_resize_zone(&self, vm_resize_zone: &str) -> ApiResult {
-        block_on(self.vm_resize_zone(vm_resize_zone)).map_err(Error::DBusApiClient)
+        block_on(self.vm_resize_zone(vm_resize_zone))
+            .map_err(Error::DBusApiClient)
     }
 
     fn api_vm_restore(&self, restore_config: &str) -> ApiResult {
@@ -274,12 +324,17 @@ impl<'a> DBusApi1Proxy<'a> {
         block_on(self.vm_cancel_migration()).map_err(Error::DBusApiClient)
     }
 
-    fn api_vm_receive_migration(&self, receive_migration_data: &str) -> ApiResult {
-        block_on(self.vm_receive_migration(receive_migration_data)).map_err(Error::DBusApiClient)
+    fn api_vm_receive_migration(
+        &self,
+        receive_migration_data: &str,
+    ) -> ApiResult {
+        block_on(self.vm_receive_migration(receive_migration_data))
+            .map_err(Error::DBusApiClient)
     }
 
     fn api_vm_send_migration(&self, send_migration_data: &str) -> ApiResult {
-        block_on(self.vm_send_migration(send_migration_data)).map_err(Error::DBusApiClient)
+        block_on(self.vm_send_migration(send_migration_data))
+            .map_err(Error::DBusApiClient)
     }
 
     fn api_vm_resume(&self) -> ApiResult {
@@ -291,23 +346,34 @@ impl<'a> DBusApi1Proxy<'a> {
     }
 
     fn api_vm_snapshot(&self, vm_snapshot_config: &str) -> ApiResult {
-        block_on(self.vm_snapshot(vm_snapshot_config)).map_err(Error::DBusApiClient)
+        block_on(self.vm_snapshot(vm_snapshot_config))
+            .map_err(Error::DBusApiClient)
     }
 }
 
 impl TargetApi<'_> {
-    fn do_command(&mut self, command: &Command, fd_command: Option<FdCommand>) -> ApiResult {
+    fn do_command(
+        &mut self,
+        command: &Command,
+        fd_command: Option<FdCommand>,
+    ) -> ApiResult {
         match self {
-            Self::HttpApi(api_socket, _) => rest_api_do_command(command, api_socket, fd_command),
+            Self::HttpApi(api_socket, _) => {
+                rest_api_do_command(command, api_socket, fd_command)
+            }
             #[cfg(feature = "dbus_api")]
-            Self::DBusApi(proxy) => dbus_api_do_command(command, proxy, fd_command),
+            Self::DBusApi(proxy) => {
+                dbus_api_do_command(command, proxy, fd_command)
+            }
         }
     }
 }
 
 fn prepare_fd_command(command: &Command) -> Result<Option<FdCommand>, Error> {
     let fd_command = match command {
-        Command::AddDevice { device_config } => Some(add_device_config(device_config)?),
+        Command::AddDevice { device_config } => {
+            Some(add_device_config(device_config)?)
+        }
         Command::AddNet { net_config } => Some(add_net_config(net_config)?),
         Command::Restore {
             restore_config: config,
@@ -329,51 +395,52 @@ fn rest_api_do_command(
         .map(|(body, fds)| (Some(body), fds))
         .unwrap_or_default();
     match command {
-        Command::Boot => {
-            simple_api_command(socket, "PUT", "boot", None).map_err(Error::HttpApiClient)
-        }
-        Command::Delete => {
-            simple_api_command(socket, "PUT", "delete", None).map_err(Error::HttpApiClient)
-        }
-        Command::ShutdownVmm => simple_api_full_command(socket, "PUT", "vmm.shutdown", None)
+        Command::Boot => simple_api_command(socket, "PUT", "boot", None)
             .map_err(Error::HttpApiClient),
-        Command::Resume => {
-            simple_api_command(socket, "PUT", "resume", None).map_err(Error::HttpApiClient)
+        Command::Delete => simple_api_command(socket, "PUT", "delete", None)
+            .map_err(Error::HttpApiClient),
+        Command::ShutdownVmm => {
+            simple_api_full_command(socket, "PUT", "vmm.shutdown", None)
+                .map_err(Error::HttpApiClient)
         }
+        Command::Resume => simple_api_command(socket, "PUT", "resume", None)
+            .map_err(Error::HttpApiClient),
         Command::PowerButton => {
-            simple_api_command(socket, "PUT", "power-button", None).map_err(Error::HttpApiClient)
+            simple_api_command(socket, "PUT", "power-button", None)
+                .map_err(Error::HttpApiClient)
         }
-        Command::Reboot => {
-            simple_api_command(socket, "PUT", "reboot", None).map_err(Error::HttpApiClient)
-        }
-        Command::Pause => {
-            simple_api_command(socket, "PUT", "pause", None).map_err(Error::HttpApiClient)
-        }
-        Command::Info => {
-            simple_api_command(socket, "GET", "info", None).map_err(Error::HttpApiClient)
-        }
+        Command::Reboot => simple_api_command(socket, "PUT", "reboot", None)
+            .map_err(Error::HttpApiClient),
+        Command::Pause => simple_api_command(socket, "PUT", "pause", None)
+            .map_err(Error::HttpApiClient),
+        Command::Info => simple_api_command(socket, "GET", "info", None)
+            .map_err(Error::HttpApiClient),
         Command::BalloonStats => {
-            simple_api_command(socket, "GET", "balloon-stats", None).map_err(Error::HttpApiClient)
+            simple_api_command(socket, "GET", "balloon-stats", None)
+                .map_err(Error::HttpApiClient)
         }
         Command::Counters => {
-            simple_api_command(socket, "GET", "counters", None).map_err(Error::HttpApiClient)
+            simple_api_command(socket, "GET", "counters", None)
+                .map_err(Error::HttpApiClient)
         }
         Command::Ping => {
-            simple_api_full_command(socket, "GET", "vmm.ping", None).map_err(Error::HttpApiClient)
+            simple_api_full_command(socket, "GET", "vmm.ping", None)
+                .map_err(Error::HttpApiClient)
         }
         Command::Shutdown => {
-            simple_api_command(socket, "PUT", "shutdown", None).map_err(Error::HttpApiClient)
+            simple_api_command(socket, "PUT", "shutdown", None)
+                .map_err(Error::HttpApiClient)
         }
-        Command::Nmi => {
-            simple_api_command(socket, "PUT", "nmi", None).map_err(Error::HttpApiClient)
-        }
+        Command::Nmi => simple_api_command(socket, "PUT", "nmi", None)
+            .map_err(Error::HttpApiClient),
         Command::Resize {
             balloon: arg_balloon,
             cpus: arg_cpus,
             memory: arg_memory,
         } => {
             let resize = resize_config(*arg_cpus, *arg_memory, *arg_balloon);
-            simple_api_command(socket, "PUT", "resize", Some(&resize)).map_err(Error::HttpApiClient)
+            simple_api_command(socket, "PUT", "resize", Some(&resize))
+                .map_err(Error::HttpApiClient)
         }
         Command::ResizeDisk {
             disk: arg_disk,
@@ -401,8 +468,13 @@ fn rest_api_do_command(
         .map_err(Error::HttpApiClient),
         Command::RemoveDevice { id: arg_id } => {
             let remove_device_data = remove_device_config(arg_id);
-            simple_api_command(socket, "PUT", "remove-device", Some(&remove_device_data))
-                .map_err(Error::HttpApiClient)
+            simple_api_command(
+                socket,
+                "PUT",
+                "remove-device",
+                Some(&remove_device_data),
+            )
+            .map_err(Error::HttpApiClient)
         }
         Command::AddDisk {
             disk_config: arg_disk_config,
@@ -421,7 +493,8 @@ fn rest_api_do_command(
         Command::AddGenericVhostUser {
             generic_vhost_user_config: arg_generic_vhost_user_config,
         } => {
-            let device_config = add_generic_vhost_user_config(arg_generic_vhost_user_config)?;
+            let device_config =
+                add_generic_vhost_user_config(arg_generic_vhost_user_config)?;
             simple_api_command(
                 socket,
                 "PUT",
@@ -449,8 +522,13 @@ fn rest_api_do_command(
             device_config: arg_device_config,
         } => {
             let device_config = add_user_device_config(arg_device_config)?;
-            simple_api_command(socket, "PUT", "add-user-device", Some(&device_config))
-                .map_err(Error::HttpApiClient)
+            simple_api_command(
+                socket,
+                "PUT",
+                "add-user-device",
+                Some(&device_config),
+            )
+            .map_err(Error::HttpApiClient)
         }
         Command::AddVdpa {
             vdpa_config: arg_vdpa_config,
@@ -470,9 +548,15 @@ fn rest_api_do_command(
             destination_url,
             mode,
         } => {
-            let snapshot_config = snapshot_config(destination_url, mode.as_deref());
-            simple_api_command(socket, "PUT", "snapshot", Some(&snapshot_config))
-                .map_err(Error::HttpApiClient)
+            let snapshot_config =
+                snapshot_config(destination_url, mode.as_deref());
+            simple_api_command(
+                socket,
+                "PUT",
+                "snapshot",
+                Some(&snapshot_config),
+            )
+            .map_err(Error::HttpApiClient)
         }
         Command::Restore { .. } => simple_api_command_with_fds(
             socket,
@@ -484,15 +568,26 @@ fn rest_api_do_command(
         .map_err(Error::HttpApiClient),
         Command::Coredump { destination_url } => {
             let coredump_config = coredump_config(destination_url);
-            simple_api_command(socket, "PUT", "coredump", Some(&coredump_config))
-                .map_err(Error::HttpApiClient)
+            simple_api_command(
+                socket,
+                "PUT",
+                "coredump",
+                Some(&coredump_config),
+            )
+            .map_err(Error::HttpApiClient)
         }
         Command::SendMigration {
             send_migration_config: arg_send_migration_config,
         } => {
-            let send_migration_data = send_migration_data(arg_send_migration_config)?;
-            simple_api_command(socket, "PUT", "send-migration", Some(&send_migration_data))
-                .map_err(Error::HttpApiClient)
+            let send_migration_data =
+                send_migration_data(arg_send_migration_config)?;
+            simple_api_command(
+                socket,
+                "PUT",
+                "send-migration",
+                Some(&send_migration_data),
+            )
+            .map_err(Error::HttpApiClient)
         }
         Command::ReceiveMigration { .. } => simple_api_command_with_fds(
             socket,
@@ -504,10 +599,13 @@ fn rest_api_do_command(
         .map_err(Error::HttpApiClient),
         Command::Create { path: arg_path } => {
             let data = create_data(arg_path)?;
-            simple_api_command(socket, "PUT", "create", Some(&data)).map_err(Error::HttpApiClient)
+            simple_api_command(socket, "PUT", "create", Some(&data))
+                .map_err(Error::HttpApiClient)
         }
-        Command::CancelMigration => simple_api_command(socket, "PUT", "cancel-migration", None)
-            .map_err(Error::HttpApiClient),
+        Command::CancelMigration => {
+            simple_api_command(socket, "PUT", "cancel-migration", None)
+                .map_err(Error::HttpApiClient)
+        }
     }
 }
 
@@ -556,7 +654,9 @@ fn dbus_api_do_command(
             let resize_zone = resize_zone_config(arg_id, *arg_size);
             proxy.api_vm_resize_zone(&resize_zone)
         }
-        Command::AddDevice { .. } => proxy.api_vm_add_device(fd_request_body.as_deref().unwrap()),
+        Command::AddDevice { .. } => {
+            proxy.api_vm_add_device(fd_request_body.as_deref().unwrap())
+        }
         Command::RemoveDevice { id: arg_id } => {
             let remove_device_data = remove_device_config(arg_id);
             proxy.api_vm_remove_device(&remove_device_data)
@@ -586,7 +686,9 @@ fn dbus_api_do_command(
             let pmem_config = add_pmem_config(arg_pmem_config)?;
             proxy.api_vm_add_pmem(&pmem_config)
         }
-        Command::AddNet { .. } => proxy.api_vm_add_net(fd_request_body.as_deref().unwrap()),
+        Command::AddNet { .. } => {
+            proxy.api_vm_add_net(fd_request_body.as_deref().unwrap())
+        }
         Command::AddUserDevice {
             device_config: arg_device_config,
         } => {
@@ -609,10 +711,13 @@ fn dbus_api_do_command(
             destination_url,
             mode,
         } => {
-            let snapshot_config = snapshot_config(destination_url, mode.as_deref());
+            let snapshot_config =
+                snapshot_config(destination_url, mode.as_deref());
             proxy.api_vm_snapshot(&snapshot_config)
         }
-        Command::Restore { .. } => proxy.api_vm_restore(fd_request_body.as_deref().unwrap()),
+        Command::Restore { .. } => {
+            proxy.api_vm_restore(fd_request_body.as_deref().unwrap())
+        }
         Command::Coredump { destination_url } => {
             let coredump_config = coredump_config(destination_url);
             proxy.api_vm_coredump(&coredump_config)
@@ -621,7 +726,8 @@ fn dbus_api_do_command(
         Command::SendMigration {
             send_migration_config: arg_send_migration_config,
         } => {
-            let send_migration_data = send_migration_data(arg_send_migration_config)?;
+            let send_migration_data =
+                send_migration_data(arg_send_migration_config)?;
             proxy.api_vm_send_migration(&send_migration_data)
         }
         Command::ReceiveMigration { .. } => {
@@ -684,7 +790,8 @@ fn add_device_config(config: &str) -> Result<FdCommand, Error> {
 }
 
 fn add_user_device_config(config: &str) -> Result<String, Error> {
-    let device_config = UserDeviceConfig::parse(config).map_err(Error::AddUserDeviceConfig)?;
+    let device_config =
+        UserDeviceConfig::parse(config).map_err(Error::AddUserDeviceConfig)?;
     let device_config = serde_json::to_string(&device_config).unwrap();
 
     Ok(device_config)
@@ -697,7 +804,8 @@ fn remove_device_config(id: &str) -> String {
 }
 
 fn add_disk_config(config: &str) -> Result<String, Error> {
-    let disk_config = DiskConfig::parse(config).map_err(Error::AddDiskConfig)?;
+    let disk_config =
+        DiskConfig::parse(config).map_err(Error::AddDiskConfig)?;
     let disk_config = serde_json::to_string(&disk_config).unwrap();
 
     Ok(disk_config)
@@ -711,15 +819,17 @@ fn add_fs_config(config: &str) -> Result<String, Error> {
 }
 
 fn add_generic_vhost_user_config(config: &str) -> Result<String, Error> {
+    let generic_vhost_user_config = GenericVhostUserConfig::parse(config)
+        .map_err(Error::AddGenericVhostUserConfig)?;
     let generic_vhost_user_config =
-        GenericVhostUserConfig::parse(config).map_err(Error::AddGenericVhostUserConfig)?;
-    let generic_vhost_user_config = serde_json::to_string(&generic_vhost_user_config).unwrap();
+        serde_json::to_string(&generic_vhost_user_config).unwrap();
 
     Ok(generic_vhost_user_config)
 }
 
 fn add_pmem_config(config: &str) -> Result<String, Error> {
-    let pmem_config = PmemConfig::parse(config).map_err(Error::AddPmemConfig)?;
+    let pmem_config =
+        PmemConfig::parse(config).map_err(Error::AddPmemConfig)?;
     let pmem_config = serde_json::to_string(&pmem_config).unwrap();
 
     Ok(pmem_config)
@@ -727,7 +837,8 @@ fn add_pmem_config(config: &str) -> Result<String, Error> {
 
 fn add_net_config(config: &str) -> Result<FdCommand, Error> {
     // SAFETY: The CLI transfers ownership of the inherited descriptors.
-    let mut net_config = unsafe { NetConfig::parse(config) }.map_err(Error::AddNetConfig)?;
+    let mut net_config =
+        unsafe { NetConfig::parse(config) }.map_err(Error::AddNetConfig)?;
 
     // NetConfig is modified on purpose to take out the file descriptors.
     // These fds are passed to the server side process via SCM_RIGHTS.
@@ -741,14 +852,16 @@ fn add_net_config(config: &str) -> Result<FdCommand, Error> {
 }
 
 fn add_vdpa_config(config: &str) -> Result<String, Error> {
-    let vdpa_config = VdpaConfig::parse(config).map_err(Error::AddVdpaConfig)?;
+    let vdpa_config =
+        VdpaConfig::parse(config).map_err(Error::AddVdpaConfig)?;
     let vdpa_config = serde_json::to_string(&vdpa_config).unwrap();
 
     Ok(vdpa_config)
 }
 
 fn add_vsock_config(config: &str) -> Result<String, Error> {
-    let vsock_config = VsockConfig::parse(config).map_err(Error::AddVsockConfig)?;
+    let vsock_config =
+        VsockConfig::parse(config).map_err(Error::AddVsockConfig)?;
     let vsock_config = serde_json::to_string(&vsock_config).unwrap();
 
     Ok(vsock_config)
@@ -768,7 +881,8 @@ fn snapshot_config(url: &str, mode: Option<&str>) -> String {
 
 fn restore_config(config: &str) -> Result<FdCommand, Error> {
     // SAFETY: The CLI transfers ownership of the inherited descriptors.
-    let mut restore_config = unsafe { RestoreConfig::parse(config) }.map_err(Error::Restore)?;
+    let mut restore_config =
+        unsafe { RestoreConfig::parse(config) }.map_err(Error::Restore)?;
 
     // RestoreConfig is modified on purpose to take out the file descriptors.
     // These fds are passed to the server side process via SCM_RIGHTS.
@@ -806,9 +920,10 @@ fn receive_migration_data(config: &str) -> Result<FdCommand, Error> {
 }
 
 fn send_migration_data(config: &str) -> Result<String, Error> {
-    let send_migration_data =
-        api::VmSendMigrationData::parse(config).map_err(Error::SendMigrationConfig)?;
-    let send_migration_config = serde_json::to_string(&send_migration_data).unwrap();
+    let send_migration_data = api::VmSendMigrationData::parse(config)
+        .map_err(Error::SendMigrationConfig)?;
+    let send_migration_config =
+        serde_json::to_string(&send_migration_data).unwrap();
     Ok(send_migration_config)
 }
 
@@ -926,7 +1041,9 @@ enum Command {
     #[command(about = "Create a coredump from VM")]
     Coredump {
         // TODO: Take a PathBuf, as only file:// URLs are supported.
-        #[arg(help = "file:// URL of the coredump file, e.g. file:///tmp/coredump")]
+        #[arg(
+            help = "file:// URL of the coredump file, e.g. file:///tmp/coredump"
+        )]
         destination_url: String,
     },
     #[command(about = "Counters from the VM")]
@@ -967,7 +1084,10 @@ enum Command {
     },
     #[command(about = "Resize the VM")]
     Resize {
-        #[arg(long, help = "New balloon size in bytes (supports K/M/G suffix)")]
+        #[arg(
+            long,
+            help = "New balloon size in bytes (supports K/M/G suffix)"
+        )]
         balloon: Option<ByteSized>,
         #[arg(long, help = "New vCPUs count")]
         cpus: Option<u32>,
@@ -985,7 +1105,10 @@ enum Command {
     ResizeZone {
         #[arg(long, help = "Memory zone identifier")]
         id: String,
-        #[arg(long, help = "New memory zone size in bytes (supports K/M/G suffix)")]
+        #[arg(
+            long,
+            help = "New memory zone size in bytes (supports K/M/G suffix)"
+        )]
         size: ByteSized,
     },
     #[command(about = "Restore VM from a snapshot")]
@@ -1011,7 +1134,9 @@ enum Command {
     #[command(about = "Create a snapshot from VM")]
     Snapshot {
         // TODO: Take a PathBuf, as only file:// URLs are supported.
-        #[arg(help = "file:// URL of an existing snapshot directory, e.g. file:///tmp/snapshot")]
+        #[arg(
+            help = "file:// URL of an existing snapshot directory, e.g. file:///tmp/snapshot"
+        )]
         destination_url: String,
         #[arg(
             long,
@@ -1056,15 +1181,19 @@ fn main() {
         ),
         #[cfg(feature = "dbus_api")]
         (None, Some(dbus_name), Some(dbus_path)) => TargetApi::DBusApi(
-            DBusApi1Proxy::new_connection(dbus_name, dbus_path, cli.dbus_system_bus)
-                .map_err(Error::DBusApiClient)
-                .unwrap_or_else(|e| {
-                    error!(
-                        "FATAL: Error creating D-Bus proxy: {}",
-                        flatten_error_chain_to_string(&e)
-                    );
-                    process::exit(1)
-                }),
+            DBusApi1Proxy::new_connection(
+                dbus_name,
+                dbus_path,
+                cli.dbus_system_bus,
+            )
+            .map_err(Error::DBusApiClient)
+            .unwrap_or_else(|e| {
+                error!(
+                    "FATAL: Error creating D-Bus proxy: {}",
+                    flatten_error_chain_to_string(&e)
+                );
+                process::exit(1)
+            }),
         ),
         #[cfg(feature = "dbus_api")]
         (Some(_), Some(_) | None, Some(_) | None) => {
@@ -1121,10 +1250,11 @@ fn main() {
                     }
                 };
 
-                let error_status = format!("Server responded with {status_code:?}");
+                let error_status =
+                    format!("Server responded with {status_code:?}");
                 // Prepend the error status line to the lines iter.
-                let lines =
-                    iter::once(error_status.as_str()).chain(lines.iter().map(|s| s.as_str()));
+                let lines = iter::once(error_status.as_str())
+                    .chain(lines.iter().map(|s| s.as_str()));
                 let error_msg_multiline = lines
                     .enumerate()
                     .map(|(index, error_msg)| (index + level, error_msg))
@@ -1143,7 +1273,11 @@ fn main() {
         }
 
         let top_error: &dyn error::Error = &top_error;
-        util::cli_print_error_chain(top_error, "ch-remote", server_api_error_display_modifier);
+        util::cli_print_error_chain(
+            top_error,
+            "ch-remote",
+            server_api_error_display_modifier,
+        );
         process::exit(1)
     }
 }
@@ -1190,7 +1324,15 @@ mod tests {
             (vec!["boot"], "PUT /api/v1/vm.boot HTTP/1.1", None),
             (vec!["ping"], "GET /api/v1/vmm.ping HTTP/1.1", None),
             (
-                vec!["resize", "--cpus", "4", "--memory", "1G", "--balloon", "2M"],
+                vec![
+                    "resize",
+                    "--cpus",
+                    "4",
+                    "--memory",
+                    "1G",
+                    "--balloon",
+                    "2M",
+                ],
                 "PUT /api/v1/vm.resize HTTP/1.1",
                 Some(
                     serde_json::json!({"desired_vcpus": 4, "desired_ram": 1073741824u64, "desired_balloon": 2097152}),
@@ -1199,12 +1341,16 @@ mod tests {
             (
                 vec!["resize-disk", "--disk", "disk0", "--size", "2G"],
                 "PUT /api/v1/vm.resize-disk HTTP/1.1",
-                Some(serde_json::json!({"id": "disk0", "desired_size": 2147483648u64})),
+                Some(
+                    serde_json::json!({"id": "disk0", "desired_size": 2147483648u64}),
+                ),
             ),
             (
                 vec!["resize-zone", "--id", "zone0", "--size", "1G"],
                 "PUT /api/v1/vm.resize-zone HTTP/1.1",
-                Some(serde_json::json!({"id": "zone0", "desired_ram": 1073741824u64})),
+                Some(
+                    serde_json::json!({"id": "zone0", "desired_ram": 1073741824u64}),
+                ),
             ),
             (
                 vec!["snapshot", "file:///tmp/snapshot"],
@@ -1223,8 +1369,8 @@ mod tests {
         ] {
             let cli = Cli::try_parse_from(iter::once("ch-remote").chain(args))
                 .expect("the command should parse");
-            let (mut client, mut server) =
-                UnixStream::pair().expect("the local socket pair should be created");
+            let (mut client, mut server) = UnixStream::pair()
+                .expect("the local socket pair should be created");
             client
                 .set_read_timeout(Some(Duration::from_secs(1)))
                 .expect("the read timeout should be set");
@@ -1237,16 +1383,17 @@ mod tests {
                 .expect("the command should accept the successful response");
             drop(client);
             let mut request = String::new();
-            server
-                .read_to_string(&mut request)
-                .expect("the request should be readable after the client closes");
+            server.read_to_string(&mut request).expect(
+                "the request should be readable after the client closes",
+            );
             let (headers, actual_body) = request
                 .split_once("\r\n\r\n")
                 .expect("the request should contain a header terminator");
             assert_eq!(headers.lines().next(), Some(request_line));
             if let Some(body) = body {
                 let actual: serde_json::Value =
-                    serde_json::from_str(actual_body).expect("the request body should be JSON");
+                    serde_json::from_str(actual_body)
+                        .expect("the request body should be JSON");
                 assert_eq!(actual, body);
             } else {
                 assert!(actual_body.is_empty());

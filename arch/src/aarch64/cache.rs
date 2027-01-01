@@ -6,9 +6,11 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the THIRD-PARTY file.
 
+use std::fs;
+use std::io;
 use std::num::ParseIntError;
-use std::path::{Path, PathBuf};
-use std::{fs, io};
+use std::path::Path;
+use std::path::PathBuf;
 
 use log::warn;
 use thiserror::Error;
@@ -61,7 +63,8 @@ pub enum CacheLevel {
 /// NOTE: cache size file directory example,
 /// "/sys/devices/system/cpu/cpu0/cache/index0/size".
 pub fn get_cache_size(cache_level: CacheLevel) -> Result<u32, Error> {
-    let mut file_directory: String = "/sys/devices/system/cpu/cpu0/cache".to_string();
+    let mut file_directory: String =
+        "/sys/devices/system/cpu/cpu0/cache".to_string();
     match cache_level {
         CacheLevel::L1D => file_directory += "/index0/size",
         CacheLevel::L1I => file_directory += "/index1/size",
@@ -94,8 +97,11 @@ pub fn get_cache_size(cache_level: CacheLevel) -> Result<u32, Error> {
 
 /// NOTE: coherency_line_size file directory example,
 /// "/sys/devices/system/cpu/cpu0/cache/index0/coherency_line_size".
-pub fn get_cache_coherency_line_size(cache_level: CacheLevel) -> Result<u32, Error> {
-    let mut file_directory: String = "/sys/devices/system/cpu/cpu0/cache".to_string();
+pub fn get_cache_coherency_line_size(
+    cache_level: CacheLevel,
+) -> Result<u32, Error> {
+    let mut file_directory: String =
+        "/sys/devices/system/cpu/cpu0/cache".to_string();
     match cache_level {
         CacheLevel::L1D => file_directory += "/index0/coherency_line_size",
         CacheLevel::L1I => file_directory += "/index1/coherency_line_size",
@@ -114,7 +120,8 @@ pub fn get_cache_coherency_line_size(cache_level: CacheLevel) -> Result<u32, Err
 /// NOTE: number_of_sets file directory example,
 /// "/sys/devices/system/cpu/cpu0/cache/index0/number_of_sets".
 pub fn get_cache_number_of_sets(cache_level: CacheLevel) -> Result<u32, Error> {
-    let mut file_directory: String = "/sys/devices/system/cpu/cpu0/cache".to_string();
+    let mut file_directory: String =
+        "/sys/devices/system/cpu/cpu0/cache".to_string();
     match cache_level {
         CacheLevel::L1D => file_directory += "/index0/number_of_sets",
         CacheLevel::L1I => file_directory += "/index1/number_of_sets",
@@ -133,7 +140,8 @@ pub fn get_cache_number_of_sets(cache_level: CacheLevel) -> Result<u32, Error> {
 /// NOTE: shared_cpu_list file directory example,
 /// "/sys/devices/system/cpu/cpu0/cache/index0/shared_cpu_list".
 pub fn get_cache_shared(cache_level: CacheLevel) -> Result<bool, Error> {
-    let mut file_directory: String = "/sys/devices/system/cpu/cpu0/cache".to_string();
+    let mut file_directory: String =
+        "/sys/devices/system/cpu/cpu0/cache".to_string();
     let mut result = true;
 
     match cache_level {

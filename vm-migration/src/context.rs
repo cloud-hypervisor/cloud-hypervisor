@@ -11,8 +11,10 @@
 //! - [`MemoryMigrationContext`]
 
 use std::fmt;
-use std::fmt::{Display, Formatter};
-use std::time::{Duration, Instant};
+use std::fmt::Display;
+use std::fmt::Formatter;
+use std::time::Duration;
+use std::time::Instant;
 
 use thiserror::Error;
 
@@ -28,19 +30,21 @@ use crate::protocol::MemoryRangeTable;
 /// This metric is only relevant for the migration of running VMs.
 #[derive(Debug, PartialEq)]
 pub struct DowntimeContext {
-    /// The effective downtime Cloud Hypervisor observed (from the migration sender).
+    /// The effective downtime Cloud Hypervisor observed (from the migration
+    /// sender).
     ///
     /// This is roughly the sum of all the other durations.
     pub effective_downtime: Duration,
     /// The time of the final memory iteration.
     pub final_memory_iteration_dur: Duration,
-    /// The time needed to aggregate the final VM state (i.e., snapshotting it).
+    /// The time needed to aggregate the final VM state (i.e., snapshotting
+    /// it).
     pub state_dur: Duration,
-    /// The time needed to send the final VM state including deserializing it on
-    /// the destination
+    /// The time needed to send the final VM state including deserializing it
+    /// on the destination
     pub send_state_dur: Duration,
-    /// The time of the completion request. This includes resuming the VM (if it
-    /// was running before the migration).
+    /// The time of the completion request. This includes resuming the VM (if
+    /// it was running before the migration).
     pub complete_dur: Duration,
 }
 
@@ -87,7 +91,9 @@ impl CompletedMigrationContext {
             migration_dur,
             downtime_ctx: DowntimeContext {
                 effective_downtime,
-                final_memory_iteration_dur: memory_ctx.iteration_duration.unwrap_or_default(),
+                final_memory_iteration_dur: memory_ctx
+                    .iteration_duration
+                    .unwrap_or_default(),
                 state_dur,
                 send_state_dur,
                 complete_dur,
@@ -101,7 +107,9 @@ impl CompletedMigrationContext {
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
 pub enum MigrationContextError {
     /// The memory migration context was not finalized before transition.
-    #[error("Memory migration context should be finalized before pausing the VM")]
+    #[error(
+        "Memory migration context should be finalized before pausing the VM"
+    )]
     MemoryContextNotFinalized,
     /// The transition to `VmPaused` was attempted from an invalid state.
     #[error("Memory migration should only advance from the Begin state")]
@@ -184,7 +192,8 @@ impl OngoingMigrationContext {
         send_state_dur: Duration,
         complete_dur: Duration,
     ) -> Result<CompletedMigrationContext, MigrationContextError> {
-        let (migration_begin, downtime_begin, finalized_memory_ctx) = match self {
+        let (migration_begin, downtime_begin, finalized_memory_ctx) = match self
+        {
             Self::VmPaused {
                 migration_begin,
                 downtime_begin,
@@ -315,8 +324,9 @@ impl MemoryMigrationContext {
             // Only happens on the very first iteration
             None
         } else {
-            let calculated_downtime_s =
-                self.current_iteration_total_bytes as f64 / (self.bandwidth_bytes_per_second);
+            let calculated_downtime_s = self.current_iteration_total_bytes
+                as f64
+                / (self.bandwidth_bytes_per_second);
             Some(Duration::from_secs_f64(calculated_downtime_s))
         }
     }
@@ -342,8 +352,10 @@ impl MemoryMigrationContext {
         self.transfer_begin = transfer_begin;
         self.transfer_duration = Some(transfer_duration);
         self.total_sent_bytes += self.current_iteration_total_bytes;
-        self.bandwidth_bytes_per_second =
-            Self::calculate_bandwidth(self.current_iteration_total_bytes, transfer_duration);
+        self.bandwidth_bytes_per_second = Self::calculate_bandwidth(
+            self.current_iteration_total_bytes,
+            transfer_duration,
+        );
 
         // We might have a few operations after that before the loop starts
         // (e.g., logging) again, but practically, this is negligible for this
@@ -414,7 +426,8 @@ impl Default for MemoryMigrationContext {
     }
 }
 
-// The display format must be a compact one-liner to enable concise log messages per iteration.
+// The display format must be a compact one-liner to enable concise log messages
+// per iteration.
 impl Display for MemoryMigrationContext {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let curr_mib = self.current_iteration_total_bytes.div_ceil(1024 * 1024);
@@ -434,10 +447,12 @@ impl Display for MemoryMigrationContext {
         let avg_bw_mib_s = self.average_bandwidth() / 1024.0 / 1024.0;
 
         // Transfer duration and iteration overhead
-        let transfer_s = self.transfer_duration.map_or(0.0, |d| d.as_secs_f64());
+        let transfer_s =
+            self.transfer_duration.map_or(0.0, |d| d.as_secs_f64());
         let iteration_overhead_ms = self.iteration_overhead().as_millis();
 
-        let est_downtime_ms = self.estimated_downtime.map_or(0, |d| d.as_millis());
+        let est_downtime_ms =
+            self.estimated_downtime.map_or(0, |d| d.as_millis());
 
         write!(
             f,
@@ -504,7 +519,10 @@ mod tests {
                 )
                 .expect("migration context should finalize after memory migration completed");
 
-            assert_eq!(completed.downtime_ctx.state_dur, Duration::from_millis(1));
+            assert_eq!(
+                completed.downtime_ctx.state_dur,
+                Duration::from_millis(1)
+            );
             assert_eq!(
                 completed.downtime_ctx.send_state_dur,
                 Duration::from_millis(2)
@@ -513,7 +531,10 @@ mod tests {
                 completed.downtime_ctx.complete_dur,
                 Duration::from_millis(3)
             );
-            assert!(completed.downtime_ctx.effective_downtime >= Duration::from_millis(10));
+            assert!(
+                completed.downtime_ctx.effective_downtime
+                    >= Duration::from_millis(10)
+            );
             assert!(completed.migration_dur > Duration::ZERO);
             assert!(completed.memory_ctx.migration_duration.is_some());
         }
@@ -531,7 +552,8 @@ mod tests {
     /// Tests for [`MemoryMigrationContext`].
     mod memory_migration_ctx_tests {
         use std::assert_matches;
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
+        use std::time::Instant;
 
         use super::*;
         use crate::protocol::MemoryRange;
@@ -564,18 +586,22 @@ mod tests {
         }
 
         impl Scenario {
-            /// We use a fixed point in the past so all offsets are in the past too,
-            /// meaning elapsed() calls in the code under test will be >= our durations.
+            /// We use a fixed point in the past so all offsets are in the past
+            /// too, meaning elapsed() calls in the code under test
+            /// will be >= our durations.
             const FIXPOINT_PAST: Duration = Duration::from_secs(10);
 
             fn new() -> Self {
-                // Use a fixed point in the past so all offsets are in the past too,
-                // meaning elapsed() calls in the code under test will be >= our durations.
+                // Use a fixed point in the past so all offsets are in the past
+                // too, meaning elapsed() calls in the code
+                // under test will be >= our durations.
                 let migration_begin = Instant::now() - Self::FIXPOINT_PAST;
                 Self {
                     migration_begin,
-                    iteration_begin: migration_begin + Duration::from_millis(1000),
-                    transfer_begin: migration_begin + Duration::from_millis(1100),
+                    iteration_begin: migration_begin
+                        + Duration::from_millis(1000),
+                    transfer_begin: migration_begin
+                        + Duration::from_millis(1100),
                     transfer_duration: Duration::from_millis(900),
                 }
             }
@@ -593,7 +619,10 @@ mod tests {
             let s = Scenario::new();
             let mut ctx = s.make_ctx();
 
-            ctx.update_metrics_before_transfer(s.iteration_begin, &make_table(4096));
+            ctx.update_metrics_before_transfer(
+                s.iteration_begin,
+                &make_table(4096),
+            );
 
             assert_eq!(ctx.iteration_begin, s.iteration_begin);
             assert_eq!(ctx.current_iteration_total_bytes, 4096);
@@ -605,16 +634,25 @@ mod tests {
             let mut ctx = s.make_ctx();
 
             // Empty table -> zero downtime regardless of bandwidth
-            ctx.update_metrics_before_transfer(s.iteration_begin, &make_table(0));
+            ctx.update_metrics_before_transfer(
+                s.iteration_begin,
+                &make_table(0),
+            );
             assert_eq!(ctx.estimated_downtime, Some(Duration::ZERO));
 
             // No bandwidth yet -> None
-            ctx.update_metrics_before_transfer(s.iteration_begin, &make_table(1024));
+            ctx.update_metrics_before_transfer(
+                s.iteration_begin,
+                &make_table(1024),
+            );
             assert_eq!(ctx.estimated_downtime, None);
 
             // 1024 B/s, 1024 bytes -> 1s
             ctx.bandwidth_bytes_per_second = 1024.0;
-            ctx.update_metrics_before_transfer(s.iteration_begin, &make_table(1024));
+            ctx.update_metrics_before_transfer(
+                s.iteration_begin,
+                &make_table(1024),
+            );
             assert_eq!(ctx.estimated_downtime, Some(Duration::from_secs(1)));
         }
 
@@ -623,17 +661,27 @@ mod tests {
             let s = Scenario::new();
             let mut ctx = s.make_ctx();
 
-            ctx.update_metrics_before_transfer(s.iteration_begin, &make_table(1024));
-            ctx.update_metrics_after_transfer(s.transfer_begin, s.transfer_duration);
+            ctx.update_metrics_before_transfer(
+                s.iteration_begin,
+                &make_table(1024),
+            );
+            ctx.update_metrics_after_transfer(
+                s.transfer_begin,
+                s.transfer_duration,
+            );
 
             assert_eq!(ctx.transfer_begin, s.transfer_begin);
             assert_eq!(ctx.transfer_duration, Some(s.transfer_duration));
             // 1024 bytes / 0.9s
             assert_eq!(ctx.bandwidth_bytes_per_second, 1024.0 / 0.9);
-            // iteration_duration = time from iteration_begin until now (>= transfer_duration)
+            // iteration_duration = time from iteration_begin until now (>=
+            // transfer_duration)
             assert!(ctx.iteration_duration.unwrap() >= s.transfer_duration);
             // Zero transfer_duration -> bandwidth is 0.0, no division by zero
-            ctx.update_metrics_before_transfer(s.iteration_begin, &make_table(1024));
+            ctx.update_metrics_before_transfer(
+                s.iteration_begin,
+                &make_table(1024),
+            );
             ctx.update_metrics_after_transfer(s.transfer_begin, Duration::ZERO);
             assert_eq!(ctx.bandwidth_bytes_per_second, 0.0);
 
@@ -649,15 +697,27 @@ mod tests {
             let mut ctx = s.make_ctx();
 
             // Iteration 0: no bandwidth yet -> downtime is None
-            ctx.update_metrics_before_transfer(s.iteration_begin, &make_table(1024));
+            ctx.update_metrics_before_transfer(
+                s.iteration_begin,
+                &make_table(1024),
+            );
             assert_eq!(ctx.estimated_downtime, None);
-            ctx.update_metrics_after_transfer(s.transfer_begin, s.transfer_duration);
+            ctx.update_metrics_after_transfer(
+                s.transfer_begin,
+                s.transfer_duration,
+            );
             assert_eq!(ctx.total_sent_bytes, 1024);
 
             // Iteration 1: bandwidth now known -> downtime is Some
-            ctx.update_metrics_before_transfer(s.iteration_begin, &make_table(2048));
+            ctx.update_metrics_before_transfer(
+                s.iteration_begin,
+                &make_table(2048),
+            );
             assert!(ctx.estimated_downtime.is_some());
-            ctx.update_metrics_after_transfer(s.transfer_begin, s.transfer_duration);
+            ctx.update_metrics_after_transfer(
+                s.transfer_begin,
+                s.transfer_duration,
+            );
             assert_eq!(ctx.total_sent_bytes, 1024 + 2048);
 
             // Check finalize() sets migration duration
@@ -667,22 +727,34 @@ mod tests {
         }
 
         #[test]
-        /// The display format is specifically crafted to be very insightful in logs.
-        /// Therefore, we have a dedicated test for that format.
+        /// The display format is specifically crafted to be very insightful in
+        /// logs. Therefore, we have a dedicated test for that format.
         fn display_format() {
             let s = Scenario::new();
             let mut ctx = s.make_ctx();
 
             // Iteration 0: 1 MiB in 1s
-            ctx.update_metrics_before_transfer(s.iteration_begin, &make_table(1024 * 1024));
-            ctx.update_metrics_after_transfer(s.transfer_begin, Duration::from_secs(1));
+            ctx.update_metrics_before_transfer(
+                s.iteration_begin,
+                &make_table(1024 * 1024),
+            );
+            ctx.update_metrics_after_transfer(
+                s.transfer_begin,
+                Duration::from_secs(1),
+            );
             ctx.iteration += 1;
 
             // Iteration 1: 512 KiB in 1s; fix iteration_duration and
             // migration_duration so overhead, elapsed, and avg_bw are
             // deterministic and immune to wall-clock jitter.
-            ctx.update_metrics_before_transfer(s.iteration_begin, &make_table(512 * 1024));
-            ctx.update_metrics_after_transfer(s.transfer_begin, Duration::from_secs(1));
+            ctx.update_metrics_before_transfer(
+                s.iteration_begin,
+                &make_table(512 * 1024),
+            );
+            ctx.update_metrics_after_transfer(
+                s.transfer_begin,
+                Duration::from_secs(1),
+            );
 
             ctx.iteration_duration = Some(Duration::from_secs(9));
             ctx.migration_duration = Some(Duration::from_secs(2));
@@ -697,7 +769,10 @@ mod tests {
             // Since this is at least 10s, we never face timing issues in CI!
             ctx.finalize();
             let out2 = ctx.to_string();
-            assert_ne!(out2, out, "elapsed time should have changed! is={out2}");
+            assert_ne!(
+                out2, out,
+                "elapsed time should have changed! is={out2}"
+            );
         }
     }
 }

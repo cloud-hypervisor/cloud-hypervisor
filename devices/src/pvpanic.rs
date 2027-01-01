@@ -5,18 +5,32 @@
 
 use std::any::Any;
 use std::result;
-use std::sync::{Arc, Barrier};
+use std::sync::Arc;
+use std::sync::Barrier;
 
 use event_monitor::event;
-use log::{debug, info};
-use pci::{
-    PCI_CONFIGURATION_ID, PciBarConfiguration, PciBarPrefetchable, PciBarRegionType, PciBdf,
-    PciClassCode, PciConfiguration, PciDevice, PciDeviceError, PciSubclass, UNASSIGNED_BAR_ADDRESS,
-};
-use serde::{Deserialize, Serialize};
+use log::debug;
+use log::info;
+use pci::PCI_CONFIGURATION_ID;
+use pci::PciBarConfiguration;
+use pci::PciBarPrefetchable;
+use pci::PciBarRegionType;
+use pci::PciBdf;
+use pci::PciClassCode;
+use pci::PciConfiguration;
+use pci::PciDevice;
+use pci::PciDeviceError;
+use pci::PciSubclass;
+use pci::UNASSIGNED_BAR_ADDRESS;
+use serde::Deserialize;
+use serde::Serialize;
 use thiserror::Error;
 use vm_device::Resource;
-use vm_migration::{ComponentError, Migratable, Pausable, Snapshot, Snapshottable};
+use vm_migration::ComponentError;
+use vm_migration::Migratable;
+use vm_migration::Pausable;
+use vm_migration::Snapshot;
+use vm_migration::Snapshottable;
 
 const PVPANIC_VENDOR_ID: u16 = 0x1b36;
 const PVPANIC_DEVICE_ID: u16 = 0x0011;
@@ -64,9 +78,14 @@ pub struct PvPanicDeviceState {
 }
 
 impl PvPanicDevice {
-    pub fn new(id: String, bdf: PciBdf, snapshot: Option<&Snapshot>) -> Result<Self, PvPanicError> {
-        let pci_configuration_state = vm_migration::state_from_id(snapshot, PCI_CONFIGURATION_ID)
-            .map_err(PvPanicError::RetrievePciConfigurationState)?;
+    pub fn new(
+        id: String,
+        bdf: PciBdf,
+        snapshot: Option<&Snapshot>,
+    ) -> Result<Self, PvPanicError> {
+        let pci_configuration_state =
+            vm_migration::state_from_id(snapshot, PCI_CONFIGURATION_ID)
+                .map_err(PvPanicError::RetrievePciConfigurationState)?;
 
         let configuration = PciConfiguration::new(
             PVPANIC_VENDOR_ID,
@@ -146,7 +165,8 @@ impl PciDevice for PvPanicDevice {
         let mut bars = Vec::new();
         let region_type = PciBarRegionType::Memory32BitRegion;
         let bar_id = 0;
-        let mut region_size = PVPANIC_DEVICE_MMIO_SIZE.max(PCI_BAR_REGION_SIZE_MIN);
+        let mut region_size =
+            PVPANIC_DEVICE_MMIO_SIZE.max(PCI_BAR_REGION_SIZE_MIN);
         let restoring = resources.is_some();
 
         let mut bar_address = None;
@@ -177,9 +197,9 @@ impl PciDevice for PvPanicDevice {
 
         debug!("pvpanic bar address 0x{bar_address:x}");
         if !restoring {
-            self.configuration
-                .add_pci_bar(&bar)
-                .map_err(|e| PciDeviceError::IoRegistrationFailed(bar_address, e))?;
+            self.configuration.add_pci_bar(&bar).map_err(|e| {
+                PciDeviceError::IoRegistrationFailed(bar_address, e)
+            })?;
         }
 
         bars.push(bar);
@@ -195,7 +215,12 @@ impl PciDevice for PvPanicDevice {
         data[0] = self.events;
     }
 
-    fn write_bar(&mut self, _bar_idx: usize, _offset: u64, data: &[u8]) -> Option<Arc<Barrier>> {
+    fn write_bar(
+        &mut self,
+        _bar_idx: usize,
+        _offset: u64,
+        data: &[u8],
+    ) -> Option<Arc<Barrier>> {
         if data.len() != 1 {
             debug!("Invalid sized write of pvpanic register: {}", data.len());
             return None;
@@ -230,7 +255,10 @@ impl Snapshottable for PvPanicDevice {
         let mut snapshot = Snapshot::new_from_state(&self.state())?;
 
         // Snapshot PciConfiguration
-        snapshot.add_snapshot(self.configuration.id(), self.configuration.snapshot()?);
+        snapshot.add_snapshot(
+            self.configuration.id(),
+            self.configuration.snapshot()?,
+        );
 
         Ok(snapshot)
     }

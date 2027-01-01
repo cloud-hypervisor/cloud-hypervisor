@@ -6,15 +6,23 @@
 
 use std::env;
 
-use block::{BLKDISCARD, BLKZEROOUT};
+use block::BLKDISCARD;
+use block::BLKZEROOUT;
 #[cfg(feature = "mshv")]
 use hypervisor::mshv::mshv_ioctls::MSHV_SET_GUEST_MEMORY;
-use libc::{FIONBIO, TIOCGWINSZ, TUNSETOFFLOAD, TUNSETQUEUE};
-use seccompiler::SeccompCmpOp::{Eq, MaskedEq};
-use seccompiler::{
-    BpfProgram, Error, SeccompAction, SeccompCmpArgLen as ArgLen, SeccompCondition as Cond,
-    SeccompFilter, SeccompRule,
-};
+use libc::FIONBIO;
+use libc::TIOCGWINSZ;
+use libc::TUNSETOFFLOAD;
+use libc::TUNSETQUEUE;
+use seccompiler::BpfProgram;
+use seccompiler::Error;
+use seccompiler::SeccompAction;
+use seccompiler::SeccompCmpArgLen as ArgLen;
+use seccompiler::SeccompCmpOp::Eq;
+use seccompiler::SeccompCmpOp::MaskedEq;
+use seccompiler::SeccompCondition as Cond;
+use seccompiler::SeccompFilter;
+use seccompiler::SeccompRule;
 
 #[derive(Clone, Copy)]
 pub enum Thread {
@@ -37,8 +45,9 @@ pub enum Thread {
     VirtioWatchdog,
 }
 
-/// Shorthand for chaining `SeccompCondition`s with the `and` operator  in a `SeccompRule`.
-/// The rule will take the `Allow` action if _all_ the conditions are true.
+/// Shorthand for chaining `SeccompCondition`s with the `and` operator  in a
+/// `SeccompRule`. The rule will take the `Allow` action if _all_ the conditions
+/// are true.
 ///
 /// [`SeccompCondition`]: struct.SeccompCondition.html
 /// [`SeccompRule`]: struct.SeccompRule.html
@@ -46,7 +55,8 @@ macro_rules! and {
     ($($x:expr),*) => (SeccompRule::new(vec![$($x),*]).unwrap())
 }
 
-/// Shorthand for chaining `SeccompRule`s with the `or` operator in a `SeccompFilter`.
+/// Shorthand for chaining `SeccompRule`s with the `or` operator in a
+/// `SeccompFilter`.
 ///
 /// [`SeccompFilter`]: struct.SeccompFilter.html
 /// [`SeccompRule`]: struct.SeccompRule.html
@@ -112,7 +122,10 @@ fn create_virtio_mem_ioctl_seccomp_rule() -> Vec<SeccompRule> {
         and![Cond::new(1, ArgLen::Dword, Eq, IOMMU_IOAS_MAP).unwrap()],
         and![Cond::new(1, ArgLen::Dword, Eq, IOMMU_IOAS_UNMAP).unwrap()],
         #[cfg(feature = "kvm")]
-        and![Cond::new(1, ArgLen::Dword, Eq, KVM_SET_USER_MEMORY_REGION2).unwrap()],
+        and![
+            Cond::new(1, ArgLen::Dword, Eq, KVM_SET_USER_MEMORY_REGION2)
+                .unwrap()
+        ],
         #[cfg(feature = "mshv")]
         and![Cond::new(1, ArgLen::Dword, Eq, MSHV_SET_GUEST_MEMORY()).unwrap()],
     ]
@@ -338,8 +351,10 @@ fn virtio_vsock_thread_rules() -> Vec<(i64, Vec<SeccompRule>)> {
             libc::SYS_setsockopt,
             vec![
                 SeccompRule::new(vec![
-                    Cond::new(1, ArgLen::Dword, Eq, libc::SOL_SOCKET as u64).unwrap(),
-                    Cond::new(2, ArgLen::Dword, Eq, libc::SO_PASSCRED as u64).unwrap(),
+                    Cond::new(1, ArgLen::Dword, Eq, libc::SOL_SOCKET as u64)
+                        .unwrap(),
+                    Cond::new(2, ArgLen::Dword, Eq, libc::SO_PASSCRED as u64)
+                        .unwrap(),
                 ])
                 .unwrap(),
             ],
@@ -374,7 +389,9 @@ fn get_seccomp_rules(thread_type: Thread) -> Vec<(i64, Vec<SeccompRule>)> {
         Thread::VirtioRtc => virtio_rtc_thread_rules(),
         Thread::VirtioVhostBlock => virtio_vhost_block_thread_rules(),
         Thread::VirtioVhostFs => virtio_vhost_fs_thread_rules(),
-        Thread::VirtioGenericVhostUser => virtio_generic_vhost_user_thread_rules(),
+        Thread::VirtioGenericVhostUser => {
+            virtio_generic_vhost_user_thread_rules()
+        }
         Thread::VirtioVhostNet => virtio_vhost_net_thread_rules(),
         Thread::VirtioVhostNetCtl => virtio_vhost_net_ctl_thread_rules(),
         Thread::VirtioVsock => virtio_vsock_thread_rules(),

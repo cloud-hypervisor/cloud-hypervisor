@@ -4,28 +4,42 @@
 //
 
 use std::fs::File;
+use std::io;
 use std::io::Read;
 use std::os::fd::OwnedFd;
-use std::os::unix::io::{AsRawFd, FromRawFd, RawFd};
+use std::os::unix::io::AsRawFd;
+use std::os::unix::io::FromRawFd;
+use std::os::unix::io::RawFd;
+use std::panic;
 use std::panic::AssertUnwindSafe;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::{io, panic, result, thread, time};
+use std::result;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+use std::thread;
+use std::time;
 
 #[cfg(target_arch = "aarch64")]
 use devices::legacy::Pl011;
 #[cfg(any(target_arch = "x86_64", target_arch = "riscv64"))]
 use devices::legacy::Serial;
 use libc::EFD_NONBLOCK;
-use log::{error, info, warn};
-use seccompiler::{SeccompAction, apply_filter};
-use serial_buffer::{SerialBuffer, SocketConsole, TeeWriter};
+use log::error;
+use log::info;
+use log::warn;
+use seccompiler::SeccompAction;
+use seccompiler::apply_filter;
+use serial_buffer::SerialBuffer;
+use serial_buffer::SocketConsole;
+use serial_buffer::TeeWriter;
 use thiserror::Error;
 use vmm_sys_util::errno;
 use vmm_sys_util::eventfd::EventFd;
 
 use crate::console_devices::ConsoleTransport;
-use crate::seccomp_filters::{Thread, get_seccomp_filter};
+use crate::seccomp_filters::Thread;
+use crate::seccomp_filters::get_seccomp_filter;
 
 #[derive(Debug, Error)]
 pub enum Error {
@@ -123,7 +137,8 @@ pub(crate) struct SerialManager {
 
 impl SerialManager {
     pub(crate) fn new(
-        #[cfg(any(target_arch = "x86_64", target_arch = "riscv64"))] serial: Arc<Mutex<Serial>>,
+        #[cfg(any(target_arch = "x86_64", target_arch = "riscv64"))]
+        serial: Arc<Mutex<Serial>>,
         #[cfg(target_arch = "aarch64")] serial: Arc<Mutex<Pl011>>,
         mut transport: ConsoleTransport,
         tee: Option<Box<dyn io::Write + Send>>,
@@ -137,7 +152,10 @@ impl SerialManager {
             epoll_fd.as_raw_fd(),
             epoll::ControlOptions::EPOLL_CTL_ADD,
             kill_evt.as_raw_fd(),
-            epoll::Event::new(epoll::Events::EPOLLIN, EpollDispatch::Kill as u64),
+            epoll::Event::new(
+                epoll::Events::EPOLLIN,
+                EpollDispatch::Kill as u64,
+            ),
         )
         .map_err(Error::Epoll)?;
 
@@ -181,12 +199,16 @@ impl SerialManager {
             _ => return Ok(None),
         };
 
-        let in_buffer_empty_evt = EventFd::new(EFD_NONBLOCK).map_err(Error::EventFd)?;
+        let in_buffer_empty_evt =
+            EventFd::new(EFD_NONBLOCK).map_err(Error::EventFd)?;
         epoll::ctl(
             epoll_fd.as_raw_fd(),
             epoll::ControlOptions::EPOLL_CTL_ADD,
             in_buffer_empty_evt.as_raw_fd(),
-            epoll::Event::new(epoll::Events::EPOLLIN, EpollDispatch::InBufferEmpty as u64),
+            epoll::Event::new(
+                epoll::Events::EPOLLIN,
+                EpollDispatch::InBufferEmpty as u64,
+            ),
         )
         .map_err(Error::Epoll)?;
         if let Some((in_fd, in_event)) = in_registration {
@@ -210,8 +232,9 @@ impl SerialManager {
                 Some(Box::new(buffer))
             }
             ConsoleTransport::Socket(_) | ConsoleTransport::TcpListen(_) => {
-                // Install the persistent buffer as the device's sink so output produced
-                // before the first client connects is captured rather than dropped.
+                // Install the persistent buffer as the device's sink so output
+                // produced before the first client connects is
+                // captured rather than dropped.
                 let console = SocketConsole::new();
                 let out = console.out_sink();
                 socket_console = Some(console);
@@ -222,8 +245,9 @@ impl SerialManager {
 
         {
             let mut serial = serial.lock().unwrap();
-            serial
-                .set_in_buffer_empty_evt(in_buffer_empty_evt.try_clone().map_err(Error::EventFd)?);
+            serial.set_in_buffer_empty_evt(
+                in_buffer_empty_evt.try_clone().map_err(Error::EventFd)?,
+            );
             if out.is_some() {
                 serial.set_out(TeeWriter::combine(out, tee));
             }
@@ -249,7 +273,9 @@ impl SerialManager {
             ConsoleTransport::Socket(_) | ConsoleTransport::TcpListen(_) => {
                 socket_console.and_then(|c| c.client_fd())
             }
-            ConsoleTransport::Pty(file) | ConsoleTransport::Tty(file) => Some(file.as_raw_fd()),
+            ConsoleTransport::Pty(file) | ConsoleTransport::Tty(file) => {
+                Some(file.as_raw_fd())
+            }
             _ => None,
         }
     }
@@ -259,7 +285,8 @@ impl SerialManager {
     // after the connection happened, and if that's the case it flushes
     // all output from the serial to the PTY. Otherwise, it's a no-op.
     fn trigger_pty_flush(
-        #[cfg(any(target_arch = "x86_64", target_arch = "riscv64"))] serial: &Arc<Mutex<Serial>>,
+        #[cfg(any(target_arch = "x86_64", target_arch = "riscv64"))]
+        serial: &Arc<Mutex<Serial>>,
         #[cfg(target_arch = "aarch64")] serial: &Arc<Mutex<Pl011>>,
         pty_write_out: Option<&Arc<AtomicBool>>,
     ) -> Result<()> {
@@ -291,8 +318,9 @@ impl SerialManager {
             return Ok(());
         }
 
-        let seccomp_filter = get_seccomp_filter(seccomp_action, Thread::SerialManager, None)
-            .map_err(Error::CreateSeccompFilter)?;
+        let seccomp_filter =
+            get_seccomp_filter(seccomp_action, Thread::SerialManager, None)
+                .map_err(Error::CreateSeccompFilter)?;
 
         let epoll_fd = self.epoll_fd.try_clone().map_err(Error::Epoll)?;
         let transport = self.transport.clone();

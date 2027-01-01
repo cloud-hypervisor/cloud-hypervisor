@@ -7,51 +7,93 @@ mod logger;
 #[cfg(test)]
 mod test_util;
 
-use std::fs::{self, File};
-use std::os::unix::io::{AsRawFd, FromRawFd, RawFd};
-use std::path::{Path, PathBuf};
+use std::cmp;
+use std::env;
+use std::fs::File;
+use std::fs::{self};
+use std::io;
+use std::num;
+use std::os::unix::io::AsRawFd;
+use std::os::unix::io::FromRawFd;
+use std::os::unix::io::RawFd;
+use std::path::Path;
+use std::path::PathBuf;
+use std::process;
 use std::ptr::from_ref;
 use std::sync::mpsc::channel;
-use std::{cmp, env, io, num, process};
 
-use clap::{ArgAction, ArgGroup, Parser, ValueEnum};
+use clap::ArgAction;
+use clap::ArgGroup;
+use clap::Parser;
+use clap::ValueEnum;
 use event_monitor::event;
 use libc::EFD_NONBLOCK;
-use log::{LevelFilter, info, warn};
+use log::LevelFilter;
+use log::info;
+use log::warn;
 use option_parser::OptionParser;
 use seccompiler::SeccompAction;
 use signal_hook::consts::SIGSYS;
 use signal_hook::low_level;
 use thiserror::Error;
+use vmm::GuestResetAction;
+use vmm::GuestShutdownAction;
+use vmm::api::ApiAction;
 #[cfg(feature = "dbus_api")]
-use vmm::api::dbus::{DBusApiOptions, dbus_api_graceful_shutdown};
+use vmm::api::dbus::DBusApiOptions;
+#[cfg(feature = "dbus_api")]
+use vmm::api::dbus::dbus_api_graceful_shutdown;
 use vmm::api::http::http_api_graceful_shutdown;
-use vmm::api::{self, ApiAction};
-use vmm::config::{self, RestoreConfig, VmParams};
-use vmm::landlock::{Landlock, LandlockError};
-use vmm::seccomp_filters::{Thread, get_seccomp_filter};
+use vmm::api::{self};
+use vmm::config::RestoreConfig;
+use vmm::config::VmParams;
+use vmm::config::{self};
+use vmm::landlock::Landlock;
+use vmm::landlock::LandlockError;
+use vmm::seccomp_filters::Thread;
+use vmm::seccomp_filters::get_seccomp_filter;
 use vmm::vm::Vm;
+use vmm::vm_config;
+use vmm::vm_config::BalloonConfig;
+use vmm::vm_config::ConsoleConfig;
+use vmm::vm_config::CpusConfig;
 #[cfg(target_arch = "x86_64")]
 use vmm::vm_config::DebugConsoleConfig;
+use vmm::vm_config::DeviceConfig;
+use vmm::vm_config::DiskConfig;
+use vmm::vm_config::FsConfig;
 #[cfg(feature = "fw_cfg")]
 use vmm::vm_config::FwCfgConfig;
+use vmm::vm_config::GenericVhostUserConfig;
 #[cfg(feature = "ivshmem")]
 use vmm::vm_config::IvshmemConfig;
-use vmm::vm_config::{
-    BalloonConfig, ConsoleConfig, CpusConfig, DeviceConfig, DiskConfig, FsConfig,
-    GenericVhostUserConfig, LandlockConfig, MemoryConfig, MemoryZoneConfig, NetConfig, NumaConfig,
-    PciSegmentConfig, PlatformConfig, PmemConfig, RateLimiterGroupConfig, RngConfig, RtcConfig,
-    SerialConfig, TpmConfig, UserDeviceConfig, VdpaConfig, VmConfig, VsockConfig,
-};
-use vmm::{GuestResetAction, GuestShutdownAction, vm_config};
+use vmm::vm_config::LandlockConfig;
+use vmm::vm_config::MemoryConfig;
+use vmm::vm_config::MemoryZoneConfig;
+use vmm::vm_config::NetConfig;
+use vmm::vm_config::NumaConfig;
+use vmm::vm_config::PciSegmentConfig;
+use vmm::vm_config::PlatformConfig;
+use vmm::vm_config::PmemConfig;
+use vmm::vm_config::RateLimiterGroupConfig;
+use vmm::vm_config::RngConfig;
+use vmm::vm_config::RtcConfig;
+use vmm::vm_config::SerialConfig;
+use vmm::vm_config::TpmConfig;
+use vmm::vm_config::UserDeviceConfig;
+use vmm::vm_config::VdpaConfig;
+use vmm::vm_config::VmConfig;
+use vmm::vm_config::VsockConfig;
 use vmm_sys_util::errno;
 use vmm_sys_util::eventfd::EventFd;
-use vmm_sys_util::signal::{self, block_signal, register_signal_handler};
+use vmm_sys_util::signal::block_signal;
+use vmm_sys_util::signal::register_signal_handler;
+use vmm_sys_util::signal::{self};
 
 use crate::logger::Logger;
 
-// Linux exposes seccomp's SIGSYS payload via the siginfo_t layout; this struct mirrors the
-// fields we need so the handler can read the syscall and arch.
+// Linux exposes seccomp's SIGSYS payload via the siginfo_t layout; this struct
+// mirrors the fields we need so the handler can read the syscall and arch.
 #[repr(C)]
 struct SeccompSiginfo {
     si_signo: libc::c_int,
@@ -85,7 +127,12 @@ impl SeccompSiginfo {
             }
         }
 
-        fn append_number(buf: &mut [u8], len: &mut usize, mut value: u64, radix: u64) {
+        fn append_number(
+            buf: &mut [u8],
+            len: &mut usize,
+            mut value: u64,
+            radix: u64,
+        ) {
             const DIGITS: &[u8] = b"0123456789abcdef";
 
             let mut digits = [0; 64];
@@ -121,7 +168,11 @@ impl SeccompSiginfo {
     }
 }
 
-extern "C" fn handle_sigsys(_: libc::c_int, info: *mut libc::siginfo_t, _: *mut libc::c_void) {
+extern "C" fn handle_sigsys(
+    _: libc::c_int,
+    info: *mut libc::siginfo_t,
+    _: *mut libc::c_void,
+) {
     // SAFETY: The handler is installed with SA_SIGINFO, so the kernel passes
     // a valid siginfo_t.
     let info = SeccompSiginfo::from_siginfo(unsafe { &*info });
@@ -129,7 +180,11 @@ extern "C" fn handle_sigsys(_: libc::c_int, info: *mut libc::siginfo_t, _: *mut 
     let message = info.format_into(&mut buffer);
     // SAFETY: message points to initialized memory for message.len() bytes.
     unsafe {
-        libc::write(libc::STDERR_FILENO, message.as_ptr().cast(), message.len());
+        libc::write(
+            libc::STDERR_FILENO,
+            message.as_ptr().cast(),
+            message.len(),
+        );
     }
 
     // For SIGSYS this terminates or aborts and does not return.
@@ -149,7 +204,9 @@ enum Error {
     CreateDebugEventFd(#[source] io::Error),
     #[error("Failed to create exit EventFd")]
     CreateExitEventFd(#[source] io::Error),
-    #[error("Failed to open hypervisor interface (is hypervisor interface available?)")]
+    #[error(
+        "Failed to open hypervisor interface (is hypervisor interface available?)"
+    )]
     CreateHypervisor(#[source] hypervisor::HypervisorError),
     #[error("Failed to create main thread seccomp filter")]
     CreateSeccompFilter(#[source] seccompiler::Error),
@@ -671,13 +728,21 @@ impl<'a> From<&'a Cli> for VmParams<'a> {
             kernel: cli.kernel.as_deref(),
             initramfs: cli.initramfs.as_deref(),
             cmdline: cli.cmdline.as_deref(),
-            rate_limit_groups: cli.rate_limit_group.iter().map(String::as_str).collect(),
+            rate_limit_groups: cli
+                .rate_limit_group
+                .iter()
+                .map(String::as_str)
+                .collect(),
             disks: cli.disk.iter().map(String::as_str).collect(),
             net: cli.net.iter().map(String::as_str).collect(),
             rng: &cli.rng,
             balloon: cli.balloon.as_deref(),
             fs: cli.fs.iter().map(String::as_str).collect(),
-            generic_vhost_user: cli.generic_vhost_user.iter().map(String::as_str).collect(),
+            generic_vhost_user: cli
+                .generic_vhost_user
+                .iter()
+                .map(String::as_str)
+                .collect(),
             pmem: cli.pmem.iter().map(String::as_str).collect(),
             serial: &cli.serial,
             console: &cli.console,
@@ -703,7 +768,11 @@ impl<'a> From<&'a Cli> for VmParams<'a> {
             #[cfg(feature = "sev_snp")]
             host_data: cli.host_data.as_deref(),
             landlock_enable: cli.landlock,
-            landlock_rules: cli.landlock_rules.iter().map(String::as_str).collect(),
+            landlock_rules: cli
+                .landlock_rules
+                .iter()
+                .map(String::as_str)
+                .collect(),
             #[cfg(feature = "fw_cfg")]
             fw_cfg_config: cli.fw_cfg_config.as_deref(),
             #[cfg(feature = "ivshmem")]
@@ -712,7 +781,9 @@ impl<'a> From<&'a Cli> for VmParams<'a> {
     }
 }
 
-fn parse_api_socket(cmd_arguments: &Cli) -> Result<(Option<String>, Option<RawFd>), Error> {
+fn parse_api_socket(
+    cmd_arguments: &Cli,
+) -> Result<(Option<String>, Option<RawFd>), Error> {
     if let Some(socket_config) = cmd_arguments.api_socket.as_ref() {
         let mut parser = OptionParser::new();
         parser.add("path").add("fd");
@@ -746,12 +817,16 @@ fn start_vmm(
         || cmd_arguments.firmware.is_some()
         || cmd_arguments.igvm.is_some();
     #[cfg(not(feature = "igvm"))]
-    let payload_present = cmd_arguments.kernel.is_some() || cmd_arguments.firmware.is_some();
+    let payload_present =
+        cmd_arguments.kernel.is_some() || cmd_arguments.firmware.is_some();
 
     let vm_config = if payload_present {
         let vm_params = VmParams::from(cmd_arguments);
         // SAFETY: The CLI transfers inherited FDs before the VMM opens new FDs.
-        Some(unsafe { VmConfig::parse(vm_params) }.map_err(Error::ParsingConfig)?)
+        Some(
+            unsafe { VmConfig::parse(vm_params) }
+                .map_err(Error::ParsingConfig)?,
+        )
     } else {
         None
     };
@@ -759,7 +834,8 @@ fn start_vmm(
         cmd_arguments
             .restore
             .as_ref()
-            // SAFETY: The CLI transfers inherited FDs before the VMM opens new FDs.
+            // SAFETY: The CLI transfers inherited FDs before the VMM opens new
+            // FDs.
             .map(|restore| unsafe { RestoreConfig::parse(restore) })
             .transpose()
             .map_err(Error::ParsingRestore)?
@@ -783,12 +859,12 @@ fn start_vmm(
 
     let log_file: Box<dyn io::Write + Send> =
         if let Some(ref file) = cmd_arguments.log_file.as_ref() {
-            Box::new(
-                File::create(Path::new(file)).map_err(|e| Error::LogFileCreation {
+            Box::new(File::create(Path::new(file)).map_err(|e| {
+                Error::LogFileCreation {
                     path: PathBuf::from(file),
                     source: e,
-                })?,
-            )
+                }
+            })?)
         } else {
             Box::new(io::stderr())
         };
@@ -808,7 +884,9 @@ fn start_vmm(
         if parser.parse_subset(restore).is_ok() {
             for field in fields {
                 if parser.get(field).is_some() {
-                    warn!("The '{field}' option is deprecated; use 'external_fds' instead");
+                    warn!(
+                        "The '{field}' option is deprecated; use 'external_fds' instead"
+                    );
                 }
             }
         }
@@ -819,13 +897,15 @@ fn start_vmm(
     let seccomp_action = SeccompAction::from(cmd_arguments.seccomp);
 
     let (api_request_sender, api_request_receiver) = channel();
-    let api_evt = EventFd::new(EFD_NONBLOCK).map_err(Error::CreateApiEventFd)?;
+    let api_evt =
+        EventFd::new(EFD_NONBLOCK).map_err(Error::CreateApiEventFd)?;
 
     let api_request_sender_clone = api_request_sender.clone();
 
     if seccomp_action == SeccompAction::Trap {
         // handle_sigsys only performs async signal safe operations.
-        register_signal_handler(SIGSYS, handle_sigsys).map_err(Error::RegisterSigsysHandler)?;
+        register_signal_handler(SIGSYS, handle_sigsys)
+            .map_err(Error::RegisterSigsysHandler)?;
     }
 
     // SAFETY: Trivially safe.
@@ -851,8 +931,9 @@ fn start_vmm(
     info!("{} starting", env!("BUILD_VERSION"));
 
     let hypervisor = hypervisor::new().map_err(Error::CreateHypervisor)?;
-    let main_seccomp_filter = get_seccomp_filter(&seccomp_action, Thread::Main, None)
-        .map_err(Error::CreateSeccompFilter)?;
+    let main_seccomp_filter =
+        get_seccomp_filter(&seccomp_action, Thread::Main, None)
+            .map_err(Error::CreateSeccompFilter)?;
 
     #[cfg(feature = "guest_debug")]
     let gdb_socket_path = if let Some(gdb_config) = cmd_arguments.gdb.as_ref() {
@@ -869,11 +950,14 @@ fn start_vmm(
         None
     };
     #[cfg(feature = "guest_debug")]
-    let debug_evt = EventFd::new(EFD_NONBLOCK).map_err(Error::CreateDebugEventFd)?;
+    let debug_evt =
+        EventFd::new(EFD_NONBLOCK).map_err(Error::CreateDebugEventFd)?;
     #[cfg(feature = "guest_debug")]
-    let vm_debug_evt = EventFd::new(EFD_NONBLOCK).map_err(Error::CreateDebugEventFd)?;
+    let vm_debug_evt =
+        EventFd::new(EFD_NONBLOCK).map_err(Error::CreateDebugEventFd)?;
 
-    let exit_evt = EventFd::new(EFD_NONBLOCK).map_err(Error::CreateExitEventFd)?;
+    let exit_evt =
+        EventFd::new(EFD_NONBLOCK).map_err(Error::CreateExitEventFd)?;
     let landlock_enable = cmd_arguments.landlock;
 
     #[allow(unused_mut)]
@@ -902,7 +986,10 @@ fn start_vmm(
                         .create(true)
                         .truncate(true)
                         .open(&path)
-                        .map_err(|e| Error::OpenEventMonitor { path, source: e })?,
+                        .map_err(|e| Error::OpenEventMonitor {
+                            path,
+                            source: e,
+                        })?,
                 ))
             } else {
                 Err(Error::BareEventMonitor)
@@ -910,7 +997,8 @@ fn start_vmm(
         })
         .transpose()?
         .map(|event_monitor_file| {
-            event_monitor::set_monitor(event_monitor_file).map_err(Error::EventMonitorIo)
+            event_monitor::set_monitor(event_monitor_file)
+                .map_err(Error::EventMonitorIo)
         })
         .transpose()?;
 
@@ -924,7 +1012,8 @@ fn start_vmm(
             // if it's not set, create one without file support.
             let mut monitor = match event_monitor.take() {
                 Some(monitor) => monitor,
-                None => event_monitor::set_monitor(None).map_err(Error::EventMonitorIo)?,
+                None => event_monitor::set_monitor(None)
+                    .map_err(Error::EventMonitorIo)?,
             };
             let options = DBusApiOptions {
                 service_name: name.to_string(),
@@ -956,7 +1045,10 @@ fn start_vmm(
     event!("vmm", "starting");
 
     let vmm_thread_handle = vmm::start_vmm_thread(
-        vmm::VmmVersionInfo::new(env!("BUILD_VERSION"), env!("CARGO_PKG_VERSION")),
+        vmm::VmmVersionInfo::new(
+            env!("BUILD_VERSION"),
+            env!("CARGO_PKG_VERSION"),
+        ),
         api_socket_path,
         api_socket_fd,
         #[cfg(feature = "dbus_api")]
@@ -981,7 +1073,8 @@ fn start_vmm(
 
     // Spawn workers first so they do not inherit main's narrower filter.
     if !main_seccomp_filter.is_empty() {
-        seccompiler::apply_filter(&main_seccomp_filter).map_err(Error::ApplySeccompFilter)?;
+        seccompiler::apply_filter(&main_seccomp_filter)
+            .map_err(Error::ApplySeccompFilter)?;
     }
 
     // API endpoints (HTTP, D-Bus) are set up at this point (if API socket is
@@ -1036,7 +1129,8 @@ fn start_vmm(
         .map_err(Error::VmmThread)?;
 
     if let Some(api_handle) = vmm_thread_handle.http_api_handle {
-        http_api_graceful_shutdown(api_handle).map_err(Error::HttpApiShutdown)?;
+        http_api_graceful_shutdown(api_handle)
+            .map_err(Error::HttpApiShutdown)?;
     }
 
     #[cfg(feature = "dbus_api")]
@@ -1146,7 +1240,10 @@ fn main() {
     compile_error!("Feature 'fw_cfg' needs targets 'x86_64' or 'aarch64'");
     #[cfg(all(feature = "igvm", not(any(feature = "kvm", feature = "mshv"))))]
     compile_error!("Feature 'igvm' needs feature 'kvm' or 'mshv'");
-    #[cfg(all(feature = "sev_snp", not(any(feature = "kvm", feature = "mshv"))))]
+    #[cfg(all(
+        feature = "sev_snp",
+        not(any(feature = "kvm", feature = "mshv"))
+    ))]
     compile_error!("Feature 'sev_snp' needs feature 'kvm' or 'mshv'");
 
     #[cfg(feature = "dhat-heap")]
@@ -1166,13 +1263,18 @@ fn main() {
         return;
     }
 
-    let (api_socket_path, api_socket_fd) = match parse_api_socket(&cmd_arguments) {
-        Ok(p) => p,
-        Err(top_error) => {
-            util::cli_print_error_chain(&top_error, "Cloud Hypervisor", |_, _, _| None);
-            process::exit(1);
-        }
-    };
+    let (api_socket_path, api_socket_fd) =
+        match parse_api_socket(&cmd_arguments) {
+            Ok(p) => p,
+            Err(top_error) => {
+                util::cli_print_error_chain(
+                    &top_error,
+                    "Cloud Hypervisor",
+                    |_, _, _| None,
+                );
+                process::exit(1);
+            }
+        };
 
     let vmm_result = start_vmm(&cmd_arguments, &api_socket_path, api_socket_fd);
 
@@ -1182,7 +1284,11 @@ fn main() {
             0
         }
         Err(top_error) => {
-            util::cli_print_error_chain(&top_error, "Cloud Hypervisor", |_, _, _| None);
+            util::cli_print_error_chain(
+                &top_error,
+                "Cloud Hypervisor",
+                |_, _, _| None,
+            );
             1
         }
     };
@@ -1195,22 +1301,35 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
     use std::mem::zeroed;
     use std::path::PathBuf;
     use std::ptr::from_mut;
-    use std::{assert_matches, thread};
+    use std::thread;
 
-    use clap::{CommandFactory, Parser};
+    use clap::CommandFactory;
+    use clap::Parser;
     use vmm::config::VmParams;
+    use vmm::vm_config::ConsoleConfig;
+    use vmm::vm_config::ConsoleOutput;
+    use vmm::vm_config::CoreScheduling;
+    use vmm::vm_config::CpuFeatures;
+    use vmm::vm_config::CpusConfig;
     #[cfg(target_arch = "x86_64")]
     use vmm::vm_config::DebugConsoleConfig;
-    use vmm::vm_config::{
-        ConsoleConfig, ConsoleOutput, CoreScheduling, CpuFeatures, CpusConfig, HotplugMethod,
-        MemoryConfig, PayloadConfig, PciDeviceCommonConfig, RngConfig, SerialConfig, VmConfig,
-    };
+    use vmm::vm_config::HotplugMethod;
+    use vmm::vm_config::MemoryConfig;
+    use vmm::vm_config::PayloadConfig;
+    use vmm::vm_config::PciDeviceCommonConfig;
+    use vmm::vm_config::RngConfig;
+    use vmm::vm_config::SerialConfig;
+    use vmm::vm_config::VmConfig;
 
+    use crate::Cli;
+    use crate::GuestResetAction;
+    use crate::GuestShutdownAction;
+    use crate::SeccompSiginfo;
     use crate::test_util::assert_args_sorted;
-    use crate::{Cli, GuestResetAction, GuestShutdownAction, SeccompSiginfo};
 
     #[test]
     fn clap_cli_definition_is_valid() {
@@ -1248,14 +1367,18 @@ mod tests {
                 GuestResetAction::ExitVmm,
             ),
         ] {
-            let mut args = vec!["cloud-hypervisor", "--api-socket", "/tmp/api.sock"];
+            let mut args =
+                vec!["cloud-hypervisor", "--api-socket", "/tmp/api.sock"];
             args.extend(options);
             let matches = Cli::try_parse_from(&args).unwrap();
             assert_matches!(
                 (GuestResetAction::from(matches.guest_reset_action), expected),
                 (GuestResetAction::ResetVm, GuestResetAction::ResetVm)
                     | (GuestResetAction::ExitVmm, GuestResetAction::ExitVmm)
-                    | (GuestResetAction::ShutdownVm, GuestResetAction::ShutdownVm),
+                    | (
+                        GuestResetAction::ShutdownVm,
+                        GuestResetAction::ShutdownVm
+                    ),
                 "args: {args:?}"
             );
         }
@@ -1269,7 +1392,8 @@ mod tests {
             vec!["--guest-reset-action", "invalid"],
             vec!["--guest-reset-action"],
         ] {
-            let mut args = vec!["cloud-hypervisor", "--api-socket", "/tmp/api.sock"];
+            let mut args =
+                vec!["cloud-hypervisor", "--api-socket", "/tmp/api.sock"];
             args.extend(options);
             let error = Cli::try_parse_from(&args).unwrap_err();
             assert_eq!(error.kind(), ErrorKind::InvalidValue);
@@ -1285,7 +1409,8 @@ mod tests {
             (vec!["--guest-shutdown-action=shutdown-vm"], true),
             (vec!["--no-shutdown"], true),
         ] {
-            let mut args = vec!["cloud-hypervisor", "--api-socket", "/tmp/api.sock"];
+            let mut args =
+                vec!["cloud-hypervisor", "--api-socket", "/tmp/api.sock"];
             args.extend(options);
             let matches = Cli::try_parse_from(&args).unwrap();
             assert_eq!(
@@ -1318,7 +1443,8 @@ mod tests {
                 ErrorKind::ArgumentConflict,
             ),
         ] {
-            let mut args = vec!["cloud-hypervisor", "--api-socket", "/tmp/api.sock"];
+            let mut args =
+                vec!["cloud-hypervisor", "--api-socket", "/tmp/api.sock"];
             args.extend(options);
             let error = Cli::try_parse_from(&args).unwrap_err();
             assert_eq!(error.kind(), expected_error, "args: {args:?}");
@@ -1332,9 +1458,11 @@ mod tests {
             .spawn(|| {
                 // SAFETY: An all-zero libc::siginfo_t is valid on Linux.
                 let mut siginfo = unsafe { zeroed::<libc::siginfo_t>() };
-                // SAFETY: SeccompSiginfo mirrors the initial Linux siginfo_t layout.
+                // SAFETY: SeccompSiginfo mirrors the initial Linux siginfo_t
+                // layout.
                 unsafe {
-                    let seccomp = &mut *from_mut(&mut siginfo).cast::<SeccompSiginfo>();
+                    let seccomp =
+                        &mut *from_mut(&mut siginfo).cast::<SeccompSiginfo>();
                     seccomp.si_syscall = 47;
                     seccomp.si_arch = 0x3e;
                 }
@@ -1355,9 +1483,13 @@ mod tests {
     fn test_landlock_without_payload() {
         // A VMM that receives its VM config later through vm.create can
         // still confine its own threads.
-        let cmd_arguments =
-            Cli::try_parse_from(["cloud-hypervisor", "--api-socket", "/tmp/api", "--landlock"])
-                .unwrap();
+        let cmd_arguments = Cli::try_parse_from([
+            "cloud-hypervisor",
+            "--api-socket",
+            "/tmp/api",
+            "--landlock",
+        ])
+        .unwrap();
         assert!(cmd_arguments.landlock);
     }
 
@@ -1375,7 +1507,8 @@ mod tests {
         equal: bool,
     ) -> (VmConfig, VmConfig) {
         let cli_vm_config = get_vm_config_from_vec(cli);
-        let openapi_vm_config: VmConfig = serde_json::from_str(openapi).unwrap();
+        let openapi_vm_config: VmConfig =
+            serde_json::from_str(openapi).unwrap();
 
         if equal {
             assert_eq!(cli_vm_config, openapi_vm_config);
@@ -1416,7 +1549,8 @@ mod tests {
         let openapi = r#"{ "payload": {"kernel": "/path/to/kernel"} }"#;
 
         // First we check we get identical VmConfig structures.
-        let (result_vm_config, _) = compare_vm_config_cli_vs_json(&cli, openapi, true);
+        let (result_vm_config, _) =
+            compare_vm_config_cli_vs_json(&cli, openapi, true);
 
         // As a second step, we validate all the default values.
         let expected_vm_config = VmConfig {

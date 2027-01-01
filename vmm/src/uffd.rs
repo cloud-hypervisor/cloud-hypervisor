@@ -13,14 +13,26 @@
 //! original memory mapping, so it remains compatible with VFIO device
 //! passthrough and shared-memory-backed guest RAM.
 
-use std::fs::{File, OpenOptions};
-use std::io::{self, Error, Read};
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
+use std::fmt;
+use std::fs::File;
+use std::fs::OpenOptions;
+use std::io::Error;
+use std::io::Read;
+use std::io::{self};
+use std::os::fd::AsFd;
+use std::os::fd::AsRawFd;
+use std::os::fd::BorrowedFd;
+use std::os::fd::FromRawFd;
+use std::os::fd::OwnedFd;
+use std::os::fd::RawFd;
 use std::os::unix::fs::FileExt;
-use std::{fmt, thread};
+use std::thread;
 
 use vm_allocator::page_size::get_page_size;
-use vm_migration::protocol::{MemoryRange, Request, Response, Status};
+use vm_migration::protocol::MemoryRange;
+use vm_migration::protocol::Request;
+use vm_migration::protocol::Response;
+use vm_migration::protocol::Status;
 
 use crate::migration::transport::SocketStream;
 use crate::userfaultfd;
@@ -111,8 +123,12 @@ pub(crate) fn create(required_features: u64) -> Result<OwnedFd, Error> {
         Ok(fd) => fd,
         Err(_) => {
             // SAFETY: `userfaultfd` syscall with O_CLOEXEC | O_NONBLOCK flags.
-            let raw =
-                unsafe { libc::syscall(libc::SYS_userfaultfd, libc::O_CLOEXEC | libc::O_NONBLOCK) };
+            let raw = unsafe {
+                libc::syscall(
+                    libc::SYS_userfaultfd,
+                    libc::O_CLOEXEC | libc::O_NONBLOCK,
+                )
+            };
             if raw < 0 {
                 return Err(Error::last_os_error());
             }
@@ -149,7 +165,8 @@ pub(crate) fn register(
     uffd_requires_minor_mode: bool,
 ) -> Result<u64, Error> {
     let mode = if uffd_requires_minor_mode {
-        userfaultfd::UFFDIO_REGISTER_MODE_MISSING | userfaultfd::UFFDIO_REGISTER_MODE_MINOR
+        userfaultfd::UFFDIO_REGISTER_MODE_MISSING
+            | userfaultfd::UFFDIO_REGISTER_MODE_MINOR
     } else {
         userfaultfd::UFFDIO_REGISTER_MODE_MISSING
     };
@@ -175,7 +192,11 @@ pub(crate) fn register(
 }
 
 /// Unregister a memory range from UFFD fault handling.
-pub(crate) fn unregister(fd: BorrowedFd<'_>, addr: u64, len: u64) -> Result<(), Error> {
+pub(crate) fn unregister(
+    fd: BorrowedFd<'_>,
+    addr: u64,
+    len: u64,
+) -> Result<(), Error> {
     let mut range = UffdioRange { start: addr, len };
     // SAFETY: `range` is a valid, correctly-sized struct for this ioctl.
     let ret = unsafe {
@@ -192,7 +213,12 @@ pub(crate) fn unregister(fd: BorrowedFd<'_>, addr: u64, len: u64) -> Result<(), 
 }
 
 /// Resolve a page fault by copying data into the faulted address.
-pub(crate) fn copy(fd: BorrowedFd<'_>, dst: u64, src: *const u8, len: u64) -> Result<(), Error> {
+pub(crate) fn copy(
+    fd: BorrowedFd<'_>,
+    dst: u64,
+    src: *const u8,
+    len: u64,
+) -> Result<(), Error> {
     let mut cp = UffdioCopy {
         dst,
         src: src as u64,
@@ -248,7 +274,11 @@ pub(crate) fn allocate_zero_buffer(len: usize) -> Vec<u8> {
 }
 
 /// Resolves a minor page fault by installing PTEs for a range.
-pub(crate) fn uffd_continue(fd: BorrowedFd<'_>, dst: u64, len: u64) -> Result<(), Error> {
+pub(crate) fn uffd_continue(
+    fd: BorrowedFd<'_>,
+    dst: u64,
+    len: u64,
+) -> Result<(), Error> {
     let mut cont = UffdioContinue {
         range_start: dst,
         range_len: len,
@@ -321,7 +351,8 @@ impl UffdRange {
 
     pub(crate) fn page_index_of(&self, addr: u64) -> Option<u64> {
         let page_addr = addr & !(self.page_size - 1);
-        (page_addr >= self.host_addr && page_addr < self.host_addr + self.length)
+        (page_addr >= self.host_addr
+            && page_addr < self.host_addr + self.length)
             .then(|| (page_addr - self.host_addr) / self.page_size)
     }
 }
@@ -357,7 +388,10 @@ impl Uffd {
             return Err(Error::last_os_error());
         }
         // SAFETY: `F_SETFL` takes an integer argument, no pointer.
-        if unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+        if unsafe {
+            libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK)
+        } < 0
+        {
             return Err(Error::last_os_error());
         }
         Ok(Self { fd, ranges, holes })
@@ -376,9 +410,9 @@ impl Uffd {
     }
 
     pub(crate) fn locate_hole(&self, addr: u64) -> Option<&UffdHole> {
-        self.holes
-            .iter()
-            .find(|hole| addr >= hole.host_addr && addr < hole.host_addr + hole.length)
+        self.holes.iter().find(|hole| {
+            addr >= hole.host_addr && addr < hole.host_addr + hole.length
+        })
     }
 
     /// Returns the page containing `addr`.
@@ -555,7 +589,9 @@ impl UffdMemorySource for SocketUffdMemorySource {
 impl Drop for SocketUffdMemorySource {
     fn drop(&mut self) {
         // SAFETY: the fd is valid for the duration of this borrow.
-        unsafe { libc::shutdown(self.stream.as_fd().as_raw_fd(), libc::SHUT_RDWR) };
+        unsafe {
+            libc::shutdown(self.stream.as_fd().as_raw_fd(), libc::SHUT_RDWR)
+        };
     }
 }
 
@@ -564,7 +600,11 @@ fn io_other<E: fmt::Display>(e: E) -> io::Error {
 }
 
 /// Resolve a missing page fault by mapping a zero-filled page.
-pub(crate) fn zeropage(fd: BorrowedFd<'_>, addr: u64, len: u64) -> Result<(), Error> {
+pub(crate) fn zeropage(
+    fd: BorrowedFd<'_>,
+    addr: u64,
+    len: u64,
+) -> Result<(), Error> {
     let mut zp = UffdioZeropage {
         range: UffdioRange { start: addr, len },
         mode: 0,
@@ -593,7 +633,11 @@ pub(crate) fn zeropage(fd: BorrowedFd<'_>, addr: u64, len: u64) -> Result<(), Er
 
 /// Mark a missing page so that an access to it fails instead of resolving a
 /// zero page.
-pub(crate) fn poison(fd: BorrowedFd<'_>, addr: u64, len: u64) -> Result<(), Error> {
+pub(crate) fn poison(
+    fd: BorrowedFd<'_>,
+    addr: u64,
+    len: u64,
+) -> Result<(), Error> {
     let mut poison = UffdioPoison {
         range: UffdioRange { start: addr, len },
         mode: 0,
@@ -625,7 +669,11 @@ pub(crate) fn poison(fd: BorrowedFd<'_>, addr: u64, len: u64) -> Result<(), Erro
 /// Needed after UFFDIO_COPY, UFFDIO_ZEROPAGE or UFFDIO_CONTINUE returns EEXIST:
 /// the page was already resolved by a concurrent fault, but any additional
 /// threads blocked on that page may not have been woken.
-pub(crate) fn wake(fd: BorrowedFd<'_>, addr: u64, len: u64) -> Result<(), Error> {
+pub(crate) fn wake(
+    fd: BorrowedFd<'_>,
+    addr: u64,
+    len: u64,
+) -> Result<(), Error> {
     let mut range = UffdioRange { start: addr, len };
     // SAFETY: `range` is a valid, correctly-sized struct for this ioctl.
     let ret = unsafe {

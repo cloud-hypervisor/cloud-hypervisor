@@ -15,14 +15,21 @@ use std::sync::Arc;
 
 use thiserror::Error;
 
+use crate::HypervisorType;
+use crate::HypervisorVmConfig;
 #[cfg(target_arch = "x86_64")]
-use crate::arch::x86::{
-    AmxGuestSupportError, CpuIdEntry, MsrEntry, amx_supported, request_guest_amx_support,
-};
+use crate::arch::x86::AmxGuestSupportError;
+#[cfg(target_arch = "x86_64")]
+use crate::arch::x86::CpuIdEntry;
+#[cfg(target_arch = "x86_64")]
+use crate::arch::x86::MsrEntry;
+#[cfg(target_arch = "x86_64")]
+use crate::arch::x86::amx_supported;
+#[cfg(target_arch = "x86_64")]
+use crate::arch::x86::request_guest_amx_support;
 #[cfg(target_arch = "x86_64")]
 use crate::cpu::CpuVendor;
 use crate::vm::Vm;
-use crate::{HypervisorType, HypervisorVmConfig};
 
 #[derive(Error, Debug)]
 pub enum HypervisorError {
@@ -56,11 +63,15 @@ pub enum HypervisorError {
     CheckExtensions(#[source] Box<dyn StdError + Send + Sync>),
     /// KVM cannot save and restore nested vCPU state
     #[cfg(target_arch = "x86_64")]
-    #[error("Nested virtualization (--cpus nested=on) requires KVM nested state support")]
+    #[error(
+        "Nested virtualization (--cpus nested=on) requires KVM nested state support"
+    )]
     NestedStateNotSupported,
     /// KVM cannot preserve nested exception payloads
     #[cfg(target_arch = "x86_64")]
-    #[error("Nested virtualization (--cpus nested=on) requires KVM exception payload support")]
+    #[error(
+        "Nested virtualization (--cpus nested=on) requires KVM exception payload support"
+    )]
     NestedExceptionPayloadNotSupported,
     /// Failed to enable KVM exception payload support
     #[cfg(target_arch = "x86_64")]
@@ -86,8 +97,9 @@ pub enum HypervisorError {
     #[cfg(target_arch = "aarch64")]
     ///
     /// Nested virtualization requested but not supported
-    ///
-    #[error("Nested virtualization (--cpus nested=on) is not supported by the host")]
+    #[error(
+        "Nested virtualization (--cpus nested=on) is not supported by the host"
+    )]
     NestedVirtualizationNotSupported,
 }
 
@@ -131,29 +143,40 @@ pub trait Hypervisor: Send + Sync {
     fn get_cpu_vendor(&self) -> CpuVendor {
         let leaf = x86_64::__cpuid(0x0);
 
-        if leaf.ebx == 0x756e_6547 && leaf.ecx == 0x6c65_746e && leaf.edx == 0x4965_6e69 {
+        if leaf.ebx == 0x756e_6547
+            && leaf.ecx == 0x6c65_746e
+            && leaf.edx == 0x4965_6e69
+        {
             // Vendor string GenuineIntel
             CpuVendor::Intel
-        } else if leaf.ebx == 0x6874_7541 && leaf.ecx == 0x444d_4163 && leaf.edx == 0x6974_6e65 {
+        } else if leaf.ebx == 0x6874_7541
+            && leaf.ecx == 0x444d_4163
+            && leaf.edx == 0x6974_6e65
+        {
             // Vendor string AuthenticAMD
             CpuVendor::AMD
         } else {
-            // Not known yet, the corresponding manufacturer manual should contain the
-            // necessary info. See also https://wiki.osdev.org/CPUID#CPU_Vendor_ID_String
+            // Not known yet, the corresponding manufacturer manual should
+            // contain the necessary info. See also https://wiki.osdev.org/CPUID#CPU_Vendor_ID_String
             CpuVendor::default()
         }
     }
 
-    /// This function enables the AMX related TILECFG and TILEDATA state components for guests.
+    /// This function enables the AMX related TILECFG and TILEDATA state
+    /// components for guests.
     ///
     /// # Background
-    /// AMX uses a concept of tiles which are small 2D blocks of data stored in registers on the CPU,
-    /// where the TILECFG state component defines the shape and size of each tile (rows and columns),
-    /// and the TILEDATA state component holds the actual elements of these tiles used by matrix operations.
+    /// AMX uses a concept of tiles which are small 2D blocks of data stored in
+    /// registers on the CPU, where the TILECFG state component defines the
+    /// shape and size of each tile (rows and columns), and the TILEDATA
+    /// state component holds the actual elements of these tiles used by matrix
+    /// operations.
     #[cfg(target_arch = "x86_64")]
     fn enable_amx_state_components(&self) -> Result<()> {
         let cpu_vendor = self.get_cpu_vendor();
-        amx_supported(cpu_vendor).map_err(HypervisorError::CouldNotEnableAmxStateComponents)?;
-        request_guest_amx_support().map_err(HypervisorError::CouldNotEnableAmxStateComponents)
+        amx_supported(cpu_vendor)
+            .map_err(HypervisorError::CouldNotEnableAmxStateComponents)?;
+        request_guest_amx_support()
+            .map_err(HypervisorError::CouldNotEnableAmxStateComponents)
     }
 }

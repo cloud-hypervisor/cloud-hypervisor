@@ -1,63 +1,199 @@
 // Copyright 2019 Intel Corporation. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 //
-// Portions Copyright 2018 Amazon.com, Inc. or its affiliates. All Rights Reserved.
-// SPDX-License-Identifier: Apache-2.0
+// Portions Copyright 2018 Amazon.com, Inc. or its affiliates. All Rights
+// Reserved. SPDX-License-Identifier: Apache-2.0
 //
 // Portions Copyright 2017 The Chromium OS Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style license that can be
 // found in the THIRD-PARTY file.
 
-use std::os::unix::io::{AsRawFd, FromRawFd};
+use std::fs;
+use std::io;
+use std::os::unix::io::AsRawFd;
+use std::os::unix::io::FromRawFd;
 use std::path::PathBuf;
-use std::sync::{Arc, RwLock};
-use std::time::{Duration, Instant};
-use std::{fs, io, result};
+use std::result;
+use std::sync::Arc;
+use std::sync::RwLock;
+use std::time::Duration;
+use std::time::Instant;
 
 use event_monitor::event;
-use log::{debug, error, info, warn};
+use log::debug;
+use log::error;
+use log::info;
+use log::warn;
 use seccompiler::SeccompAction;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
+use serde::Serialize;
 use thiserror::Error;
-use virtio_queue::{Queue, QueueOwnedT, QueueT};
+use virtio_queue::Queue;
+use virtio_queue::QueueOwnedT;
+use virtio_queue::QueueT;
 use vm_memory::GuestAddressSpace;
-use vm_migration::{ComponentError, Migratable, Pausable, Snapshot, Snapshottable};
+use vm_migration::ComponentError;
+use vm_migration::Migratable;
+use vm_migration::Pausable;
+use vm_migration::Snapshot;
+use vm_migration::Snapshottable;
 use vm_virtio::AccessPlatform;
 use vmm_sys_util::errno::Error as ErrnoError;
 use vmm_sys_util::eventfd::EventFd;
 use vmm_sys_util::timerfd::TimerFd;
 
-/// This is the `VirtioDevice` implementation for our vsock device. It handles the virtio-level
-/// device logic: feature negotiation, device configuration, and device activation.
-/// The run-time device logic (i.e. event-driven data handling) is implemented by
+/// This is the `VirtioDevice` implementation for our vsock device. It
+/// handles the virtio-level device logic: feature negotiation, device
+/// configuration, and device activation. The run-time device logic (i.e.
+/// event-driven data handling) is implemented by
 /// `super::epoll_handler::EpollHandler`.
 ///
 /// We aim to conform to the VirtIO v1.1 spec:
 /// https://docs.oasis-open.org/virtio/virtio/v1.1/virtio-v1.1.html
 ///
-/// The vsock device has two input parameters: a CID to identify the device, and a `VsockBackend`
-/// to use for offloading vsock traffic.
+/// The vsock device has two input parameters: a CID to identify the
+/// device, and a `VsockBackend` to use for offloading vsock traffic.
 ///
-/// Upon its activation, the vsock device creates its `EpollHandler`, passes it the event-interested
-/// file descriptors, and registers these descriptors with the VMM `EpollContext`. Going forward,
-/// the `EpollHandler` will get notified whenever an event occurs on the just-registered FDs:
+/// Upon its activation, the vsock device creates its `EpollHandler`,
+/// passes it the event-interested file descriptors, and registers these
+/// descriptors with the VMM `EpollContext`. Going forward,
+/// the `EpollHandler` will get notified whenever an event occurs on the
+/// just-registered FDs:
 /// - an RX queue FD;
 /// - a TX queue FD;
 /// - an event queue FD; and
 /// - a backend FD.
-use super::{
-    ConnectionInfo, SocketType, VsockBackend, VsockPacket,
-    defs::uapi::{self, VIRTIO_VSOCK_F_SEQPACKET},
-};
+use super::ConnectionInfo;
+/// This is the `VirtioDevice` implementation for our vsock device. It
+/// handles the virtio-level device logic: feature negotiation, device
+/// configuration, and device activation. The run-time device logic (i.e.
+/// event-driven data handling) is implemented by
+/// `super::epoll_handler::EpollHandler`.
+///
+/// We aim to conform to the VirtIO v1.1 spec:
+/// https://docs.oasis-open.org/virtio/virtio/v1.1/virtio-v1.1.html
+///
+/// The vsock device has two input parameters: a CID to identify the
+/// device, and a `VsockBackend` to use for offloading vsock traffic.
+///
+/// Upon its activation, the vsock device creates its `EpollHandler`,
+/// passes it the event-interested file descriptors, and registers these
+/// descriptors with the VMM `EpollContext`. Going forward,
+/// the `EpollHandler` will get notified whenever an event occurs on the
+/// just-registered FDs:
+/// - an RX queue FD;
+/// - a TX queue FD;
+/// - an event queue FD; and
+/// - a backend FD.
+use super::SocketType;
+/// This is the `VirtioDevice` implementation for our vsock device. It
+/// handles the virtio-level device logic: feature negotiation, device
+/// configuration, and device activation. The run-time device logic (i.e.
+/// event-driven data handling) is implemented by
+/// `super::epoll_handler::EpollHandler`.
+///
+/// We aim to conform to the VirtIO v1.1 spec:
+/// https://docs.oasis-open.org/virtio/virtio/v1.1/virtio-v1.1.html
+///
+/// The vsock device has two input parameters: a CID to identify the
+/// device, and a `VsockBackend` to use for offloading vsock traffic.
+///
+/// Upon its activation, the vsock device creates its `EpollHandler`,
+/// passes it the event-interested file descriptors, and registers these
+/// descriptors with the VMM `EpollContext`. Going forward,
+/// the `EpollHandler` will get notified whenever an event occurs on the
+/// just-registered FDs:
+/// - an RX queue FD;
+/// - a TX queue FD;
+/// - an event queue FD; and
+/// - a backend FD.
+use super::VsockBackend;
+/// This is the `VirtioDevice` implementation for our vsock device. It
+/// handles the virtio-level device logic: feature negotiation, device
+/// configuration, and device activation. The run-time device logic (i.e.
+/// event-driven data handling) is implemented by
+/// `super::epoll_handler::EpollHandler`.
+///
+/// We aim to conform to the VirtIO v1.1 spec:
+/// https://docs.oasis-open.org/virtio/virtio/v1.1/virtio-v1.1.html
+///
+/// The vsock device has two input parameters: a CID to identify the
+/// device, and a `VsockBackend` to use for offloading vsock traffic.
+///
+/// Upon its activation, the vsock device creates its `EpollHandler`,
+/// passes it the event-interested file descriptors, and registers these
+/// descriptors with the VMM `EpollContext`. Going forward,
+/// the `EpollHandler` will get notified whenever an event occurs on the
+/// just-registered FDs:
+/// - an RX queue FD;
+/// - a TX queue FD;
+/// - an event queue FD; and
+/// - a backend FD.
+use super::VsockPacket;
+/// This is the `VirtioDevice` implementation for our vsock device. It
+/// handles the virtio-level device logic: feature negotiation, device
+/// configuration, and device activation. The run-time device logic (i.e.
+/// event-driven data handling) is implemented by
+/// `super::epoll_handler::EpollHandler`.
+///
+/// We aim to conform to the VirtIO v1.1 spec:
+/// https://docs.oasis-open.org/virtio/virtio/v1.1/virtio-v1.1.html
+///
+/// The vsock device has two input parameters: a CID to identify the
+/// device, and a `VsockBackend` to use for offloading vsock traffic.
+///
+/// Upon its activation, the vsock device creates its `EpollHandler`,
+/// passes it the event-interested file descriptors, and registers these
+/// descriptors with the VMM `EpollContext`. Going forward,
+/// the `EpollHandler` will get notified whenever an event occurs on the
+/// just-registered FDs:
+/// - an RX queue FD;
+/// - a TX queue FD;
+/// - an event queue FD; and
+/// - a backend FD.
+use super::defs::uapi::VIRTIO_VSOCK_F_SEQPACKET;
+/// This is the `VirtioDevice` implementation for our vsock device. It
+/// handles the virtio-level device logic: feature negotiation, device
+/// configuration, and device activation. The run-time device logic (i.e.
+/// event-driven data handling) is implemented by
+/// `super::epoll_handler::EpollHandler`.
+///
+/// We aim to conform to the VirtIO v1.1 spec:
+/// https://docs.oasis-open.org/virtio/virtio/v1.1/virtio-v1.1.html
+///
+/// The vsock device has two input parameters: a CID to identify the
+/// device, and a `VsockBackend` to use for offloading vsock traffic.
+///
+/// Upon its activation, the vsock device creates its `EpollHandler`,
+/// passes it the event-interested file descriptors, and registers these
+/// descriptors with the VMM `EpollContext`. Going forward,
+/// the `EpollHandler` will get notified whenever an event occurs on the
+/// just-registered FDs:
+/// - an RX queue FD;
+/// - a TX queue FD;
+/// - an event queue FD; and
+/// - a backend FD.
+use super::defs::uapi::{self};
+use crate::ActivateError;
+use crate::ActivateResult;
+use crate::EPOLL_HELPER_EVENT_LAST;
+use crate::EpollHelper;
+use crate::EpollHelperError;
+use crate::EpollHelperHandler;
+use crate::Error as DeviceError;
+use crate::FeatureResult;
+use crate::GuestMemory;
+use crate::VIRTIO_F_ACCESS_PLATFORM;
+use crate::VIRTIO_F_IN_ORDER;
+use crate::VIRTIO_F_VERSION_1;
+use crate::VirtioCommon;
+use crate::VirtioDevice;
+use crate::VirtioDeviceType;
+use crate::VirtioInterrupt;
+use crate::VirtioInterruptType;
 use crate::device::ActivationContext;
 use crate::seccomp_filters::Thread;
 use crate::thread_helper::PauseCommon;
-use crate::{
-    ActivateError, ActivateResult, EPOLL_HELPER_EVENT_LAST, EpollHelper, EpollHelperError,
-    EpollHelperHandler, Error as DeviceError, FeatureResult, GuestMemory, VIRTIO_F_ACCESS_PLATFORM,
-    VIRTIO_F_IN_ORDER, VIRTIO_F_VERSION_1, VirtioCommon, VirtioDevice, VirtioDeviceType,
-    VirtioInterrupt, VirtioInterruptType,
-};
 
 const QUEUE_SIZE: u16 = 256;
 const NUM_QUEUES: u16 = 3;
@@ -114,22 +250,26 @@ enum Error {
 }
 
 /// The `VsockEpollHandler` implements the runtime logic of our vsock device:
-/// 1. Respond to TX queue events by wrapping virtio buffers into `VsockPacket`s, then sending those
-///    packets to the `VsockBackend`;
+/// 1. Respond to TX queue events by wrapping virtio buffers into
+///    `VsockPacket`s, then sending those packets to the `VsockBackend`;
 /// 2. Forward backend FD event notifications to the `VsockBackend`;
-/// 3. Fetch incoming packets from the `VsockBackend` and place them into the virtio RX queue;
-/// 4. Whenever we have processed some virtio buffers (either TX or RX), let the driver know by
-///    raising our assigned IRQ.
+/// 3. Fetch incoming packets from the `VsockBackend` and place them into the
+///    virtio RX queue;
+/// 4. Whenever we have processed some virtio buffers (either TX or RX), let the
+///    driver know by raising our assigned IRQ.
 ///
 /// In a nutshell, the `VsockEpollHandler` logic looks like this:
 /// - on TX queue event:
 ///   - fetch all packets from the TX queue and send them to the backend; then
-///   - if the backend has queued up any incoming packets, fetch them into any available RX buffers.
+///   - if the backend has queued up any incoming packets, fetch them into any
+///     available RX buffers.
 /// - on RX queue event:
-///   - fetch any incoming packets, queued up by the backend, into newly available RX buffers.
+///   - fetch any incoming packets, queued up by the backend, into newly
+///     available RX buffers.
 /// - on backend event:
 ///   - forward the event to the backend; then
-///   - again, attempt to fetch any incoming packets queued by the backend into virtio RX buffers.
+///   - again, attempt to fetch any incoming packets queued by the backend into
+///     virtio RX buffers.
 pub(crate) struct VsockEpollHandler<B: VsockBackend> {
     pub mem: GuestMemory,
     pub queues: Vec<Queue>,
@@ -149,9 +289,12 @@ impl<B> VsockEpollHandler<B>
 where
     B: VsockBackend,
 {
-    /// Signal the guest driver that we've used some virtio buffers that it had previously made
-    /// available.
-    fn signal_used_queue(&self, queue_index: u16) -> result::Result<(), DeviceError> {
+    /// Signal the guest driver that we've used some virtio buffers that it had
+    /// previously made available.
+    fn signal_used_queue(
+        &self,
+        queue_index: u16,
+    ) -> result::Result<(), DeviceError> {
         debug!("vsock: raising IRQ");
 
         self.interrupt_cb
@@ -159,25 +302,35 @@ where
             .map_err(DeviceError::FailedSignalingUsedQueue)
     }
 
-    /// Walk the driver-provided RX queue buffers and attempt to fill them up with any data that we
-    /// have pending. Returns whether a buffer was used, and whether data is left without a buffer.
+    /// Walk the driver-provided RX queue buffers and attempt to fill them up
+    /// with any data that we have pending. Returns whether a buffer was
+    /// used, and whether data is left without a buffer.
     fn process_rx(&mut self) -> result::Result<(bool, bool), Error> {
         debug!("vsock: epoll_handler::process_rx()");
 
         let mut used_descs = false;
 
-        while let Some(mut desc_chain) = self.queues[0].pop_descriptor_chain(self.mem.memory()) {
+        while let Some(mut desc_chain) =
+            self.queues[0].pop_descriptor_chain(self.mem.memory())
+        {
             let used_len = match VsockPacket::from_rx_virtq_head(
                 &mut desc_chain,
                 &self.mem,
                 self.access_platform.as_deref(),
             ) {
                 Ok(mut pkt) => {
-                    let received = self.backend.write().unwrap().recv_pkt(&mut pkt);
+                    let received =
+                        self.backend.write().unwrap().recv_pkt(&mut pkt);
                     if received.is_ok() {
-                        if pkt.type_() == uapi::VSOCK_TYPE_SEQPACKET && !self.seqpacket_negotiated {
-                            let (src_cid, dst_cid, src_port, dst_port) =
-                                (pkt.src_cid(), pkt.dst_cid(), pkt.src_port(), pkt.dst_port());
+                        if pkt.type_() == uapi::VSOCK_TYPE_SEQPACKET
+                            && !self.seqpacket_negotiated
+                        {
+                            let (src_cid, dst_cid, src_port, dst_port) = (
+                                pkt.src_cid(),
+                                pkt.dst_cid(),
+                                pkt.src_port(),
+                                pkt.dst_port(),
+                            );
                             pkt.set_src_cid(dst_cid)
                                 .set_dst_cid(src_cid)
                                 .set_src_port(dst_port)
@@ -185,7 +338,9 @@ where
                                 .set_op(uapi::VSOCK_OP_RST)
                                 .set_len(0)
                                 .set_flags(0);
-                            if let Err(error) = self.backend.write().unwrap().send_pkt(&pkt) {
+                            if let Err(error) =
+                                self.backend.write().unwrap().send_pkt(&pkt)
+                            {
                                 warn!(
                                     "vsock: failed to reset unnegotiated SEQPACKET connection: {error}"
                                 );
@@ -205,8 +360,10 @@ where
                             }
                         }
                     } else {
-                        // We are using a consuming iterator over the virtio buffers, so, if we can't
-                        // fill in this buffer, we'll need to undo the last iterator step.
+                        // We are using a consuming iterator over the virtio
+                        // buffers, so, if we can't fill
+                        // in this buffer, we'll need to undo the last iterator
+                        // step.
                         self.queues[0].go_to_previous_position();
                         return Ok((used_descs, false));
                     }
@@ -218,7 +375,11 @@ where
             };
 
             self.queues[0]
-                .add_used(desc_chain.memory(), desc_chain.head_index(), used_len)
+                .add_used(
+                    desc_chain.memory(),
+                    desc_chain.head_index(),
+                    used_len,
+                )
                 .map_err(Error::RxQueueAddUsed)?;
             used_descs = true;
         }
@@ -226,9 +387,15 @@ where
         Ok((used_descs, self.backend.read().unwrap().has_pending_rx()))
     }
 
-    /// Fill RX buffers and stop polling the backend while it has data but no RX buffer is left.
-    fn rx_and_park(&mut self, helper: &mut EpollHelper) -> result::Result<(), EpollHelperError> {
-        if !self.backend_parked && !self.backend.read().unwrap().has_pending_rx() {
+    /// Fill RX buffers and stop polling the backend while it has data but no RX
+    /// buffer is left.
+    fn rx_and_park(
+        &mut self,
+        helper: &mut EpollHelper,
+    ) -> result::Result<(), EpollHelperError> {
+        if !self.backend_parked
+            && !self.backend.read().unwrap().has_pending_rx()
+        {
             return Ok(());
         }
         let (used, starved) = self
@@ -254,14 +421,16 @@ where
         Ok(())
     }
 
-    /// Walk the driver-provided TX queue buffers, package them up as vsock packets, and send them to
-    /// the backend for processing.
+    /// Walk the driver-provided TX queue buffers, package them up as vsock
+    /// packets, and send them to the backend for processing.
     fn process_tx(&mut self) -> result::Result<bool, Error> {
         debug!("vsock: epoll_handler::process_tx()");
 
         let mut used_descs = false;
 
-        while let Some(mut desc_chain) = self.queues[1].pop_descriptor_chain(self.mem.memory()) {
+        while let Some(mut desc_chain) =
+            self.queues[1].pop_descriptor_chain(self.mem.memory())
+        {
             let pkt = match VsockPacket::from_tx_virtq_head(
                 &mut desc_chain,
                 &self.mem,
@@ -271,15 +440,23 @@ where
                 Err(e) => {
                     error!("vsock: error reading TX packet: {e}");
                     self.queues[1]
-                        .add_used(desc_chain.memory(), desc_chain.head_index(), 0)
+                        .add_used(
+                            desc_chain.memory(),
+                            desc_chain.head_index(),
+                            0,
+                        )
                         .map_err(Error::TxQueueAddUsed)?;
                     used_descs = true;
                     continue;
                 }
             };
 
-            if pkt.type_() == uapi::VSOCK_TYPE_SEQPACKET && !self.seqpacket_negotiated {
-                error!("vsock: dropping SEQPACKET packet without feature negotiation");
+            if pkt.type_() == uapi::VSOCK_TYPE_SEQPACKET
+                && !self.seqpacket_negotiated
+            {
+                error!(
+                    "vsock: dropping SEQPACKET packet without feature negotiation"
+                );
                 self.queues[1]
                     .add_used(desc_chain.memory(), desc_chain.head_index(), 0)
                     .map_err(Error::TxQueueAddUsed)?;
@@ -308,7 +485,8 @@ where
         }
         match next {
             Some(deadline) => {
-                // Clamp overdue deadlines to 1 ns because zero disarms a timerfd.
+                // Clamp overdue deadlines to 1 ns because zero disarms a
+                // timerfd.
                 let delay = deadline
                     .saturating_duration_since(Instant::now())
                     .max(Duration::from_nanos(1));
@@ -328,12 +506,18 @@ where
         Ok(())
     }
 
-    fn run(&mut self, pause_common: &PauseCommon) -> result::Result<(), EpollHelperError> {
+    fn run(
+        &mut self,
+        pause_common: &PauseCommon,
+    ) -> result::Result<(), EpollHelperError> {
         let mut helper = EpollHelper::new(&self.kill_evt, &self.pause_evt)?;
         helper.add_event(self.queue_evts[0].as_raw_fd(), RX_QUEUE_EVENT)?;
         helper.add_event(self.queue_evts[1].as_raw_fd(), TX_QUEUE_EVENT)?;
         helper.add_event(self.queue_evts[2].as_raw_fd(), EVT_QUEUE_EVENT)?;
-        helper.add_event(self.backend.read().unwrap().get_polled_fd(), BACKEND_EVENT)?;
+        helper.add_event(
+            self.backend.read().unwrap().get_polled_fd(),
+            BACKEND_EVENT,
+        )?;
         helper.add_event(self.expiry_timer.as_raw_fd(), EXPIRY_TIMER_EVENT)?;
         self.sync_expiry_timer()?;
         helper.run(pause_common, self)?;
@@ -369,7 +553,10 @@ where
                     .map_err(Error::ReadRxQueueEvent)
                     .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
                 if self.backend_parked {
-                    self.backend.write().unwrap().notify(epoll::Events::EPOLLIN);
+                    self.backend
+                        .write()
+                        .unwrap()
+                        .notify(epoll::Events::EPOLLIN);
                 }
                 self.rx_and_park(helper)?;
             }
@@ -380,7 +567,10 @@ where
                     .map_err(Error::ReadTxQueueEvent)
                     .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
                 if self.backend_parked {
-                    self.backend.write().unwrap().notify(epoll::Events::EPOLLIN);
+                    self.backend
+                        .write()
+                        .unwrap()
+                        .notify(epoll::Events::EPOLLIN);
                 }
 
                 let needs_notification = self
@@ -392,8 +582,9 @@ where
                         .map_err(|e| EpollHelperError::HandleEvent(e.into()))?;
                 }
 
-                // The backend may have queued up responses to the packets we sent during TX queue
-                // processing. If that happened, we need to fetch those responses and place them
+                // The backend may have queued up responses to the packets we
+                // sent during TX queue processing. If that
+                // happened, we need to fetch those responses and place them
                 // into RX buffers.
                 self.rx_and_park(helper)?;
             }
@@ -407,11 +598,12 @@ where
             BACKEND_EVENT => {
                 debug!("vsock: backend event");
                 self.backend.write().unwrap().notify(evset);
-                // After the backend has been kicked, it might've freed up some resources, so we
-                // can attempt to send it more data to process.
-                // In particular, if `self.backend.send_pkt()` halted the TX queue processing (by
-                // returning an error) at some point in the past, now is the time to try walking the
-                // TX queue again.
+                // After the backend has been kicked, it might've freed up some
+                // resources, so we can attempt to send it more
+                // data to process. In particular, if
+                // `self.backend.send_pkt()` halted the TX queue processing (by
+                // returning an error) at some point in the past, now is the
+                // time to try walking the TX queue again.
                 let needs_notification = self
                     .process_tx()
                     .map_err(|e| EpollHelperError::ProcessQueue(e.into()))?;
@@ -468,7 +660,9 @@ pub struct VsockState {
     pub local_port_last: Option<u32>,
 }
 
-fn deserialize_connections<'de, D>(deserializer: D) -> result::Result<Vec<ConnectionInfo>, D::Error>
+fn deserialize_connections<'de, D>(
+    deserializer: D,
+) -> result::Result<Vec<ConnectionInfo>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -508,10 +702,12 @@ where
         exit_evt: EventFd,
         state: Option<VsockState>,
     ) -> io::Result<Vsock<B>> {
-        let (avail_features, acked_features, paused) = if let Some(state) = state {
+        let (avail_features, acked_features, paused) = if let Some(state) =
+            state
+        {
             info!("Restoring virtio-vsock {id}");
-            // Instead of letting the guest connection hang/timeout, proactively let
-            // the guest know the connection is gone.
+            // Instead of letting the guest connection hang/timeout, proactively
+            // let the guest know the connection is gone.
             backend.queue_rst_for_connections(state.connections.clone());
             // New connection must not use old, stale, port
             if let Some(local_port_last) = state.local_port_last {
@@ -589,12 +785,18 @@ where
 
     fn read_config(&self, offset: u64, data: &mut [u8]) {
         match offset {
-            0 if data.len() == 8 => data.copy_from_slice(&self.cid.to_le_bytes()),
+            0 if data.len() == 8 => {
+                data.copy_from_slice(&self.cid.to_le_bytes())
+            }
             0 if data.len() == 4 => {
-                data.copy_from_slice(&((self.cid & 0xffff_ffff) as u32).to_le_bytes());
+                data.copy_from_slice(
+                    &((self.cid & 0xffff_ffff) as u32).to_le_bytes(),
+                );
             }
             4 if data.len() == 4 => {
-                data.copy_from_slice(&(((self.cid >> 32) & 0xffff_ffff) as u32).to_le_bytes());
+                data.copy_from_slice(
+                    &(((self.cid >> 32) & 0xffff_ffff) as u32).to_le_bytes(),
+                );
             }
             _ => warn!(
                 "vsock: virtio-vsock received invalid read request of {} bytes at offset {}",
@@ -632,8 +834,11 @@ where
             backend: Arc::clone(&self.backend),
             access_platform: self.common.access_platform(),
             backend_parked: false,
-            seqpacket_negotiated: self.common.acked_features & (1 << VIRTIO_VSOCK_F_SEQPACKET) != 0,
-            expiry_timer: new_expiry_timer().map_err(ActivateError::CreateTimerFd)?,
+            seqpacket_negotiated: self.common.acked_features
+                & (1 << VIRTIO_VSOCK_F_SEQPACKET)
+                != 0,
+            expiry_timer: new_expiry_timer()
+                .map_err(ActivateError::CreateTimerFd)?,
             armed_expiry: None,
         };
 
@@ -661,7 +866,10 @@ where
         fs::remove_file(&self.path).ok();
     }
 
-    fn set_access_platform(&mut self, access_platform: Arc<dyn AccessPlatform>) {
+    fn set_access_platform(
+        &mut self,
+        access_platform: Arc<dyn AccessPlatform>,
+    ) {
         self.common.set_access_platform(access_platform);
     }
 
@@ -707,7 +915,8 @@ mod tests {
 
     use libc::EFD_NONBLOCK;
 
-    use super::super::tests::{NoopVirtioInterrupt, TestContext};
+    use super::super::tests::NoopVirtioInterrupt;
+    use super::super::tests::TestContext;
     use super::super::*;
     use super::*;
     use crate::ActivateError;
@@ -731,8 +940,8 @@ mod tests {
 
         // Ack device features.
         ctx.device.ack_features(driver_features);
-        // Check that no side effect are present, and that the acked features are exactly the same
-        // as the device features.
+        // Check that no side effect are present, and that the acked features
+        // are exactly the same as the device features.
         assert_eq!(
             ctx.device.common.acked_features,
             device_features & driver_features
@@ -753,13 +962,15 @@ mod tests {
         ctx.device.read_config(0, &mut data);
         assert_eq!(u64::from_le_bytes(data), ctx.cid);
 
-        // Check that out-of-bounds reading doesn't mutate the destination buffer.
+        // Check that out-of-bounds reading doesn't mutate the destination
+        // buffer.
         let mut data = [0u8, 1, 2, 3, 4, 5, 6, 7];
         ctx.device.read_config(2, &mut data);
         assert_eq!(data, [0u8, 1, 2, 3, 4, 5, 6, 7]);
 
-        // Just covering lines here, since the vsock device has no writable config.
-        // A warning is, however, logged, if the guest driver attempts to write any config data.
+        // Just covering lines here, since the vsock device has no writable
+        // config. A warning is, however, logged, if the guest driver
+        // attempts to write any config data.
         ctx.device.write_config(0, &data[..4]);
 
         let memory = ctx.mem.clone();
@@ -808,7 +1019,8 @@ mod tests {
     #[test]
     fn test_txq_event() {
         // Test case:
-        // - the driver has something to send (there's data in the TX queue); and
+        // - the driver has something to send (there's data in the TX queue);
+        //   and
         // - the backend has no pending RX data.
         {
             let test_ctx = TestContext::new();
@@ -824,7 +1036,8 @@ mod tests {
         }
 
         // Test case:
-        // - the driver has something to send (there's data in the TX queue); and
+        // - the driver has something to send (there's data in the TX queue);
+        //   and
         // - the backend also has some pending RX data.
         {
             let test_ctx = TestContext::new();
@@ -839,7 +1052,8 @@ mod tests {
         }
 
         // Test case:
-        // - the driver has something to send (there's data in the TX queue); and
+        // - the driver has something to send (there's data in the TX queue);
+        //   and
         // - the backend errors out and cannot process the TX queue.
         {
             let test_ctx = TestContext::new();
@@ -864,12 +1078,13 @@ mod tests {
             let test_ctx = TestContext::new();
             let mut ctx = test_ctx.create_epoll_handler_context();
 
-            // Invalidate the packet header descriptor, by setting its length to 0.
+            // Invalidate the packet header descriptor, by setting its length to
+            // 0.
             ctx.guest_txvq.dtable[0].len.set(0);
             ctx.signal_txq_event();
 
-            // The available descriptor should have been consumed, but no packet should have
-            // reached the backend.
+            // The available descriptor should have been consumed, but no packet
+            // should have reached the backend.
             assert_eq!(ctx.guest_txvq.used.idx.get(), 1);
             assert_eq!(ctx.handler.backend.read().unwrap().tx_ok_cnt, 0);
         }
@@ -882,7 +1097,8 @@ mod tests {
             let events = epoll::Events::EPOLLIN;
             let event = epoll::Event::new(events, TX_QUEUE_EVENT as u64);
             let mut epoll_helper =
-                EpollHelper::new(&ctx.handler.kill_evt, &ctx.handler.pause_evt).unwrap();
+                EpollHelper::new(&ctx.handler.kill_evt, &ctx.handler.pause_evt)
+                    .unwrap();
 
             ctx.handler
                 .handle_event(&mut epoll_helper, &event)
@@ -932,10 +1148,12 @@ mod tests {
             let test_ctx = TestContext::new();
             let mut ctx = test_ctx.create_epoll_handler_context();
 
-            // Invalidate the packet header descriptor, by setting its length to 0.
+            // Invalidate the packet header descriptor, by setting its length to
+            // 0.
             ctx.guest_rxvq.dtable[0].len.set(0);
 
-            // The chain should've been processed, without employing the backend.
+            // The chain should've been processed, without employing the
+            // backend.
             ctx.handler.process_rx().unwrap();
             assert_eq!(ctx.guest_rxvq.used.idx.get(), 1);
             assert_eq!(ctx.handler.backend.read().unwrap().rx_ok_cnt, 0);
@@ -950,7 +1168,8 @@ mod tests {
             let events = epoll::Events::EPOLLIN;
             let event = epoll::Event::new(events, RX_QUEUE_EVENT as u64);
             let mut epoll_helper =
-                EpollHelper::new(&ctx.handler.kill_evt, &ctx.handler.pause_evt).unwrap();
+                EpollHelper::new(&ctx.handler.kill_evt, &ctx.handler.pause_evt)
+                    .unwrap();
 
             assert_eq!(ctx.guest_rxvq.used.idx.get(), 0);
             ctx.handler
@@ -970,7 +1189,8 @@ mod tests {
             let events = epoll::Events::EPOLLIN;
             let event = epoll::Event::new(events, EVT_QUEUE_EVENT as u64);
             let mut epoll_helper =
-                EpollHelper::new(&ctx.handler.kill_evt, &ctx.handler.pause_evt).unwrap();
+                EpollHelper::new(&ctx.handler.kill_evt, &ctx.handler.pause_evt)
+                    .unwrap();
 
             assert_eq!(ctx.guest_evvq.used.idx.get(), 0);
 
@@ -994,7 +1214,8 @@ mod tests {
             let events = epoll::Events::EPOLLIN;
             let event = epoll::Event::new(events, BACKEND_EVENT as u64);
             let mut epoll_helper =
-                EpollHelper::new(&ctx.handler.kill_evt, &ctx.handler.pause_evt).unwrap();
+                EpollHelper::new(&ctx.handler.kill_evt, &ctx.handler.pause_evt)
+                    .unwrap();
             ctx.handler.handle_event(&mut epoll_helper, &event).unwrap();
 
             // The backend should've received this event.
@@ -1020,7 +1241,8 @@ mod tests {
             let events = epoll::Events::EPOLLIN;
             let event = epoll::Event::new(events, BACKEND_EVENT as u64);
             let mut epoll_helper =
-                EpollHelper::new(&ctx.handler.kill_evt, &ctx.handler.pause_evt).unwrap();
+                EpollHelper::new(&ctx.handler.kill_evt, &ctx.handler.pause_evt)
+                    .unwrap();
             ctx.handler.handle_event(&mut epoll_helper, &event).unwrap();
 
             // The backend should've received this event.
@@ -1039,21 +1261,27 @@ mod tests {
     fn test_backend_parked_without_rx_buffers() {
         let test_ctx = TestContext::new();
         let mut ctx = test_ctx.create_epoll_handler_context();
-        let mut helper = EpollHelper::new(&ctx.handler.kill_evt, &ctx.handler.pause_evt).unwrap();
+        let mut helper =
+            EpollHelper::new(&ctx.handler.kill_evt, &ctx.handler.pause_evt)
+                .unwrap();
         let fd = ctx.handler.backend.read().unwrap().get_polled_fd();
         helper.add_event(fd, BACKEND_EVENT).unwrap();
 
-        // The backend has data but the guest posted only one RX buffer, so the backend is parked.
+        // The backend has data but the guest posted only one RX buffer, so the
+        // backend is parked.
         ctx.handler.backend.write().unwrap().set_pending_rx(true);
-        let event = epoll::Event::new(epoll::Events::EPOLLIN, BACKEND_EVENT as u64);
+        let event =
+            epoll::Event::new(epoll::Events::EPOLLIN, BACKEND_EVENT as u64);
         ctx.handler.handle_event(&mut helper, &event).unwrap();
         assert_eq!(ctx.guest_rxvq.used.idx.get(), 1);
         assert!(ctx.handler.backend_parked);
 
         ctx.handler.backend.write().unwrap().evset = None;
-        // A TX kick still lets the backend handle its events while it stays parked.
+        // A TX kick still lets the backend handle its events while it stays
+        // parked.
         ctx.handler.queue_evts[1].write(1).unwrap();
-        let event = epoll::Event::new(epoll::Events::EPOLLIN, TX_QUEUE_EVENT as u64);
+        let event =
+            epoll::Event::new(epoll::Events::EPOLLIN, TX_QUEUE_EVENT as u64);
         ctx.handler.handle_event(&mut helper, &event).unwrap();
         assert_eq!(
             ctx.handler.backend.read().unwrap().evset,
@@ -1065,7 +1293,8 @@ mod tests {
         // Once the backend has no more data, an RX kick polls it again.
         ctx.handler.backend.write().unwrap().set_pending_rx(false);
         ctx.handler.queue_evts[0].write(1).unwrap();
-        let event = epoll::Event::new(epoll::Events::EPOLLIN, RX_QUEUE_EVENT as u64);
+        let event =
+            epoll::Event::new(epoll::Events::EPOLLIN, RX_QUEUE_EVENT as u64);
         ctx.handler.handle_event(&mut helper, &event).unwrap();
         assert_eq!(
             ctx.handler.backend.read().unwrap().evset,
@@ -1078,7 +1307,9 @@ mod tests {
     fn test_backend_expiry_timer() {
         let test_ctx = TestContext::new();
         let mut ctx = test_ctx.create_epoll_handler_context();
-        let mut helper = EpollHelper::new(&ctx.handler.kill_evt, &ctx.handler.pause_evt).unwrap();
+        let mut helper =
+            EpollHelper::new(&ctx.handler.kill_evt, &ctx.handler.pause_evt)
+                .unwrap();
         let fd = ctx.handler.backend.read().unwrap().get_polled_fd();
         helper.add_event(fd, BACKEND_EVENT).unwrap();
         helper
@@ -1090,7 +1321,8 @@ mod tests {
 
         // Future deadline arms the timer, and clearing it disarms the timer.
         let now = Instant::now();
-        ctx.handler.backend.write().unwrap().next_expiry = Some(now + Duration::from_secs(5));
+        ctx.handler.backend.write().unwrap().next_expiry =
+            Some(now + Duration::from_secs(5));
         ctx.handler.sync_expiry_timer().unwrap();
         assert!(ctx.handler.expiry_timer.is_armed().unwrap());
 
@@ -1099,11 +1331,15 @@ mod tests {
         assert!(!ctx.handler.expiry_timer.is_armed().unwrap());
 
         // A stale timer event after clearing returns cleanly without blocking.
-        let stale_event = epoll::Event::new(epoll::Events::EPOLLIN, EXPIRY_TIMER_EVENT as u64);
+        let stale_event = epoll::Event::new(
+            epoll::Events::EPOLLIN,
+            EXPIRY_TIMER_EVENT as u64,
+        );
         ctx.handler.handle_event(&mut helper, &stale_event).unwrap();
         assert_eq!(ctx.handler.backend.read().unwrap().expired_cnt, 0);
 
-        // Overdue deadline still fires through epoll and triggers expire() plus RX draining.
+        // Overdue deadline still fires through epoll and triggers expire() plus
+        // RX draining.
         ctx.handler.backend.write().unwrap().next_expiry =
             Some(now.checked_sub(Duration::from_millis(1)).unwrap());
         ctx.handler.backend.write().unwrap().set_pending_rx(true);
@@ -1120,7 +1356,8 @@ mod tests {
         assert!(ctx.handler.backend_parked);
         assert!(!ctx.handler.expiry_timer.is_armed().unwrap());
 
-        // Expiry still fires while the backend is parked with no RX buffers left.
+        // Expiry still fires while the backend is parked with no RX buffers
+        // left.
         ctx.handler.backend.write().unwrap().next_expiry = Some(
             Instant::now()
                 .checked_sub(Duration::from_millis(1))
@@ -1146,7 +1383,8 @@ mod tests {
         let events = epoll::Events::EPOLLIN;
         let event = epoll::Event::new(events, 0xff);
         let mut epoll_helper =
-            EpollHelper::new(&ctx.handler.kill_evt, &ctx.handler.pause_evt).unwrap();
+            EpollHelper::new(&ctx.handler.kill_evt, &ctx.handler.pause_evt)
+                .unwrap();
 
         ctx.handler
             .handle_event(&mut epoll_helper, &event)

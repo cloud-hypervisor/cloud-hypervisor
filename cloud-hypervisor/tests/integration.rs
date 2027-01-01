@@ -9,17 +9,27 @@
 // hence have known dead-code. This annotation silences dead-code
 // related warnings for our quality workflow to pass.
 #![allow(dead_code)]
-use std::fs::{File, OpenOptions};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::fs;
+use std::fs::File;
+use std::fs::OpenOptions;
+use std::io::BufRead;
+use std::io::BufReader;
+use std::io::Read;
+use std::io::Write;
 use std::net::TcpListener;
 use std::os::unix::io::AsRawFd;
 use std::os::unix::net::UnixListener;
+use std::panic;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::Child;
+use std::process::Command;
+use std::process::Stdio;
 use std::string::String;
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use std::{fs, panic, thread};
+use std::thread;
+use std::time::Duration;
+use std::time::SystemTime;
+use std::time::UNIX_EPOCH;
 
 use block::ImageType;
 use hypervisor::SnapshotClockMode;
@@ -41,7 +51,8 @@ use common::utils::*;
 macro_rules! basic_regular_guest {
     ($image_name:expr) => {{
         let disk_config = UbuntuDiskConfig::new($image_name.to_string());
-        GuestFactory::new_regular_guest_factory().create_guest(Box::new(disk_config))
+        GuestFactory::new_regular_guest_factory()
+            .create_guest(Box::new(disk_config))
     }};
 }
 
@@ -49,16 +60,21 @@ mod common_parallel {
     use std::cell::Cell;
     use std::fs::remove_dir_all;
     use std::io;
-    use std::net::{IpAddr, Ipv4Addr, TcpStream};
+    use std::net::IpAddr;
+    use std::net::Ipv4Addr;
+    use std::net::TcpStream;
     use std::num::NonZeroU32;
     use std::os::unix::net::UnixStream;
     use std::process::Command;
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::time::{Duration, Instant};
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+    use std::time::Instant;
 
     use test_infra::GuestFactory;
-    use vmm::api::{BalloonStatsResponse, TimeoutStrategy};
+    use vmm::api::BalloonStatsResponse;
+    use vmm::api::TimeoutStrategy;
 
     use crate::*;
 
@@ -188,7 +204,9 @@ mod common_parallel {
             .find_map(|arg| arg.strip_prefix("kvm-arm.mode="))
             != Some("nested")
         {
-            eprintln!("SKIPPED: host kernel was not booted with kvm-arm.mode=nested");
+            eprintln!(
+                "SKIPPED: host kernel was not booted with kvm-arm.mode=nested"
+            );
             return;
         }
         _test_nested_virtualization(true);
@@ -286,7 +304,8 @@ mod common_parallel {
     fn test_reboot(reboot_method: Option<&str>) {
         let mut guest = basic_regular_guest!(JAMMY_IMAGE_NAME).with_cpu(2);
         if let Some(method) = reboot_method {
-            guest.kernel_cmdline = Some(format!("{DIRECT_KERNEL_BOOT_CMDLINE} reboot={method}"));
+            guest.kernel_cmdline =
+                Some(format!("{DIRECT_KERNEL_BOOT_CMDLINE} reboot={method}"));
         }
         let event_path = temp_event_monitor_path(&guest.tmp_dir);
         let mut child = GuestCommand::new(&guest)
@@ -311,7 +330,10 @@ mod common_parallel {
                 .iter()
                 .filter(|event| {
                     event["source"] == "vm"
-                        && matches!(event["event"].as_str(), Some("booted" | "rebooted"))
+                        && matches!(
+                            event["event"].as_str(),
+                            Some("booted" | "rebooted")
+                        )
                 })
                 .count();
             assert_eq!(boot_events, 3);
@@ -386,7 +408,9 @@ mod common_parallel {
                 let status = child
                     .wait_timeout(Duration::from_secs(20))
                     .unwrap()
-                    .expect("VMM did not exit after the guest lifecycle request");
+                    .expect(
+                        "VMM did not exit after the guest lifecycle request",
+                    );
                 assert!(status.success());
                 let events = parse_event_file(&event_path);
                 let shutdown_sources = events
@@ -421,12 +445,22 @@ mod common_parallel {
 
     #[test]
     fn test_guest_reset_action_exit_vmm() {
-        test_guest_lifecycle_action("sudo reboot", Some("exit-vmm"), Some("shutdown-vm"), true);
+        test_guest_lifecycle_action(
+            "sudo reboot",
+            Some("exit-vmm"),
+            Some("shutdown-vm"),
+            true,
+        );
     }
 
     #[test]
     fn test_guest_reset_action_shutdown_vm() {
-        test_guest_lifecycle_action("sudo reboot", Some("shutdown-vm"), Some("exit-vmm"), false);
+        test_guest_lifecycle_action(
+            "sudo reboot",
+            Some("shutdown-vm"),
+            Some("exit-vmm"),
+            false,
+        );
     }
 
     #[test]
@@ -436,7 +470,12 @@ mod common_parallel {
 
     #[test]
     fn test_guest_shutdown_action_exit_vmm() {
-        test_guest_lifecycle_action("sudo poweroff", Some("shutdown-vm"), Some("exit-vmm"), true);
+        test_guest_lifecycle_action(
+            "sudo poweroff",
+            Some("shutdown-vm"),
+            Some("exit-vmm"),
+            true,
+        );
     }
 
     #[test]
@@ -546,9 +585,17 @@ mod common_parallel {
                 .unwrap(),
         );
         assert!(
-            exec_host_command_status(format!("truncate {test_disk_path} -s 4M").as_str()).success()
+            exec_host_command_status(
+                format!("truncate {test_disk_path} -s 4M").as_str()
+            )
+            .success()
         );
-        assert!(exec_host_command_status(format!("mkfs.ext4 {test_disk_path}").as_str()).success());
+        assert!(
+            exec_host_command_status(
+                format!("mkfs.ext4 {test_disk_path}").as_str()
+            )
+            .success()
+        );
 
         let api_socket = temp_api_path(&guest.tmp_dir);
         let mut cmd = GuestCommand::new(&guest);
@@ -559,7 +606,9 @@ mod common_parallel {
             .default_kernel_cmdline()
             .args([
                 "--platform",
-                &format!("num_pci_segments={MAX_NUM_PCI_SEGMENTS},iommu_segments=[1]"),
+                &format!(
+                    "num_pci_segments={MAX_NUM_PCI_SEGMENTS},iommu_segments=[1]"
+                ),
             ])
             .default_disks()
             .capture_output()
@@ -641,9 +690,17 @@ mod common_parallel {
                 .unwrap(),
         );
         assert!(
-            exec_host_command_status(format!("truncate {test_disk_path} -s 4M").as_str()).success()
+            exec_host_command_status(
+                format!("truncate {test_disk_path} -s 4M").as_str()
+            )
+            .success()
         );
-        assert!(exec_host_command_status(format!("mkfs.ext4 {test_disk_path}").as_str()).success());
+        assert!(
+            exec_host_command_status(
+                format!("mkfs.ext4 {test_disk_path}").as_str()
+            )
+            .success()
+        );
         const TEST_DISK_NODE: u16 = 1;
 
         let mut cmd = GuestCommand::new(&guest);
@@ -764,24 +821,30 @@ mod common_parallel {
 
     #[test]
     fn test_virtio_block_io_uring() {
-        let guest =
-            make_virtio_block_guest(&GuestFactory::new_regular_guest_factory(), JAMMY_IMAGE_NAME);
+        let guest = make_virtio_block_guest(
+            &GuestFactory::new_regular_guest_factory(),
+            JAMMY_IMAGE_NAME,
+        );
         _test_virtio_block(&guest, false, true, false, false, ImageType::Raw);
     }
 
     #[test]
     fn test_virtio_block_aio() {
-        let guest =
-            make_virtio_block_guest(&GuestFactory::new_regular_guest_factory(), JAMMY_IMAGE_NAME)
-                .with_cpu(4);
+        let guest = make_virtio_block_guest(
+            &GuestFactory::new_regular_guest_factory(),
+            JAMMY_IMAGE_NAME,
+        )
+        .with_cpu(4);
         _test_virtio_block(&guest, true, false, false, false, ImageType::Raw);
     }
 
     #[test]
     fn test_virtio_block_sync() {
-        let guest =
-            make_virtio_block_guest(&GuestFactory::new_regular_guest_factory(), JAMMY_IMAGE_NAME)
-                .with_cpu(4);
+        let guest = make_virtio_block_guest(
+            &GuestFactory::new_regular_guest_factory(),
+            JAMMY_IMAGE_NAME,
+        )
+        .with_cpu(4);
         _test_virtio_block(&guest, true, true, false, false, ImageType::Raw);
     }
 
@@ -797,20 +860,26 @@ mod common_parallel {
             let backing = tmp.join("blkdev.img");
             let backing_str = backing.to_str().unwrap();
             assert!(
-                exec_host_command_status(&format!("truncate -s {size_mb}M {backing_str}"))
-                    .success(),
+                exec_host_command_status(&format!(
+                    "truncate -s {size_mb}M {backing_str}"
+                ))
+                .success(),
                 "truncate failed"
             );
-            let out = exec_host_command_output(&format!("losetup -f --show -- {backing_str}"));
+            let out = exec_host_command_output(&format!(
+                "losetup -f --show -- {backing_str}"
+            ));
             assert!(out.status.success(), "losetup failed: {out:?}");
-            let path = String::from_utf8(out.stdout).unwrap().trim().to_string();
+            let path =
+                String::from_utf8(out.stdout).unwrap().trim().to_string();
             Self { path }
         }
     }
 
     impl Drop for LoopDev {
         fn drop(&mut self) {
-            let _ = exec_host_command_status(&format!("losetup -d {}", self.path));
+            let _ =
+                exec_host_command_status(&format!("losetup -d {}", self.path));
         }
     }
 
@@ -818,9 +887,10 @@ mod common_parallel {
     // attaching a real block device (a loop device) as a writable virtio-blk
     // disk and issuing `blkdiscard` / `fstrim` from inside the guest.
     //
-    // `is_block_device()` returns true for `/dev/loopN`, so cloud-hypervisor now
-    // routes punch_hole / write_zeroes through the BLK* ioctls regardless of
-    // whether `fallocate()` would have worked. This test therefore covers:
+    // `is_block_device()` returns true for `/dev/loopN`, so cloud-hypervisor
+    // now routes punch_hole / write_zeroes through the BLK* ioctls
+    // regardless of whether `fallocate()` would have worked. This test
+    // therefore covers:
     //   - is_block_device() detection at backend construction,
     //   - blkdiscard() / blkzeroout() helpers in block::sparse,
     //   - the io_uring `submit_nop()` completion plumbing (io_uring case),
@@ -863,12 +933,11 @@ mod common_parallel {
                 1
             );
 
-            // 1) BLKDISCARD path: fill the first 16 MiB with random data,
-            //    then discard the first 8 MiB. We only assert that the
-            //    ioctl path succeeds end-to-end; whether the discarded
-            //    range reads back as zeros is not guaranteed by the
-            //    BLKDISCARD contract (see BLKZEROOUT below for the
-            //    read-as-zero assertion).
+            // 1) BLKDISCARD path: fill the first 16 MiB with random data, then
+            //    discard the first 8 MiB. We only assert that the ioctl path
+            //    succeeds end-to-end; whether the discarded range reads back as
+            //    zeros is not guaranteed by the BLKDISCARD contract (see
+            //    BLKZEROOUT below for the read-as-zero assertion).
             guest
                 .ssh_command("sudo dd if=/dev/urandom of=/dev/vdc bs=1M count=16 conv=fsync")
                 .expect("initial write failed");
@@ -897,8 +966,8 @@ mod common_parallel {
             );
 
             // 3) End-to-end fstrim through a real filesystem on the block
-            //    device. This is the closest CI-friendly approximation of
-            //    the original ZFS-zvol scenario in #8127.
+            //    device. This is the closest CI-friendly approximation of the
+            //    original ZFS-zvol scenario in #8127.
             guest
                 .ssh_command("sudo mkfs.ext4 -F /dev/vdc")
                 .expect("mkfs.ext4 failed");
@@ -927,7 +996,9 @@ mod common_parallel {
                 .split_once('(')
                 .and_then(|(_, rest)| rest.split_once(" bytes"))
                 .and_then(|(n, _)| n.trim().parse().ok())
-                .unwrap_or_else(|| panic!("could not parse fstrim output: {fstrim_out:?}"));
+                .unwrap_or_else(|| {
+                    panic!("could not parse fstrim output: {fstrim_out:?}")
+                });
             assert!(
                 trimmed_bytes > 0,
                 "fstrim trimmed 0 bytes -- virtio-blk DISCARD likely \
@@ -1010,7 +1081,8 @@ mod common_parallel {
 
     #[test]
     fn test_virtio_block_qcow2() {
-        let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME_QCOW2.to_string());
+        let disk_config =
+            UbuntuDiskConfig::new(JAMMY_IMAGE_NAME_QCOW2.to_string());
         let guest = GuestFactory::new_regular_guest_factory()
             .create_guest(Box::new(disk_config))
             .with_cpu(4);
@@ -1025,7 +1097,8 @@ mod common_parallel {
     where
         F: FnOnce(&Guest) + panic::UnwindSafe,
     {
-        let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME_QCOW2.to_string());
+        let disk_config =
+            UbuntuDiskConfig::new(JAMMY_IMAGE_NAME_QCOW2.to_string());
         let guest = Guest::new(Box::new(disk_config));
         let test_image_path = guest.tmp_dir.as_path().join("test.qcow2");
 
@@ -1103,7 +1176,9 @@ mod common_parallel {
             .ssh_command("sudo mkfs.ext4 -F /dev/vdc")
             .expect("Failed to format disk");
         guest
-            .ssh_command("sudo mkdir -p /mnt/test && sudo mount /dev/vdc /mnt/test")
+            .ssh_command(
+                "sudo mkdir -p /mnt/test && sudo mount /dev/vdc /mnt/test",
+            )
             .expect("Failed to mount disk");
 
         guest
@@ -1159,7 +1234,9 @@ mod common_parallel {
             .ssh_command("sudo mkfs.ext4 -F /dev/vdc")
             .expect("Failed to format disk");
         guest
-            .ssh_command("sudo mkdir -p /mnt/test && sudo mount /dev/vdc /mnt/test")
+            .ssh_command(
+                "sudo mkdir -p /mnt/test && sudo mount /dev/vdc /mnt/test",
+            )
             .expect("Failed to mount disk");
 
         guest
@@ -1205,7 +1282,9 @@ mod common_parallel {
             .ssh_command("sudo mkfs.ext4 -F /dev/vdc")
             .expect("Failed to format disk");
         guest
-            .ssh_command("sudo mkdir -p /mnt/test && sudo mount /dev/vdc /mnt/test")
+            .ssh_command(
+                "sudo mkdir -p /mnt/test && sudo mount /dev/vdc /mnt/test",
+            )
             .expect("Failed to mount disk");
 
         guest
@@ -1249,7 +1328,9 @@ mod common_parallel {
             .ssh_command("sudo mkfs.ext4 -F /dev/vdc")
             .expect("Failed to format disk");
         guest
-            .ssh_command("sudo mkdir -p /mnt/test && sudo mount /dev/vdc /mnt/test")
+            .ssh_command(
+                "sudo mkdir -p /mnt/test && sudo mount /dev/vdc /mnt/test",
+            )
             .expect("Failed to mount disk");
 
         guest
@@ -1389,8 +1470,9 @@ mod common_parallel {
             .ssh_command("sudo mkdir -p /mnt/test && sudo mount -o discard /dev/vdc /mnt/test")
             .expect("Failed to mount disk with discard option");
 
-        // Round 1: Start background writes while simultaneously doing DISCARD operations
-        // This stresses refcount table locking - writes increment refs, discard decrements
+        // Round 1: Start background writes while simultaneously doing DISCARD
+        // operations This stresses refcount table locking - writes
+        // increment refs, discard decrements
         guest
             .ssh_command(
                 "for i in $(seq 1 4); do \n\
@@ -1435,7 +1517,8 @@ mod common_parallel {
         // Regression test for #8007.
         // Place the QCOW2 OS image on a 4096 byte sector filesystem so
         // O_DIRECT forces 4096 byte alignment on all I/O buffers.
-        let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME_QCOW2.to_string());
+        let disk_config =
+            UbuntuDiskConfig::new(JAMMY_IMAGE_NAME_QCOW2.to_string());
         let guest = Guest::new(Box::new(disk_config));
         let firmware_path = edk2_path();
 
@@ -1445,13 +1528,17 @@ mod common_parallel {
         let fs_img_path = img_dir.as_path().join("fs_4ksec.img");
 
         assert!(
-            exec_host_command_output(&format!("truncate -s 4G {}", fs_img_path.to_str().unwrap()))
-                .status
-                .success(),
+            exec_host_command_output(&format!(
+                "truncate -s 4G {}",
+                fs_img_path.to_str().unwrap()
+            ))
+            .status
+            .success(),
             "truncate failed"
         );
 
-        let loop_dev_path = create_loop_device(fs_img_path.to_str().unwrap(), 4096, 20);
+        let loop_dev_path =
+            create_loop_device(fs_img_path.to_str().unwrap(), 4096, 20);
 
         assert!(
             exec_host_command_output(&format!("mkfs.ext4 -q {loop_dev_path}"))
@@ -1473,7 +1560,8 @@ mod common_parallel {
             "mount failed"
         );
 
-        let src_qcow2 = guest.disk_config.disk(DiskType::OperatingSystem).unwrap();
+        let src_qcow2 =
+            guest.disk_config.disk(DiskType::OperatingSystem).unwrap();
         let dest_qcow2 = mnt_dir.join("os.qcow2");
         assert!(
             exec_host_command_output(&format!(
@@ -1510,8 +1598,12 @@ mod common_parallel {
         kill_child(&mut child);
         let output = child.wait_with_output().unwrap();
 
-        let _ = exec_host_command_output(&format!("umount {}", mnt_dir.to_str().unwrap()));
-        let _ = exec_host_command_output(&format!("losetup -d {loop_dev_path}"));
+        let _ = exec_host_command_output(&format!(
+            "umount {}",
+            mnt_dir.to_str().unwrap()
+        ));
+        let _ =
+            exec_host_command_output(&format!("losetup -d {loop_dev_path}"));
 
         handle_child_output(r, &output);
     }
@@ -1538,7 +1630,10 @@ mod common_parallel {
             .default_disks()
             .args([
                 "--disk",
-                format!("path={test_disk_path},image_type=raw,guest_block_size=4096").as_str(),
+                format!(
+                    "path={test_disk_path},image_type=raw,guest_block_size=4096"
+                )
+                .as_str(),
             ])
             .default_net()
             .capture_output()
@@ -1929,12 +2024,17 @@ mod common_parallel {
                 )
                 .unwrap();
             let ptp_dev = ptp_dev.trim();
-            assert!(ptp_dev.starts_with("ptp"), "No virtio-rtc PTP device found");
+            assert!(
+                ptp_dev.starts_with("ptp"),
+                "No virtio-rtc PTP device found"
+            );
 
             // Verify the device node exists
             assert_eq!(
                 guest
-                    .ssh_command(&format!("ls /dev/{ptp_dev} 2>/dev/null || echo missing"))
+                    .ssh_command(&format!(
+                        "ls /dev/{ptp_dev} 2>/dev/null || echo missing"
+                    ))
                     .unwrap()
                     .trim(),
                 format!("/dev/{ptp_dev}")
@@ -1972,7 +2072,8 @@ mod common_parallel {
         fs::create_dir(&fs_dir).unwrap();
         fs::write(fs_dir.join("marker"), MARKER).unwrap();
 
-        // Ext4 DAX requires the filesystem block size to match the guest page size.
+        // Ext4 DAX requires the filesystem block size to match the guest page
+        // size.
         let output = Command::new("mkfs.ext4")
             .args(["-F", "-b", &guest.page_size().to_string(), "-d"])
             .arg(&fs_dir)
@@ -1984,7 +2085,11 @@ mod common_parallel {
             "mkfs.ext4 failed: {}",
             String::from_utf8_lossy(&output.stderr)
         );
-        fs::set_permissions(pmem_temp_file.as_path(), fs::Permissions::from_mode(0o444)).unwrap();
+        fs::set_permissions(
+            pmem_temp_file.as_path(),
+            fs::Permissions::from_mode(0o444),
+        )
+        .unwrap();
 
         let mut child = GuestCommand::new(&guest)
             .default_cpus()
@@ -2017,7 +2122,10 @@ mod common_parallel {
                     .unwrap(),
                 ""
             );
-            assert_eq!(guest.ssh_command("sudo cat /mnt/marker").unwrap(), MARKER);
+            assert_eq!(
+                guest.ssh_command("sudo cat /mnt/marker").unwrap(),
+                MARKER
+            );
             assert_eq!(guest.ssh_command("sudo umount /mnt").unwrap(), "");
         });
 
@@ -2033,7 +2141,8 @@ mod common_parallel {
         let guest = Guest::new(Box::new(disk_config));
 
         let kernel_path = direct_kernel_boot_path();
-        let os_disk = guest.disk_config.disk(DiskType::OperatingSystem).unwrap();
+        let os_disk =
+            guest.disk_config.disk(DiskType::OperatingSystem).unwrap();
         let size = fs::metadata(&os_disk).unwrap().len();
         let pmem_file = pmem_backing_file(size);
         fs::copy(&os_disk, pmem_file.as_path()).unwrap();
@@ -2046,7 +2155,11 @@ mod common_parallel {
             .default_net()
             .args([
                 "--pmem",
-                format!("file={},size={size}", pmem_file.as_path().to_str().unwrap()).as_str(),
+                format!(
+                    "file={},size={size}",
+                    pmem_file.as_path().to_str().unwrap()
+                )
+                .as_str(),
             ])
             .args([
                 "--cmdline",
@@ -2167,7 +2280,10 @@ mod common_parallel {
         handle_child_output(r, &output);
 
         let r = panic::catch_unwind(|| {
-            assert!(!String::from_utf8_lossy(&output.stdout).contains(CONSOLE_TEST_STRING));
+            assert!(
+                !String::from_utf8_lossy(&output.stdout)
+                    .contains(CONSOLE_TEST_STRING)
+            );
         });
 
         handle_child_output(r, &output);
@@ -2226,7 +2342,10 @@ mod common_parallel {
         handle_child_output(r, &output);
 
         let r = panic::catch_unwind(|| {
-            assert!(String::from_utf8_lossy(&output.stdout).contains(CONSOLE_TEST_STRING));
+            assert!(
+                String::from_utf8_lossy(&output.stdout)
+                    .contains(CONSOLE_TEST_STRING)
+            );
         });
 
         handle_child_output(r, &output);
@@ -2397,11 +2516,13 @@ mod common_parallel {
         let boot = panic::catch_unwind(|| {
             guest.wait_vm_boot().unwrap();
             if tee {
-                // Output must reach the tee file before any client connects to the primary socket.
+                // Output must reach the tee file before any client connects to
+                // the primary socket.
                 assert!(
                     wait_until(Duration::from_secs(30), || {
                         fs::read(&tee_file).is_ok_and(|data| {
-                            String::from_utf8_lossy(&data).contains(CONSOLE_TEST_STRING)
+                            String::from_utf8_lossy(&data)
+                                .contains(CONSOLE_TEST_STRING)
                         })
                     }),
                     "{} should contain boot output before client connect",
@@ -2667,7 +2788,8 @@ mod common_parallel {
         setup_vfio_network_interfaces();
 
         let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
-        let guest = Guest::new_from_ip_range(Box::new(disk_config), "172.18", 0);
+        let guest =
+            Guest::new_from_ip_range(Box::new(disk_config), "172.18", 0);
 
         let mut workload_path = dirs::home_dir().unwrap();
         workload_path.push("workloads");
@@ -2767,9 +2889,9 @@ mod common_parallel {
                     &guest.network.l2_guest_ip2,
                     &guest.network.l2_guest_ip3,
                 ],
-                // Nested L2 guests can exceed the default 120s timeout on loaded
-                // hosts. The listener still returns immediately once the guest
-                // reports in.
+                // Nested L2 guests can exceed the default 120s timeout on
+                // loaded hosts. The listener still returns
+                // immediately once the guest reports in.
                 300,
             )
             .unwrap();
@@ -2807,7 +2929,8 @@ mod common_parallel {
                 8
             ));
 
-            // Check both if /dev/vdc exists and if the block size is 16M in L2 VM
+            // Check both if /dev/vdc exists and if the block size is 16M in L2
+            // VM
             assert!(check_matched_lines_count(
                 guest.ssh_command_l2_1("lsblk").unwrap().trim(),
                 &["vdc", "16M"],
@@ -2928,7 +3051,8 @@ mod common_parallel {
     #[test]
     fn test_direct_kernel_boot_noacpi() {
         let mut guest = basic_regular_guest!(JAMMY_IMAGE_NAME);
-        guest.kernel_cmdline = Some(format!("{DIRECT_KERNEL_BOOT_CMDLINE} acpi=off"));
+        guest.kernel_cmdline =
+            Some(format!("{DIRECT_KERNEL_BOOT_CMDLINE} acpi=off"));
         _test_direct_kernel_boot_noacpi(&guest);
     }
 
@@ -3101,7 +3225,8 @@ mod common_parallel {
             guest.wait_vm_boot().unwrap();
 
             assert_eq!(guest.get_cpu_count().unwrap_or_default(), 2);
-            // Ensure the CPUs to be hotplugged are not already present but offline.
+            // Ensure the CPUs to be hotplugged are not already present but
+            // offline.
             assert_eq!(
                 guest
                     .ssh_command("cat /sys/devices/system/cpu/present")
@@ -3115,13 +3240,18 @@ mod common_parallel {
             resize_command(&api_socket, Some(desired_vcpus), None, None, None);
 
             guest
-                .ssh_command("echo 1 | sudo tee /sys/bus/cpu/devices/cpu2/online")
+                .ssh_command(
+                    "echo 1 | sudo tee /sys/bus/cpu/devices/cpu2/online",
+                )
                 .unwrap();
             guest
-                .ssh_command("echo 1 | sudo tee /sys/bus/cpu/devices/cpu3/online")
+                .ssh_command(
+                    "echo 1 | sudo tee /sys/bus/cpu/devices/cpu3/online",
+                )
                 .unwrap();
             assert!(wait_until(Duration::from_secs(10), || {
-                guest.get_cpu_count().unwrap_or_default() == u32::from(desired_vcpus)
+                guest.get_cpu_count().unwrap_or_default()
+                    == u32::from(desired_vcpus)
             }));
 
             guest.reboot_linux(0);
@@ -3136,9 +3266,11 @@ mod common_parallel {
             resize_command(&api_socket, Some(desired_vcpus), None, None, None);
 
             assert!(wait_until(Duration::from_secs(10), || {
-                guest.get_cpu_count().unwrap_or_default() == u32::from(desired_vcpus)
+                guest.get_cpu_count().unwrap_or_default()
+                    == u32::from(desired_vcpus)
             }));
-            // Offlined CPUs remain present if their vCPU threads were not ejected.
+            // Offlined CPUs remain present if their vCPU threads were not
+            // ejected.
             assert!(
                 wait_until(Duration::from_secs(10), || {
                     guest
@@ -3153,13 +3285,18 @@ mod common_parallel {
             resize_command(&api_socket, Some(desired_vcpus), None, None, None);
 
             guest
-                .ssh_command("echo 1 | sudo tee /sys/bus/cpu/devices/cpu2/online")
+                .ssh_command(
+                    "echo 1 | sudo tee /sys/bus/cpu/devices/cpu2/online",
+                )
                 .unwrap();
             guest
-                .ssh_command("echo 1 | sudo tee /sys/bus/cpu/devices/cpu3/online")
+                .ssh_command(
+                    "echo 1 | sudo tee /sys/bus/cpu/devices/cpu3/online",
+                )
                 .unwrap();
             assert!(wait_until(Duration::from_secs(10), || {
-                guest.get_cpu_count().unwrap_or_default() == u32::from(desired_vcpus)
+                guest.get_cpu_count().unwrap_or_default()
+                    == u32::from(desired_vcpus)
             }));
         });
 
@@ -3171,18 +3308,24 @@ mod common_parallel {
 
     #[test]
     fn test_snapshot_restore_offload() {
-        snapshot_restore_common::_test_snapshot_restore_offload(false, false, None);
+        snapshot_restore_common::_test_snapshot_restore_offload(
+            false, false, None,
+        );
     }
 
     #[test]
     fn test_snapshot_restore_offload_virtio_mem() {
-        snapshot_restore_common::_test_snapshot_restore_offload(true, false, None);
+        snapshot_restore_common::_test_snapshot_restore_offload(
+            true, false, None,
+        );
     }
 
     #[test]
     #[cfg(not(feature = "mshv"))]
     fn test_snapshot_restore_offload_ondemand() {
-        snapshot_restore_common::_test_snapshot_restore_offload(false, true, None);
+        snapshot_restore_common::_test_snapshot_restore_offload(
+            false, true, None,
+        );
     }
 
     #[test]
@@ -3198,7 +3341,8 @@ mod common_parallel {
     #[test]
     #[cfg(not(feature = "mshv"))]
     fn test_snapshot_restore_offload_preserve_source() {
-        snapshot_restore_common::_test_snapshot_restore_offload_preserve_source();
+        snapshot_restore_common::_test_snapshot_restore_offload_preserve_source(
+        );
     }
 
     #[test]
@@ -3247,7 +3391,8 @@ mod common_parallel {
         let output = child.wait_with_output().unwrap();
         handle_child_output(r, &output);
 
-        let api_socket_restored = format!("{}.2", temp_api_path(&guest.tmp_dir));
+        let api_socket_restored =
+            format!("{}.2", temp_api_path(&guest.tmp_dir));
         let event_path_restored = temp_event_monitor_path(&guest.tmp_dir);
         let mut child = GuestCommand::new(&guest)
             .args(["--api-socket", &api_socket_restored])
@@ -3266,7 +3411,10 @@ mod common_parallel {
             assert_eq!(
                 fs::read_dir(format!("/proc/{}/task", child.id()))
                     .unwrap()
-                    .filter_map(|task| fs::read_to_string(task.unwrap().path().join("comm")).ok())
+                    .filter_map(|task| fs::read_to_string(
+                        task.unwrap().path().join("comm")
+                    )
+                    .ok())
                     .filter(|name| name.starts_with("vcpu"))
                     .count(),
                 4,
@@ -3287,12 +3435,16 @@ mod common_parallel {
             );
             assert_eq!(guest.get_cpu_count().unwrap(), 2);
 
-            let mut vcpu_threads = fs::read_dir(format!("/proc/{}/task", child.id()))
-                .unwrap()
-                .filter_map(|task| fs::read_to_string(task.unwrap().path().join("comm")).ok())
-                .filter(|name| name.starts_with("vcpu"))
-                .map(|name| name.trim().to_string())
-                .collect::<Vec<_>>();
+            let mut vcpu_threads =
+                fs::read_dir(format!("/proc/{}/task", child.id()))
+                    .unwrap()
+                    .filter_map(|task| {
+                        fs::read_to_string(task.unwrap().path().join("comm"))
+                            .ok()
+                    })
+                    .filter(|name| name.starts_with("vcpu"))
+                    .map(|name| name.trim().to_string())
+                    .collect::<Vec<_>>();
             vcpu_threads.sort();
             assert_eq!(vcpu_threads, ["vcpu0", "vcpu1"]);
         });
@@ -3348,7 +3500,8 @@ mod common_parallel {
         let output = child.wait_with_output().unwrap();
         handle_child_output(r, &output);
 
-        let api_socket_restored = format!("{}.2", temp_api_path(&guest.tmp_dir));
+        let api_socket_restored =
+            format!("{}.2", temp_api_path(&guest.tmp_dir));
         let event_path_restored = temp_event_monitor_path(&guest.tmp_dir);
         let mut child = GuestCommand::new(&guest)
             .args(["--api-socket", &api_socket_restored])
@@ -3368,7 +3521,9 @@ mod common_parallel {
             assert!(
                 wait_until(Duration::from_secs(20), || {
                     guest
-                        .ssh_command("cat /sys/class/block/vdc/size 2>/dev/null || true")
+                        .ssh_command(
+                            "cat /sys/class/block/vdc/size 2>/dev/null || true",
+                        )
                         .is_ok_and(|size| size.trim() == "32768")
                 }),
                 "Pending disk insertion did not complete after restore",
@@ -3390,7 +3545,8 @@ mod common_parallel {
         let mut guest = Guest::new(Box::new(disk_config));
         #[cfg(target_arch = "aarch64")]
         {
-            guest.kernel_cmdline = Some(format!("{DIRECT_KERNEL_BOOT_CMDLINE} acpi=on"));
+            guest.kernel_cmdline =
+                Some(format!("{DIRECT_KERNEL_BOOT_CMDLINE} acpi=on"));
         }
         let api_socket = temp_api_path(&guest.tmp_dir);
 
@@ -3428,7 +3584,13 @@ mod common_parallel {
 
             // Use balloon to remove RAM from the VM
             let desired_balloon = 512 << 20;
-            resize_command(&api_socket, None, None, Some(desired_balloon), None);
+            resize_command(
+                &api_socket,
+                None,
+                None,
+                Some(desired_balloon),
+                None,
+            );
 
             assert!(wait_until(Duration::from_secs(10), || {
                 let total_memory = guest.get_total_memory().unwrap_or_default();
@@ -3441,7 +3603,13 @@ mod common_parallel {
 
             // Use balloon add RAM to the VM
             let desired_balloon = 0;
-            resize_command(&api_socket, None, None, Some(desired_balloon), None);
+            resize_command(
+                &api_socket,
+                None,
+                None,
+                Some(desired_balloon),
+                None,
+            );
 
             assert!(wait_until(Duration::from_secs(10), || {
                 guest.get_total_memory().unwrap_or_default() > 960_000
@@ -3578,7 +3746,8 @@ mod common_parallel {
                 None
             ));
             assert!(wait_until(Duration::from_secs(10), || {
-                guest.get_total_memory().unwrap_or_default() > boot_memory + (1536 << 10)
+                guest.get_total_memory().unwrap_or_default()
+                    > boot_memory + (1536 << 10)
             }));
         });
 
@@ -3627,13 +3796,18 @@ mod common_parallel {
             );
 
             guest
-                .ssh_command("echo 1 | sudo tee /sys/bus/cpu/devices/cpu2/online")
+                .ssh_command(
+                    "echo 1 | sudo tee /sys/bus/cpu/devices/cpu2/online",
+                )
                 .unwrap();
             guest
-                .ssh_command("echo 1 | sudo tee /sys/bus/cpu/devices/cpu3/online")
+                .ssh_command(
+                    "echo 1 | sudo tee /sys/bus/cpu/devices/cpu3/online",
+                )
                 .unwrap();
             assert!(wait_until(Duration::from_secs(10), || {
-                guest.get_cpu_count().unwrap_or_default() == u32::from(desired_vcpus)
+                guest.get_cpu_count().unwrap_or_default()
+                    == u32::from(desired_vcpus)
             }));
 
             assert!(guest.get_total_memory().unwrap_or_default() > 960_000);
@@ -3648,8 +3822,8 @@ mod common_parallel {
     #[test]
     fn test_memory_overhead() {
         let guest_memory_size_kb: u32 = 512 * 1024;
-        let guest =
-            basic_regular_guest!(JAMMY_IMAGE_NAME).with_memory(&format!("{guest_memory_size_kb}K"));
+        let guest = basic_regular_guest!(JAMMY_IMAGE_NAME)
+            .with_memory(&format!("{guest_memory_size_kb}K"));
         _test_memory_overhead(&guest, guest_memory_size_kb);
     }
 
@@ -3676,7 +3850,8 @@ mod common_parallel {
         let r = panic::catch_unwind(|| {
             guest.wait_vm_boot().unwrap();
 
-            let smaps = File::open(format!("/proc/{}/smaps", child.id())).unwrap();
+            let smaps =
+                File::open(format!("/proc/{}/smaps", child.id())).unwrap();
             let reader = BufReader::new(smaps);
             let mut remaining_guest_memory_size_kb = guest_memory_size_kb;
             let mut guest_memory_mapping = None;
@@ -3685,10 +3860,16 @@ mod common_parallel {
             for line in reader.lines() {
                 let line = line.unwrap();
                 if line.starts_with("Size:") {
-                    let size: u32 = line.split_whitespace().nth(1).unwrap().parse().unwrap();
+                    let size: u32 = line
+                        .split_whitespace()
+                        .nth(1)
+                        .unwrap()
+                        .parse()
+                        .unwrap();
                     // MADV_HUGEPAGE can merge the two adjacent memory zones
                     // into a single VMA before they are prefaulted.
-                    guest_memory_mapping = (size == guest_memory_region_size_kb
+                    guest_memory_mapping = (size
+                        == guest_memory_region_size_kb
                         || size == guest_memory_size_kb)
                         .then_some(size);
                 } else if let Some(size) = guest_memory_mapping
@@ -3756,7 +3937,10 @@ mod common_parallel {
         let api_socket = temp_api_path(&guest.tmp_dir);
         let ro_disk = guest.tmp_dir.as_path().join("ro.img");
         let ro_disk = ro_disk.to_str().unwrap();
-        assert!(exec_host_command_status(&format!("truncate -s 16M {ro_disk}")).success());
+        assert!(
+            exec_host_command_status(&format!("truncate -s 16M {ro_disk}"))
+                .success()
+        );
 
         let mut child = GuestCommand::new(&guest)
             .args(["--api-socket", &api_socket])
@@ -3767,7 +3951,8 @@ mod common_parallel {
             .default_disks()
             .args([
                 "--disk",
-                format!("path={ro_disk},id=ro_disk,readonly=on,image_type=raw").as_str(),
+                format!("path={ro_disk},id=ro_disk,readonly=on,image_type=raw")
+                    .as_str(),
             ])
             .default_net()
             .capture_output()
@@ -3796,7 +3981,10 @@ mod common_parallel {
             let (cmd_success, _, cmd_stderr) = remote_command_w_output(
                 &api_socket,
                 "add-disk",
-                Some(format!("path={ro_disk},id=rw_disk,image_type=raw").as_str()),
+                Some(
+                    format!("path={ro_disk},id=rw_disk,image_type=raw")
+                        .as_str(),
+                ),
             );
             let cmd_stderr = String::from_utf8_lossy(&cmd_stderr);
             assert!(!cmd_success, "readonly=off re-add succeeded");
@@ -3805,13 +3993,20 @@ mod common_parallel {
             let (cmd_success, _, cmd_stderr) = remote_command_w_output(
                 &api_socket,
                 "add-disk",
-                Some(format!("path={ro_disk},id=ro_disk2,readonly=on,image_type=raw").as_str()),
+                Some(
+                    format!(
+                        "path={ro_disk},id=ro_disk2,readonly=on,image_type=raw"
+                    )
+                    .as_str(),
+                ),
             );
             assert!(cmd_success, "{}", String::from_utf8_lossy(&cmd_stderr));
             assert!(wait_until(Duration::from_secs(10), || {
                 guest
                     .ssh_command("lsblk | grep vdc | grep -c 16M")
-                    .is_ok_and(|s| s.trim().parse::<u32>().unwrap_or_default() == 1)
+                    .is_ok_and(|s| {
+                        s.trim().parse::<u32>().unwrap_or_default() == 1
+                    })
             }));
             guest
                 .ssh_command("sudo dd if=/dev/vdc of=/dev/null bs=1M iflag=direct count=16")
@@ -3834,7 +4029,8 @@ mod common_parallel {
         let mut guest = basic_regular_guest!(JAMMY_IMAGE_NAME);
         // Device hotplug needs ACPI on aarch64.
         if cfg!(target_arch = "aarch64") {
-            guest.kernel_cmdline = Some(format!("{DIRECT_KERNEL_BOOT_CMDLINE} acpi=on"));
+            guest.kernel_cmdline =
+                Some(format!("{DIRECT_KERNEL_BOOT_CMDLINE} acpi=on"));
         }
         let api_socket = temp_api_path(&guest.tmp_dir);
         let ro_pmem = pmem_backing_file(128 << 20);
@@ -3886,13 +4082,18 @@ mod common_parallel {
             let (cmd_success, _, cmd_stderr) = remote_command_w_output(
                 &api_socket,
                 "add-pmem",
-                Some(format!("file={ro_pmem_path},id=ro_pmem2,readonly=on").as_str()),
+                Some(
+                    format!("file={ro_pmem_path},id=ro_pmem2,readonly=on")
+                        .as_str(),
+                ),
             );
             assert!(cmd_success, "{}", String::from_utf8_lossy(&cmd_stderr));
             assert!(wait_until(Duration::from_secs(10), || {
                 guest
                     .ssh_command("lsblk | grep pmem0 | grep -c 128M")
-                    .is_ok_and(|s| s.trim().parse::<u32>().unwrap_or_default() == 1)
+                    .is_ok_and(|s| {
+                        s.trim().parse::<u32>().unwrap_or_default() == 1
+                    })
             }));
             guest
                 .ssh_command("sudo dd if=/dev/pmem0 of=/dev/null bs=1M iflag=direct count=1")
@@ -3914,9 +4115,11 @@ mod common_parallel {
 
         // Create a disk image that we can write to
         assert!(
-            exec_host_command_output("sudo dd if=/dev/zero of=/tmp/resize.img bs=1M count=16")
-                .status
-                .success()
+            exec_host_command_output(
+                "sudo dd if=/dev/zero of=/tmp/resize.img bs=1M count=16"
+            )
+            .status
+            .success()
         );
 
         let mut cmd = GuestCommand::new(&guest);
@@ -3964,8 +4167,11 @@ mod common_parallel {
                 .unwrap();
 
             // Resize disk to 32M
-            let resize_up_success =
-                resize_disk_command(&api_socket, "test0", "33554432" /* 32M */);
+            let resize_up_success = resize_disk_command(
+                &api_socket,
+                "test0",
+                "33554432", /* 32M */
+            );
             assert!(resize_up_success);
 
             assert_eq!(
@@ -3984,8 +4190,11 @@ mod common_parallel {
                 .unwrap();
 
             // Resize down to original size
-            let resize_down_success =
-                resize_disk_command(&api_socket, "test0", "16777216" /* 16M */);
+            let resize_down_success = resize_disk_command(
+                &api_socket,
+                "test0",
+                "16777216", /* 16M */
+            );
             assert!(resize_down_success);
 
             assert_eq!(
@@ -4026,7 +4235,8 @@ mod common_parallel {
             .run("Failed to create QCOW2 resize test image");
 
         assert_eq!(
-            check_dirty_flag(&test_disk_path).expect("Failed to check dirty flag"),
+            check_dirty_flag(&test_disk_path)
+                .expect("Failed to check dirty flag"),
             Some(false),
             "Image should start with dirty bit cleared"
         );
@@ -4058,10 +4268,14 @@ mod common_parallel {
             );
 
             assert!(cmd_success);
-            assert!(String::from_utf8_lossy(&cmd_output).contains("\"id\":\"test0\""));
+            assert!(
+                String::from_utf8_lossy(&cmd_output)
+                    .contains("\"id\":\"test0\"")
+            );
 
             assert_eq!(
-                check_dirty_flag(&test_disk_path).expect("Failed to check dirty flag"),
+                check_dirty_flag(&test_disk_path)
+                    .expect("Failed to check dirty flag"),
                 Some(true),
                 "Dirty bit should be set while the disk is attached"
             );
@@ -4079,12 +4293,17 @@ mod common_parallel {
 
             // Write some data to verify it persists after resize
             guest
-                .ssh_command("sudo dd if=/dev/urandom of=/dev/vdc bs=1M count=8")
+                .ssh_command(
+                    "sudo dd if=/dev/urandom of=/dev/vdc bs=1M count=8",
+                )
                 .unwrap();
 
             // Resize disk up to 32M
-            let resize_up_success =
-                resize_disk_command(&api_socket, "test0", "33554432" /* 32M */);
+            let resize_up_success = resize_disk_command(
+                &api_socket,
+                "test0",
+                "33554432", /* 32M */
+            );
             assert!(resize_up_success);
 
             // Check new size is visible
@@ -4104,8 +4323,11 @@ mod common_parallel {
                 .unwrap();
 
             // Resize to 64M to exercise L1 table growth
-            let resize_up_again_success =
-                resize_disk_command(&api_socket, "test0", "67108864" /* 64M */);
+            let resize_up_again_success = resize_disk_command(
+                &api_socket,
+                "test0",
+                "67108864", /* 64M */
+            );
             assert!(resize_up_again_success);
 
             assert_eq!(
@@ -4134,7 +4356,11 @@ mod common_parallel {
         handle_child_output(r, &output);
     }
 
-    fn create_loop_device(backing_file_path: &str, block_size: u32, num_retries: usize) -> String {
+    fn create_loop_device(
+        backing_file_path: &str,
+        block_size: u32,
+        num_retries: usize,
+    ) -> String {
         const LOOP_CONFIGURE: u64 = 0x4c0a;
         const LOOP_CTL_GET_FREE: u64 = 0x4c82;
         const LOOP_CTL_PATH: &str = "/dev/loop-control";
@@ -4206,14 +4432,16 @@ mod common_parallel {
         let mut loop_device_path = String::new();
         for i in 0..num_retries {
             // Request a free loop device
-            let loop_device_number =
-                unsafe { libc::ioctl(loop_ctl_file.as_raw_fd(), LOOP_CTL_GET_FREE as _) };
+            let loop_device_number = unsafe {
+                libc::ioctl(loop_ctl_file.as_raw_fd(), LOOP_CTL_GET_FREE as _)
+            };
 
             if loop_device_number < 0 {
                 panic!("Couldn't find a free loop device");
             }
 
-            loop_device_path = format!("{LOOP_DEVICE_PREFIX}{loop_device_number}");
+            loop_device_path =
+                format!("{LOOP_DEVICE_PREFIX}{loop_device_number}");
 
             // Open loop device
             let loop_device_file = OpenOptions::new()
@@ -4276,7 +4504,8 @@ mod common_parallel {
             .args(&[test_disk_path.to_str().unwrap(), "16M"])
             .run("qemu-img command failed");
 
-        let loop_dev = create_loop_device(test_disk_path.to_str().unwrap(), 4096, 20);
+        let loop_dev =
+            create_loop_device(test_disk_path.to_str().unwrap(), 4096, 20);
         _test_virtio_block_topology(&guest, &loop_dev);
         Command::new("losetup")
             .args(["-d", &loop_dev])
@@ -4308,7 +4537,8 @@ mod common_parallel {
             "fallocate failed"
         );
 
-        let loop_dev = create_loop_device(test_disk_path.to_str().unwrap(), 4096, 20);
+        let loop_dev =
+            create_loop_device(test_disk_path.to_str().unwrap(), 4096, 20);
 
         let mut child = GuestCommand::new(&guest)
             .args(["--cpus", "boot=1"])
@@ -4377,7 +4607,8 @@ mod common_parallel {
             "truncate failed"
         );
 
-        let loop_dev_path = create_loop_device(fs_img_path.to_str().unwrap(), 4096, 20);
+        let loop_dev_path =
+            create_loop_device(fs_img_path.to_str().unwrap(), 4096, 20);
 
         assert!(
             exec_host_command_output(&format!("mkfs.ext4 -q {loop_dev_path}"))
@@ -4457,13 +4688,19 @@ mod common_parallel {
 
         handle_child_output(r, &output);
 
-        let _ = exec_host_command_output(&format!("umount {}", mnt_dir.to_str().unwrap()));
-        let _ = exec_host_command_output(&format!("losetup -d {loop_dev_path}"));
+        let _ = exec_host_command_output(&format!(
+            "umount {}",
+            mnt_dir.to_str().unwrap()
+        ));
+        let _ =
+            exec_host_command_output(&format!("losetup -d {loop_dev_path}"));
     }
 
     // Helper function to verify sparse file
     fn verify_sparse_file(test_disk_path: &str, expected_ratio: f64) {
-        let res = exec_host_command_output(&format!("ls -s --block-size=1 {test_disk_path}"));
+        let res = exec_host_command_output(&format!(
+            "ls -s --block-size=1 {test_disk_path}"
+        ));
         assert!(res.status.success(), "ls -s command failed");
         let out = String::from_utf8_lossy(&res.stdout);
         let actual_bytes: u64 = out
@@ -4515,10 +4752,13 @@ mod common_parallel {
     // Helper function to verify file extents using FIEMAP after DISCARD
     // TODO: Make verification more format-specific:
     //   - QCOW2: Check for fragmentation patterns showing deallocated clusters
-    //   - RAW: Verify actual holes (unallocated extents) exist in sparse regions
+    //   - RAW: Verify actual holes (unallocated extents) exist in sparse
+    //     regions
     //   - Could parse extent output to count holes vs allocated regions
     fn verify_fiemap_extents(test_disk_path: &str, format_type: &str) {
-        let blocksize_output = exec_host_command_output(&format!("stat -f -c %S {test_disk_path}"));
+        let blocksize_output = exec_host_command_output(&format!(
+            "stat -f -c %S {test_disk_path}"
+        ));
         let blocksize = if blocksize_output.status.success() {
             String::from_utf8_lossy(&blocksize_output.stdout)
                 .trim()
@@ -4528,13 +4768,15 @@ mod common_parallel {
             4096
         };
 
-        let fiemap_output =
-            exec_host_command_output(&format!("filefrag -b {blocksize} -v {test_disk_path}"));
+        let fiemap_output = exec_host_command_output(&format!(
+            "filefrag -b {blocksize} -v {test_disk_path}"
+        ));
         if fiemap_output.status.success() {
             let fiemap_str = String::from_utf8_lossy(&fiemap_output.stdout);
 
             // Verify we have extent information indicating sparse regions
-            let has_extents = fiemap_str.contains("extent") || fiemap_str.contains("extents");
+            let has_extents =
+                fiemap_str.contains("extent") || fiemap_str.contains("extents");
             let has_holes = fiemap_str.contains("hole");
 
             assert!(
@@ -4544,8 +4786,14 @@ mod common_parallel {
         }
     }
 
-    /// Helper function to verify a disk region reads as all zeros from within the guest
-    fn assert_guest_disk_region_is_zero(guest: &Guest, device: &str, offset: u64, length: u64) {
+    /// Helper function to verify a disk region reads as all zeros from within
+    /// the guest
+    fn assert_guest_disk_region_is_zero(
+        guest: &Guest,
+        device: &str,
+        offset: u64,
+        length: u64,
+    ) {
         let result = guest
             .ssh_command(&format!(
                 "sudo hexdump -v -s {offset} -n {length} -e '1/1 \"%02x\"' {device} | grep -qv '^00*$' && echo 'NONZERO' || echo 'ZEROS'"
@@ -4591,10 +4839,13 @@ mod common_parallel {
         // fallocate --punch-hole on a block device sends
         // WRITE_ZEROES with VIRTIO_BLK_WRITE_ZEROES_FLAG_UNMAP set.
         let result = guest
-            .ssh_command(&format!("sudo fallocate -p -o 0 -l 67108864 {device} 2>&1"))
+            .ssh_command(&format!(
+                "sudo fallocate -p -o 0 -l 67108864 {device} 2>&1"
+            ))
             .unwrap();
         assert!(
-            !result.contains("Operation not supported") && !result.contains("not supported"),
+            !result.contains("Operation not supported")
+                && !result.contains("not supported"),
             "fallocate --punch-hole failed: {result}"
         );
         guest.ssh_command("sync").unwrap();
@@ -4610,7 +4861,8 @@ mod common_parallel {
     fn test_virtio_block_discard_loop_device() {
         let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
         let guest = Guest::new(Box::new(disk_config));
-        let test_disk_path = guest.tmp_dir.as_path().join("loop_discard_test.raw");
+        let test_disk_path =
+            guest.tmp_dir.as_path().join("loop_discard_test.raw");
         let res = QemuImgCommand::new()
             .create("raw", "")
             .args(&[test_disk_path.to_str().unwrap(), "128M"])
@@ -4621,14 +4873,18 @@ mod common_parallel {
             String::from_utf8_lossy(&res.stderr)
         );
 
-        let loop_dev = create_loop_device(test_disk_path.to_str().unwrap(), 4096, 20);
+        let loop_dev =
+            create_loop_device(test_disk_path.to_str().unwrap(), 4096, 20);
 
         let mut child = GuestCommand::new(&guest)
             .args(["--cpus", "boot=1"])
             .args(["--memory", "size=512M"])
             .default_kernel_cmdline()
             .default_disks()
-            .args(["--disk", format!("path={loop_dev},image_type=raw").as_str()])
+            .args([
+                "--disk",
+                format!("path={loop_dev},image_type=raw").as_str(),
+            ])
             .default_net()
             .capture_output()
             .spawn()
@@ -4674,7 +4930,9 @@ mod common_parallel {
             guest.ssh_command("sync").unwrap();
 
             let result = guest
-                .ssh_command("sudo blkdiscard -v -o 0 -l 4194304 /dev/vdc 2>&1 || true")
+                .ssh_command(
+                    "sudo blkdiscard -v -o 0 -l 4194304 /dev/vdc 2>&1 || true",
+                )
                 .unwrap();
             assert!(
                 !result.contains("Operation not supported")
@@ -4722,13 +4980,15 @@ mod common_parallel {
 
         let cow_size: u64 = 128 << 20;
         let cow_sectors = cow_size / 512;
-        let cow_file = File::create(&cow_path).expect("Expect creating COW image to succeed");
+        let cow_file = File::create(&cow_path)
+            .expect("Expect creating COW image to succeed");
         cow_file
             .set_len(cow_size)
             .expect("Expect truncating COW image to succeed");
 
         let origin_sectors: u64 = 128 * 1024 * 1024 / 512;
-        let origin_loop = create_loop_device(origin_path.to_str().unwrap(), 4096, 20);
+        let origin_loop =
+            create_loop_device(origin_path.to_str().unwrap(), 4096, 20);
         let cow_loop = create_loop_device(cow_path.to_str().unwrap(), 512, 20);
 
         let unique = format!(
@@ -4875,7 +5135,8 @@ mod common_parallel {
 
         let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
         let guest = Guest::new(Box::new(disk_config));
-        let test_disk_path = guest.tmp_dir.as_path().join("sparse_off_test.qcow2");
+        let test_disk_path =
+            guest.tmp_dir.as_path().join("sparse_off_test.qcow2");
         let test_disk_path = test_disk_path.to_str().unwrap();
 
         QemuImgCommand::new()
@@ -4886,7 +5147,8 @@ mod common_parallel {
         let zero_regions_before = count_qcow2_zero_regions(test_disk_path)
             .expect("Failed to get initial zero regions count");
 
-        let zeroes_path = guest.tmp_dir.as_path().join("write_zeroes_unmap_test.raw");
+        let zeroes_path =
+            guest.tmp_dir.as_path().join("write_zeroes_unmap_test.raw");
         let result = exec_host_command_output(&format!(
             "dd if=/dev/zero of={} bs=1M count=128",
             zeroes_path.display()
@@ -4945,7 +5207,9 @@ mod common_parallel {
                 .unwrap();
             guest.ssh_command("sync").unwrap();
             guest
-                .ssh_command(&format!("sudo blkdiscard -z -o 1048576 -l 65536 {device}"))
+                .ssh_command(&format!(
+                    "sudo blkdiscard -z -o 1048576 -l 65536 {device}"
+                ))
                 .unwrap();
             guest.ssh_command("sync").unwrap();
 
@@ -4999,7 +5263,9 @@ mod common_parallel {
                 balloon_size(&api_socket) == 2147483648
             }));
             let orig_balloon = balloon_size(&api_socket);
-            println!("The original balloon memory size is {orig_balloon} bytes");
+            println!(
+                "The original balloon memory size is {orig_balloon} bytes"
+            );
             assert!(orig_balloon == 2147483648);
 
             // Two steps to verify if the 'deflate_on_oom' parameter works.
@@ -5014,9 +5280,12 @@ mod common_parallel {
                 balloon_size(&api_socket) < 2147483648
             }));
 
-            // 2nd: check balloon_mem's value to verify balloon has been automatically deflated
+            // 2nd: check balloon_mem's value to verify balloon has been
+            // automatically deflated
             let deflated_balloon = balloon_size(&api_socket);
-            println!("After deflating, balloon memory size is {deflated_balloon} bytes");
+            println!(
+                "After deflating, balloon memory size is {deflated_balloon} bytes"
+            );
             // Verify the balloon size deflated
             assert!(deflated_balloon < 2147483648);
         });
@@ -5077,8 +5346,9 @@ mod common_parallel {
             // The API returns the cached sample and requests a refresh for the
             // next call.
             assert!(wait_until(Duration::from_secs(20), || {
-                balloon_stats()
-                    .is_some_and(|response| response.last_update > initial_last_update.get())
+                balloon_stats().is_some_and(|response| {
+                    response.last_update > initial_last_update.get()
+                })
             }));
         });
 
@@ -5114,7 +5384,8 @@ mod common_parallel {
         let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
         let guest = Guest::new(Box::new(disk_config));
 
-        // Start a guest with the requested memory configuration and free-page reporting enabled.
+        // Start a guest with the requested memory configuration and free-page
+        // reporting enabled.
         let mut child = GuestCommand::new(&guest)
             .default_cpus()
             .args(memory_args)
@@ -5137,11 +5408,15 @@ mod common_parallel {
 
             // Consume 1GiB of RAM inside the guest until stress is stopped
             guest
-                .ssh_command("screen -dmS stress stress --vm 1 --vm-bytes 1G --vm-keep")
+                .ssh_command(
+                    "screen -dmS stress stress --vm 1 --vm-bytes 1G --vm-keep",
+                )
                 .unwrap();
 
             // Wait for guest memory consumption to reach the expected level.
-            assert!(wait_until(Duration::from_secs(60), || process_rss_kib(pid) >= 1310720));
+            assert!(wait_until(Duration::from_secs(60), || process_rss_kib(
+                pid
+            ) >= 1310720));
             let rss = process_rss_kib(pid);
             println!("RSS {rss} >= 1310720");
             assert!(rss >= 1310720);
@@ -5157,7 +5432,9 @@ mod common_parallel {
                 .ssh_command("sync && echo 3 | sudo tee /proc/sys/vm/drop_caches > /dev/null")
                 .unwrap();
             guest
-                .ssh_command("echo 1 | sudo tee /proc/sys/vm/compact_memory > /dev/null")
+                .ssh_command(
+                    "echo 1 | sudo tee /proc/sys/vm/compact_memory > /dev/null",
+                )
                 .unwrap();
             assert!(wait_until(Duration::from_secs(120), || process_rss_kib(
                 pid
@@ -5189,7 +5466,8 @@ mod common_parallel {
         let mut guest = Guest::new(Box::new(disk_config));
         #[cfg(target_arch = "aarch64")]
         {
-            guest.kernel_cmdline = Some(format!("{DIRECT_KERNEL_BOOT_CMDLINE} acpi=on"));
+            guest.kernel_cmdline =
+                Some(format!("{DIRECT_KERNEL_BOOT_CMDLINE} acpi=on"));
         }
 
         let api_socket = temp_api_path(&guest.tmp_dir);
@@ -5248,8 +5526,9 @@ mod common_parallel {
                 )));
             } else {
                 assert!(
-                    String::from_utf8_lossy(&cmd_output)
-                        .contains("{\"id\":\"test0\",\"bdf\":\"0000:00:06.0\"}")
+                    String::from_utf8_lossy(&cmd_output).contains(
+                        "{\"id\":\"test0\",\"bdf\":\"0000:00:06.0\"}"
+                    )
                 );
             }
 
@@ -5277,13 +5556,19 @@ mod common_parallel {
                 1
             );
 
-            assert!(remote_command(&api_socket, "remove-device", Some("test0")));
+            assert!(remote_command(
+                &api_socket,
+                "remove-device",
+                Some("test0")
+            ));
 
             // Wait for the pmem device to disappear from lsblk.
             assert!(wait_until(Duration::from_secs(20), || {
                 guest
                     .ssh_command("lsblk | grep -c pmem0.*128M || true")
-                    .is_ok_and(|output| output.trim().parse::<u32>().unwrap_or(1) == 0)
+                    .is_ok_and(|output| {
+                        output.trim().parse::<u32>().unwrap_or(1) == 0
+                    })
             }));
 
             guest.reboot_linux(1);
@@ -5362,7 +5647,10 @@ mod common_parallel {
             let r = panic::catch_unwind(|| {
                 let s = String::from_utf8_lossy(&output.stdout);
 
-                assert_ne!(s.lines().position(|line| line == test_string), None);
+                assert_ne!(
+                    s.lines().position(|line| line == test_string),
+                    None
+                );
             });
 
             handle_child_output(r, &output);
@@ -5406,15 +5694,24 @@ mod common_parallel {
             ));
 
             // the num of CORE notes should equals to vcpu
-            let readelf_core_num_cmd =
-                format!("readelf --all {vmcore_file} |grep CORE |grep -v Type |wc -l");
-            let core_num_in_elf = exec_host_command_output(&readelf_core_num_cmd);
-            assert_eq!(String::from_utf8_lossy(&core_num_in_elf.stdout).trim(), "4");
+            let readelf_core_num_cmd = format!(
+                "readelf --all {vmcore_file} |grep CORE |grep -v Type |wc -l"
+            );
+            let core_num_in_elf =
+                exec_host_command_output(&readelf_core_num_cmd);
+            assert_eq!(
+                String::from_utf8_lossy(&core_num_in_elf.stdout).trim(),
+                "4"
+            );
 
             // the num of QEMU notes should equals to vcpu
-            let readelf_vmm_num_cmd = format!("readelf --all {vmcore_file} |grep QEMU |wc -l");
+            let readelf_vmm_num_cmd =
+                format!("readelf --all {vmcore_file} |grep QEMU |wc -l");
             let vmm_num_in_elf = exec_host_command_output(&readelf_vmm_num_cmd);
-            assert_eq!(String::from_utf8_lossy(&vmm_num_in_elf.stdout).trim(), "4");
+            assert_eq!(
+                String::from_utf8_lossy(&vmm_num_in_elf.stdout).trim(),
+                "4"
+            );
         });
 
         kill_child(&mut child);
@@ -5484,7 +5781,8 @@ mod common_parallel {
         let mut guest = basic_regular_guest!(JAMMY_IMAGE_NAME).with_cpu(2);
         #[cfg(target_arch = "aarch64")]
         {
-            guest.kernel_cmdline = Some(format!("{DIRECT_KERNEL_BOOT_CMDLINE} acpi=on"));
+            guest.kernel_cmdline =
+                Some(format!("{DIRECT_KERNEL_BOOT_CMDLINE} acpi=on"));
         }
         _test_macvtap(&guest, true, "guestmacvtap1", "hostmacvtap1");
     }
@@ -5507,7 +5805,10 @@ mod common_parallel {
 
         let r = panic::catch_unwind(|| {
             // Remove one of the two ports from the OVS bridge
-            assert!(exec_host_command_status("ovs-vsctl del-port vhost-user1").success());
+            assert!(
+                exec_host_command_status("ovs-vsctl del-port vhost-user1")
+                    .success()
+            );
 
             // Spawn a new netcat listener in the first VM
             let guest_ip = guest1.network.guest_ip0.clone();
@@ -5587,7 +5888,8 @@ mod common_parallel {
             .output()
             .unwrap();
 
-        let api_socket_restored = format!("{}.2", temp_api_path(&guest2.tmp_dir));
+        let api_socket_restored =
+            format!("{}.2", temp_api_path(&guest2.tmp_dir));
         // Restore the VM from the snapshot
         let mut child2 = GuestCommand::new(&guest2)
             .args(["--api-socket", &api_socket_restored])
@@ -5683,7 +5985,8 @@ mod common_parallel {
             .success()
         );
 
-        // Start the SPDK nvmf_tgt daemon to present NVMe device as a VFIO user device
+        // Start the SPDK nvmf_tgt daemon to present NVMe device as a VFIO user
+        // device
         let child = Command::new("/usr/local/bin/spdk-nvme/nvmf_tgt")
             .args(["-i", "0", "-m", "0x1"])
             .spawn()
@@ -5768,8 +6071,9 @@ mod common_parallel {
             );
             assert!(cmd_success);
             assert!(
-                String::from_utf8_lossy(&cmd_output)
-                    .contains("{\"id\":\"vfio_user0\",\"bdf\":\"0000:00:05.0\"}")
+                String::from_utf8_lossy(&cmd_output).contains(
+                    "{\"id\":\"vfio_user0\",\"bdf\":\"0000:00:05.0\"}"
+                )
             );
 
             // Check both if /dev/nvme exists and if the block size is 128M.
@@ -5816,18 +6120,23 @@ mod common_parallel {
     #[test]
     #[cfg(target_arch = "x86_64")]
     fn test_vdpa_block() {
-        // Before trying to run the test, verify the vdpa_sim_blk module is correctly loaded.
-        assert!(exec_host_command_status("lsmod | grep vdpa_sim_blk").success());
+        // Before trying to run the test, verify the vdpa_sim_blk module is
+        // correctly loaded.
+        assert!(
+            exec_host_command_status("lsmod | grep vdpa_sim_blk").success()
+        );
 
         let mut guest = basic_regular_guest!(JAMMY_IMAGE_NAME).with_cpu(2);
-        guest.kernel_cmdline = Some(format!("{DIRECT_KERNEL_BOOT_CMDLINE} iommu.passthrough=1"));
+        guest.kernel_cmdline =
+            Some(format!("{DIRECT_KERNEL_BOOT_CMDLINE} iommu.passthrough=1"));
         _test_vdpa_block(&guest);
     }
 
     #[test]
     #[cfg(target_arch = "x86_64")]
     fn test_vdpa_net() {
-        // Before trying to run the test, verify the vdpa_sim_net module is correctly loaded.
+        // Before trying to run the test, verify the vdpa_sim_net module is
+        // correctly loaded.
         if !exec_host_command_status("lsmod | grep vdpa_sim_net").success() {
             return;
         }
@@ -5861,7 +6170,9 @@ mod common_parallel {
             );
 
             guest
-                .ssh_command("sudo ip link set dev ens6 address 00:e8:ca:33:ba:06")
+                .ssh_command(
+                    "sudo ip link set dev ens6 address 00:e8:ca:33:ba:06",
+                )
                 .unwrap();
             guest
                 .ssh_command("sudo ip addr add 172.16.1.2/24 dev ens6")
@@ -5881,10 +6192,13 @@ mod common_parallel {
                 .unwrap();
             guest.ssh_command("sudo ip link set up dev ens6").unwrap();
 
-            // Check there is no packet yet on both TX/RX of the network interface
+            // Check there is no packet yet on both TX/RX of the network
+            // interface
             assert_eq!(
                 guest
-                    .ssh_command("ip -j -p -s link show ens6 | grep -c '\"packets\": 0'")
+                    .ssh_command(
+                        "ip -j -p -s link show ens6 | grep -c '\"packets\": 0'"
+                    )
                     .unwrap()
                     .trim()
                     .parse::<u32>()
@@ -5895,10 +6209,13 @@ mod common_parallel {
             // Send 6 packets with ping command
             guest.ssh_command("ping 172.16.1.10 -c 6 || true").unwrap();
 
-            // Check we can find 6 packets on both TX/RX of the network interface
+            // Check we can find 6 packets on both TX/RX of the network
+            // interface
             assert_eq!(
                 guest
-                    .ssh_command("ip -j -p -s link show ens6 | grep -c '\"packets\": 6'")
+                    .ssh_command(
+                        "ip -j -p -s link show ens6 | grep -c '\"packets\": 6'"
+                    )
                     .unwrap()
                     .trim()
                     .parse::<u32>()
@@ -5922,7 +6239,8 @@ mod common_parallel {
         let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
         let guest = Guest::new(Box::new(disk_config));
 
-        let (mut swtpm_command, swtpm_socket_path) = prepare_swtpm_daemon(&guest.tmp_dir);
+        let (mut swtpm_command, swtpm_socket_path) =
+            prepare_swtpm_daemon(&guest.tmp_dir);
 
         let mut guest_cmd = GuestCommand::new(&guest);
         guest_cmd
@@ -5958,7 +6276,9 @@ mod common_parallel {
                     .ssh_command("sudo tpm2_getcap properties-fixed | grep -q TPM2_PT_MANUFACTURER")
                     .unwrap();
                 guest
-                    .ssh_command("sudo tpm2_pcrread sha256:0,1,2,3 >/tmp/tpm_pcrread")
+                    .ssh_command(
+                        "sudo tpm2_pcrread sha256:0,1,2,3 >/tmp/tpm_pcrread",
+                    )
                     .unwrap();
                 guest
                     .ssh_command("echo 'hello' > /tmp/checksum_test;  ")
@@ -6061,7 +6381,9 @@ mod common_parallel {
 
             let nmi_counts = || {
                 guest
-                    .ssh_command("awk '/NMI:/ {print $2, $3, $4, $5}' /proc/interrupts")
+                    .ssh_command(
+                        "awk '/NMI:/ {print $2, $3, $4, $5}' /proc/interrupts",
+                    )
                     .unwrap()
                     .split_whitespace()
                     .map(|count| count.parse::<u64>().unwrap())
@@ -6083,7 +6405,9 @@ mod common_parallel {
             }));
 
             guest
-                .ssh_command("echo 1 | sudo tee /proc/sys/kernel/unknown_nmi_panic")
+                .ssh_command(
+                    "echo 1 | sudo tee /proc/sys/kernel/unknown_nmi_panic",
+                )
                 .unwrap();
             assert!(remote_command(&api_socket, "nmi", None));
 
@@ -6100,8 +6424,9 @@ mod common_parallel {
         handle_child_output(r, &output);
     }
 
-    // Checks that explicit PCI device IDs are honored for boot-time and hotplugged devices.
-    // It also verifies dynamic hotplug allocation reuses freed PCI device ID holes.
+    // Checks that explicit PCI device IDs are honored for boot-time and
+    // hotplugged devices. It also verifies dynamic hotplug allocation
+    // reuses freed PCI device ID holes.
     #[test]
     fn test_pci_device_id() {
         let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
@@ -6167,13 +6492,16 @@ mod common_parallel {
             assert!(cmd_success);
             // We now know the first free device ID on the bus
             let output = String::from_utf8(cmd_stdout).expect("should work");
-            let (_, _, first_free_device_id, _) = bdf_from_hotplug_response(output.as_str());
+            let (_, _, first_free_device_id, _) =
+                bdf_from_hotplug_response(output.as_str());
             assert_ne!(first_free_device_id, 0);
 
             // Wait for the hotplugged device to appear in the guest
             assert!(wait_until(Duration::from_secs(10), || {
                 ssh_command_ip_with_auth(
-                    &format!("lspci -n | grep \"00:{first_free_device_id:02x}.0\""),
+                    &format!(
+                        "lspci -n | grep \"00:{first_free_device_id:02x}.0\""
+                    ),
                     &default_guest_auth(),
                     &guest.network.guest_ip0,
                     Some(Duration::from_secs(DEFAULT_SSH_TIMEOUT.into())),
@@ -6186,7 +6514,9 @@ mod common_parallel {
             assert!(wait_until(Duration::from_secs(10), || {
                 matches!(
                     ssh_command_ip_with_auth(
-                        &format!("lspci -n | grep \"00:{device_id_to_allocate:02x}.0\""),
+                        &format!(
+                            "lspci -n | grep \"00:{device_id_to_allocate:02x}.0\""
+                        ),
                         &default_guest_auth(),
                         &guest.network.guest_ip0,
                         Some(Duration::from_secs(DEFAULT_SSH_TIMEOUT.into())),
@@ -6208,14 +6538,18 @@ mod common_parallel {
                 ),
             );
             assert!(cmd_success);
-            // Retrieve what BDF we actually reserved and assert it's equal to that we wanted to reserve
+            // Retrieve what BDF we actually reserved and assert it's equal to
+            // that we wanted to reserve
             let output = String::from_utf8(cmd_stdout).expect("should work");
-            let (_, _, allocated_device_id, _) = bdf_from_hotplug_response(output.as_str());
+            let (_, _, allocated_device_id, _) =
+                bdf_from_hotplug_response(output.as_str());
             assert_eq!(device_id_to_allocate, allocated_device_id);
             // Wait for the hotplugged device to appear in the guest
             assert!(wait_until(Duration::from_secs(10), || {
                 ssh_command_ip_with_auth(
-                    &format!("lspci -n | grep \"00:{allocated_device_id:02x}.0\""),
+                    &format!(
+                        "lspci -n | grep \"00:{allocated_device_id:02x}.0\""
+                    ),
                     &default_guest_auth(),
                     &guest.network.guest_ip0,
                     Some(Duration::from_secs(DEFAULT_SSH_TIMEOUT.into())),
@@ -6223,13 +6557,16 @@ mod common_parallel {
                 .is_ok()
             }));
             // Remove the first device to create a hole
-            let cmd_success = remote_command(&api_socket, "remove-device", Some("test0"));
+            let cmd_success =
+                remote_command(&api_socket, "remove-device", Some("test0"));
             assert!(cmd_success);
             // Wait for the device to disappear from the guest
             assert!(wait_until(Duration::from_secs(10), || {
                 matches!(
                     ssh_command_ip_with_auth(
-                        &format!("lspci -n | grep \"00:{first_free_device_id:02x}.0\""),
+                        &format!(
+                            "lspci -n | grep \"00:{first_free_device_id:02x}.0\""
+                        ),
                         &default_guest_auth(),
                         &guest.network.guest_ip0,
                         Some(Duration::from_secs(DEFAULT_SSH_TIMEOUT.into())),
@@ -6237,7 +6574,8 @@ mod common_parallel {
                     Err(SshCommandError::NonZeroExitStatus(1))
                 )
             }));
-            // Reuse the device ID hole by dynamically coalescing with the first free ID
+            // Reuse the device ID hole by dynamically coalescing with the first
+            // free ID
             let (cmd_success, cmd_stdout, _) = remote_command_w_output(
                 &api_socket,
                 "add-net",
@@ -6250,15 +6588,19 @@ mod common_parallel {
                 ),
             );
             assert!(cmd_success);
-            // Check that CHV reports that we added the same device to the same ID
+            // Check that CHV reports that we added the same device to the same
+            // ID
             let output = String::from_utf8(cmd_stdout).expect("should work");
-            let (_, _, allocated_device_id, _) = bdf_from_hotplug_response(output.as_str());
+            let (_, _, allocated_device_id, _) =
+                bdf_from_hotplug_response(output.as_str());
             assert_eq!(first_free_device_id, allocated_device_id);
 
             // Wait for the re-added device to appear in the guest
             assert!(wait_until(Duration::from_secs(10), || {
                 ssh_command_ip_with_auth(
-                    &format!("lspci -n | grep \"00:{allocated_device_id:02x}.0\""),
+                    &format!(
+                        "lspci -n | grep \"00:{allocated_device_id:02x}.0\""
+                    ),
                     &default_guest_auth(),
                     &guest.network.guest_ip0,
                     Some(Duration::from_secs(DEFAULT_SSH_TIMEOUT.into())),
@@ -6314,7 +6656,8 @@ mod common_parallel {
 
             // We now know the first free device ID on the bus
             let output = String::from_utf8(cmd_stdout).expect("should work");
-            let (_, _, first_free_device_id, _) = bdf_from_hotplug_response(output.as_str());
+            let (_, _, first_free_device_id, _) =
+                bdf_from_hotplug_response(output.as_str());
             assert_ne!(first_free_device_id, 0);
 
             let (cmd_success, _, cmd_stderr) = remote_command_w_output(
@@ -6328,7 +6671,8 @@ mod common_parallel {
                     .as_str(),
                 ),
             );
-            // Check for fail; Allocating the same device ID for two devices is disallowed
+            // Check for fail; Allocating the same device ID for two devices is
+            // disallowed
             assert!(!cmd_success);
             // Check that the error message contains the expected error
             let std_err_str = String::from_utf8(cmd_stderr).unwrap();
@@ -6423,16 +6767,20 @@ mod common_parallel {
 
     // This helper exercises migration between two Cloud Hypervisor VMs on the
     // same host:
-    // 1. The source VM is up and functional (including various virtio-devices are working properly);
-    // 2. The 'send-migration' and 'receive-migration' command finished successfully;
+    // 1. The source VM is up and functional (including various virtio-devices
+    //    are working properly);
+    // 2. The 'send-migration' and 'receive-migration' command finished
+    //    successfully;
     // 3. The source VM terminated gracefully after live migration;
-    // 4. The destination VM is functional (including various virtio-devices are working properly) after
-    //    live migration;
-    // Note: This test does not use vsock as we can't create two identical vsock on the same host.
+    // 4. The destination VM is functional (including various virtio-devices are
+    //    working properly) after live migration;
+    // Note: This test does not use vsock as we can't create two identical vsock
+    // on the same host.
     fn _test_live_migration(upgrade_test: bool, memfds: bool, paused: bool) {
         let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
         let guest = Guest::new(Box::new(disk_config));
-        let console_text = String::from("On a branch floating down river a cricket, singing.");
+        let console_text =
+            String::from("On a branch floating down river a cricket, singing.");
         let net_id = "net123";
         let net_params = format!(
             "id={},tap=,mac={},ip={},mask=255.255.255.128",
@@ -6462,7 +6810,8 @@ mod common_parallel {
             clh_command("cloud-hypervisor")
         };
         let src_api_socket = temp_api_path(&guest.tmp_dir);
-        let mut src_vm_cmd = GuestCommand::new_with_binary_path(&guest, &src_vm_path);
+        let mut src_vm_cmd =
+            GuestCommand::new_with_binary_path(&guest, &src_vm_path);
         src_vm_cmd
             .args([
                 "--cpus",
@@ -6482,7 +6831,8 @@ mod common_parallel {
             .args(["--api-socket", &src_api_socket])
             .args([
                 "--pmem",
-                format!("file={}", pmem_temp_file.as_path().to_str().unwrap(),).as_str(),
+                format!("file={}", pmem_temp_file.as_path().to_str().unwrap(),)
+                    .as_str(),
             ]);
         if upgrade_test {
             src_vm_cmd.args(["--seccomp", "false"]);
@@ -6510,7 +6860,11 @@ mod common_parallel {
             assert!(guest.get_total_memory().unwrap_or_default() > 1_400_000);
 
             // Check the guest virtio-devices, e.g. block, rng, console, and net
-            guest.check_devices_common(None, Some(&console_text), Some(&pmem_path));
+            guest.check_devices_common(
+                None,
+                Some(&console_text),
+                Some(&pmem_path),
+            );
 
             #[cfg(target_arch = "x86_64")]
             guest.add_test_disk(&src_api_socket);
@@ -6548,9 +6902,10 @@ mod common_parallel {
             );
         }
 
-        let src_exited_ok = wait_until(Duration::from_secs(30), || {
-            matches!(src_child.try_wait(), Ok(Some(_)))
-        }) && src_child.try_wait().unwrap().is_some_and(|s| s.success());
+        let src_exited_ok =
+            wait_until(Duration::from_secs(30), || {
+                matches!(src_child.try_wait(), Ok(Some(_)))
+            }) && src_child.try_wait().unwrap().is_some_and(|s| s.success());
         if !src_exited_ok {
             print_and_panic(
                 src_child,
@@ -6560,13 +6915,18 @@ mod common_parallel {
             );
         }
 
-        // Post live-migration check to make sure the destination VM is functional
+        // Post live-migration check to make sure the destination VM is
+        // functional
         let r = panic::catch_unwind(|| {
             // Perform same checks to validate VM has been properly migrated
             assert_eq!(guest.get_cpu_count().unwrap_or_default(), boot_vcpus);
             assert!(guest.get_total_memory().unwrap_or_default() > 1_400_000);
 
-            guest.check_devices_common(None, Some(&console_text), Some(&pmem_path));
+            guest.check_devices_common(
+                None,
+                Some(&console_text),
+                Some(&pmem_path),
+            );
 
             #[cfg(target_arch = "x86_64")]
             guest.remove_test_disk(&dest_api_socket);
@@ -6577,23 +6937,30 @@ mod common_parallel {
         let dest_output = dest_child.wait_with_output().unwrap();
         handle_child_output(r, &dest_output);
 
-        // Check the destination VM has the expected 'console_text' from its output
+        // Check the destination VM has the expected 'console_text' from its
+        // output
         let r = panic::catch_unwind(|| {
-            assert!(String::from_utf8_lossy(&dest_output.stdout).contains(&console_text));
+            assert!(
+                String::from_utf8_lossy(&dest_output.stdout)
+                    .contains(&console_text)
+            );
         });
         handle_child_output(r, &dest_output);
     }
 
-    // This test exercises the local live-migration between two Cloud Hypervisor VMs on the
-    // same host with Landlock enabled on both VMs. The test validates the following:
+    // This test exercises the local live-migration between two Cloud Hypervisor
+    // VMs on the same host with Landlock enabled on both VMs. The test
+    // validates the following:
     // 1. The source VM is up and functional
-    // 2. Ensure Landlock is enabled on source VM by hotplugging a disk. As the path for this
-    //    disk is not known to the source VM this step will fail.
-    // 3. The 'send-migration' and 'receive-migration' command finished successfully;
+    // 2. Ensure Landlock is enabled on source VM by hotplugging a disk. As the
+    //    path for this disk is not known to the source VM this step will fail.
+    // 3. The 'send-migration' and 'receive-migration' command finished
+    //    successfully;
     // 4. The source VM terminated gracefully after live migration;
     // 5. The destination VM is functional after live migration;
-    // 6. Ensure Landlock is enabled on destination VM by hotplugging a disk. As the path for
-    //    this disk is not known to the destination VM this step will fail.
+    // 6. Ensure Landlock is enabled on destination VM by hotplugging a disk. As
+    //    the path for this disk is not known to the destination VM this step
+    //    will fail.
     fn _test_live_migration_with_landlock() {
         let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
         let guest = Guest::new(Box::new(disk_config));
@@ -6624,7 +6991,8 @@ mod common_parallel {
             .args(["--net", net_params.as_str()])
             .args([
                 "--landlock-rules",
-                format!("path={:?},access=rw", guest.tmp_dir.as_path()).as_str(),
+                format!("path={:?},access=rw", guest.tmp_dir.as_path())
+                    .as_str(),
             ])
             .capture_output()
             .spawn()
@@ -6695,9 +7063,10 @@ mod common_parallel {
             );
         }
 
-        let src_exited_ok = wait_until(Duration::from_secs(30), || {
-            matches!(src_child.try_wait(), Ok(Some(_)))
-        }) && src_child.try_wait().unwrap().is_some_and(|s| s.success());
+        let src_exited_ok =
+            wait_until(Duration::from_secs(30), || {
+                matches!(src_child.try_wait(), Ok(Some(_)))
+            }) && src_child.try_wait().unwrap().is_some_and(|s| s.success());
         if !src_exited_ok {
             print_and_panic(
                 src_child,
@@ -6707,7 +7076,8 @@ mod common_parallel {
             );
         }
 
-        // Post live-migration check to make sure the destination VM is functioning
+        // Post live-migration check to make sure the destination VM is
+        // functioning
         let r = panic::catch_unwind(|| {
             // Perform same checks to validate VM has been properly migrated
             assert_eq!(guest.get_cpu_count().unwrap_or_default(), boot_vcpus);
@@ -6744,7 +7114,8 @@ mod common_parallel {
 
     /// Development-only certificates for TLS migrations, valid for
     /// `localhost` and `127.0.0.1`.
-    const TLS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../test_data/tls");
+    const TLS_DIR: &str =
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../test_data/tls");
 
     /// Properties of `send-migration` that the TCP helpers pass on; `None`
     /// keeps the default of the VMM.
@@ -6776,8 +7147,10 @@ mod common_parallel {
             options,
         )
         .is_some_and(|receive_migration| {
-            let receive_success =
-                wait_for_migration_command(receive_migration, "receive_migration");
+            let receive_success = wait_for_migration_command(
+                receive_migration,
+                "receive_migration",
+            );
 
             if receive_success {
                 assert!(wait_for_sequential_events_str(
@@ -6816,7 +7189,8 @@ mod common_parallel {
         let migration_port = get_available_port();
         let host_ip = "127.0.0.1";
 
-        let mut receive_arg = format!("receiver_url=tcp:0.0.0.0:{migration_port}");
+        let mut receive_arg =
+            format!("receiver_url=tcp:0.0.0.0:{migration_port}");
         if options.tls {
             receive_arg.push_str(&format!(",tls_dir={TLS_DIR}"));
         }
@@ -6852,8 +7226,9 @@ mod common_parallel {
 
         // Start the 'send-migration' command on the source
         let connections = connections.get();
-        let mut params =
-            format!("destination_url=tcp:{host_ip}:{migration_port},connections={connections}");
+        let mut params = format!(
+            "destination_url=tcp:{host_ip}:{migration_port},connections={connections}"
+        );
         if options.postcopy {
             params.push_str(",memory_mode=postcopy");
         }
@@ -6950,13 +7325,17 @@ mod common_parallel {
     }
 
     /// Helper to wait for `{send,receive}-migration` to exit.
-    fn wait_for_migration_command(mut command: Child, command_name: &str) -> bool {
-        let command_success =
-            if let Some(status) = command.wait_timeout(Duration::from_secs(60)).unwrap() {
-                status.success()
-            } else {
-                false
-            };
+    fn wait_for_migration_command(
+        mut command: Child,
+        command_name: &str,
+    ) -> bool {
+        let command_success = if let Some(status) =
+            command.wait_timeout(Duration::from_secs(60)).unwrap()
+        {
+            status.success()
+        } else {
+            false
+        };
 
         if !command_success {
             let _ = command.kill();
@@ -7009,7 +7388,9 @@ mod common_parallel {
             let guest_ip = guest.network.guest_ip0.clone();
             let receiver = thread::spawn(move || {
                 ssh_command_ip(
-                    &format!("nc -l {PORT} | split -b {INTEGRITY_CHUNK_SIZE} --filter=sha256sum"),
+                    &format!(
+                        "nc -l {PORT} | split -b {INTEGRITY_CHUNK_SIZE} --filter=sha256sum"
+                    ),
                     &guest_ip,
                     DEFAULT_SSH_RETRIES,
                     DEFAULT_SSH_TIMEOUT,
@@ -7103,13 +7484,19 @@ mod common_parallel {
 
             // Wait for disk to appear
             assert!(wait_until(Duration::from_secs(30), || guest
-                .ssh_command(&format!("ls {} 2>/dev/null || true", Self::DEVICE))
+                .ssh_command(&format!(
+                    "ls {} 2>/dev/null || true",
+                    Self::DEVICE
+                ))
                 .is_ok_and(|out| !out.trim().is_empty())));
 
             // A large readahead consumed slowly (1 MiB per 10 ms) keeps the
             // reads of the last pre-copy iterations unconsumed at switchover.
             guest
-                .ssh_command(&format!("sudo blockdev --setra 524288 {}", Self::DEVICE))
+                .ssh_command(&format!(
+                    "sudo blockdev --setra 524288 {}",
+                    Self::DEVICE
+                ))
                 .unwrap();
 
             let script = format!(
@@ -7130,7 +7517,12 @@ mod common_parallel {
             );
             let guest_ip = guest.network.guest_ip0.clone();
             let reader = thread::spawn(move || {
-                ssh_command_ip(&script, &guest_ip, DEFAULT_SSH_RETRIES, DEFAULT_SSH_TIMEOUT)
+                ssh_command_ip(
+                    &script,
+                    &guest_ip,
+                    DEFAULT_SSH_RETRIES,
+                    DEFAULT_SSH_TIMEOUT,
+                )
             });
 
             // Wait for reader to start
@@ -7152,7 +7544,10 @@ mod common_parallel {
                 .ssh_command(&format!("touch {}", Self::STOP_FILE))
                 .unwrap();
             let hashes = self.reader.join().unwrap().unwrap();
-            assert!(hashes.lines().count() > 0, "integrity disk was never read");
+            assert!(
+                hashes.lines().count() > 0,
+                "integrity disk was never read"
+            );
             for line in hashes.lines() {
                 assert!(
                     line.starts_with(INTEGRITY_CHUNK_SHA256),
@@ -7169,7 +7564,8 @@ mod common_parallel {
         let mut guest = Guest::new(Box::new(disk_config));
         // Disk hotplug needs ACPI on aarch64
         if cfg!(target_arch = "aarch64") {
-            guest.kernel_cmdline = Some(format!("{DIRECT_KERNEL_BOOT_CMDLINE} acpi=on"));
+            guest.kernel_cmdline =
+                Some(format!("{DIRECT_KERNEL_BOOT_CMDLINE} acpi=on"));
         }
         let net_params = format!(
             "tap=,mac={},ip={},mask=255.255.255.128",
@@ -7234,7 +7630,9 @@ mod common_parallel {
         let _ = src_child.kill();
         let _ = src_child.wait();
 
-        let r = panic::catch_unwind(panic::AssertUnwindSafe(|| check.verify(&guest)));
+        let r = panic::catch_unwind(panic::AssertUnwindSafe(|| {
+            check.verify(&guest)
+        }));
         let _ = dest_child.kill();
         let dest_output = dest_child.wait_with_output().unwrap();
         handle_child_output(r, &dest_output);
@@ -7243,7 +7641,8 @@ mod common_parallel {
     fn _test_live_migration_tcp(connections: NonZeroU32, tls: bool) {
         let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
         let guest = Guest::new(Box::new(disk_config));
-        let console_text = String::from("On a branch floating down river a cricket, singing.");
+        let console_text =
+            String::from("On a branch floating down river a cricket, singing.");
         let net_id = "net123";
         let net_params = format!(
             "id={},tap=,mac={},ip={},mask=255.255.255.128",
@@ -7262,7 +7661,8 @@ mod common_parallel {
         // Start the source VM
         let src_vm_path = clh_command("cloud-hypervisor");
         let src_api_socket = temp_api_path(&guest.tmp_dir);
-        let mut src_vm_cmd = GuestCommand::new_with_binary_path(&guest, &src_vm_path);
+        let mut src_vm_cmd =
+            GuestCommand::new_with_binary_path(&guest, &src_vm_path);
         src_vm_cmd
             .args([
                 "--cpus",
@@ -7302,7 +7702,11 @@ mod common_parallel {
             // Ensure the source VM is running normally
             assert_eq!(guest.get_cpu_count().unwrap_or_default(), boot_vcpus);
             assert!(guest.get_total_memory().unwrap_or_default() > 1_400_000);
-            guest.check_devices_common(None, Some(&console_text), Some(&pmem_path));
+            guest.check_devices_common(
+                None,
+                Some(&console_text),
+                Some(&pmem_path),
+            );
 
             #[cfg(target_arch = "x86_64")]
             guest.add_test_disk(&src_api_socket);
@@ -7332,9 +7736,10 @@ mod common_parallel {
             );
         }
 
-        let src_exited_ok = wait_until(Duration::from_secs(30), || {
-            matches!(src_child.try_wait(), Ok(Some(_)))
-        }) && src_child.try_wait().unwrap().is_some_and(|s| s.success());
+        let src_exited_ok =
+            wait_until(Duration::from_secs(30), || {
+                matches!(src_child.try_wait(), Ok(Some(_)))
+            }) && src_child.try_wait().unwrap().is_some_and(|s| s.success());
         if !src_exited_ok {
             print_and_panic(
                 src_child,
@@ -7350,7 +7755,11 @@ mod common_parallel {
             // Perform the same checks to ensure the VM has migrated correctly
             assert_eq!(guest.get_cpu_count().unwrap_or_default(), boot_vcpus);
             assert!(guest.get_total_memory().unwrap_or_default() > 1_400_000);
-            guest.check_devices_common(None, Some(&console_text), Some(&pmem_path));
+            guest.check_devices_common(
+                None,
+                Some(&console_text),
+                Some(&pmem_path),
+            );
 
             #[cfg(target_arch = "x86_64")]
             guest.remove_test_disk(&dest_api_socket);
@@ -7361,25 +7770,29 @@ mod common_parallel {
         let dest_output = dest_child.wait_with_output().unwrap();
         handle_child_output(r, &dest_output);
 
-        // Check if the expected `console_text` is present in the destination VM's output
+        // Check if the expected `console_text` is present in the destination
+        // VM's output
         let r = panic::catch_unwind(|| {
-            assert!(String::from_utf8_lossy(&dest_output.stdout).contains(&console_text));
+            assert!(
+                String::from_utf8_lossy(&dest_output.stdout)
+                    .contains(&console_text)
+            );
         });
         handle_child_output(r, &dest_output);
 
         if tls {
             let r = panic::catch_unwind(|| {
                 assert!(
-                    String::from_utf8_lossy(&src_output.stderr)
-                        .contains("TLS handshake (client-side/sender) successful")
+                    String::from_utf8_lossy(&src_output.stderr).contains(
+                        "TLS handshake (client-side/sender) successful"
+                    )
                 );
             });
             handle_child_output(r, &src_output);
             let r = panic::catch_unwind(|| {
-                assert!(
-                    String::from_utf8_lossy(&dest_output.stderr)
-                        .contains("TLS handshake (server-side/receiver) successful")
-                );
+                assert!(String::from_utf8_lossy(&dest_output.stderr).contains(
+                    "TLS handshake (server-side/receiver) successful"
+                ));
             });
             handle_child_output(r, &dest_output);
         }
@@ -7415,7 +7828,10 @@ mod common_parallel {
             .default_disks()
             .args(["--net", net_params.as_str()])
             .args(["--api-socket", &src_api_socket])
-            .args(["--event-monitor", format!("path={src_event_path}").as_str()])
+            .args([
+                "--event-monitor",
+                format!("path={src_event_path}").as_str(),
+            ])
             .capture_output()
             .spawn()
             .unwrap();
@@ -7465,7 +7881,10 @@ mod common_parallel {
                 .stdout(Stdio::piped())
                 .spawn()
                 .unwrap();
-            assert!(wait_for_migration_command(send_migration, "send_migration"));
+            assert!(wait_for_migration_command(
+                send_migration,
+                "send_migration"
+            ));
 
             // The timeout also catches both sides waiting on each other.
             let receive_status = receive_migration
@@ -7511,11 +7930,18 @@ mod common_parallel {
 
         // The migration must fail in the TLS setup, not later in the protocol.
         let (output, expected_error) = match tls_only_on {
-            TlsOnlyOn::Sender => (&src_output, "Error setting up a TLS-encrypted connection"),
-            TlsOnlyOn::Receiver => (&dest_output, "Error setting up a TLS-encrypted connection"),
+            TlsOnlyOn::Sender => {
+                (&src_output, "Error setting up a TLS-encrypted connection")
+            }
+            TlsOnlyOn::Receiver => {
+                (&dest_output, "Error setting up a TLS-encrypted connection")
+            }
         };
         let r = panic::catch_unwind(|| {
-            assert!(String::from_utf8_lossy(&output.stderr).contains(expected_error));
+            assert!(
+                String::from_utf8_lossy(&output.stderr)
+                    .contains(expected_error)
+            );
         });
         handle_child_output(r, output);
     }
@@ -7526,7 +7952,8 @@ mod common_parallel {
     fn _test_live_migration_tcp_postcopy(connections: NonZeroU32) {
         let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
         let guest = Guest::new(Box::new(disk_config));
-        let console_text = String::from("On a branch floating down river a cricket, singing.");
+        let console_text =
+            String::from("On a branch floating down river a cricket, singing.");
         let net_id = "netpc1";
         let net_params = format!(
             "id={},tap=,mac={},ip={},mask=255.255.255.128",
@@ -7537,16 +7964,17 @@ mod common_parallel {
 
         let src_vm_path = clh_command("cloud-hypervisor");
         let src_api_socket = temp_api_path(&guest.tmp_dir);
-        let mut src_child = GuestCommand::new_with_binary_path(&guest, &src_vm_path)
-            .args(["--cpus", format!("boot={boot_vcpus}").as_str()])
-            .args(memory_param)
-            .default_kernel_cmdline()
-            .default_disks()
-            .args(["--net", net_params.as_str()])
-            .args(["--api-socket", &src_api_socket])
-            .capture_output()
-            .spawn()
-            .unwrap();
+        let mut src_child =
+            GuestCommand::new_with_binary_path(&guest, &src_vm_path)
+                .args(["--cpus", format!("boot={boot_vcpus}").as_str()])
+                .args(memory_param)
+                .default_kernel_cmdline()
+                .default_disks()
+                .args(["--net", net_params.as_str()])
+                .args(["--api-socket", &src_api_socket])
+                .capture_output()
+                .spawn()
+                .unwrap();
 
         let dest_event_path = temp_event_monitor_path(&guest.tmp_dir);
         let mut dest_api_socket = temp_api_path(&guest.tmp_dir);
@@ -7593,9 +8021,10 @@ mod common_parallel {
             );
         }
 
-        let src_exited_ok = wait_until(Duration::from_secs(60), || {
-            matches!(src_child.try_wait(), Ok(Some(_)))
-        }) && src_child.try_wait().unwrap().is_some_and(|s| s.success());
+        let src_exited_ok =
+            wait_until(Duration::from_secs(60), || {
+                matches!(src_child.try_wait(), Ok(Some(_)))
+            }) && src_child.try_wait().unwrap().is_some_and(|s| s.success());
         if !src_exited_ok {
             print_and_panic(
                 src_child,
@@ -7628,7 +8057,9 @@ mod common_parallel {
                 String::from_utf8_lossy(&dest_output.stderr)
             );
             assert!(
-                logs.contains(&format!("UFFD: spawning {connections} handlers")),
+                logs.contains(&format!(
+                    "UFFD: spawning {connections} handlers"
+                )),
                 "Expected {connections} postcopy UFFD handlers. output: {logs}"
             );
         });
@@ -7644,7 +8075,10 @@ mod common_parallel {
         let guest = Guest::new(Box::new(disk_config));
         let blk_img = guest.tmp_dir.as_path().join("blk.img");
         let blk_img = blk_img.to_str().unwrap();
-        assert!(exec_host_command_status(&format!("truncate -s 32M {blk_img}")).success());
+        assert!(
+            exec_host_command_status(&format!("truncate -s 32M {blk_img}"))
+                .success()
+        );
         // An absolute image path replaces the workloads directory.
         let (mut src_blk_child, vubd_socket_path) =
             prepare_vubd(&guest.tmp_dir, blk_img, 1, false, false);
@@ -7727,9 +8161,10 @@ mod common_parallel {
             );
         };
 
-        let src_exited_ok = wait_until(Duration::from_secs(60), || {
-            matches!(src_child.try_wait(), Ok(Some(_)))
-        }) && src_child.try_wait().unwrap().is_some_and(|s| s.success());
+        let src_exited_ok =
+            wait_until(Duration::from_secs(60), || {
+                matches!(src_child.try_wait(), Ok(Some(_)))
+            }) && src_child.try_wait().unwrap().is_some_and(|s| s.success());
         if !src_exited_ok {
             print_and_panic(
                 src_child,
@@ -7771,7 +8206,8 @@ mod common_parallel {
             net_id, guest.network.guest_mac0, guest.network.host_ip0
         );
         let memory_size_mb = 1600;
-        let memory_param: &[&str] = &["--memory", &format!("size={memory_size_mb}M,shared=on")];
+        let memory_param: &[&str] =
+            &["--memory", &format!("size={memory_size_mb}M,shared=on")];
         let boot_vcpus = 4;
 
         let src_vm_path = clh_command("cloud-hypervisor");
@@ -7779,7 +8215,8 @@ mod common_parallel {
         let event_path = temp_event_monitor_path(&guest.tmp_dir);
         let src_event_path = format!("{event_path}.src");
         let dest_event_path = format!("{event_path}.dst");
-        let mut src_vm_cmd = GuestCommand::new_with_binary_path(&guest, &src_vm_path);
+        let mut src_vm_cmd =
+            GuestCommand::new_with_binary_path(&guest, &src_vm_path);
         src_vm_cmd
             .args(["--cpus", format!("boot={boot_vcpus}").as_str()])
             .args(memory_param)
@@ -7787,7 +8224,10 @@ mod common_parallel {
             .default_disks()
             .args(["--net", net_params.as_str()])
             .args(["--api-socket", &src_api_socket])
-            .args(["--event-monitor", format!("path={src_event_path}").as_str()])
+            .args([
+                "--event-monitor",
+                format!("path={src_event_path}").as_str(),
+            ])
             .capture_output();
         let mut src_child = src_vm_cmd.spawn().unwrap();
 
@@ -7831,8 +8271,9 @@ mod common_parallel {
                 &dest_event_path
             ));
 
-            // Use a tight downtime budget (1ms) combined with a 1s timeout so the
-            // migration practically cannot converge regardless of strategy.
+            // Use a tight downtime budget (1ms) combined with a 1s timeout so
+            // the migration practically cannot converge regardless
+            // of strategy.
             let mut send_migration = Command::new(clh_command("ch-remote"))
                 .args([
                     &format!("--api-socket={src_api_socket}"),
@@ -7912,7 +8353,10 @@ mod common_parallel {
                         src_child.try_wait().unwrap().is_none(),
                         "VM should still be running on the source after a cancelled migration"
                     );
-                    assert_eq!(guest.get_cpu_count().unwrap_or_default(), boot_vcpus);
+                    assert_eq!(
+                        guest.get_cpu_count().unwrap_or_default(),
+                        boot_vcpus
+                    );
                 }
                 TimeoutStrategy::Ignore => {
                     assert!(
@@ -7948,8 +8392,12 @@ mod common_parallel {
                         "Source VMM should have terminated after a forced migration"
                     );
 
-                    // Confirm the VM is still responsive over SSH on the new host
-                    assert_eq!(guest.get_cpu_count().unwrap_or_default(), boot_vcpus);
+                    // Confirm the VM is still responsive over SSH on the new
+                    // host
+                    assert_eq!(
+                        guest.get_cpu_count().unwrap_or_default(),
+                        boot_vcpus
+                    );
                 }
             }
         }));
@@ -7967,8 +8415,8 @@ mod common_parallel {
     #[derive(Clone, Copy)]
     enum TestLiveMigrationFailure {
         UnixPrecopy,
-        // UnixMemfds, // Near instant, currently not practical to write a failing test.
-        // UnixPostcopy, // Needs https://github.com/cloud-hypervisor/cloud-hypervisor/issues/8891 fixed first.
+        // UnixMemfds, // Near instant, currently not practical to write a
+        // failing test. UnixPostcopy, // Needs https://github.com/cloud-hypervisor/cloud-hypervisor/issues/8891 fixed first.
         TcpPrecopy,
         TcpPrecopyParallelConnections,
         // TcpPostcopy, // Needs https://github.com/cloud-hypervisor/cloud-hypervisor/issues/8891 fixed first.
@@ -7982,20 +8430,24 @@ mod common_parallel {
         migration_socket: &str,
     ) -> Option<Child> {
         match test {
-            TestLiveMigrationFailure::UnixPrecopy => dispatch_live_migration_unix(
-                src_api_socket,
-                dest_api_socket,
-                dest_event_path,
-                migration_socket,
-                "precopy",
-            ),
-            TestLiveMigrationFailure::TcpPrecopy => dispatch_live_migration_tcp_with_flags(
-                src_api_socket,
-                dest_api_socket,
-                dest_event_path,
-                NonZeroU32::new(1).unwrap(),
-                &SendMigrationOptions::default(),
-            ),
+            TestLiveMigrationFailure::UnixPrecopy => {
+                dispatch_live_migration_unix(
+                    src_api_socket,
+                    dest_api_socket,
+                    dest_event_path,
+                    migration_socket,
+                    "precopy",
+                )
+            }
+            TestLiveMigrationFailure::TcpPrecopy => {
+                dispatch_live_migration_tcp_with_flags(
+                    src_api_socket,
+                    dest_api_socket,
+                    dest_event_path,
+                    NonZeroU32::new(1).unwrap(),
+                    &SendMigrationOptions::default(),
+                )
+            }
             TestLiveMigrationFailure::TcpPrecopyParallelConnections => {
                 dispatch_live_migration_tcp_with_flags(
                     src_api_socket,
@@ -8048,7 +8500,10 @@ mod common_parallel {
             .default_disks()
             .args(["--net", net_params.as_str()])
             .args(["--api-socket", &src_api_socket])
-            .args(["--event-monitor", format!("path={src_event_path}").as_str()])
+            .args([
+                "--event-monitor",
+                format!("path={src_event_path}").as_str(),
+            ])
             .capture_output()
             .spawn()
             .unwrap();
@@ -8167,7 +8622,10 @@ mod common_parallel {
             )
             .expect("follow-up send-migration should have been dispatched");
             assert!(
-                wait_for_migration_command(receive_migration, "receive_migration"),
+                wait_for_migration_command(
+                    receive_migration,
+                    "receive_migration"
+                ),
                 "follow-up receive-migration should succeed"
             );
 
@@ -8206,9 +8664,10 @@ mod common_parallel {
             );
         }
 
-        let src_exited_ok = wait_until(Duration::from_secs(60), || {
-            matches!(src_child.try_wait(), Ok(Some(_)))
-        }) && src_child.try_wait().unwrap().is_some_and(|s| s.success());
+        let src_exited_ok =
+            wait_until(Duration::from_secs(60), || {
+                matches!(src_child.try_wait(), Ok(Some(_)))
+            }) && src_child.try_wait().unwrap().is_some_and(|s| s.success());
         if !src_exited_ok {
             print_and_panic(
                 src_child,
@@ -8290,7 +8749,8 @@ mod common_parallel {
         let net_id = "net123";
         // A multi-queue tap can be opened again while the source uses it.
         let num_queue_pairs: usize = 2;
-        // use a name that does not conflict with tap dev created from other tests
+        // use a name that does not conflict with tap dev created from other
+        // tests
         let tap_name = "chtap997";
         let open_taps = || {
             net_util::open_tap(
@@ -8368,15 +8828,21 @@ mod common_parallel {
                 Some(&body.to_string()),
                 &[dest_taps[0].as_raw_fd()],
             );
-            let Err(api_client::Error::ServerResponse(_, Some(errors))) = result else {
-                panic!("receive-migration should fail with an error body: {result:?}");
+            let Err(api_client::Error::ServerResponse(_, Some(errors))) =
+                result
+            else {
+                panic!(
+                    "receive-migration should fail with an error body: {result:?}"
+                );
             };
             let errors: Vec<String> = serde_json::from_str(&errors).unwrap();
             assert_eq!(
                 errors,
                 [
                     "Error from SCM_RIGHTS file descriptors".to_owned(),
-                    format!("File descriptor count mismatch for net({net_id}) x{num_queue_pairs}"),
+                    format!(
+                        "File descriptor count mismatch for net({net_id}) x{num_queue_pairs}"
+                    ),
                     format!("Expected {num_queue_pairs}, received 1"),
                 ]
             );
@@ -8408,9 +8874,10 @@ mod common_parallel {
             );
         }
 
-        let src_exited_ok = wait_until(Duration::from_secs(30), || {
-            matches!(src_child.try_wait(), Ok(Some(_)))
-        }) && src_child.try_wait().unwrap().is_some_and(|s| s.success());
+        let src_exited_ok =
+            wait_until(Duration::from_secs(30), || {
+                matches!(src_child.try_wait(), Ok(Some(_)))
+            }) && src_child.try_wait().unwrap().is_some_and(|s| s.success());
         if !src_exited_ok {
             print_and_panic(
                 src_child,
@@ -8452,7 +8919,8 @@ mod common_parallel {
     fn assert_stream_has_console_marker(stream: impl Read) {
         assert!(
             BufReader::new(stream).split(b'\n').any(|line| {
-                let line = line.expect("should receive the console marker in time");
+                let line =
+                    line.expect("should receive the console marker in time");
                 String::from_utf8_lossy(&line).contains(CONSOLE_MARKER)
             }),
             "console stream should contain the console marker"
@@ -8462,8 +8930,9 @@ mod common_parallel {
     fn assert_file_has_console_marker(path: &Path) {
         assert!(
             wait_until(Duration::from_secs(30), || {
-                fs::read(path)
-                    .is_ok_and(|data| String::from_utf8_lossy(&data).contains(CONSOLE_MARKER))
+                fs::read(path).is_ok_and(|data| {
+                    String::from_utf8_lossy(&data).contains(CONSOLE_MARKER)
+                })
             }),
             "{} should contain the console marker",
             path.display()
@@ -8562,7 +9031,8 @@ mod common_parallel {
             || {
                 panic::catch_unwind(|| {
                     let timeout = Some(Duration::from_secs(30));
-                    let tcp = TcpStream::connect(("127.0.0.1", new_port)).unwrap();
+                    let tcp =
+                        TcpStream::connect(("127.0.0.1", new_port)).unwrap();
                     tcp.set_read_timeout(timeout).unwrap();
                     let socket = UnixStream::connect(&new_socket).unwrap();
                     socket.set_read_timeout(timeout).unwrap();
@@ -8611,7 +9081,8 @@ mod common_parallel {
             || {
                 panic::catch_unwind(|| {
                     let timeout = Some(Duration::from_secs(30));
-                    let tcp = TcpStream::connect(("127.0.0.1", new_port)).unwrap();
+                    let tcp =
+                        TcpStream::connect(("127.0.0.1", new_port)).unwrap();
                     tcp.set_read_timeout(timeout).unwrap();
                     let socket = UnixStream::connect(&new_socket).unwrap();
                     socket.set_read_timeout(timeout).unwrap();
@@ -8637,7 +9108,8 @@ mod common_parallel {
         let new_dir = TempDir::new_with_prefix("/tmp/ch-console").unwrap();
         let new_file = new_dir.as_path().join("serial.log");
         let old_file = guest.tmp_dir.as_path().join("serial.log");
-        let landlock_rules = format!("path={:?},access=rw", guest.tmp_dir.as_path());
+        let landlock_rules =
+            format!("path={:?},access=rw", guest.tmp_dir.as_path());
 
         _test_live_migration_console_update(
             &guest,
@@ -8704,7 +9176,9 @@ mod common_parallel {
 
     #[test]
     fn test_live_migration_failure_tcp_precopy_parallel_connections() {
-        _test_live_migration_failure(TestLiveMigrationFailure::TcpPrecopyParallelConnections);
+        _test_live_migration_failure(
+            TestLiveMigrationFailure::TcpPrecopyParallelConnections,
+        );
     }
 
     #[derive(Clone, Copy)]
@@ -8716,12 +9190,18 @@ mod common_parallel {
     }
 
     /// Starts a VM, starts a TCP migration, cancels it, and migrates again.
-    fn _test_live_migration_tcp_cancellation(strategy: TestCancellationStrategy) {
+    fn _test_live_migration_tcp_cancellation(
+        strategy: TestCancellationStrategy,
+    ) {
         let connections = match strategy {
             TestCancellationStrategy::SingleConnectionImmediate
-            | TestCancellationStrategy::SingleConnectionAfterPrecopy => NonZeroU32::new(1).unwrap(),
+            | TestCancellationStrategy::SingleConnectionAfterPrecopy => {
+                NonZeroU32::new(1).unwrap()
+            }
             TestCancellationStrategy::MultiConnectionImmediate
-            | TestCancellationStrategy::MultiConnectionAfterPrecopy => NonZeroU32::new(4).unwrap(),
+            | TestCancellationStrategy::MultiConnectionAfterPrecopy => {
+                NonZeroU32::new(4).unwrap()
+            }
         };
 
         let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
@@ -8740,7 +9220,8 @@ mod common_parallel {
         // Start the source VMM & boot the VM.
         let src_vm_path = clh_command("cloud-hypervisor");
         let src_api_socket = temp_api_path(&guest.tmp_dir);
-        let mut src_vm_cmd = GuestCommand::new_with_binary_path(&guest, &src_vm_path);
+        let mut src_vm_cmd =
+            GuestCommand::new_with_binary_path(&guest, &src_vm_path);
 
         src_vm_cmd
             .args(["--cpus", format!("boot={boot_vcpus}").as_str()])
@@ -8749,7 +9230,10 @@ mod common_parallel {
             .default_disks()
             .args(["--net", net_params.as_str()])
             .args(["--api-socket", &src_api_socket])
-            .args(["--event-monitor", format!("path={src_event_path}").as_str()])
+            .args([
+                "--event-monitor",
+                format!("path={src_event_path}").as_str(),
+            ])
             .capture_output();
 
         let mut src_child = src_vm_cmd.spawn().unwrap();
@@ -8939,9 +9423,10 @@ mod common_parallel {
 
         // After the successful follow-up migration, the source VMM terminates
         // on its own.
-        let src_exited_ok = wait_until(Duration::from_secs(30), || {
-            matches!(src_child.try_wait(), Ok(Some(_)))
-        }) && src_child.try_wait().unwrap().is_some_and(|s| s.success());
+        let src_exited_ok =
+            wait_until(Duration::from_secs(30), || {
+                matches!(src_child.try_wait(), Ok(Some(_)))
+            }) && src_child.try_wait().unwrap().is_some_and(|s| s.success());
         if !src_exited_ok {
             print_and_panic(
                 src_child,
@@ -8958,13 +9443,15 @@ mod common_parallel {
         let r = panic::catch_unwind(panic::AssertUnwindSafe(|| {
             let expected_log = "Migration cancelled";
             assert!(
-                String::from_utf8_lossy(&src_output.stderr).contains(expected_log),
+                String::from_utf8_lossy(&src_output.stderr)
+                    .contains(expected_log),
                 "Source VMM log does not contain '{expected_log}'"
             );
             // This message is only permitted for migrations that really failed.
             let unexpected_log = "Migration failed:";
             assert!(
-                !String::from_utf8_lossy(&src_output.stderr).contains(unexpected_log),
+                !String::from_utf8_lossy(&src_output.stderr)
+                    .contains(unexpected_log),
                 "Source VMM log contains '{unexpected_log}'"
             );
         }));
@@ -8989,12 +9476,16 @@ mod common_parallel {
 
     #[test]
     fn test_live_migration_tcp_cancel_immediately() {
-        _test_live_migration_tcp_cancellation(TestCancellationStrategy::SingleConnectionImmediate);
+        _test_live_migration_tcp_cancellation(
+            TestCancellationStrategy::SingleConnectionImmediate,
+        );
     }
 
     #[test]
     fn test_live_migration_tcp_cancel_immediately_parallel_connections() {
-        _test_live_migration_tcp_cancellation(TestCancellationStrategy::MultiConnectionImmediate);
+        _test_live_migration_tcp_cancellation(
+            TestCancellationStrategy::MultiConnectionImmediate,
+        );
     }
 
     #[test]
@@ -9162,7 +9653,8 @@ mod common_parallel {
                 hold_respawn.store(true, Ordering::SeqCst);
             }
             let _ = fs::remove_file(&virtiofsd_socket_path);
-            let reject_listener = UnixListener::bind(&virtiofsd_socket_path).unwrap();
+            let reject_listener =
+                UnixListener::bind(&virtiofsd_socket_path).unwrap();
             let reject = {
                 let socket_path = virtiofsd_socket_path.clone();
                 let hold_respawn = Arc::clone(&hold_respawn);
@@ -9276,9 +9768,10 @@ mod common_parallel {
         let _ = failed_dest_child.kill();
         let _ = failed_dest_child.wait();
 
-        let src_exited_ok = wait_until(Duration::from_secs(30), || {
-            matches!(src_child.try_wait(), Ok(Some(_)))
-        }) && src_child.try_wait().unwrap().is_some_and(|s| s.success());
+        let src_exited_ok =
+            wait_until(Duration::from_secs(30), || {
+                matches!(src_child.try_wait(), Ok(Some(_)))
+            }) && src_child.try_wait().unwrap().is_some_and(|s| s.success());
         if !src_exited_ok {
             stop_daemon();
             print_and_panic(
@@ -9316,7 +9809,9 @@ mod common_parallel {
                 .unwrap();
 
             // Verify the new file exists on the host
-            let post_content = fs::read_to_string(shared_dir.join("post_migration_file")).unwrap();
+            let post_content =
+                fs::read_to_string(shared_dir.join("post_migration_file"))
+                    .unwrap();
             assert_eq!(post_content.trim(), "post_migration_data");
 
             #[cfg(target_arch = "x86_64")]
@@ -9385,9 +9880,10 @@ mod common_parallel {
             );
         }
 
-        let dest_exited_ok = wait_until(Duration::from_secs(30), || {
-            matches!(dest_child.try_wait(), Ok(Some(_)))
-        }) && dest_child.try_wait().unwrap().is_some_and(|s| s.success());
+        let dest_exited_ok =
+            wait_until(Duration::from_secs(30), || {
+                matches!(dest_child.try_wait(), Ok(Some(_)))
+            }) && dest_child.try_wait().unwrap().is_some_and(|s| s.success());
         if !dest_exited_ok {
             stop_daemon();
             print_and_panic(
@@ -9413,7 +9909,9 @@ mod common_parallel {
                 )
                 .unwrap();
 
-            let content = fs::read_to_string(shared_dir.join("second_migration_file")).unwrap();
+            let content =
+                fs::read_to_string(shared_dir.join("second_migration_file"))
+                    .unwrap();
             assert_eq!(content.trim(), "second_migration_data");
         });
 
@@ -9443,7 +9941,8 @@ mod common_parallel {
     fn _test_live_migration_balloon(upgrade_test: bool, memfds: bool) {
         let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
         let guest = Guest::new(Box::new(disk_config));
-        let console_text = String::from("On a branch floating down river a cricket, singing.");
+        let console_text =
+            String::from("On a branch floating down river a cricket, singing.");
         let net_id = "net123";
         let net_params = format!(
             "id={},tap=,mac={},ip={},mask=255.255.255.128",
@@ -9483,7 +9982,8 @@ mod common_parallel {
             clh_command("cloud-hypervisor")
         };
         let src_api_socket = temp_api_path(&guest.tmp_dir);
-        let mut src_vm_cmd = GuestCommand::new_with_binary_path(&guest, &src_vm_path);
+        let mut src_vm_cmd =
+            GuestCommand::new_with_binary_path(&guest, &src_vm_path);
         src_vm_cmd
             .args([
                 "--cpus",
@@ -9503,7 +10003,8 @@ mod common_parallel {
             .args(["--api-socket", &src_api_socket])
             .args([
                 "--pmem",
-                format!("file={}", pmem_temp_file.as_path().to_str().unwrap(),).as_str(),
+                format!("file={}", pmem_temp_file.as_path().to_str().unwrap(),)
+                    .as_str(),
             ]);
         if upgrade_test {
             src_vm_cmd.args(["--seccomp", "false"]);
@@ -9546,7 +10047,11 @@ mod common_parallel {
             assert!(total_memory < 5_760_000);
 
             // Check the guest virtio-devices, e.g. block, rng, console, and net
-            guest.check_devices_common(None, Some(&console_text), Some(&pmem_path));
+            guest.check_devices_common(
+                None,
+                Some(&console_text),
+                Some(&pmem_path),
+            );
 
             #[cfg(target_arch = "x86_64")]
             guest.add_test_disk(&src_api_socket);
@@ -9584,9 +10089,10 @@ mod common_parallel {
             );
         }
 
-        let src_exited_ok = wait_until(Duration::from_secs(30), || {
-            matches!(src_child.try_wait(), Ok(Some(_)))
-        }) && src_child.try_wait().unwrap().is_some_and(|s| s.success());
+        let src_exited_ok =
+            wait_until(Duration::from_secs(30), || {
+                matches!(src_child.try_wait(), Ok(Some(_)))
+            }) && src_child.try_wait().unwrap().is_some_and(|s| s.success());
         if !src_exited_ok {
             print_and_panic(
                 src_child,
@@ -9596,13 +10102,18 @@ mod common_parallel {
             );
         }
 
-        // Post live-migration check to make sure the destination VM is functional
+        // Post live-migration check to make sure the destination VM is
+        // functional
         let r = panic::catch_unwind(|| {
             // Perform same checks to validate VM has been properly migrated
             assert_eq!(guest.get_cpu_count().unwrap_or_default(), boot_vcpus);
             assert!(guest.get_total_memory().unwrap_or_default() > 3_840_000);
 
-            guest.check_devices_common(None, Some(&console_text), Some(&pmem_path));
+            guest.check_devices_common(
+                None,
+                Some(&console_text),
+                Some(&pmem_path),
+            );
 
             // Perform checks on guest RAM using balloon
             let total_memory = guest.get_total_memory().unwrap_or_default();
@@ -9628,9 +10139,13 @@ mod common_parallel {
         let dest_output = dest_child.wait_with_output().unwrap();
         handle_child_output(r, &dest_output);
 
-        // Check the destination VM has the expected 'console_text' from its output
+        // Check the destination VM has the expected 'console_text' from its
+        // output
         let r = panic::catch_unwind(|| {
-            assert!(String::from_utf8_lossy(&dest_output.stdout).contains(&console_text));
+            assert!(
+                String::from_utf8_lossy(&dest_output.stdout)
+                    .contains(&console_text)
+            );
         });
         handle_child_output(r, &dest_output);
     }
@@ -9658,7 +10173,8 @@ mod common_parallel {
     fn _test_live_migration_numa(upgrade_test: bool, memfds: bool) {
         let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
         let guest = Guest::new(Box::new(disk_config));
-        let console_text = String::from("On a branch floating down river a cricket, singing.");
+        let console_text =
+            String::from("On a branch floating down river a cricket, singing.");
         let net_id = "net123";
         let net_params = format!(
             "id={},tap=,mac={},ip={},mask=255.255.255.128",
@@ -9710,7 +10226,8 @@ mod common_parallel {
             clh_command("cloud-hypervisor")
         };
         let src_api_socket = temp_api_path(&guest.tmp_dir);
-        let mut src_vm_cmd = GuestCommand::new_with_binary_path(&guest, &src_vm_path);
+        let mut src_vm_cmd =
+            GuestCommand::new_with_binary_path(&guest, &src_vm_path);
         src_vm_cmd
             .args([
                 "--cpus",
@@ -9730,7 +10247,8 @@ mod common_parallel {
             .args(["--api-socket", &src_api_socket])
             .args([
                 "--pmem",
-                format!("file={}", pmem_temp_file.as_path().to_str().unwrap(),).as_str(),
+                format!("file={}", pmem_temp_file.as_path().to_str().unwrap(),)
+                    .as_str(),
             ]);
         if upgrade_test {
             src_vm_cmd.args(["--seccomp", "false"]);
@@ -9758,7 +10276,11 @@ mod common_parallel {
             assert!(guest.get_total_memory().unwrap_or_default() > 2_880_000);
 
             // Check the guest virtio-devices, e.g. block, rng, console, and net
-            guest.check_devices_common(None, Some(&console_text), Some(&pmem_path));
+            guest.check_devices_common(
+                None,
+                Some(&console_text),
+                Some(&pmem_path),
+            );
 
             // Check the NUMA parameters are applied correctly and resize
             // each zone to test the case where we migrate a VM with the
@@ -9770,19 +10292,25 @@ mod common_parallel {
                     Some(&["10 15 20", "20 10 25", "25 30 10"]),
                 );
 
-                // AArch64 currently does not support hotplug, and therefore we only
-                // test hotplug-related function on x86_64 here.
+                // AArch64 currently does not support hotplug, and therefore we
+                // only test hotplug-related function on x86_64
+                // here.
                 #[cfg(target_arch = "x86_64")]
                 {
                     guest.enable_memory_hotplug();
 
-                    // Resize every memory zone and check each associated NUMA node
-                    // has been assigned the right amount of memory.
+                    // Resize every memory zone and check each associated NUMA
+                    // node has been assigned the right
+                    // amount of memory.
                     resize_zone_command(&src_api_socket, "mem0", "2G");
                     resize_zone_command(&src_api_socket, "mem1", "2G");
                     resize_zone_command(&src_api_socket, "mem2", "3G");
 
-                    guest.check_numa_common(Some(&[1_920_000, 1_920_000, 1_920_000]), None, None);
+                    guest.check_numa_common(
+                        Some(&[1_920_000, 1_920_000, 1_920_000]),
+                        None,
+                        None,
+                    );
                 }
             }
 
@@ -9822,9 +10350,10 @@ mod common_parallel {
             );
         }
 
-        let src_exited_ok = wait_until(Duration::from_secs(30), || {
-            matches!(src_child.try_wait(), Ok(Some(_)))
-        }) && src_child.try_wait().unwrap().is_some_and(|s| s.success());
+        let src_exited_ok =
+            wait_until(Duration::from_secs(30), || {
+                matches!(src_child.try_wait(), Ok(Some(_)))
+            }) && src_child.try_wait().unwrap().is_some_and(|s| s.success());
         if !src_exited_ok {
             print_and_panic(
                 src_child,
@@ -9834,7 +10363,8 @@ mod common_parallel {
             );
         }
 
-        // Post live-migration check to make sure the destination VM is functional
+        // Post live-migration check to make sure the destination VM is
+        // functional
         let r = panic::catch_unwind(|| {
             // Perform same checks to validate VM has been properly migrated
             assert_eq!(guest.get_cpu_count().unwrap_or_default(), boot_vcpus);
@@ -9843,7 +10373,11 @@ mod common_parallel {
             #[cfg(target_arch = "aarch64")]
             assert!(guest.get_total_memory().unwrap_or_default() > 3_840_000);
 
-            guest.check_devices_common(None, Some(&console_text), Some(&pmem_path));
+            guest.check_devices_common(
+                None,
+                Some(&console_text),
+                Some(&pmem_path),
+            );
 
             // Perform NUMA related checks
             {
@@ -9856,8 +10390,9 @@ mod common_parallel {
                     );
                 }
 
-                // AArch64 currently does not support hotplug, and therefore we only
-                // test hotplug-related function on x86_64 here.
+                // AArch64 currently does not support hotplug, and therefore we
+                // only test hotplug-related function on x86_64
+                // here.
                 #[cfg(target_arch = "x86_64")]
                 {
                     guest.check_numa_common(
@@ -9868,14 +10403,21 @@ mod common_parallel {
 
                     guest.enable_memory_hotplug();
 
-                    // Resize every memory zone and check each associated NUMA node
-                    // has been assigned the right amount of memory.
+                    // Resize every memory zone and check each associated NUMA
+                    // node has been assigned the right
+                    // amount of memory.
                     resize_zone_command(&dest_api_socket, "mem0", "4G");
                     resize_zone_command(&dest_api_socket, "mem1", "4G");
                     resize_zone_command(&dest_api_socket, "mem2", "4G");
                     // Resize to the maximum amount of CPUs and check each NUMA
                     // node has been assigned the right CPUs set.
-                    resize_command(&dest_api_socket, Some(max_vcpus), None, None, None);
+                    resize_command(
+                        &dest_api_socket,
+                        Some(max_vcpus),
+                        None,
+                        None,
+                        None,
+                    );
 
                     guest.check_numa_common(
                         Some(&[3_840_000, 3_840_000, 3_840_000]),
@@ -9894,9 +10436,13 @@ mod common_parallel {
         let dest_output = dest_child.wait_with_output().unwrap();
         handle_child_output(r, &dest_output);
 
-        // Check the destination VM has the expected 'console_text' from its output
+        // Check the destination VM has the expected 'console_text' from its
+        // output
         let r = panic::catch_unwind(|| {
-            assert!(String::from_utf8_lossy(&dest_output.stdout).contains(&console_text));
+            assert!(
+                String::from_utf8_lossy(&dest_output.stdout)
+                    .contains(&console_text)
+            );
         });
         handle_child_output(r, &dest_output);
     }
@@ -9924,7 +10470,8 @@ mod common_parallel {
     fn _test_live_migration_watchdog(upgrade_test: bool, memfds: bool) {
         let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
         let guest = Guest::new(Box::new(disk_config));
-        let console_text = String::from("On a branch floating down river a cricket, singing.");
+        let console_text =
+            String::from("On a branch floating down river a cricket, singing.");
         let net_id = "net123";
         let net_params = format!(
             "id={},tap=,mac={},ip={},mask=255.255.255.128",
@@ -9954,7 +10501,8 @@ mod common_parallel {
             clh_command("cloud-hypervisor")
         };
         let src_api_socket = temp_api_path(&guest.tmp_dir);
-        let mut src_vm_cmd = GuestCommand::new_with_binary_path(&guest, &src_vm_path);
+        let mut src_vm_cmd =
+            GuestCommand::new_with_binary_path(&guest, &src_vm_path);
         src_vm_cmd
             .args([
                 "--cpus",
@@ -9966,7 +10514,8 @@ mod common_parallel {
             .args(["--api-socket", &src_api_socket])
             .args([
                 "--pmem",
-                format!("file={}", pmem_temp_file.as_path().to_str().unwrap(),).as_str(),
+                format!("file={}", pmem_temp_file.as_path().to_str().unwrap(),)
+                    .as_str(),
             ])
             .args(["--watchdog"]);
         if upgrade_test {
@@ -9993,7 +10542,11 @@ mod common_parallel {
             // Check the guest RAM
             assert!(guest.get_total_memory().unwrap_or_default() > 1_400_000);
             // Check the guest virtio-devices, e.g. block, rng, console, and net
-            guest.check_devices_common(None, Some(&console_text), Some(&pmem_path));
+            guest.check_devices_common(
+                None,
+                Some(&console_text),
+                Some(&pmem_path),
+            );
 
             // Enable watchdog and ensure its functional
             let expected_reboot_count = 1;
@@ -10003,14 +10556,17 @@ mod common_parallel {
             assert_eq!(get_reboot_count(&guest), expected_reboot_count);
             assert_eq!(
                 guest
-                    .ssh_command("sudo journalctl | grep -c -- \"Watchdog started\"")
+                    .ssh_command(
+                        "sudo journalctl | grep -c -- \"Watchdog started\""
+                    )
                     .unwrap()
                     .trim()
                     .parse::<u32>()
                     .unwrap_or_default(),
                 1
             );
-            // Allow some normal time to elapse to check we don't get spurious reboots
+            // Allow some normal time to elapse to check we don't get spurious
+            // reboots
             thread::sleep(Duration::new(40, 0));
             // Check no reboot
             assert_eq!(get_reboot_count(&guest), expected_reboot_count);
@@ -10048,9 +10604,10 @@ mod common_parallel {
             );
         }
 
-        let src_exited_ok = wait_until(Duration::from_secs(30), || {
-            matches!(src_child.try_wait(), Ok(Some(_)))
-        }) && src_child.try_wait().unwrap().is_some_and(|s| s.success());
+        let src_exited_ok =
+            wait_until(Duration::from_secs(30), || {
+                matches!(src_child.try_wait(), Ok(Some(_)))
+            }) && src_child.try_wait().unwrap().is_some_and(|s| s.success());
         if !src_exited_ok {
             print_and_panic(
                 src_child,
@@ -10060,25 +10617,33 @@ mod common_parallel {
             );
         }
 
-        // Post live-migration check to make sure the destination VM is functional
+        // Post live-migration check to make sure the destination VM is
+        // functional
         let r = panic::catch_unwind(|| {
             // Perform same checks to validate VM has been properly migrated
             assert_eq!(guest.get_cpu_count().unwrap_or_default(), boot_vcpus);
             assert!(guest.get_total_memory().unwrap_or_default() > 1_400_000);
 
-            guest.check_devices_common(None, Some(&console_text), Some(&pmem_path));
+            guest.check_devices_common(
+                None,
+                Some(&console_text),
+                Some(&pmem_path),
+            );
 
             // Perform checks on watchdog
             let mut expected_reboot_count = 1;
 
-            // Allow some normal time to elapse to check we don't get spurious reboots
+            // Allow some normal time to elapse to check we don't get spurious
+            // reboots
             thread::sleep(Duration::new(40, 0));
             // Check no reboot
             assert_eq!(get_reboot_count(&guest), expected_reboot_count);
 
-            // Trigger a panic (sync first). We need to do this inside a screen with a delay so the SSH command returns.
+            // Trigger a panic (sync first). We need to do this inside a screen
+            // with a delay so the SSH command returns.
             guest.ssh_command("screen -dmS reboot sh -c \"sleep 5; echo s | tee /proc/sysrq-trigger; echo c | sudo tee /proc/sysrq-trigger\"").unwrap();
-            // Allow some time for the watchdog to trigger (max 30s) and reboot to happen
+            // Allow some time for the watchdog to trigger (max 30s) and reboot
+            // to happen
             guest.wait_vm_boot_custom_timeout(120).unwrap();
             // Check a reboot is triggered by the watchdog
             expected_reboot_count += 1;
@@ -10101,9 +10666,13 @@ mod common_parallel {
         let dest_output = dest_child.wait_with_output().unwrap();
         handle_child_output(r, &dest_output);
 
-        // Check the destination VM has the expected 'console_text' from its output
+        // Check the destination VM has the expected 'console_text' from its
+        // output
         let r = panic::catch_unwind(|| {
-            assert!(String::from_utf8_lossy(&dest_output.stdout).contains(&console_text));
+            assert!(
+                String::from_utf8_lossy(&dest_output.stdout)
+                    .contains(&console_text)
+            );
         });
         handle_child_output(r, &dest_output);
     }
@@ -10226,10 +10795,13 @@ mod common_parallel {
         let _ = daemon_child.wait();
 
         // Start a fresh virtiofsd (reusing the same socket path)
-        let (mut daemon_child, _) = prepare_virtiofsd(&guest.tmp_dir, shared_dir.to_str().unwrap());
+        let (mut daemon_child, _) =
+            prepare_virtiofsd(&guest.tmp_dir, shared_dir.to_str().unwrap());
 
-        let api_socket_restored = format!("{}.2", temp_api_path(&guest.tmp_dir));
-        let event_path_restored = format!("{}.2", temp_event_monitor_path(&guest.tmp_dir));
+        let api_socket_restored =
+            format!("{}.2", temp_api_path(&guest.tmp_dir));
+        let event_path_restored =
+            format!("{}.2", temp_event_monitor_path(&guest.tmp_dir));
 
         // Restore the VM from the snapshot
         let mut child = GuestCommand::new(&guest)
@@ -10297,7 +10869,8 @@ mod common_parallel {
 
             // Verify the new file exists on the host
             let post_restore_content =
-                fs::read_to_string(shared_dir.join("post_restore_file")).unwrap();
+                fs::read_to_string(shared_dir.join("post_restore_file"))
+                    .unwrap();
             assert_eq!(post_restore_content.trim(), "post_restore_data");
         });
 
@@ -10339,7 +10912,9 @@ mod common_parallel {
     // Receive queues the guest driver is using on the interface.
     fn guest_rx_queues(guest: &Guest, iface: &str) -> usize {
         guest
-            .ssh_command(&format!("ls /sys/class/net/{iface}/queues | grep -c rx-"))
+            .ssh_command(&format!(
+                "ls /sys/class/net/{iface}/queues | grep -c rx-"
+            ))
             .unwrap()
             .trim()
             .parse()
@@ -10358,7 +10933,8 @@ mod common_parallel {
         // Four pairs need four vCPUs, but with one CPU online the guest
         // negotiates a single pair.
         let num_queue_pairs: usize = 4;
-        // use a name that does not conflict with tap dev created from other tests
+        // use a name that does not conflict with tap dev created from other
+        // tests
         let tap_name = "chtap998";
         use std::str::FromStr;
         let open_taps = || {
@@ -10452,7 +11028,8 @@ mod common_parallel {
         let output = child.wait_with_output().unwrap();
         handle_child_output(r, &output);
 
-        let api_socket_restored = format!("{}.2", temp_api_path(&guest.tmp_dir));
+        let api_socket_restored =
+            format!("{}.2", temp_api_path(&guest.tmp_dir));
         let event_path_restored = temp_event_monitor_path(&guest.tmp_dir);
 
         // Restore the VM from the snapshot
@@ -10499,8 +11076,8 @@ mod common_parallel {
             assert_eq!(guest_rx_queues(&guest, &iface), 3);
             assert_eq!(attached_tap_queues(tap_name), 3);
 
-            // A reboot rebuilds the device on the same taps, and the driver starts
-            // over at one pair.
+            // A reboot rebuilds the device on the same taps, and the driver
+            // starts over at one pair.
             guest.reboot_linux(0);
             assert_eq!(guest_rx_queues(&guest, &iface), 1);
             assert_eq!(attached_tap_queues(tap_name), 1);
@@ -10542,10 +11119,14 @@ mod common_parallel {
             .capture_output()
             .spawn()
             .unwrap();
-        let read_item = "sudo cat /sys/firmware/qemu_fw_cfg/by_name/opt/test/raw";
+        let read_item =
+            "sudo cat /sys/firmware/qemu_fw_cfg/by_name/opt/test/raw";
         let r = panic::catch_unwind(|| {
             guest.wait_vm_boot().unwrap();
-            assert_eq!(guest.ssh_command(read_item).unwrap(), "snapshot contents");
+            assert_eq!(
+                guest.ssh_command(read_item).unwrap(),
+                "snapshot contents"
+            );
             #[cfg(target_arch = "x86_64")]
             guest
                 .ssh_command(
@@ -10659,7 +11240,8 @@ mod common_parallel {
             .set_len(16 << 20)
             .unwrap();
 
-        let cmdline = format!("{DIRECT_KERNEL_BOOT_CMDLINE} fw_cfg_kernel_boot=1");
+        let cmdline =
+            format!("{DIRECT_KERNEL_BOOT_CMDLINE} fw_cfg_kernel_boot=1");
         let mut child = GuestCommand::new(&guest)
             .args(["--api-socket", &api_socket])
             .default_cpus()
@@ -10701,12 +11283,17 @@ mod common_parallel {
                 "disk hotplug failed: {}",
                 String::from_utf8_lossy(&cmd_error)
             );
-            assert!(String::from_utf8_lossy(&cmd_output).contains("\"id\":\"test0\""));
+            assert!(
+                String::from_utf8_lossy(&cmd_output)
+                    .contains("\"id\":\"test0\"")
+            );
 
             assert!(wait_until(Duration::from_secs(10), || {
                 guest
                     .ssh_command("lsblk | grep vdc | grep -c 16M")
-                    .is_ok_and(|s| s.trim().parse::<u32>().unwrap_or_default() == 1)
+                    .is_ok_and(|s| {
+                        s.trim().parse::<u32>().unwrap_or_default() == 1
+                    })
             }));
             guest
                 .ssh_command("sudo dd if=/dev/vdc of=/dev/null bs=1M iflag=direct count=16")
@@ -10791,7 +11378,9 @@ mod common_parallel {
             guest.wait_vm_boot().unwrap();
             thread::sleep(Duration::new(3, 0));
             let acpi = guest
-                .ssh_command("ls /sys/bus/acpi/devices/ | grep QEMU0002 || echo NONE")
+                .ssh_command(
+                    "ls /sys/bus/acpi/devices/ | grep QEMU0002 || echo NONE",
+                )
                 .unwrap();
             eprintln!("fw_cfg ACPI device(s): {acpi}");
             assert!(
@@ -10840,7 +11429,8 @@ mod common_parallel {
         let api_socket = temp_api_path(&guest.tmp_dir);
         let source_api_socket = format!("{api_socket}.1");
         let restore_api_socket = format!("{api_socket}.2");
-        let snapshot_url = format!("file://{}", temp_snapshot_dir_path(&guest.tmp_dir));
+        let snapshot_url =
+            format!("file://{}", temp_snapshot_dir_path(&guest.tmp_dir));
 
         let mut child = GuestCommand::new(&guest)
             .args(["--api-socket", &source_api_socket])
@@ -10895,8 +11485,11 @@ mod common_parallel {
         let r = panic::catch_unwind(|| {
             assert!(
                 wait_until(Duration::from_secs(30), || {
-                    let (success, output, _) =
-                        remote_command_w_output(&restore_api_socket, "info", None);
+                    let (success, output, _) = remote_command_w_output(
+                        &restore_api_socket,
+                        "info",
+                        None,
+                    );
                     success
                         && serde_json::from_slice::<serde_json::Value>(&output)
                             .is_ok_and(|info| info["state"] == "Paused")
@@ -10905,7 +11498,9 @@ mod common_parallel {
             );
 
             // The peak includes memory discarded before the restore finishes.
-            let status = fs::read_to_string(format!("/proc/{}/status", child.id())).unwrap();
+            let status =
+                fs::read_to_string(format!("/proc/{}/status", child.id()))
+                    .unwrap();
             let peak_rss_kib: u64 = status
                 .lines()
                 .find_map(|line| line.strip_prefix("VmHWM:"))
@@ -10981,7 +11576,8 @@ mod common_parallel {
 
         let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
         let guest = Guest::new(Box::new(disk_config));
-        let api_socket = |n: u32| format!("{}.{n}", temp_api_path(&guest.tmp_dir));
+        let api_socket =
+            |n: u32| format!("{}.{n}", temp_api_path(&guest.tmp_dir));
         let template_dir = temp_snapshot_dir_path(&guest.tmp_dir);
         let new_dir = |name: &str| {
             let dir = guest.tmp_dir.as_path().join(name);
@@ -10996,7 +11592,10 @@ mod common_parallel {
                 .args(["--api-socket", api_socket])
                 .args([
                     "--restore",
-                    format!("source_url=file://{dir},memory_restore_mode={mode}").as_str(),
+                    format!(
+                        "source_url=file://{dir},memory_restore_mode={mode}"
+                    )
+                    .as_str(),
                 ])
                 .capture_output()
                 .spawn()
@@ -11033,7 +11632,9 @@ mod common_parallel {
             // The caller provides the base, the snapshot does not write it
             assert!(!Path::new(&format!("{dir}/{SNAPSHOT_FILENAME}")).exists());
 
-            let delta = fs::metadata(format!("{dir}/{SNAPSHOT_DELTA_FILENAME}")).unwrap();
+            let delta =
+                fs::metadata(format!("{dir}/{SNAPSHOT_DELTA_FILENAME}"))
+                    .unwrap();
             assert!(delta.len() >= 64 << 20, "delta is {} bytes", delta.len());
             assert!(delta.len() < 512 << 20, "delta is {} bytes", delta.len());
         };
@@ -11046,7 +11647,10 @@ mod common_parallel {
             )
             .unwrap();
         };
-        let restore_fails = |api_socket: &str, dir: &str, mode: &str, error: &str| {
+        let restore_fails = |api_socket: &str,
+                             dir: &str,
+                             mode: &str,
+                             error: &str| {
             let mut child = restore(api_socket, dir, mode);
             let status = child.wait_timeout(Duration::from_secs(10)).unwrap();
             if status.is_none() {
@@ -11073,7 +11677,8 @@ mod common_parallel {
         let r = panic::catch_unwind(|| {
             guest.wait_vm_boot().unwrap();
             assert!(remote_command(&api_socket(1), "pause", None));
-            // A VM that was not restored copy-on-write cannot take a delta snapshot
+            // A VM that was not restored copy-on-write cannot take a delta
+            // snapshot
             let output = Command::new(clh_command("ch-remote"))
                 .arg(format!("--api-socket={}", api_socket(1)))
                 .args(["snapshot", "--mode", "delta"])
@@ -11208,8 +11813,8 @@ mod common_parallel {
             ));
             assert!(remote_command(&api_socket, "resume", None));
 
-            // The counter advanced across the pause, so the guest wall clock must
-            // still match the host.
+            // The counter advanced across the pause, so the guest wall clock
+            // must still match the host.
             let host_secs = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
@@ -11387,7 +11992,10 @@ mod common_parallel {
                 .trim()
                 .parse::<i64>()
                 .unwrap();
-            assert!((before..=before + start.elapsed().as_secs() as i64 + 1).contains(&after));
+            assert!(
+                (before..=before + start.elapsed().as_secs() as i64 + 1)
+                    .contains(&after)
+            );
         });
 
         kill_child(&mut child);
@@ -11613,14 +12221,19 @@ mod ivshmem {
     use std::fs::remove_dir_all;
     use std::process::Command;
 
-    use test_infra::{Guest, GuestCommand, UbuntuDiskConfig, handle_child_output, kill_child};
+    use test_infra::Guest;
+    use test_infra::GuestCommand;
+    use test_infra::UbuntuDiskConfig;
+    use test_infra::handle_child_output;
+    use test_infra::kill_child;
 
     use crate::*;
 
     fn _test_live_migration_ivshmem(memfds: bool) {
         let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
         let guest = Guest::new(Box::new(disk_config));
-        let console_text = String::from("On a branch floating down river a cricket, singing.");
+        let console_text =
+            String::from("On a branch floating down river a cricket, singing.");
         let net_id = "net123";
         let net_params = format!(
             "id={},tap=,mac={},ip={},mask=255.255.255.128",
@@ -11667,7 +12280,8 @@ mod ivshmem {
         // Start the source VM
         let src_vm_path = clh_command("cloud-hypervisor");
         let src_api_socket = temp_api_path(&guest.tmp_dir);
-        let mut src_vm_cmd = GuestCommand::new_with_binary_path(&guest, &src_vm_path);
+        let mut src_vm_cmd =
+            GuestCommand::new_with_binary_path(&guest, &src_vm_path);
         src_vm_cmd
             .args([
                 "--cpus",
@@ -11680,7 +12294,8 @@ mod ivshmem {
             .args(["--api-socket", &src_api_socket])
             .args([
                 "--pmem",
-                format!("file={}", pmem_temp_file.as_path().to_str().unwrap(),).as_str(),
+                format!("file={}", pmem_temp_file.as_path().to_str().unwrap(),)
+                    .as_str(),
             ])
             .args([
                 "--ivshmem",
@@ -11706,7 +12321,11 @@ mod ivshmem {
             // Check the guest RAM
             assert!(guest.get_total_memory().unwrap_or_default() > 3_840_000);
             // Check the guest virtio-devices, e.g. block, rng, console, and net
-            guest.check_devices_common(None, Some(&console_text), Some(&pmem_path));
+            guest.check_devices_common(
+                None,
+                Some(&console_text),
+                Some(&pmem_path),
+            );
 
             // Check ivshmem device in src guest.
             _test_ivshmem(&guest, &ivshmem_file_path, file_size);
@@ -11747,9 +12366,10 @@ mod ivshmem {
             );
         }
 
-        let src_exited_ok = wait_until(Duration::from_secs(30), || {
-            matches!(src_child.try_wait(), Ok(Some(_)))
-        }) && src_child.try_wait().unwrap().is_some_and(|s| s.success());
+        let src_exited_ok =
+            wait_until(Duration::from_secs(30), || {
+                matches!(src_child.try_wait(), Ok(Some(_)))
+            }) && src_child.try_wait().unwrap().is_some_and(|s| s.success());
         if !src_exited_ok {
             print_and_panic(
                 src_child,
@@ -11759,13 +12379,18 @@ mod ivshmem {
             );
         }
 
-        // Post live-migration check to make sure the destination VM is functional
+        // Post live-migration check to make sure the destination VM is
+        // functional
         let r = panic::catch_unwind(|| {
             // Perform same checks to validate VM has been properly migrated
             assert_eq!(guest.get_cpu_count().unwrap_or_default(), boot_vcpus);
             assert!(guest.get_total_memory().unwrap_or_default() > 3_840_000);
 
-            guest.check_devices_common(None, Some(&console_text), Some(&pmem_path));
+            guest.check_devices_common(
+                None,
+                Some(&console_text),
+                Some(&pmem_path),
+            );
 
             // Check ivshmem device
             _test_ivshmem(&guest, &ivshmem_file_path, file_size);
@@ -11779,9 +12404,13 @@ mod ivshmem {
         let dest_output = dest_child.wait_with_output().unwrap();
         handle_child_output(r, &dest_output);
 
-        // Check the destination VM has the expected 'console_text' from its output
+        // Check the destination VM has the expected 'console_text' from its
+        // output
         let r = panic::catch_unwind(|| {
-            assert!(String::from_utf8_lossy(&dest_output.stdout).contains(&console_text));
+            assert!(
+                String::from_utf8_lossy(&dest_output.stdout)
+                    .contains(&console_text)
+            );
         });
         handle_child_output(r, &dest_output);
     }
@@ -11888,7 +12517,8 @@ mod ivshmem {
             .spawn()
             .unwrap();
 
-        let console_text = String::from("On a branch floating down river a cricket, singing.");
+        let console_text =
+            String::from("On a branch floating down river a cricket, singing.");
         // Create the snapshot directory
         let snapshot_dir = temp_snapshot_dir_path(&guest.tmp_dir);
 
@@ -11917,8 +12547,10 @@ mod ivshmem {
             .output()
             .unwrap();
 
-        let api_socket_restored = format!("{}.2", temp_api_path(&guest.tmp_dir));
-        let event_path_restored = format!("{}.2", temp_event_monitor_path(&guest.tmp_dir));
+        let api_socket_restored =
+            format!("{}.2", temp_api_path(&guest.tmp_dir));
+        let event_path_restored =
+            format!("{}.2", temp_event_monitor_path(&guest.tmp_dir));
 
         // Restore the VM from the snapshot
         let mut child = GuestCommand::new(&guest)
@@ -11961,7 +12593,11 @@ mod ivshmem {
 
             // Check the number of vCPUs
             assert_eq!(guest.get_cpu_count().unwrap_or_default(), 2);
-            guest.check_devices_common(Some(&socket), Some(&console_text), None);
+            guest.check_devices_common(
+                Some(&socket),
+                Some(&console_text),
+                None,
+            );
             _test_ivshmem(&guest, &ivshmem_file_path, file_size);
         });
         // Shutdown the target VM and check console output
@@ -11970,7 +12606,9 @@ mod ivshmem {
         handle_child_output(r, &output);
 
         let r = panic::catch_unwind(|| {
-            assert!(String::from_utf8_lossy(&output.stdout).contains(&console_text));
+            assert!(
+                String::from_utf8_lossy(&output.stdout).contains(&console_text)
+            );
         });
 
         handle_child_output(r, &output);
@@ -11988,10 +12626,12 @@ mod ivshmem {
 }
 
 mod snapshot_restore_common {
-    use std::fs::{read_to_string, remove_dir_all};
+    use std::fs::read_to_string;
+    use std::fs::remove_dir_all;
     use std::num::NonZeroU32;
     use std::process::Command;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::AtomicU64;
+    use std::sync::atomic::Ordering;
 
     use crate::*;
 
@@ -12008,8 +12648,8 @@ mod snapshot_restore_common {
     }
 
     // Off-host interval simulated between snapshot and restore, and the maximum
-    // guest-vs-host clock skew tolerated afterwards. The interval must exceed the
-    // tolerance so a guest that fails to advance on restore is caught.
+    // guest-vs-host clock skew tolerated afterwards. The interval must exceed
+    // the tolerance so a guest that fails to advance on restore is caught.
     pub(crate) const CLOCK_DOWNTIME_SECS: u64 = 30;
     pub(crate) const CLOCK_SKEW_TOLERANCE_SECS: i64 = 15;
 
@@ -12099,7 +12739,8 @@ mod snapshot_restore_common {
         }
 
         // The source VM writes to file 1, and the restored VM to file 2.
-        let console_file = |n: u8| guest.tmp_dir.as_path().join(format!("console.{n}"));
+        let console_file =
+            |n: u8| guest.tmp_dir.as_path().join(format!("console.{n}"));
         let console_output = |stdout: &[u8], n: u8| {
             if use_new_console_file {
                 read_to_string(console_file(n)).unwrap()
@@ -12137,7 +12778,8 @@ mod snapshot_restore_common {
             .spawn()
             .unwrap();
 
-        let console_text = String::from("On a branch floating down river a cricket, singing.");
+        let console_text =
+            String::from("On a branch floating down river a cricket, singing.");
         // Create the snapshot directory
         let snapshot_dir = temp_snapshot_dir_path(&guest.tmp_dir);
 
@@ -12148,7 +12790,8 @@ mod snapshot_restore_common {
             guest.wait_vm_boot().unwrap();
 
             if check_vmgenid {
-                ged_baseline.store(ged_interrupt_count(&guest), Ordering::Relaxed);
+                ged_baseline
+                    .store(ged_interrupt_count(&guest), Ordering::Relaxed);
             }
 
             // Check the number of vCPUs
@@ -12156,7 +12799,10 @@ mod snapshot_restore_common {
             // Check the guest RAM
             let total_memory = guest.get_total_memory().unwrap_or_default();
             if use_hotplug {
-                assert!(total_memory > 1_900_000, "total memory: {total_memory}");
+                assert!(
+                    total_memory > 1_900_000,
+                    "total memory: {total_memory}"
+                );
             } else {
                 assert!(total_memory > 900_000, "total memory: {total_memory}");
             }
@@ -12170,7 +12816,9 @@ mod snapshot_restore_common {
                     Some(&event_path),
                 );
                 thread::sleep(Duration::new(5, 0));
-                assert!(guest.get_total_memory().unwrap_or_default() > 5_760_000);
+                assert!(
+                    guest.get_total_memory().unwrap_or_default() > 5_760_000
+                );
                 // Use balloon to remove RAM from the VM
                 resize_command(
                     &api_socket_source,
@@ -12181,11 +12829,22 @@ mod snapshot_restore_common {
                 );
                 thread::sleep(Duration::new(5, 0));
                 let total_memory = guest.get_total_memory().unwrap_or_default();
-                assert!(total_memory > 4_800_000, "total_memory is {total_memory}");
-                assert!(total_memory < 5_760_000, "total_memory is {total_memory}");
+                assert!(
+                    total_memory > 4_800_000,
+                    "total_memory is {total_memory}"
+                );
+                assert!(
+                    total_memory < 5_760_000,
+                    "total_memory is {total_memory}"
+                );
             }
-            // Check the guest virtio-devices, e.g. block, rng, vsock, console, and net
-            guest.check_devices_common(Some(&socket), Some(&console_text), None);
+            // Check the guest virtio-devices, e.g. block, rng, vsock, console,
+            // and net
+            guest.check_devices_common(
+                Some(&socket),
+                Some(&console_text),
+                None,
+            );
 
             #[cfg(target_arch = "x86_64")]
             guest.add_test_disk(&api_socket_source);
@@ -12208,18 +12867,20 @@ mod snapshot_restore_common {
 
         handle_child_output(r, &output);
 
-        let snapshot_memory_checksum = if memory_restore_mode == Some("copyonwrite") {
-            let memory_file_path = Path::new(&snapshot_dir).join(SNAPSHOT_FILENAME);
-            let mut memory_file = File::open(&memory_file_path).unwrap();
-            let memory_file_size = memory_file.metadata().unwrap().len();
-            Some((
-                memory_file_path,
-                memory_file_size,
-                compute_file_checksum(&mut memory_file, memory_file_size),
-            ))
-        } else {
-            None
-        };
+        let snapshot_memory_checksum =
+            if memory_restore_mode == Some("copyonwrite") {
+                let memory_file_path =
+                    Path::new(&snapshot_dir).join(SNAPSHOT_FILENAME);
+                let mut memory_file = File::open(&memory_file_path).unwrap();
+                let memory_file_size = memory_file.metadata().unwrap().len();
+                Some((
+                    memory_file_path,
+                    memory_file_size,
+                    compute_file_checksum(&mut memory_file, memory_file_size),
+                ))
+            } else {
+                None
+            };
 
         // Remove the vsock socket file.
         Command::new("rm")
@@ -12233,11 +12894,14 @@ mod snapshot_restore_common {
             thread::sleep(Duration::from_secs(CLOCK_DOWNTIME_SECS));
         }
 
-        let api_socket_restored = format!("{}.2", temp_api_path(&guest.tmp_dir));
-        let event_path_restored = format!("{}.2", temp_event_monitor_path(&guest.tmp_dir));
+        let api_socket_restored =
+            format!("{}.2", temp_api_path(&guest.tmp_dir));
+        let event_path_restored =
+            format!("{}.2", temp_event_monitor_path(&guest.tmp_dir));
 
-        let mut restore_params =
-            format!("source_url=file://{snapshot_dir},resume={use_resume_option}");
+        let mut restore_params = format!(
+            "source_url=file://{snapshot_dir},resume={use_resume_option}"
+        );
         if check_clock == Some(SnapshotClockMode::Preserve) {
             restore_params.push_str(",clock_restore_mode=preserve");
         }
@@ -12248,7 +12912,10 @@ mod snapshot_restore_common {
             restore_params.push_str(",prefault=on");
         }
         if use_new_console_file {
-            restore_params.push_str(&format!(",console_file={}", console_file(2).display()));
+            restore_params.push_str(&format!(
+                ",console_file={}",
+                console_file(2).display()
+            ));
         }
 
         // Restore the VM from the snapshot
@@ -12304,7 +12971,8 @@ mod snapshot_restore_common {
             ));
         }
 
-        // Wait until the restored VM API is ready before issuing follow-up requests.
+        // Wait until the restored VM API is ready before issuing follow-up
+        // requests.
         assert!(wait_until(Duration::from_secs(30), || remote_command(
             &api_socket_restored,
             "info",
@@ -12315,8 +12983,11 @@ mod snapshot_restore_common {
             // Copy-on-write restore must map the snapshot file itself (a silent
             // fallback to copy keeps RAM anonymous), and the mapped file must
             // outlive the VM.
-            let maps = read_to_string(format!("/proc/{}/maps", child.id())).unwrap();
-            assert!(maps.contains(&format!("{snapshot_dir}/{SNAPSHOT_FILENAME}")));
+            let maps =
+                read_to_string(format!("/proc/{}/maps", child.id())).unwrap();
+            assert!(
+                maps.contains(&format!("{snapshot_dir}/{SNAPSHOT_FILENAME}"))
+            );
         } else {
             // Remove the snapshot dir
             let _ = remove_dir_all(snapshot_dir.as_str());
@@ -12324,15 +12995,15 @@ mod snapshot_restore_common {
 
         let r = panic::catch_unwind(|| {
             if use_resume_option {
-                // VM was automatically resumed via restore option, just wait for events
+                // VM was automatically resumed via restore option, just wait
+                // for events
                 thread::sleep(Duration::new(1, 0));
             } else {
                 // Resume the VM manually
-                assert!(wait_until(Duration::from_secs(30), || remote_command(
-                    &api_socket_restored,
-                    "info",
-                    None
-                )));
+                assert!(wait_until(
+                    Duration::from_secs(30),
+                    || remote_command(&api_socket_restored, "info", None)
+                ));
                 assert!(remote_command(&api_socket_restored, "resume", None));
 
                 assert!(wait_for_latest_events_exact_str(
@@ -12346,23 +13017,47 @@ mod snapshot_restore_common {
             assert_eq!(guest.get_cpu_count().unwrap_or_default(), 4);
             let total_memory = guest.get_total_memory().unwrap_or_default();
             if use_hotplug {
-                assert!(total_memory > 4_800_000, "total_memory is {total_memory}");
-                assert!(total_memory < 5_760_000, "total_memory is {total_memory}");
+                assert!(
+                    total_memory > 4_800_000,
+                    "total_memory is {total_memory}"
+                );
+                assert!(
+                    total_memory < 5_760_000,
+                    "total_memory is {total_memory}"
+                );
                 // Deflate balloon to restore entire RAM to the VM
                 resize_command(&api_socket_restored, None, None, Some(0), None);
                 thread::sleep(Duration::new(5, 0));
-                assert!(guest.get_total_memory().unwrap_or_default() > 5_760_000);
+                assert!(
+                    guest.get_total_memory().unwrap_or_default() > 5_760_000
+                );
                 // Decrease guest RAM with virtio-mem
-                resize_command(&api_socket_restored, None, Some(5 << 30), None, None);
+                resize_command(
+                    &api_socket_restored,
+                    None,
+                    Some(5 << 30),
+                    None,
+                    None,
+                );
                 thread::sleep(Duration::new(5, 0));
                 let total_memory = guest.get_total_memory().unwrap_or_default();
-                assert!(total_memory > 4_800_000, "total_memory is {total_memory}");
-                assert!(total_memory < 5_760_000, "total_memory is {total_memory}");
+                assert!(
+                    total_memory > 4_800_000,
+                    "total_memory is {total_memory}"
+                );
+                assert!(
+                    total_memory < 5_760_000,
+                    "total_memory is {total_memory}"
+                );
             } else {
                 assert!(total_memory > 900_000, "total memory: {total_memory}");
             }
 
-            guest.check_devices_common(Some(&socket), Some(&console_text), None);
+            guest.check_devices_common(
+                Some(&socket),
+                Some(&console_text),
+                None,
+            );
 
             if memory_restore_mode == Some("copyonwrite") {
                 guest
@@ -12385,7 +13080,8 @@ mod snapshot_restore_common {
                     "GED interrupt did not fire on restore (before: {before}, after: {after})"
                 );
 
-                // The vmgenid driver reseeds the kernel RNG on that notification.
+                // The vmgenid driver reseeds the kernel RNG on that
+                // notification.
                 assert!(
                     wait_until(Duration::from_secs(20), || {
                         guest
@@ -12423,13 +13119,16 @@ mod snapshot_restore_common {
                     .expect("Could not sample the guest clock within the skew tolerance");
                 match mode {
                     SnapshotClockMode::Advance => assert!(
-                        (before - CLOCK_SKEW_TOLERANCE_SECS..=after + CLOCK_SKEW_TOLERANCE_SECS)
+                        (before - CLOCK_SKEW_TOLERANCE_SECS
+                            ..=after + CLOCK_SKEW_TOLERANCE_SECS)
                             .contains(&guest_secs),
                         "guest time {guest_secs} did not catch up to host time {before}..={after}"
                     ),
                     SnapshotClockMode::Preserve => {
-                        // The deliberate sleep is a lower bound on time spent off host.
-                        let min_lag = CLOCK_DOWNTIME_SECS as i64 - CLOCK_SKEW_TOLERANCE_SECS;
+                        // The deliberate sleep is a lower bound on time spent
+                        // off host.
+                        let min_lag = CLOCK_DOWNTIME_SECS as i64
+                            - CLOCK_SKEW_TOLERANCE_SECS;
                         assert!(
                             before - guest_secs >= min_lag,
                             "expected guest time {guest_secs} to lag host time {before}..={after} by at least {min_lag}s"
@@ -12447,7 +13146,8 @@ mod snapshot_restore_common {
             assert!(console_output(&output.stdout, 2).contains(&console_text));
             if use_prefault {
                 assert!(
-                    String::from_utf8_lossy(&output.stderr).contains("Prefaulted 1 memory regions"),
+                    String::from_utf8_lossy(&output.stderr)
+                        .contains("Prefaulted 1 memory regions"),
                     "restore did not report prefault completion"
                 );
             }
@@ -12455,7 +13155,9 @@ mod snapshot_restore_common {
 
         handle_child_output(r, &output);
 
-        if let Some((memory_file_path, initial_size, initial_checksum)) = snapshot_memory_checksum {
+        if let Some((memory_file_path, initial_size, initial_checksum)) =
+            snapshot_memory_checksum
+        {
             let mut memory_file = File::open(&memory_file_path).unwrap();
             let memory_file_size = memory_file.metadata().unwrap().len();
             assert_eq!(
@@ -12481,7 +13183,8 @@ mod snapshot_restore_common {
         let guest = Guest::new(Box::new(disk_config));
         let api_socket_source = format!("{}.1", temp_api_path(&guest.tmp_dir));
 
-        let console_text = String::from("On a branch floating down river a cricket, singing.");
+        let console_text =
+            String::from("On a branch floating down river a cricket, singing.");
         let snapshot_dir = temp_snapshot_dir_path(&guest.tmp_dir);
         let socket = temp_vsock_path(&guest.tmp_dir);
         let event_path = temp_event_monitor_path(&guest.tmp_dir);
@@ -12510,11 +13213,22 @@ mod snapshot_restore_common {
             guest.wait_vm_boot().unwrap();
 
             assert_eq!(guest.get_cpu_count().unwrap_or_default(), 4);
-            assert!(guest.get_total_memory().unwrap_or_default() > min_total_memory_kib);
+            assert!(
+                guest.get_total_memory().unwrap_or_default()
+                    > min_total_memory_kib
+            );
 
-            guest.check_devices_common(Some(&socket), Some(&console_text), None);
+            guest.check_devices_common(
+                Some(&socket),
+                Some(&console_text),
+                None,
+            );
 
-            snapshot_and_check_events(&api_socket_source, &snapshot_dir, &event_path);
+            snapshot_and_check_events(
+                &api_socket_source,
+                &snapshot_dir,
+                &event_path,
+            );
         });
 
         kill_child(&mut child);
@@ -12522,7 +13236,9 @@ mod snapshot_restore_common {
         handle_child_output(r, &output);
 
         let r = panic::catch_unwind(|| {
-            assert!(String::from_utf8_lossy(&output.stdout).contains(&console_text));
+            assert!(
+                String::from_utf8_lossy(&output.stdout).contains(&console_text)
+            );
         });
         handle_child_output(r, &output);
 
@@ -12532,16 +13248,20 @@ mod snapshot_restore_common {
             .output()
             .unwrap();
 
-        let api_socket_restored = format!("{}.2", temp_api_path(&guest.tmp_dir));
-        let event_path_restored = format!("{}.2", temp_event_monitor_path(&guest.tmp_dir));
-        let snapshot_dir2 =
-            String::from(guest.tmp_dir.as_path().join("snapshot2").to_str().unwrap());
+        let api_socket_restored =
+            format!("{}.2", temp_api_path(&guest.tmp_dir));
+        let event_path_restored =
+            format!("{}.2", temp_event_monitor_path(&guest.tmp_dir));
+        let snapshot_dir2 = String::from(
+            guest.tmp_dir.as_path().join("snapshot2").to_str().unwrap(),
+        );
         fs::create_dir(&snapshot_dir2).unwrap();
 
         let mut handlers_config = String::new();
         let mut expected_pagefault_handlers = 1;
         if let Some(num_ondemand_handlers) = num_ondemand_handlers {
-            handlers_config = format!(",num_ondemand_handlers={num_ondemand_handlers}");
+            handlers_config =
+                format!(",num_ondemand_handlers={num_ondemand_handlers}");
             expected_pagefault_handlers = num_ondemand_handlers.get();
         }
         let restore_config = format!(
@@ -12572,7 +13292,8 @@ mod snapshot_restore_common {
                 None
             )));
 
-            // Snapshot the still-restoring VM: refused until prefault completes.
+            // Snapshot the still-restoring VM: refused until prefault
+            // completes.
             assert!(wait_until(Duration::from_secs(120), || remote_command(
                 &api_socket_restored,
                 "snapshot",
@@ -12588,9 +13309,16 @@ mod snapshot_restore_common {
             ));
 
             assert_eq!(guest.get_cpu_count().unwrap_or_default(), 4);
-            assert!(guest.get_total_memory().unwrap_or_default() > min_total_memory_kib);
+            assert!(
+                guest.get_total_memory().unwrap_or_default()
+                    > min_total_memory_kib
+            );
 
-            guest.check_devices_common(Some(&socket), Some(&console_text), None);
+            guest.check_devices_common(
+                Some(&socket),
+                Some(&console_text),
+                None,
+            );
         });
 
         kill_child(&mut child);
@@ -12598,7 +13326,9 @@ mod snapshot_restore_common {
         handle_child_output(r, &output);
 
         let r = panic::catch_unwind(|| {
-            assert!(String::from_utf8_lossy(&output.stdout).contains(&console_text));
+            assert!(
+                String::from_utf8_lossy(&output.stdout).contains(&console_text)
+            );
 
             let logs = format!(
                 "{}\n{}",
@@ -12612,15 +13342,18 @@ mod snapshot_restore_common {
         });
         handle_child_output(r, &output);
 
-        // Restore the 2nd snapshot into a fresh VM to prove no guest RAM was dropped.
+        // Restore the 2nd snapshot into a fresh VM to prove no guest RAM was
+        // dropped.
         Command::new("rm")
             .arg("-f")
             .arg(socket.as_str())
             .output()
             .unwrap();
 
-        let api_socket_restored2 = format!("{}.3", temp_api_path(&guest.tmp_dir));
-        let event_path_restored2 = format!("{}.3", temp_event_monitor_path(&guest.tmp_dir));
+        let api_socket_restored2 =
+            format!("{}.3", temp_api_path(&guest.tmp_dir));
+        let event_path_restored2 =
+            format!("{}.3", temp_event_monitor_path(&guest.tmp_dir));
 
         let mut child = GuestCommand::new(&guest)
             .args(["--api-socket", &api_socket_restored2])
@@ -12651,9 +13384,16 @@ mod snapshot_restore_common {
             assert!(remote_command(&api_socket_restored2, "resume", None));
 
             assert_eq!(guest.get_cpu_count().unwrap_or_default(), 4);
-            assert!(guest.get_total_memory().unwrap_or_default() > min_total_memory_kib);
+            assert!(
+                guest.get_total_memory().unwrap_or_default()
+                    > min_total_memory_kib
+            );
 
-            guest.check_devices_common(Some(&socket), Some(&console_text), None);
+            guest.check_devices_common(
+                Some(&socket),
+                Some(&console_text),
+                None,
+            );
         });
 
         kill_child(&mut child);
@@ -12666,10 +13406,13 @@ mod snapshot_restore_common {
             .output()
             .unwrap();
 
-        let api_socket_restored3 = format!("{}.4", temp_api_path(&guest.tmp_dir));
-        let event_path_restored3 = format!("{}.4", temp_event_monitor_path(&guest.tmp_dir));
+        let api_socket_restored3 =
+            format!("{}.4", temp_api_path(&guest.tmp_dir));
+        let event_path_restored3 =
+            format!("{}.4", temp_event_monitor_path(&guest.tmp_dir));
 
-        // Without background fetch, every handler is still running while the VM stays paused.
+        // Without background fetch, every handler is still running while the VM
+        // stays paused.
         let restore_config = format!(
             "source_url=file://{snapshot_dir},\
              memory_restore_mode=ondemand_no_background_fetch_pages{handlers_config}"
@@ -12694,7 +13437,10 @@ mod snapshot_restore_common {
             assert_eq!(
                 fs::read_dir(format!("/proc/{}/task", child.id()))
                     .unwrap()
-                    .filter_map(|task| fs::read_to_string(task.unwrap().path().join("comm")).ok())
+                    .filter_map(|task| fs::read_to_string(
+                        task.unwrap().path().join("comm")
+                    )
+                    .ok())
                     .filter(|name| name.starts_with("uffd-handler-"))
                     .count(),
                 expected_pagefault_handlers as usize,
@@ -12742,7 +13488,8 @@ mod snapshot_restore_common {
             .spawn()
             .unwrap();
 
-        let console_text = String::from("On a branch floating down river a cricket, singing.");
+        let console_text =
+            String::from("On a branch floating down river a cricket, singing.");
         let snapshot_dir = temp_snapshot_dir_path(&guest.tmp_dir);
 
         let r = panic::catch_unwind(|| {
@@ -12750,7 +13497,11 @@ mod snapshot_restore_common {
 
             assert_eq!(guest.get_cpu_count().unwrap_or_default(), 2);
 
-            snapshot_and_check_events(&api_socket_source, &snapshot_dir, &event_path);
+            snapshot_and_check_events(
+                &api_socket_source,
+                &snapshot_dir,
+                &event_path,
+            );
         });
 
         kill_child(&mut child);
@@ -12763,8 +13514,10 @@ mod snapshot_restore_common {
             .output()
             .unwrap();
 
-        let api_socket_restored = format!("{}.2", temp_api_path(&guest.tmp_dir));
-        let event_path_restored = format!("{}.2", temp_event_monitor_path(&guest.tmp_dir));
+        let api_socket_restored =
+            format!("{}.2", temp_api_path(&guest.tmp_dir));
+        let event_path_restored =
+            format!("{}.2", temp_event_monitor_path(&guest.tmp_dir));
 
         let mut child = GuestCommand::new(&guest)
             .args(["--api-socket", &api_socket_restored])
@@ -12802,7 +13555,11 @@ mod snapshot_restore_common {
             ));
 
             assert_eq!(guest.get_cpu_count().unwrap_or_default(), 2);
-            guest.check_devices_common(Some(&socket), Some(&console_text), None);
+            guest.check_devices_common(
+                Some(&socket),
+                Some(&console_text),
+                None,
+            );
 
             if pvpanic {
                 make_guest_panic(&guest);
@@ -12823,7 +13580,9 @@ mod snapshot_restore_common {
         handle_child_output(r, &output);
 
         let r = panic::catch_unwind(|| {
-            assert!(String::from_utf8_lossy(&output.stdout).contains(&console_text));
+            assert!(
+                String::from_utf8_lossy(&output.stdout).contains(&console_text)
+            );
         });
 
         handle_child_output(r, &output);
@@ -12840,7 +13599,8 @@ mod snapshot_restore_common {
         let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
         let guest = Guest::new(Box::new(disk_config));
         let api_socket_source = format!("{}.1", temp_api_path(&guest.tmp_dir));
-        let console_text = String::from("On a branch floating down river a cricket, singing.");
+        let console_text =
+            String::from("On a branch floating down river a cricket, singing.");
         let offload_dir = String::from(
             guest
                 .tmp_dir
@@ -12889,7 +13649,13 @@ mod snapshot_restore_common {
             if virtio_mem {
                 // Plug additional RAM via virtio-mem before snapshotting so the
                 // offload round-trip has plugged blocks to preserve.
-                resize_command(&api_socket_source, None, Some(1 << 30), None, None);
+                resize_command(
+                    &api_socket_source,
+                    None,
+                    Some(1 << 30),
+                    None,
+                    None,
+                );
                 thread::sleep(Duration::from_secs(5));
                 assert!(
                     guest.get_total_memory().unwrap_or_default() > 900_000,
@@ -12949,9 +13715,10 @@ mod snapshot_restore_common {
         let _ = fs::remove_file(&snapshot_socket);
 
         // Source VM should have exited cleanly on its own.
-        let source_exited_ok = wait_until(Duration::from_secs(30), || {
-            matches!(child.try_wait(), Ok(Some(_)))
-        }) && child.try_wait().unwrap().is_some_and(|s| s.success());
+        let source_exited_ok =
+            wait_until(Duration::from_secs(30), || {
+                matches!(child.try_wait(), Ok(Some(_)))
+            }) && child.try_wait().unwrap().is_some_and(|s| s.success());
         if !source_exited_ok {
             kill_child(&mut child);
         }
@@ -12959,7 +13726,8 @@ mod snapshot_restore_common {
         handle_child_output(r, &output);
 
         // Now bring up a fresh VMM and restore through the offload daemon.
-        let api_socket_restored = format!("{}.2", temp_api_path(&guest.tmp_dir));
+        let api_socket_restored =
+            format!("{}.2", temp_api_path(&guest.tmp_dir));
         let restore_socket = String::from(
             guest
                 .tmp_dir
@@ -12996,7 +13764,11 @@ mod snapshot_restore_common {
             let restore_socket_clone = restore_socket.clone();
             let restore_thread = thread::spawn(move || {
                 let arg = format!("receiver_url=unix:{restore_socket_clone}");
-                remote_command(&api_socket_restored_clone, "receive-migration", Some(&arg))
+                remote_command(
+                    &api_socket_restored_clone,
+                    "receive-migration",
+                    Some(&arg),
+                )
             });
 
             // Wait for CH to bind the socket before starting the daemon.
@@ -13005,8 +13777,9 @@ mod snapshot_restore_common {
             }));
 
             // Daemon in restore (sender) mode with --resume so the
-            // guest is live when we probe it. On demand mode adds --ondemand and
-            // keeps the daemon connected to serve PageFault requests.
+            // guest is live when we probe it. On demand mode adds --ondemand
+            // and keeps the daemon connected to serve PageFault
+            // requests.
             let mut restore_args = vec![
                 "restore".to_string(),
                 "--socket".to_string(),
@@ -13071,7 +13844,9 @@ mod snapshot_restore_common {
                     String::from_utf8_lossy(&output.stderr)
                 );
                 assert!(
-                    logs.contains(&format!("UFFD: spawning {expected_connections} handlers")),
+                    logs.contains(&format!(
+                        "UFFD: spawning {expected_connections} handlers"
+                    )),
                     "Expected {expected_connections} offload UFFD handlers. output: {logs}"
                 );
             });
@@ -13149,8 +13924,8 @@ mod snapshot_restore_common {
             guest.wait_vm_boot().unwrap();
             assert_eq!(guest.get_cpu_count().unwrap_or_default(), 2);
 
-            // The vhost-user-block device shows up as /dev/vdc (after the OS and
-            // cloud-init disks).
+            // The vhost-user-block device shows up as /dev/vdc (after the OS
+            // and cloud-init disks).
             assert_eq!(
                 guest
                     .ssh_command("lsblk | grep -c vdc")
@@ -13274,7 +14049,8 @@ mod snapshot_restore_common {
 
 mod common_sequential {
     use std::fs::remove_dir_all;
-    use std::net::{IpAddr, Ipv4Addr};
+    use std::net::IpAddr;
+    use std::net::Ipv4Addr;
 
     use crate::*;
 
@@ -13288,7 +14064,8 @@ mod common_sequential {
 
         let net_id = "net123";
         let num_queue_pairs: usize = 2;
-        // use a name that does not conflict with tap dev created from other tests
+        // use a name that does not conflict with tap dev created from other
+        // tests
         let tap_name = "chtap999";
         use std::str::FromStr;
         let taps = net_util::open_tap(
@@ -13342,7 +14119,8 @@ mod common_sequential {
             .spawn()
             .unwrap();
 
-        let console_text = String::from("On a branch floating down river a cricket, singing.");
+        let console_text =
+            String::from("On a branch floating down river a cricket, singing.");
         // Create the snapshot directory
         let snapshot_dir = temp_snapshot_dir_path(&guest.tmp_dir);
 
@@ -13358,7 +14136,8 @@ mod common_sequential {
             // Check the guest RAM
             assert!(guest.get_total_memory().unwrap_or_default() > 960_000);
 
-            // Check the guest virtio-devices, e.g. block, rng, vsock, console, and net
+            // Check the guest virtio-devices, e.g. block, rng, vsock, console,
+            // and net
             guest.check_devices_common(None, Some(&console_text), None);
 
             snapshot_restore_common::snapshot_and_check_events(
@@ -13374,13 +14153,17 @@ mod common_sequential {
         handle_child_output(r, &output);
 
         let r = panic::catch_unwind(|| {
-            assert!(String::from_utf8_lossy(&output.stdout).contains(&console_text));
+            assert!(
+                String::from_utf8_lossy(&output.stdout).contains(&console_text)
+            );
         });
 
         handle_child_output(r, &output);
 
-        let api_socket_restored = format!("{}.2", temp_api_path(&guest.tmp_dir));
-        let event_path_restored = format!("{}.2", temp_event_monitor_path(&guest.tmp_dir));
+        let api_socket_restored =
+            format!("{}.2", temp_api_path(&guest.tmp_dir));
+        let event_path_restored =
+            format!("{}.2", temp_event_monitor_path(&guest.tmp_dir));
 
         // Restore the VM from the snapshot
         let mut child = GuestCommand::new(&guest)
@@ -13495,7 +14278,9 @@ mod common_sequential {
         handle_child_output(r, &output);
 
         let r = panic::catch_unwind(|| {
-            assert!(String::from_utf8_lossy(&output.stdout).contains(&console_text));
+            assert!(
+                String::from_utf8_lossy(&output.stdout).contains(&console_text)
+            );
         });
 
         handle_child_output(r, &output);
@@ -13503,16 +14288,23 @@ mod common_sequential {
 
     #[cfg(not(feature = "mshv"))]
     fn _test_live_migration_ovs_dpdk(upgrade_test: bool, memfds: bool) {
-        let ovs_disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
+        let ovs_disk_config =
+            UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
         let ovs_guest = Guest::new(Box::new(ovs_disk_config));
 
-        let migration_disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
+        let migration_disk_config =
+            UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
         let migration_guest = Guest::new(Box::new(migration_disk_config));
         let src_api_socket = temp_api_path(&migration_guest.tmp_dir);
 
-        // Start two VMs that are connected through ovs-dpdk and one of the VMs is the source VM for live-migration
-        let (mut ovs_child, mut src_child) =
-            setup_ovs_dpdk_guests(&ovs_guest, &migration_guest, &src_api_socket, upgrade_test);
+        // Start two VMs that are connected through ovs-dpdk and one of the VMs
+        // is the source VM for live-migration
+        let (mut ovs_child, mut src_child) = setup_ovs_dpdk_guests(
+            &ovs_guest,
+            &migration_guest,
+            &src_api_socket,
+            upgrade_test,
+        );
 
         // Start the destination VM
         let mut dest_api_socket = temp_api_path(&migration_guest.tmp_dir);
@@ -13524,7 +14316,8 @@ mod common_sequential {
             .unwrap();
 
         let r = panic::catch_unwind(|| {
-            // Give it '1s' to make sure the 'dest_api_socket' file is properly created
+            // Give it '1s' to make sure the 'dest_api_socket' file is properly
+            // created
             thread::sleep(Duration::new(1, 0));
 
             // Start the live-migration
@@ -13560,9 +14353,10 @@ mod common_sequential {
             );
         }
 
-        let src_exited_ok = wait_until(Duration::from_secs(30), || {
-            matches!(src_child.try_wait(), Ok(Some(_)))
-        }) && src_child.try_wait().unwrap().is_some_and(|s| s.success());
+        let src_exited_ok =
+            wait_until(Duration::from_secs(30), || {
+                matches!(src_child.try_wait(), Ok(Some(_)))
+            }) && src_child.try_wait().unwrap().is_some_and(|s| s.success());
         if !src_exited_ok {
             print_and_panic(
                 src_child,
@@ -13572,7 +14366,8 @@ mod common_sequential {
             );
         }
 
-        // Post live-migration check to make sure the destination VM is functional
+        // Post live-migration check to make sure the destination VM is
+        // functional
         let r = panic::catch_unwind(|| {
             // Perform same checks to validate VM has been properly migrated
             // Spawn a new netcat listener in the OVS VM
@@ -13596,7 +14391,8 @@ mod common_sequential {
                 .unwrap();
         });
 
-        // Clean-up the destination VM and OVS VM, and make sure they terminated correctly
+        // Clean-up the destination VM and OVS VM, and make sure they terminated
+        // correctly
         let _ = dest_child.kill();
         let _ = ovs_child.kill();
         let dest_output = dest_child.wait_with_output().unwrap();
@@ -13608,7 +14404,8 @@ mod common_sequential {
         handle_child_output(Ok(()), &ovs_output);
     }
 
-    // Require to run ovs-dpdk tests sequentially because they rely on the same ovs-dpdk setup
+    // Require to run ovs-dpdk tests sequentially because they rely on the same
+    // ovs-dpdk setup
     #[test]
     #[ignore = "See #5532"]
     #[cfg(target_arch = "x86_64")]
@@ -13737,7 +14534,8 @@ mod windows {
         }
 
         fn run_dnsmasq(&self) -> Child {
-            let listen_address = format!("--listen-address={}", self.guest.network.host_ip0);
+            let listen_address =
+                format!("--listen-address={}", self.guest.network.host_ip0);
             let dhcp_host = format!(
                 "--dhcp-host={},{}",
                 self.guest.network.guest_mac0, self.guest.network.guest_ip0
@@ -13752,7 +14550,8 @@ mod windows {
                 .arg("--log-queries")
                 .arg(listen_address.as_str())
                 .arg("--except-interface=lo")
-                .arg("--bind-dynamic") // Allow listening to host_ip while the interface is not ready yet.
+                .arg("--bind-dynamic") // Allow listening to host_ip while the interface is not ready
+                // yet.
                 .arg("--conf-file=/dev/null")
                 .arg(dhcp_host.as_str())
                 .arg(dhcp_range.as_str())
@@ -13763,7 +14562,8 @@ mod windows {
         // A second dnsmasq for the dedicated KDNET debug NIC so the KDNET
         // target can obtain an address and reach the debugger host address.
         fn run_dnsmasq_debug(&self) -> Child {
-            let listen_address = format!("--listen-address={}", self.guest.network.host_ip1);
+            let listen_address =
+                format!("--listen-address={}", self.guest.network.host_ip1);
             let dhcp_host = format!(
                 "--dhcp-host={},{}",
                 self.guest.network.guest_mac1, self.guest.network.guest_ip1
@@ -13787,9 +14587,9 @@ mod windows {
         }
 
         // Return the "bus.device.function" of the NIC with the given MAC. KDNET
-        // selects the debug adapter with this value (bcdedit busparams). Windows
-        // reports the MAC uppercased with dashes and the PCI location as e.g.
-        // "PCI bus 0, device 3, function 0".
+        // selects the debug adapter with this value (bcdedit busparams).
+        // Windows reports the MAC uppercased with dashes and the PCI
+        // location as e.g. "PCI bus 0, device 3, function 0".
         fn nic_busparams(&self, mac: &str) -> String {
             let win_mac = mac.to_uppercase().replace(':', "-");
             let location = self.ssh_cmd(&format!(
@@ -13891,7 +14691,9 @@ mod windows {
             let out = Command::new("losetup")
                 .args(["-d", loop_dev])
                 .output()
-                .unwrap_or_else(|_| panic!("loop device '{loop_dev}' not found"))
+                .unwrap_or_else(|_| {
+                    panic!("loop device '{loop_dev}' not found")
+                })
                 .stdout;
             println!("{out:?}");
 
@@ -13929,7 +14731,10 @@ mod windows {
             if out.trim() == "Windows" {
                 Ok(())
             } else {
-                panic!("Unexpected Windows boot probe output: {:?}", out.trim());
+                panic!(
+                    "Unexpected Windows boot probe output: {:?}",
+                    out.trim()
+                );
             }
         }
     }
@@ -13954,7 +14759,9 @@ mod windows {
         let mut n = 0;
         String::from_utf8_lossy(&out)
             .split_whitespace()
-            .for_each(|s| n += (s.starts_with("_net") && s.ends_with("_ctrl")) as u8); // _net1_ctrl
+            .for_each(|s| {
+                n += (s.starts_with("_net") && s.ends_with("_ctrl")) as u8
+            }); // _net1_ctrl
         n
     }
 
@@ -13968,7 +14775,9 @@ mod windows {
         let mut n = 0;
         String::from_utf8_lossy(&out)
             .split_whitespace()
-            .for_each(|s| n += (s.starts_with("_disk") && s.ends_with("_q0")) as u8); // _disk0_q0, don't care about multiple queues as they're related to the same hdd
+            .for_each(|s| {
+                n += (s.starts_with("_disk") && s.ends_with("_q0")) as u8
+            }); // _disk0_q0, don't care about multiple queues as they're related to the same hdd
         n
     }
 
@@ -13989,9 +14798,11 @@ mod windows {
             .unwrap();
 
         let fd = child.stdout.as_ref().unwrap().as_raw_fd();
-        let pipesize = unsafe { libc::fcntl(fd, libc::F_SETPIPE_SZ, PIPE_SIZE) };
+        let pipesize =
+            unsafe { libc::fcntl(fd, libc::F_SETPIPE_SZ, PIPE_SIZE) };
         let fd = child.stderr.as_ref().unwrap().as_raw_fd();
-        let pipesize1 = unsafe { libc::fcntl(fd, libc::F_SETPIPE_SZ, PIPE_SIZE) };
+        let pipesize1 =
+            unsafe { libc::fcntl(fd, libc::F_SETPIPE_SZ, PIPE_SIZE) };
 
         assert!(pipesize >= PIPE_SIZE && pipesize1 >= PIPE_SIZE);
 
@@ -14057,9 +14868,11 @@ mod windows {
             .unwrap();
 
         let fd = child.stdout.as_ref().unwrap().as_raw_fd();
-        let pipesize = unsafe { libc::fcntl(fd, libc::F_SETPIPE_SZ, PIPE_SIZE) };
+        let pipesize =
+            unsafe { libc::fcntl(fd, libc::F_SETPIPE_SZ, PIPE_SIZE) };
         let fd = child.stderr.as_ref().unwrap().as_raw_fd();
-        let pipesize1 = unsafe { libc::fcntl(fd, libc::F_SETPIPE_SZ, PIPE_SIZE) };
+        let pipesize1 =
+            unsafe { libc::fcntl(fd, libc::F_SETPIPE_SZ, PIPE_SIZE) };
 
         assert!(pipesize >= PIPE_SIZE && pipesize1 >= PIPE_SIZE);
 
@@ -14072,7 +14885,8 @@ mod windows {
 
             // Enable KDNET on the dedicated virtio-net NIC, selected by its PCI
             // bus params, pointing at the host tap address as the debugger.
-            let busparams = windows_guest.nic_busparams(&windows_guest.guest().network.guest_mac1);
+            let busparams = windows_guest
+                .nic_busparams(&windows_guest.guest().network.guest_mac1);
             windows_guest.ssh_cmd(&format!(
                 "bcdedit /dbgsettings net hostip:{} port:{} key:1.2.3.4",
                 windows_guest.guest().network.host_ip1,
@@ -14091,8 +14905,11 @@ mod windows {
             // Listen on the debugger host address and wait for the KDNET target
             // to poll it. Any datagram from the debuggee proves the virtio-net
             // TX path works end to end.
-            let socket =
-                UdpSocket::bind((windows_guest.guest().network.host_ip1.as_str(), port)).unwrap();
+            let socket = UdpSocket::bind((
+                windows_guest.guest().network.host_ip1.as_str(),
+                port,
+            ))
+            .unwrap();
             socket
                 .set_read_timeout(Some(Duration::from_secs(5)))
                 .unwrap();
@@ -14104,7 +14921,8 @@ mod windows {
                 match socket.recv_from(&mut buf) {
                     Ok((n, src))
                         if n > 0
-                            && src.ip().to_string() == windows_guest.guest().network.guest_ip1 =>
+                            && src.ip().to_string()
+                                == windows_guest.guest().network.guest_ip1 =>
                     {
                         received = true;
                         break;
@@ -14158,9 +14976,11 @@ mod windows {
             .unwrap();
 
         let fd = child.stdout.as_ref().unwrap().as_raw_fd();
-        let pipesize = unsafe { libc::fcntl(fd, libc::F_SETPIPE_SZ, PIPE_SIZE) };
+        let pipesize =
+            unsafe { libc::fcntl(fd, libc::F_SETPIPE_SZ, PIPE_SIZE) };
         let fd = child.stderr.as_ref().unwrap().as_raw_fd();
-        let pipesize1 = unsafe { libc::fcntl(fd, libc::F_SETPIPE_SZ, PIPE_SIZE) };
+        let pipesize1 =
+            unsafe { libc::fcntl(fd, libc::F_SETPIPE_SZ, PIPE_SIZE) };
 
         assert!(pipesize >= PIPE_SIZE && pipesize1 >= PIPE_SIZE);
 
@@ -14227,9 +15047,11 @@ mod windows {
             .unwrap();
 
         let fd = child.stdout.as_ref().unwrap().as_raw_fd();
-        let pipesize = unsafe { libc::fcntl(fd, libc::F_SETPIPE_SZ, PIPE_SIZE) };
+        let pipesize =
+            unsafe { libc::fcntl(fd, libc::F_SETPIPE_SZ, PIPE_SIZE) };
         let fd = child.stderr.as_ref().unwrap().as_raw_fd();
-        let pipesize1 = unsafe { libc::fcntl(fd, libc::F_SETPIPE_SZ, PIPE_SIZE) };
+        let pipesize1 =
+            unsafe { libc::fcntl(fd, libc::F_SETPIPE_SZ, PIPE_SIZE) };
 
         assert!(pipesize >= PIPE_SIZE && pipesize1 >= PIPE_SIZE);
 
@@ -14279,9 +15101,11 @@ mod windows {
             .unwrap();
 
         let fd = child.stdout.as_ref().unwrap().as_raw_fd();
-        let pipesize = unsafe { libc::fcntl(fd, libc::F_SETPIPE_SZ, PIPE_SIZE) };
+        let pipesize =
+            unsafe { libc::fcntl(fd, libc::F_SETPIPE_SZ, PIPE_SIZE) };
         let fd = child.stderr.as_ref().unwrap().as_raw_fd();
-        let pipesize1 = unsafe { libc::fcntl(fd, libc::F_SETPIPE_SZ, PIPE_SIZE) };
+        let pipesize1 =
+            unsafe { libc::fcntl(fd, libc::F_SETPIPE_SZ, PIPE_SIZE) };
 
         assert!(pipesize >= PIPE_SIZE && pipesize1 >= PIPE_SIZE);
 
@@ -14556,7 +15380,10 @@ mod windows {
                 Some(windows_guest.guest().default_net_string().as_str()),
             );
             assert!(cmd_success);
-            assert!(String::from_utf8_lossy(&cmd_output).contains("\"id\":\"_net2\""));
+            assert!(
+                String::from_utf8_lossy(&cmd_output)
+                    .contains("\"id\":\"_net2\"")
+            );
             // Wait for Windows to enumerate the added network device.
             assert!(wait_until(Duration::from_secs(5), || windows_guest
                 .netdev_count()
@@ -14568,7 +15395,8 @@ mod windows {
             assert_eq!(netdev_ctrl_threads_count(child.id()), netdev_num);
 
             // Remove network device
-            let cmd_success = remote_command(&api_socket, "remove-device", Some("_net2"));
+            let cmd_success =
+                remote_command(&api_socket, "remove-device", Some("_net2"));
             assert!(cmd_success);
             // Wait for Windows to drop the removed network device.
             assert!(wait_until(Duration::from_secs(5), || windows_guest
@@ -14636,10 +15464,15 @@ mod windows {
             let (cmd_success, cmd_output, _) = remote_command_w_output(
                 &api_socket,
                 "add-disk",
-                Some(format!("path={disk},readonly=off,image_type=raw").as_str()),
+                Some(
+                    format!("path={disk},readonly=off,image_type=raw").as_str(),
+                ),
             );
             assert!(cmd_success);
-            assert!(String::from_utf8_lossy(&cmd_output).contains("\"id\":\"_disk2\""));
+            assert!(
+                String::from_utf8_lossy(&cmd_output)
+                    .contains("\"id\":\"_disk2\"")
+            );
             // Wait for Windows to enumerate the added disk.
             assert!(wait_until(Duration::from_secs(5), || windows_guest
                 .disk_count()
@@ -14658,7 +15491,8 @@ mod windows {
             windows_guest.disk_file_put(fname, data);
 
             // Unmount disk device
-            let cmd_success = remote_command(&api_socket, "remove-device", Some("_disk2"));
+            let cmd_success =
+                remote_command(&api_socket, "remove-device", Some("_disk2"));
             assert!(cmd_success);
             // Wait for Windows to drop the removed disk.
             assert!(wait_until(Duration::from_secs(5), || windows_guest
@@ -14674,7 +15508,9 @@ mod windows {
             let (cmd_success, _cmd_output, _) = remote_command_w_output(
                 &api_socket,
                 "add-disk",
-                Some(format!("path={disk},readonly=off,image_type=raw").as_str()),
+                Some(
+                    format!("path={disk},readonly=off,image_type=raw").as_str(),
+                ),
             );
             assert!(cmd_success);
             // Wait for Windows to mount the re-added disk again.
@@ -14758,13 +15594,17 @@ mod windows {
                 let disk = it[1].as_str();
 
                 let expected_disk_num = windows_guest.disk_count() + 1;
-                let expected_ctrl_threads = disk_ctrl_threads_count(child.id()) + 1;
+                let expected_ctrl_threads =
+                    disk_ctrl_threads_count(child.id()) + 1;
 
                 // Hotplug disk device
                 let (cmd_success, cmd_output, _) = remote_command_w_output(
                     &api_socket,
                     "add-disk",
-                    Some(format!("path={disk},readonly=off,image_type=raw").as_str()),
+                    Some(
+                        format!("path={disk},readonly=off,image_type=raw")
+                            .as_str(),
+                    ),
                 );
                 assert!(cmd_success);
                 assert!(
@@ -14775,7 +15615,8 @@ mod windows {
                 // Wait for disk to appear
                 assert!(wait_until(Duration::from_secs(5), || {
                     windows_guest.disk_count() == expected_disk_num
-                        && disk_ctrl_threads_count(child.id()) == expected_ctrl_threads
+                        && disk_ctrl_threads_count(child.id())
+                            == expected_ctrl_threads
                 }));
 
                 // Online disk devices
@@ -14797,7 +15638,8 @@ mod windows {
             // Unmount disk devices
             for it in &disk_test_data {
                 let disk_id = it[0].as_str();
-                let cmd_success = remote_command(&api_socket, "remove-device", Some(disk_id));
+                let cmd_success =
+                    remote_command(&api_socket, "remove-device", Some(disk_id));
                 assert!(cmd_success);
             }
 
@@ -14817,14 +15659,18 @@ mod windows {
                 let (cmd_success, _cmd_output, _) = remote_command_w_output(
                     &api_socket,
                     "add-disk",
-                    Some(format!("path={disk},readonly=off,image_type=raw").as_str()),
+                    Some(
+                        format!("path={disk},readonly=off,image_type=raw")
+                            .as_str(),
+                    ),
                 );
                 assert!(cmd_success);
             }
 
             // Wait for Windows to enumerate the re-added disks.
             assert!(wait_until(Duration::from_secs(5), || {
-                windows_guest.disk_count() == 3 && disk_ctrl_threads_count(child.id()) == 3
+                windows_guest.disk_count() == 3
+                    && disk_ctrl_threads_count(child.id()) == 3
             }));
             // Check the files exists with the expected contents
             for it in &disk_test_data {
@@ -14891,7 +15737,8 @@ mod windows {
             assert_eq!(windows_guest.netdev_count(), netdev_num);
             assert_eq!(netdev_ctrl_threads_count(child.id()), netdev_num);
 
-            let tap_count = exec_host_command_output("ip link | grep -c mytap42");
+            let tap_count =
+                exec_host_command_output("ip link | grep -c mytap42");
             assert_eq!(String::from_utf8_lossy(&tap_count.stdout).trim(), "1");
 
             windows_guest.shutdown();
@@ -14911,7 +15758,8 @@ mod windows {
     fn test_windows_guest_qcow2_backing_direct() {
         let windows_guest = WindowsGuest::new();
 
-        let qcow2_path = windows_guest.guest().disk_config.qcow2_disk().unwrap();
+        let qcow2_path =
+            windows_guest.guest().disk_config.qcow2_disk().unwrap();
 
         let mut child = GuestCommand::new(windows_guest.guest())
             .args(["--cpus", "boot=2,kvm_hyperv=on"])
@@ -14929,9 +15777,11 @@ mod windows {
             .unwrap();
 
         let fd = child.stdout.as_ref().unwrap().as_raw_fd();
-        let pipesize = unsafe { libc::fcntl(fd, libc::F_SETPIPE_SZ, PIPE_SIZE) };
+        let pipesize =
+            unsafe { libc::fcntl(fd, libc::F_SETPIPE_SZ, PIPE_SIZE) };
         let fd = child.stderr.as_ref().unwrap().as_raw_fd();
-        let pipesize1 = unsafe { libc::fcntl(fd, libc::F_SETPIPE_SZ, PIPE_SIZE) };
+        let pipesize1 =
+            unsafe { libc::fcntl(fd, libc::F_SETPIPE_SZ, PIPE_SIZE) };
 
         assert!(pipesize >= PIPE_SIZE && pipesize1 >= PIPE_SIZE);
 
@@ -14977,7 +15827,8 @@ mod windows {
 
 #[cfg(target_arch = "x86_64")]
 mod vfio {
-    use std::{env, io};
+    use std::env;
+    use std::io;
 
     use crate::*;
 
@@ -15001,13 +15852,18 @@ mod vfio {
 
         let driver_path = format!("{device_path}/driver");
         if let Ok(driver) = fs::read_link(&driver_path) {
-            let driver_name = driver.file_name().unwrap_or_default().to_string_lossy();
+            let driver_name =
+                driver.file_name().unwrap_or_default().to_string_lossy();
             if driver_name != "vfio-pci" {
-                println!("SKIPPED: VFIO device {device_path} bound to {driver_name}, not vfio-pci");
+                println!(
+                    "SKIPPED: VFIO device {device_path} bound to {driver_name}, not vfio-pci"
+                );
                 return false;
             }
         } else {
-            println!("SKIPPED: VFIO device {device_path} not bound to any driver");
+            println!(
+                "SKIPPED: VFIO device {device_path} not bound to any driver"
+            );
             return false;
         }
 
@@ -15038,7 +15894,9 @@ mod vfio {
                 continue;
             };
 
-            let parse_hex = |value: &str| u64::from_str_radix(value.trim_start_matches("0x"), 16);
+            let parse_hex = |value: &str| {
+                u64::from_str_radix(value.trim_start_matches("0x"), 16)
+            };
             let Ok(start) = parse_hex(start) else {
                 continue;
             };
@@ -15049,7 +15907,10 @@ mod vfio {
                 continue;
             };
 
-            if flags & IORESOURCE_MEM == 0 || end < start || (start == 0 && end == 0) {
+            if flags & IORESOURCE_MEM == 0
+                || end < start
+                || (start == 0 && end == 0)
+            {
                 continue;
             }
             if flags & IORESOURCE_PREFETCH == 0 {
@@ -15064,7 +15925,9 @@ mod vfio {
         }
 
         if selected_bar.is_none() {
-            println!("SKIPPED: no non-empty prefetchable memory BAR found for {device_path}");
+            println!(
+                "SKIPPED: no non-empty prefetchable memory BAR found for {device_path}"
+            );
         }
         selected_bar
     }
@@ -15079,7 +15942,8 @@ mod vfio {
 
     fn test_nvidia_card_memory_hotplug(hotplug_method: &str, iommufd: bool) {
         let device_path = nvidia_vfio_device();
-        let disk_config = UbuntuDiskConfig::new(JAMMY_VFIO_IMAGE_NAME.to_string());
+        let disk_config =
+            UbuntuDiskConfig::new(JAMMY_VFIO_IMAGE_NAME.to_string());
         let guest = Guest::new(Box::new(disk_config));
         let api_socket = temp_api_path(&guest.tmp_dir);
 
@@ -15087,7 +15951,10 @@ mod vfio {
             .args(["--cpus", "boot=4"])
             .args([
                 "--memory",
-                format!("size=4G,hotplug_size=4G,hotplug_method={hotplug_method}").as_str(),
+                format!(
+                    "size=4G,hotplug_size=4G,hotplug_method={hotplug_method}"
+                )
+                .as_str(),
             ])
             .args(["--firmware", edk2_path().to_str().unwrap()])
             .args(["--platform", &platform_cfg(iommufd)])
@@ -15119,7 +15986,8 @@ mod vfio {
             // Check the VFIO device works when RAM is increased to 6GiB.
             // After guest memory hotplug, the VMM must refresh VFIO/iommufd DMA
             // mappings for the passthrough GPU.
-            assert!(wait_until(Duration::from_secs(10), || guest.check_nvidia_gpu()));
+            assert!(wait_until(Duration::from_secs(10), || guest
+                .check_nvidia_gpu()));
         });
 
         let _ = child.kill();
@@ -15150,7 +16018,8 @@ mod vfio {
 
     fn test_nvidia_card_pci_hotplug_common(iommufd: bool) {
         let device_path = nvidia_vfio_device();
-        let disk_config = UbuntuDiskConfig::new(JAMMY_VFIO_IMAGE_NAME.to_string());
+        let disk_config =
+            UbuntuDiskConfig::new(JAMMY_VFIO_IMAGE_NAME.to_string());
         let guest = Guest::new(Box::new(disk_config));
         let api_socket = temp_api_path(&guest.tmp_dir);
 
@@ -15182,7 +16051,8 @@ mod vfio {
             );
 
             // Check the VFIO device works after hotplug
-            assert!(wait_until(Duration::from_secs(10), || guest.check_nvidia_gpu()));
+            assert!(wait_until(Duration::from_secs(10), || guest
+                .check_nvidia_gpu()));
         });
 
         let _ = child.kill();
@@ -15204,7 +16074,8 @@ mod vfio {
 
     fn test_nvidia_card_reboot_common(iommufd: bool) {
         let device_path = nvidia_vfio_device();
-        let disk_config = UbuntuDiskConfig::new(JAMMY_VFIO_IMAGE_NAME.to_string());
+        let disk_config =
+            UbuntuDiskConfig::new(JAMMY_VFIO_IMAGE_NAME.to_string());
         let guest = Guest::new(Box::new(disk_config));
         let api_socket = temp_api_path(&guest.tmp_dir);
 
@@ -15255,7 +16126,8 @@ mod vfio {
     #[test]
     fn test_iommufd_nvidia_card_reboot_from_fd() {
         let device_path = nvidia_vfio_device();
-        let disk_config = UbuntuDiskConfig::new(JAMMY_VFIO_IMAGE_NAME.to_string());
+        let disk_config =
+            UbuntuDiskConfig::new(JAMMY_VFIO_IMAGE_NAME.to_string());
         let guest = Guest::new(Box::new(disk_config));
         let api_socket = temp_api_path(&guest.tmp_dir);
 
@@ -15338,7 +16210,8 @@ mod vfio {
 
     fn test_nvidia_card_iommu_address_width_common(iommufd: bool) {
         let device_path = nvidia_vfio_device();
-        let disk_config = UbuntuDiskConfig::new(JAMMY_VFIO_IMAGE_NAME.to_string());
+        let disk_config =
+            UbuntuDiskConfig::new(JAMMY_VFIO_IMAGE_NAME.to_string());
         let guest = Guest::new(Box::new(disk_config));
         let api_socket = temp_api_path(&guest.tmp_dir);
 
@@ -15396,11 +16269,13 @@ mod vfio {
             return;
         }
 
-        let Some(bar) = largest_nvidia_prefetchable_memory_bar(&device_path) else {
+        let Some(bar) = largest_nvidia_prefetchable_memory_bar(&device_path)
+        else {
             return;
         };
 
-        let disk_config = UbuntuDiskConfig::new(JAMMY_VFIO_IMAGE_NAME.to_string());
+        let disk_config =
+            UbuntuDiskConfig::new(JAMMY_VFIO_IMAGE_NAME.to_string());
         let guest = Guest::new(Box::new(disk_config));
 
         let mut child = GuestCommand::new(&guest)
@@ -15410,7 +16285,8 @@ mod vfio {
             .args(["--platform", &platform_cfg(iommufd)])
             .args([
                 "--device",
-                format!("path={device_path},x_exclude_mmap_bars=[{bar}]").as_str(),
+                format!("path={device_path},x_exclude_mmap_bars=[{bar}]")
+                    .as_str(),
             ])
             .default_disks()
             .default_net()
@@ -15420,7 +16296,8 @@ mod vfio {
 
         let r = panic::catch_unwind(|| {
             guest.wait_vm_boot().unwrap();
-            assert!(wait_until(Duration::from_secs(10), || guest.check_nvidia_gpu()));
+            assert!(wait_until(Duration::from_secs(10), || guest
+                .check_nvidia_gpu()));
         });
 
         let _ = child.kill();
@@ -15456,7 +16333,8 @@ mod vfio {
             return;
         }
 
-        let disk_config = UbuntuDiskConfig::new(JAMMY_VFIO_IMAGE_NAME.to_string());
+        let disk_config =
+            UbuntuDiskConfig::new(JAMMY_VFIO_IMAGE_NAME.to_string());
         let guest = Guest::new(Box::new(disk_config));
         let api_socket = temp_api_path(&guest.tmp_dir);
 
@@ -15492,7 +16370,8 @@ mod vfio {
             );
 
             // Verify Generic Initiator support is present
-            // Linux kernel sets has_generic_initiator when it parses Type 5 SRAT entries
+            // Linux kernel sets has_generic_initiator when it parses Type 5
+            // SRAT entries
             let has_gi = guest
                 .ssh_command(
                     "cat /sys/devices/system/node/has_generic_initiator 2>/dev/null || echo 0",
@@ -15507,7 +16386,8 @@ mod vfio {
             );
 
             // Verify SRAT table contains Generic Initiator entry (Type 5)
-            // We'll check that /sys/firmware/acpi/tables/SRAT exists and contains our entry
+            // We'll check that /sys/firmware/acpi/tables/SRAT exists and
+            // contains our entry
             let srat_check = guest
                 .ssh_command(
                     "[ -f /sys/firmware/acpi/tables/SRAT ] && echo 'exists' || echo 'missing'",
@@ -15632,7 +16512,8 @@ mod aarch64_acpi {
     #[test]
     fn test_direct_kernel_boot_acpi_disk_hotplug() {
         let mut guest = basic_regular_guest!(JAMMY_IMAGE_NAME);
-        guest.kernel_cmdline = Some(format!("{DIRECT_KERNEL_BOOT_CMDLINE} acpi=on"));
+        guest.kernel_cmdline =
+            Some(format!("{DIRECT_KERNEL_BOOT_CMDLINE} acpi=on"));
         _test_disk_hotplug(&guest, false, false);
     }
 
@@ -15676,7 +16557,10 @@ mod aarch64_acpi {
 
                 assert_eq!(guest.get_cpu_count().unwrap_or_default(), 1);
                 assert!(guest.get_total_memory().unwrap_or_default() > 400_000);
-                assert_eq!(guest.get_pci_bridge_class().unwrap_or_default(), "0x060000");
+                assert_eq!(
+                    guest.get_pci_bridge_class().unwrap_or_default(),
+                    "0x060000"
+                );
             });
 
             let _ = child.kill();
@@ -15744,7 +16628,8 @@ mod aarch64_acpi {
     #[test]
     fn test_power_button_acpi() {
         let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
-        let guest = GuestFactory::new_regular_guest_factory().create_guest(Box::new(disk_config));
+        let guest = GuestFactory::new_regular_guest_factory()
+            .create_guest(Box::new(disk_config));
         _test_power_button(&guest, true);
     }
 
@@ -15756,7 +16641,9 @@ mod aarch64_acpi {
     #[test]
     fn test_cache_topology() {
         if !kvm_exposes_split_l1_cache() {
-            println!("SKIPPED: KVM does not expose a split L1 data and instruction cache");
+            println!(
+                "SKIPPED: KVM does not expose a split L1 data and instruction cache"
+            );
             return;
         }
 
@@ -15812,8 +16699,8 @@ mod rate_limiter {
     const BLOCK_RATE_LIMITER_RUNTIME: u32 = 20;
     const BLOCK_RATE_LIMITER_RAMP_TIME: u32 = 5;
 
-    // Check if the 'measured' rate is within the expected 'difference' (in percentage)
-    // compared to given 'limit' rate.
+    // Check if the 'measured' rate is within the expected 'difference' (in
+    // percentage) compared to given 'limit' rate.
     fn check_rate_limit(measured: f64, limit: f64, difference: f64) -> bool {
         let upper_limit = limit * (1_f64 + difference);
         let lower_limit = limit * (1_f64 - difference);
@@ -15839,7 +16726,8 @@ mod rate_limiter {
         let queue_size = 256;
         let bw_size = 104857600_u64; // bytes
         let bw_refill_time = 1000; // ms
-        let limit_bytes = burst.map_or(bw_size * 1000 / bw_refill_time, |(rate, _)| rate);
+        let limit_bytes =
+            burst.map_or(bw_size * 1000 / bw_refill_time, |(rate, _)| rate);
         let limit_bps = (limit_bytes * 8) as f64;
 
         let mut net_params = format!(
@@ -15852,7 +16740,9 @@ mod rate_limiter {
             bw_refill_time,
         );
         if let Some((burst_rate, burst_seconds)) = burst {
-            net_params += &format!(",bw_burst_rate={burst_rate},bw_burst_seconds={burst_seconds}");
+            net_params += &format!(
+                ",bw_burst_rate={burst_rate},bw_burst_seconds={burst_seconds}"
+            );
         }
 
         let mut child = GuestCommand::new(&guest)
@@ -15904,7 +16794,11 @@ mod rate_limiter {
         _test_rate_limiter_net(false, Some((209715200, 60)));
     }
 
-    fn block_rate_limiter_fio_command(fio_ops: &FioOps, num_queues: u16, ramp_time: u32) -> String {
+    fn block_rate_limiter_fio_command(
+        fio_ops: &FioOps,
+        num_queues: u16,
+        ramp_time: u32,
+    ) -> String {
         format!(
             "sudo fio --filename=/dev/vdc --name=test --output-format=json \
             --direct=1 --bs=4k --ioengine=io_uring --iodepth=64 \
@@ -15913,7 +16807,11 @@ mod rate_limiter {
         )
     }
 
-    fn _test_rate_limiter_block(bandwidth: bool, num_queues: u16, burst: Option<(u64, u64, u64)>) {
+    fn _test_rate_limiter_block(
+        bandwidth: bool,
+        num_queues: u16,
+        burst: Option<(u64, u64, u64)>,
+    ) {
         let fio_ops = FioOps::RandRW;
 
         let bw_size = if bandwidth {
@@ -15931,8 +16829,9 @@ mod rate_limiter {
         let guest = Guest::new(Box::new(disk_config));
         let api_socket = temp_api_path(&guest.tmp_dir);
         let test_img_dir = TempDir::new_with_prefix("/var/tmp/ch").unwrap();
-        let blk_rate_limiter_test_img =
-            String::from(test_img_dir.as_path().join("blk.img").to_str().unwrap());
+        let blk_rate_limiter_test_img = String::from(
+            test_img_dir.as_path().join("blk.img").to_str().unwrap(),
+        );
 
         // Create the test block image
         assert!(
@@ -15953,8 +16852,9 @@ mod rate_limiter {
             )
         };
         if let Some((burst_rate, burst_seconds, _)) = burst {
-            test_blk_params +=
-                &format!(",ops_burst_rate={burst_rate},ops_burst_seconds={burst_seconds}");
+            test_blk_params += &format!(
+                ",ops_burst_rate={burst_rate},ops_burst_seconds={burst_seconds}"
+            );
         }
 
         let mut child = GuestCommand::new(&guest)
@@ -15972,15 +16872,19 @@ mod rate_limiter {
         let r = panic::catch_unwind(|| {
             guest.wait_vm_boot().unwrap();
 
-            let fio_command =
-                block_rate_limiter_fio_command(&fio_ops, num_queues, BLOCK_RATE_LIMITER_RAMP_TIME);
+            let fio_command = block_rate_limiter_fio_command(
+                &fio_ops,
+                num_queues,
+                BLOCK_RATE_LIMITER_RAMP_TIME,
+            );
             let output = guest.ssh_command(&fio_command).unwrap();
 
             // Parse fio output
             let measured_rate = if bandwidth {
                 parse_fio_output(&output, &fio_ops, num_queues as u32).unwrap()
             } else {
-                parse_fio_output_iops(&output, &fio_ops, num_queues as u32).unwrap()
+                parse_fio_output_iops(&output, &fio_ops, num_queues as u32)
+                    .unwrap()
             };
             assert!(check_rate_limit(measured_rate, limit_rate, 0.1));
         });
@@ -15990,7 +16894,11 @@ mod rate_limiter {
         handle_child_output(r, &output);
     }
 
-    fn _test_rate_limiter_group_block(bandwidth: bool, num_queues: u16, num_disks: u32) {
+    fn _test_rate_limiter_group_block(
+        bandwidth: bool,
+        num_queues: u16,
+        num_disks: u32,
+    ) {
         let fio_ops = FioOps::RandRW;
 
         let bw_size = if bandwidth {
@@ -16041,7 +16949,10 @@ mod rate_limiter {
         }
 
         let mut child = GuestCommand::new(&guest)
-            .args(["--cpus", &format!("boot={}", num_queues as u32 * num_disks)])
+            .args([
+                "--cpus",
+                &format!("boot={}", num_queues as u32 * num_disks),
+            ])
             .args(["--memory", "size=1G"])
             .default_kernel_cmdline()
             .args(["--rate-limit-group", &rate_limit_group_arg])
@@ -16080,9 +16991,19 @@ mod rate_limiter {
 
             // Parse fio output
             let measured_rate = if bandwidth {
-                parse_fio_output(&output, &fio_ops, num_queues as u32 * num_disks).unwrap()
+                parse_fio_output(
+                    &output,
+                    &fio_ops,
+                    num_queues as u32 * num_disks,
+                )
+                .unwrap()
             } else {
-                parse_fio_output_iops(&output, &fio_ops, num_queues as u32 * num_disks).unwrap()
+                parse_fio_output_iops(
+                    &output,
+                    &fio_ops,
+                    num_queues as u32 * num_disks,
+                )
+                .unwrap()
             };
             assert!(check_rate_limit(measured_rate, limit_rate, 0.2));
         });
@@ -16114,13 +17035,15 @@ mod rate_limiter {
 
     #[test]
     fn test_rate_limiter_block_iops_burst() {
-        // At 2000 IOPS, the 120000-token depth lasts 120 s, covering ramp and runtime.
+        // At 2000 IOPS, the 120000-token depth lasts 120 s, covering ramp and
+        // runtime.
         _test_rate_limiter_block(false, 1, Some((2000, 60, 2000)));
     }
 
     #[test]
     fn test_rate_limiter_block_iops_burst_exhausted() {
-        // At 2000 IOPS, the 2000-token depth is exhausted within the 5 s fio ramp.
+        // At 2000 IOPS, the 2000-token depth is exhausted within the 5 s fio
+        // ramp.
         _test_rate_limiter_block(false, 1, Some((2000, 1, 1000)));
     }
 
@@ -16130,7 +17053,8 @@ mod rate_limiter {
         let num_queues = 1;
 
         for burst_recharge_seconds in [Some(4), None] {
-            let disk_config = UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
+            let disk_config =
+                UbuntuDiskConfig::new(JAMMY_IMAGE_NAME.to_string());
             let guest = Guest::new(Box::new(disk_config));
             let api_socket = temp_api_path(&guest.tmp_dir);
             let test_img_dir = TempDir::new_with_prefix("/var/tmp/ch").unwrap();
@@ -16150,7 +17074,8 @@ mod rate_limiter {
                 ops_burst_rate=5000,ops_burst_seconds=2,image_type=raw"
             );
             if let Some(recharge_seconds) = burst_recharge_seconds {
-                test_blk_params += &format!(",ops_burst_recharge_seconds={recharge_seconds}");
+                test_blk_params +=
+                    &format!(",ops_burst_recharge_seconds={recharge_seconds}");
             }
 
             let mut child = GuestCommand::new(&guest)
@@ -16175,8 +17100,10 @@ mod rate_limiter {
                 );
                 let output = guest.ssh_command(&fio_command).unwrap();
                 let measured_iops =
-                    parse_fio_output_iops(&output, &fio_ops, num_queues.into()).unwrap();
-                // D = 10000 ops drains within the 5 s ramp; sustained R = 500 IOPS.
+                    parse_fio_output_iops(&output, &fio_ops, num_queues.into())
+                        .unwrap();
+                // D = 10000 ops drains within the 5 s ramp; sustained R = 500
+                // IOPS.
                 assert!(check_rate_limit(measured_iops, 500.0, 0.1));
 
                 // Keep the recharge gap in the guest command.
@@ -16186,12 +17113,14 @@ mod rate_limiter {
                 );
                 let output = guest.ssh_command(&fio_command).unwrap();
                 let measured_iops =
-                    parse_fio_output_iops(&output, &fio_ops, num_queues.into()).unwrap();
+                    parse_fio_output_iops(&output, &fio_ops, num_queues.into())
+                        .unwrap();
                 if burst_recharge_seconds.is_some() {
                     // P = 4 restores D: (10000 + 500 * 20) / 20 = 1000 IOPS.
                     assert!(check_rate_limit(measured_iops, 1000.0, 0.1));
                 } else {
-                    // Implicit D/R = 20 s: a 5-6 s gap restores only ~625-650 IOPS.
+                    // Implicit D/R = 20 s: a 5-6 s gap restores only ~625-650
+                    // IOPS.
                     assert!(
                         measured_iops < 900.0,
                         "Implicit recharge unexpectedly reached {measured_iops} IOPS"

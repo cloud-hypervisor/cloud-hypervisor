@@ -4,31 +4,41 @@
 //
 
 use std::collections::HashSet;
+use std::fs;
+use std::io;
 use std::ops::RangeInclusive;
-use std::path::{Path, PathBuf};
-use std::{fs, io};
+use std::path::Path;
+use std::path::PathBuf;
 
 use hypervisor::CpuVendor;
-use hypervisor::arch::x86::msr_index::{
-    MSR_AMD64_TSC_RATIO, MSR_IA32_VMX_BASIC, MSR_IA32_VMX_VMFUNC,
-};
-use hypervisor::arch::x86::{CpuIdEntry, MsrEntry, VcpuMsrConfigUpdate};
-use log::{error, warn};
+use hypervisor::arch::x86::CpuIdEntry;
+use hypervisor::arch::x86::MsrEntry;
+use hypervisor::arch::x86::VcpuMsrConfigUpdate;
+use hypervisor::arch::x86::msr_index::MSR_AMD64_TSC_RATIO;
+use hypervisor::arch::x86::msr_index::MSR_IA32_VMX_BASIC;
+use hypervisor::arch::x86::msr_index::MSR_IA32_VMX_VMFUNC;
+use log::error;
+use log::warn;
 
-use crate::x86_64::cpu_profile::cpuid_adjustments::{
-    CpuidOutputRegisterAdjustments, CpuidProfileData, MissingCpuidEntriesError,
-};
-use crate::x86_64::cpu_profile::msr_adjustments::{FeatureMsrAdjustment, MsrProfileData};
+use crate::x86_64::AMX_TILECFG_BIT;
+use crate::x86_64::AMX_TILEDATA_BIT;
+use crate::x86_64::CpuidReg;
+use crate::x86_64::Error;
+use crate::x86_64::cpu_profile::cpuid_adjustments::CpuidOutputRegisterAdjustments;
+use crate::x86_64::cpu_profile::cpuid_adjustments::CpuidProfileData;
+use crate::x86_64::cpu_profile::cpuid_adjustments::MissingCpuidEntriesError;
+use crate::x86_64::cpu_profile::msr_adjustments::FeatureMsrAdjustment;
+use crate::x86_64::cpu_profile::msr_adjustments::MsrProfileData;
 use crate::x86_64::hyperv_msrs::HYPERV_MSRS;
-use crate::x86_64::{AMX_TILECFG_BIT, AMX_TILEDATA_BIT, CpuidReg, Error};
 
 /// Mask indicating availability of the AMX TILECFG state component
 const TILECFG_MASK: u32 = 1_u32 << AMX_TILECFG_BIT;
 /// Mask indicating availability of the AMX TILEDATA state component
 const TILEDATA_MASK: u32 = 1_u32 << AMX_TILEDATA_BIT;
-/// A range starting at the register address of the first Intel VMX related feature MSR and ending at the last one
-/// emulated by KVM.
-const VMX_FEATURE_MSR_RANGE: RangeInclusive<u32> = MSR_IA32_VMX_BASIC..=MSR_IA32_VMX_VMFUNC;
+/// A range starting at the register address of the first Intel VMX related
+/// feature MSR and ending at the last one emulated by KVM.
+const VMX_FEATURE_MSR_RANGE: RangeInclusive<u32> =
+    MSR_IA32_VMX_BASIC..=MSR_IA32_VMX_VMFUNC;
 
 pub mod cpuid_adjustments;
 pub mod msr_adjustments;
@@ -57,7 +67,9 @@ pub enum CpuProfileLoadError {
 }
 
 /// CPU profile selected in the VM configuration.
-#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize,
+)]
 pub enum CpuProfileConfig {
     #[default]
     Host,
@@ -68,28 +80,34 @@ pub enum CpuProfileConfig {
 impl CpuProfile {
     /// Load a CPU profile from a JSON file.
     pub fn from_file(path: &Path) -> Result<Self, CpuProfileLoadError> {
-        let json = fs::read_to_string(path).map_err(|source| CpuProfileLoadError::Read {
-            path: path.to_owned(),
-            source,
+        let json = fs::read_to_string(path).map_err(|source| {
+            CpuProfileLoadError::Read {
+                path: path.to_owned(),
+                source,
+            }
         })?;
-        serde_json::from_str(&json).map_err(|source| CpuProfileLoadError::Parse {
-            path: path.to_owned(),
-            source,
+        serde_json::from_str(&json).map_err(|source| {
+            CpuProfileLoadError::Parse {
+                path: path.to_owned(),
+                source,
+            }
         })
     }
 
     /// Adjust `cpuid` to the chosen CPU profile.
     ///
-    /// The CPUID data obtained from the hypervisor is thus downgraded to the selected profile.
+    /// The CPUID data obtained from the hypervisor is thus downgraded to the
+    /// selected profile.
     ///
     /// This method does **not** perform any compatibility checks beyond
-    /// ensuring that all expected (sub) leaves required by the CPU profile are present.
+    /// ensuring that all expected (sub) leaves required by the CPU profile are
+    /// present.
     ///
-    /// The caller is responsible for ensuring compatibility of `cpuid` by the time it is
-    /// utilized.
+    /// The caller is responsible for ensuring compatibility of `cpuid` by the
+    /// time it is utilized.
     ///
-    /// If Intel AMX is not desired, then passing `amx = false` will permit missing (sub)-leaves
-    /// that are **purely AMX related**.
+    /// If Intel AMX is not desired, then passing `amx = false` will permit
+    /// missing (sub)-leaves that are **purely AMX related**.
     pub(in crate::x86_64) fn adjust_cpuid(
         &self,
         cpuid: Vec<CpuIdEntry>,
@@ -107,11 +125,11 @@ impl CpuProfile {
     /// The caller is responsible for ensuring that the returned feature MSRs
     /// may be utilized.
     ///
-    /// If (KVM) Hyper-V is not desired, then passing `kvm_hyperv = false` will ignore
-    /// missing MSRs that are **purely Hyper-V related**.
+    /// If (KVM) Hyper-V is not desired, then passing `kvm_hyperv = false` will
+    /// ignore missing MSRs that are **purely Hyper-V related**.
     ///
-    /// If nested virtualization is disabled then the output will not include any
-    /// feature MSRs used for nested virtualization.
+    /// If nested virtualization is disabled then the output will not include
+    /// any feature MSRs used for nested virtualization.
     pub(in crate::x86_64) fn required_msr_updates(
         &self,
         feature_msrs: &[MsrEntry],
@@ -151,25 +169,34 @@ fn adjust_cpuid(
         let amx_tilecfg_leaf = u32::from(AMX_TILECFG_BIT);
         let amx_tiledata_leaf = u32::from(AMX_TILEDATA_BIT);
 
-        // In this case we invalidate tile state components and zero out all other purely AMX related leaves
-        // in order to maximize our chances of finding all required (sub) leaves.
+        // In this case we invalidate tile state components and zero out all
+        // other purely AMX related leaves in order to maximize our
+        // chances of finding all required (sub) leaves.
         for adj in adjustments.iter_mut() {
             if adj.0.sub_leaf.start() != adj.0.sub_leaf.end() {
                 continue;
             }
             let sub_leaf = *adj.0.sub_leaf.start();
             let leaf = adj.0.leaf;
-            if (leaf == 0xd) && (sub_leaf == 0) && (adj.0.register == CpuidReg::EAX) {
+            if (leaf == 0xd)
+                && (sub_leaf == 0)
+                && (adj.0.register == CpuidReg::EAX)
+            {
                 adj.1.mask &= !(TILECFG_MASK | TILEDATA_MASK);
                 adj.1.replacements &= !(TILECFG_MASK | TILEDATA_MASK);
             }
 
-            if (leaf == 0xd) && (sub_leaf == 1) && (adj.0.register == CpuidReg::ECX) {
+            if (leaf == 0xd)
+                && (sub_leaf == 1)
+                && (adj.0.register == CpuidReg::ECX)
+            {
                 adj.1.mask &= !(TILECFG_MASK | TILEDATA_MASK);
                 adj.1.replacements &= !(TILECFG_MASK | TILEDATA_MASK);
             }
 
-            if (leaf == 0xd) && ((sub_leaf == amx_tilecfg_leaf) || (sub_leaf == amx_tiledata_leaf))
+            if (leaf == 0xd)
+                && ((sub_leaf == amx_tilecfg_leaf)
+                    || (sub_leaf == amx_tiledata_leaf))
             {
                 adj.1.mask = 0;
                 adj.1.replacements = 0;
@@ -204,8 +231,10 @@ fn required_msr_updates(
     nested: bool,
 ) -> Result<VcpuMsrConfigUpdate, Error> {
     if !nested {
-        adjustments.retain(|(address, _)| !VMX_FEATURE_MSR_RANGE.contains(&address.0));
-        required_msrs.retain(|address| !VMX_FEATURE_MSR_RANGE.contains(&address.0));
+        adjustments
+            .retain(|(address, _)| !VMX_FEATURE_MSR_RANGE.contains(&address.0));
+        required_msrs
+            .retain(|address| !VMX_FEATURE_MSR_RANGE.contains(&address.0));
     }
 
     let adjusted_feature_msrs =
@@ -220,8 +249,9 @@ fn required_msr_updates(
 
     let required: HashSet<u32> = required_msrs.iter().map(|r| r.0).collect();
 
-    // required_msrs extracts its MSRs from feature MSRs and the MSR index list returned from the hypervisor
-    // at the point when the CPU profile is generated. We need to check that the host has all of these
+    // required_msrs extracts its MSRs from feature MSRs and the MSR index list
+    // returned from the hypervisor at the point when the CPU profile is
+    // generated. We need to check that the host has all of these
     // MSRs, otherwise we have a compatibility issue.
     if !required.is_subset(&queryable_msrs) {
         let mut missing_required_msr = false;
@@ -236,7 +266,9 @@ fn required_msr_updates(
             }
 
             missing_required_msr = true;
-            error!("Did not find MSR {missing_msr:#x}, but it is required by the CPU profile");
+            error!(
+                "Did not find MSR {missing_msr:#x}, but it is required by the CPU profile"
+            );
         }
 
         if missing_required_msr {
@@ -244,15 +276,21 @@ fn required_msr_updates(
         }
     }
 
-    // Our MSR snapshottable MSRs should consist of the MSR indices that are contained in the set of required MSRs and the feature MSRs to be set.
-    // Apart from MSR_AMD64_TSC_RATIO, the MSR indices/addresses in this vector will be a subset of `required`, but not necessarily an equality
-    // as required may contain MSRs that the hypervisor does not permit setting (e.g. various VMX CTLS, IA32_VMX_CR0_FIXED, IA32_VMX_CR4_FIXED).
-    // With nested virtualization, L1 may program MSR_AMD64_TSC_RATIO for L2, so it is saved whenever the hypervisor lists it, even if the
-    // profile does not require it.
+    // Our MSR snapshottable MSRs should consist of the MSR indices that are
+    // contained in the set of required MSRs and the feature MSRs to be set.
+    // Apart from MSR_AMD64_TSC_RATIO, the MSR indices/addresses in this vector
+    // will be a subset of `required`, but not necessarily an equality
+    // as required may contain MSRs that the hypervisor does not permit setting
+    // (e.g. various VMX CTLS, IA32_VMX_CR0_FIXED, IA32_VMX_CR4_FIXED). With
+    // nested virtualization, L1 may program MSR_AMD64_TSC_RATIO for L2, so it
+    // is saved whenever the hypervisor lists it, even if the profile does
+    // not require it.
     let mut snapshottable_msr_indices: Vec<u32> = msr_index_list
         .iter()
         .copied()
-        .filter(|msr| required.contains(msr) || (nested && *msr == MSR_AMD64_TSC_RATIO))
+        .filter(|msr| {
+            required.contains(msr) || (nested && *msr == MSR_AMD64_TSC_RATIO)
+        })
         .chain(adjusted_feature_msrs.iter().map(|msr| msr.index))
         .collect();
     // Remove any duplicate entries
@@ -271,25 +309,28 @@ mod tests {
     use std::io::ErrorKind;
 
     use hypervisor::arch::x86::MsrEntry;
-    use hypervisor::arch::x86::msr_index::{
-        MSR_AMD64_TSC_RATIO, MSR_IA32_UCODE_REV, MSR_IA32_VMX_MISC,
-    };
+    use hypervisor::arch::x86::msr_index::MSR_AMD64_TSC_RATIO;
+    use hypervisor::arch::x86::msr_index::MSR_IA32_UCODE_REV;
+    use hypervisor::arch::x86::msr_index::MSR_IA32_VMX_MISC;
     use proptest::prelude::*;
     use vmm_sys_util::tempfile::TempFile;
 
-    use super::{
-        CpuIdEntry, CpuProfile, CpuProfileLoadError, CpuVendor, CpuidProfileData, CpuidReg,
-        adjust_cpuid,
-    };
-    use crate::x86_64::cpu_profile::cpuid_adjustments::{
-        CpuidOutputRegisterAdjustments, CpuidParameters,
-    };
-    use crate::x86_64::cpu_profile::msr_adjustments::{
-        FeatureMsrAdjustment, MsrProfileData, RegisterAddress,
-    };
-    use crate::x86_64::cpu_profile::{
-        TILECFG_MASK, TILEDATA_MASK, VMX_FEATURE_MSR_RANGE, required_msr_updates,
-    };
+    use super::CpuIdEntry;
+    use super::CpuProfile;
+    use super::CpuProfileLoadError;
+    use super::CpuVendor;
+    use super::CpuidProfileData;
+    use super::CpuidReg;
+    use super::adjust_cpuid;
+    use crate::x86_64::cpu_profile::TILECFG_MASK;
+    use crate::x86_64::cpu_profile::TILEDATA_MASK;
+    use crate::x86_64::cpu_profile::VMX_FEATURE_MSR_RANGE;
+    use crate::x86_64::cpu_profile::cpuid_adjustments::CpuidOutputRegisterAdjustments;
+    use crate::x86_64::cpu_profile::cpuid_adjustments::CpuidParameters;
+    use crate::x86_64::cpu_profile::msr_adjustments::FeatureMsrAdjustment;
+    use crate::x86_64::cpu_profile::msr_adjustments::MsrProfileData;
+    use crate::x86_64::cpu_profile::msr_adjustments::RegisterAddress;
+    use crate::x86_64::cpu_profile::required_msr_updates;
     use crate::x86_64::hyperv_msrs::HYPERV_MSRS;
 
     #[test]
@@ -338,7 +379,10 @@ mod tests {
                         mask: 0xffff_fffe_ffff_ffff,
                     },
                 )],
-                required_msrs: vec![RegisterAddress(0x10a), RegisterAddress(0x174)],
+                required_msrs: vec![
+                    RegisterAddress(0x10a),
+                    RegisterAddress(0x174)
+                ],
             }
         );
     }
@@ -368,12 +412,15 @@ mod tests {
         assert_eq!(source.kind(), ErrorKind::NotFound);
     }
 
-    // Note that the tests for adjust_cpuid within this module tend to use much simpler inputs
-    // than what it will be called with at runtime within Cloud hypervisor. We do this here in order
-    // to keep each test focused on the behavioral aspect under test.
+    // Note that the tests for adjust_cpuid within this module tend to use much
+    // simpler inputs than what it will be called with at runtime within
+    // Cloud hypervisor. We do this here in order to keep each test focused
+    // on the behavioral aspect under test.
 
-    /// Helper function that returns adjustments tied to purely AMX related leaves.
-    fn amx_related_adjustments() -> Vec<(CpuidParameters, CpuidOutputRegisterAdjustments)> {
+    /// Helper function that returns adjustments tied to purely AMX related
+    /// leaves.
+    fn amx_related_adjustments()
+    -> Vec<(CpuidParameters, CpuidOutputRegisterAdjustments)> {
         let amx_adjustments_json = r#"
             [
                 [
@@ -548,8 +595,9 @@ mod tests {
         serde_json::from_str(amx_adjustments_json).unwrap()
     }
 
-    // Randonly generate three CPUID entries and construct some simple adjustments which we apply
-    // through the `adjust_cpuid` function and assert that our expectations are met.
+    // Randonly generate three CPUID entries and construct some simple
+    // adjustments which we apply through the `adjust_cpuid` function and
+    // assert that our expectations are met.
     proptest! {
         #[test]
         fn adjust_cpuid_simple_adjustments(
@@ -761,9 +809,10 @@ mod tests {
     // specified subleaf ranges
     #[test]
     fn adjust_cpuid_works_with_subleaf_ranges() {
-        // As in the real runtime case the Topology enumeration leaves should not be altered
-        // by CPU profiles. In this test we thus define adjustment's that do not alter non-reserved
-        // bits for the 0x1f leaf and its sub-leaves.
+        // As in the real runtime case the Topology enumeration leaves should
+        // not be altered by CPU profiles. In this test we thus define
+        // adjustment's that do not alter non-reserved bits for the 0x1f
+        // leaf and its sub-leaves.
         let adjustments_json = r#"
         [
             [
@@ -848,14 +897,21 @@ mod tests {
             },
         ];
 
-        let adjusted_cpuid =
-            adjust_cpuid(cpuid_profile_data, cpuid.clone(), false, CpuVendor::Intel).unwrap();
+        let adjusted_cpuid = adjust_cpuid(
+            cpuid_profile_data,
+            cpuid.clone(),
+            false,
+            CpuVendor::Intel,
+        )
+        .unwrap();
 
         // Check that cpuid was indeed not altered
         for entry in cpuid {
             let adjusted_entry = adjusted_cpuid
                 .iter()
-                .find(|e| (e.function == entry.function) && (e.index == entry.index))
+                .find(|e| {
+                    (e.function == entry.function) && (e.index == entry.index)
+                })
                 .unwrap();
             assert_eq!(entry.eax, adjusted_entry.eax);
             assert_eq!(entry.ebx, adjusted_entry.ebx);
@@ -889,10 +945,16 @@ mod tests {
                 },
             )],
         };
-        let _ =
-            adjust_cpuid(cpuid_profile_data, cpuid.clone(), false, CpuVendor::Intel).unwrap_err();
+        let _ = adjust_cpuid(
+            cpuid_profile_data,
+            cpuid.clone(),
+            false,
+            CpuVendor::Intel,
+        )
+        .unwrap_err();
 
-        // Also check this for a purely AMX related leaves which has special handling
+        // Also check this for a purely AMX related leaves which has special
+        // handling
         let _ = adjust_cpuid(
             CpuidProfileData {
                 adjustments: amx_related_adjustments(),
@@ -920,7 +982,8 @@ mod tests {
 
         let cpuid = vec![
             leaf_zero,
-            // State components base leaf extracted from granite rapids the AMX related state component bits are set
+            // State components base leaf extracted from granite rapids the AMX
+            // related state component bits are set
             CpuIdEntry {
                 function: 0xd,
                 index: 0x0,
@@ -982,70 +1045,73 @@ mod tests {
             },
         ];
 
-        let adjustments: Vec<(CpuidParameters, CpuidOutputRegisterAdjustments)> =
-            amx_related_adjustments()
-                .into_iter()
-                // leave leaf 0 untouched
-                .chain([
-                    (
-                        CpuidParameters {
-                            leaf: 0x0,
-                            sub_leaf: 0x0..=0x0,
-                            register: CpuidReg::EAX,
-                        },
-                        CpuidOutputRegisterAdjustments {
-                            replacements: 0,
-                            mask: u32::MAX,
-                        },
-                    ),
-                    (
-                        CpuidParameters {
-                            leaf: 0x0,
-                            sub_leaf: 0x0..=0x0,
-                            register: CpuidReg::EBX,
-                        },
-                        CpuidOutputRegisterAdjustments {
-                            replacements: 0,
-                            mask: u32::MAX,
-                        },
-                    ),
-                    (
-                        CpuidParameters {
-                            leaf: 0x0,
-                            sub_leaf: 0x0..=0x0,
-                            register: CpuidReg::ECX,
-                        },
-                        CpuidOutputRegisterAdjustments {
-                            replacements: 0,
-                            mask: u32::MAX,
-                        },
-                    ),
-                    (
-                        CpuidParameters {
-                            leaf: 0x0,
-                            sub_leaf: 0x0..=0x0,
-                            register: CpuidReg::EDX,
-                        },
-                        CpuidOutputRegisterAdjustments {
-                            replacements: 0,
-                            mask: u32::MAX,
-                        },
-                    ),
-                ])
-                // Keep EAX of leaf 0xd so we see that the AMX-related state component bits get unset, regardless of what
-                // the adjustment says
-                .chain([(
+        let adjustments: Vec<(
+            CpuidParameters,
+            CpuidOutputRegisterAdjustments,
+        )> = amx_related_adjustments()
+            .into_iter()
+            // leave leaf 0 untouched
+            .chain([
+                (
                     CpuidParameters {
-                        leaf: 0xd,
+                        leaf: 0x0,
                         sub_leaf: 0x0..=0x0,
                         register: CpuidReg::EAX,
                     },
                     CpuidOutputRegisterAdjustments {
-                        mask: u32::MAX,
                         replacements: 0,
+                        mask: u32::MAX,
                     },
-                )])
-                .collect();
+                ),
+                (
+                    CpuidParameters {
+                        leaf: 0x0,
+                        sub_leaf: 0x0..=0x0,
+                        register: CpuidReg::EBX,
+                    },
+                    CpuidOutputRegisterAdjustments {
+                        replacements: 0,
+                        mask: u32::MAX,
+                    },
+                ),
+                (
+                    CpuidParameters {
+                        leaf: 0x0,
+                        sub_leaf: 0x0..=0x0,
+                        register: CpuidReg::ECX,
+                    },
+                    CpuidOutputRegisterAdjustments {
+                        replacements: 0,
+                        mask: u32::MAX,
+                    },
+                ),
+                (
+                    CpuidParameters {
+                        leaf: 0x0,
+                        sub_leaf: 0x0..=0x0,
+                        register: CpuidReg::EDX,
+                    },
+                    CpuidOutputRegisterAdjustments {
+                        replacements: 0,
+                        mask: u32::MAX,
+                    },
+                ),
+            ])
+            // Keep EAX of leaf 0xd so we see that the AMX-related state
+            // component bits get unset, regardless of what
+            // the adjustment says
+            .chain([(
+                CpuidParameters {
+                    leaf: 0xd,
+                    sub_leaf: 0x0..=0x0,
+                    register: CpuidReg::EAX,
+                },
+                CpuidOutputRegisterAdjustments {
+                    mask: u32::MAX,
+                    replacements: 0,
+                },
+            )])
+            .collect();
 
         let adjusted_cpuid = adjust_cpuid(
             CpuidProfileData { adjustments },
@@ -1081,10 +1147,12 @@ mod tests {
             assert_eq!(state_cmp_base_leaf.eax & TILEDATA_MASK, 0);
         }
 
-        // Since all remaining entries we placed in `cpuid` are purely AMX related we now
-        // expect them to be zeroed out
+        // Since all remaining entries we placed in `cpuid` are purely AMX
+        // related we now expect them to be zeroed out
         for entry in adjusted_cpuid {
-            if entry.function == 0 || (entry.function == 0xd && entry.index == 0x0) {
+            if entry.function == 0
+                || (entry.function == 0xd && entry.index == 0x0)
+            {
                 continue;
             }
             assert_eq!(entry.eax, 0);
@@ -1119,9 +1187,10 @@ mod tests {
         .unwrap();
     }
 
-    // Note that the tests for required_msr_updates within this module tend to use much simpler inputs
-    // than what it will be called with at runtime within Cloud hypervisor. We do this here in order
-    // to keep each test focused on the behavioral aspect under test.
+    // Note that the tests for required_msr_updates within this module tend to
+    // use much simpler inputs than what it will be called with at runtime
+    // within Cloud hypervisor. We do this here in order to keep each test
+    // focused on the behavioral aspect under test.
     proptest! {
     #[test]
     fn failure_on_missing_msrs(
@@ -1218,7 +1287,8 @@ mod tests {
         }
     }
 
-    // This test is very contrived. It's only purpose is to illustrate behavior with regards to missing hyper-V MSRs.
+    // This test is very contrived. It's only purpose is to illustrate behavior
+    // with regards to missing hyper-V MSRs.
     #[test]
     fn required_msr_updates_hyperv() {
         let hyperv_msrs = HYPERV_MSRS.to_vec();
@@ -1230,12 +1300,21 @@ mod tests {
                 .collect(),
         };
 
-        // If the host doesn't have the hyper-V related MSR that are permitted by the CPU profile then the call to required_msr_updates
-        // must fail
-        let _ = required_msr_updates(profile_data.clone(), &[], &[0x10], true, true).unwrap_err();
+        // If the host doesn't have the hyper-V related MSR that are permitted
+        // by the CPU profile then the call to required_msr_updates must
+        // fail
+        let _ = required_msr_updates(
+            profile_data.clone(),
+            &[],
+            &[0x10],
+            true,
+            true,
+        )
+        .unwrap_err();
 
         // If kvm_hyperv is false, then missing such MSRs is permitted however
-        let _ = required_msr_updates(profile_data, &[], &[0x10], false, true).unwrap();
+        let _ = required_msr_updates(profile_data, &[], &[0x10], false, true)
+            .unwrap();
     }
 
     // Check that the CPU profile adjustments satisfy our expectations.
@@ -1273,8 +1352,8 @@ mod tests {
             },
         );
 
-        // We zero out IA32_VMX_MISC[8] (wait-for-SIPI), but otherwise set exactly
-        // what we extracted from a Sapphire Rapids machine
+        // We zero out IA32_VMX_MISC[8] (wait-for-SIPI), but otherwise set
+        // exactly what we extracted from a Sapphire Rapids machine
         let vmx_misc_msr_adjustment = (
             RegisterAddress(MSR_IA32_VMX_MISC),
             FeatureMsrAdjustment {
@@ -1284,7 +1363,10 @@ mod tests {
         );
 
         let profile_data = MsrProfileData {
-            adjustments: vec![bios_sign_id_msr_adjustment, vmx_misc_msr_adjustment.clone()],
+            adjustments: vec![
+                bios_sign_id_msr_adjustment,
+                vmx_misc_msr_adjustment.clone(),
+            ],
             required_msrs: vec![
                 RegisterAddress(MSR_IA32_UCODE_REV),
                 RegisterAddress(MSR_IA32_VMX_MISC),
@@ -1313,7 +1395,10 @@ mod tests {
                 }
                 MSR_IA32_VMX_MISC => {
                     // In this case the value should match the replacement
-                    assert_eq!(feat_msr.data, vmx_misc_msr_adjustment.1.replacements);
+                    assert_eq!(
+                        feat_msr.data,
+                        vmx_misc_msr_adjustment.1.replacements
+                    );
                 }
                 _ => unreachable!(),
             }
@@ -1343,11 +1428,19 @@ mod tests {
         .unwrap();
         assert_eq!(updates.snapshottable_msr_indices, [MSR_AMD64_TSC_RATIO]);
 
-        let updates = required_msr_updates(profile_data.clone(), &[], &[], false, true).unwrap();
+        let updates =
+            required_msr_updates(profile_data.clone(), &[], &[], false, true)
+                .unwrap();
         assert!(updates.snapshottable_msr_indices.is_empty());
 
-        let updates =
-            required_msr_updates(profile_data, &[], &[MSR_AMD64_TSC_RATIO], false, false).unwrap();
+        let updates = required_msr_updates(
+            profile_data,
+            &[],
+            &[MSR_AMD64_TSC_RATIO],
+            false,
+            false,
+        )
+        .unwrap();
         assert!(updates.snapshottable_msr_indices.is_empty());
     }
 

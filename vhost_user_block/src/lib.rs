@@ -2,40 +2,66 @@
 //
 // Portions Copyright 2019 Intel Corporation. All Rights Reserved.
 //
-// Portions Copyright 2018 Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// Portions Copyright 2018 Amazon.com, Inc. or its affiliates. All Rights
+// Reserved.
 //
 // Portions Copyright 2017 The Chromium OS Authors. All rights reserved.
 //
 // SPDX-License-Identifier: (Apache-2.0 AND BSD-3-Clause)
 
-use std::fs::{File, OpenOptions};
+use std::convert;
+use std::fs::File;
+use std::fs::OpenOptions;
+use std::io;
 use std::ops::Deref;
 use std::os::unix::fs::OpenOptionsExt;
-use std::os::unix::io::{FromRawFd, IntoRawFd};
+use std::os::unix::io::FromRawFd;
+use std::os::unix::io::IntoRawFd;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, RwLock, RwLockWriteGuard};
+use std::process;
+use std::result;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::RwLock;
+use std::sync::RwLockWriteGuard;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::time::Instant;
-use std::{convert, io, process, result};
 
-use block::{
-    AlignedFile, Request, RequestType, VirtioBlockConfig, build_serial, query_device_size,
-};
+use block::AlignedFile;
+use block::Request;
+use block::RequestType;
+use block::VirtioBlockConfig;
+use block::build_serial;
+use block::query_device_size;
 use libc::EFD_NONBLOCK;
-use log::{debug, error, info, warn};
-use option_parser::{OptionParser, OptionParserError, Toggle};
+use log::debug;
+use log::error;
+use log::info;
+use log::warn;
+use option_parser::OptionParser;
+use option_parser::OptionParserError;
+use option_parser::Toggle;
 use thiserror::Error;
+use vhost::vhost_user::Error as VhostUserError;
+use vhost::vhost_user::Listener;
 use vhost::vhost_user::message::*;
-use vhost::vhost_user::{Error as VhostUserError, Listener};
+use vhost_user_backend::VhostUserBackendMut;
+use vhost_user_backend::VhostUserDaemon;
+use vhost_user_backend::VringRwLock;
+use vhost_user_backend::VringState;
+use vhost_user_backend::VringT;
 use vhost_user_backend::bitmap::BitmapMmapRegion;
-use vhost_user_backend::{VhostUserBackendMut, VhostUserDaemon, VringRwLock, VringState, VringT};
 use virtio_bindings::virtio_blk::*;
 use virtio_bindings::virtio_config::VIRTIO_F_VERSION_1;
 use virtio_bindings::virtio_ring::VIRTIO_RING_F_EVENT_IDX;
 use virtio_queue::QueueT;
-use vm_memory::{Bytes, GuestAddressSpace, GuestMemoryAtomic};
+use vm_memory::Bytes;
+use vm_memory::GuestAddressSpace;
+use vm_memory::GuestMemoryAtomic;
 use vmm_sys_util::epoll::EventSet;
-use vmm_sys_util::event::{EventConsumer, EventNotifier};
+use vmm_sys_util::event::EventConsumer;
+use vmm_sys_util::event::EventNotifier;
 use vmm_sys_util::eventfd::EventFd;
 use zerocopy::IntoBytes;
 
@@ -105,7 +131,9 @@ enum StartError {
     // its Display output already includes the inner error.
     #[error("Failed to create vhost-user-block daemon: {0}")]
     CreateDaemon(vhost_user_backend::Error),
-    #[error("Failed to start daemon for vhost-user-block on socket {path:?}: {error}")]
+    #[error(
+        "Failed to start daemon for vhost-user-block on socket {path:?}: {error}"
+    )]
     StartDaemon {
         path: String,
         error: vhost_user_backend::Error,
@@ -146,7 +174,8 @@ impl VhostUserBlkThread {
             serial,
             disk_nsectors,
             event_idx: false,
-            kill_evt: EventFd::new(EFD_NONBLOCK).map_err(Error::CreateKillEventFd)?,
+            kill_evt: EventFd::new(EFD_NONBLOCK)
+                .map_err(Error::CreateKillEventFd)?,
             writeback,
             mem,
         })
@@ -154,7 +183,9 @@ impl VhostUserBlkThread {
 
     fn process_queue(
         &mut self,
-        vring: &mut RwLockWriteGuard<VringState<GuestMemoryAtomic<GuestMemoryMmap>>>,
+        vring: &mut RwLockWriteGuard<
+            VringState<GuestMemoryAtomic<GuestMemoryMmap>>,
+        >,
     ) -> bool {
         let mut used_descs = false;
 
@@ -173,8 +204,14 @@ impl VhostUserBlkThread {
                         desc_chain.memory(),
                         &self.serial,
                     ) {
-                        Ok(_) if request.request_type() == RequestType::GetDeviceId => {
-                            (VIRTIO_BLK_S_OK as u8, self.serial.len() as u32 + 1)
+                        Ok(_)
+                            if request.request_type()
+                                == RequestType::GetDeviceId =>
+                        {
+                            (
+                                VIRTIO_BLK_S_OK as u8,
+                                self.serial.len() as u32 + 1,
+                            )
                         }
                         Ok(l) => (VIRTIO_BLK_S_OK as u8, l + 1),
                         Err(e) => (e.status(), 1),
@@ -193,13 +230,16 @@ impl VhostUserBlkThread {
                         len
                     }
                 }
-                (Ok(_), None) => unreachable!("parse() returns the status address with a request"),
+                (Ok(_), None) => unreachable!(
+                    "parse() returns the status address with a request"
+                ),
                 (Err(err), status_addr) => {
                     error!("failed to parse available descriptor chain: {err}");
                     if let Some(status_addr) = status_addr
-                        && let Err(e) = desc_chain
-                            .memory()
-                            .write_slice((VIRTIO_BLK_S_IOERR as u8).as_bytes(), status_addr)
+                        && let Err(e) = desc_chain.memory().write_slice(
+                            (VIRTIO_BLK_S_IOERR as u8).as_bytes(),
+                            status_addr,
+                        )
                     {
                         info!(
                             "vhost-user-blk: failed to write status to 0x{:x}: {e}",
@@ -210,11 +250,11 @@ impl VhostUserBlkThread {
                 }
             };
 
-            if let Err(e) =
-                vring
-                    .get_queue_mut()
-                    .add_used(desc_chain.memory(), desc_chain.head_index(), len)
-            {
+            if let Err(e) = vring.get_queue_mut().add_used(
+                desc_chain.memory(),
+                desc_chain.head_index(),
+                len,
+            ) {
                 error!("vhost-user-blk: add_used failed: {e}");
                 // Stop processing this batch — the queue is in a bad state.
                 break;
@@ -282,10 +322,11 @@ impl VhostUserBlkBackend {
         if direct {
             options.custom_flags(libc::O_DIRECT);
         }
-        let image: File = options.open(image_path).map_err(|e| Error::OpenImage {
-            path: image_path.to_owned(),
-            source: e,
-        })?;
+        let image: File =
+            options.open(image_path).map_err(|e| Error::OpenImage {
+                path: image_path.to_owned(),
+                source: e,
+            })?;
         let raw_img = AlignedFile::new(image, direct);
 
         let serial = build_serial(None, &PathBuf::from(&image_path));
@@ -346,7 +387,8 @@ impl VhostUserBlkBackend {
             self.config.writeback == 1
         } else {
             // Else check if VIRTIO_BLK_F_FLUSH negotiated
-            self.acked_features & (1 << VIRTIO_BLK_F_FLUSH) == 1 << VIRTIO_BLK_F_FLUSH
+            self.acked_features & (1 << VIRTIO_BLK_F_FLUSH)
+                == 1 << VIRTIO_BLK_F_FLUSH
         };
 
         info!(
@@ -450,7 +492,9 @@ impl VhostUserBackendMut for VhostUserBlkBackend {
                             .get_queue_mut()
                             .enable_notification(self.mem.memory().deref())
                         {
-                            error!("vhost-user-blk: enable_notification failed: {e}");
+                            error!(
+                                "vhost-user-blk: enable_notification failed: {e}"
+                            );
                             break;
                         }
                         if !thread.process_queue(&mut vring) {
@@ -482,7 +526,11 @@ impl VhostUserBackendMut for VhostUserBlkBackend {
         }
     }
 
-    fn set_config(&mut self, offset: u32, data: &[u8]) -> result::Result<(), io::Error> {
+    fn set_config(
+        &mut self,
+        offset: u32,
+        data: &[u8],
+    ) -> result::Result<(), io::Error> {
         let config_slice = self.config.as_mut_bytes();
         let data_len = data.len() as u32;
         let config_len = config_slice.len() as u32;
@@ -490,7 +538,9 @@ impl VhostUserBackendMut for VhostUserBlkBackend {
             .checked_add(data_len)
             .ok_or_else(|| io::Error::from_raw_os_error(libc::EINVAL))?;
         if end > config_len {
-            debug!("Failed to write config space: offset {offset} + len {data_len} > {config_len}");
+            debug!(
+                "Failed to write config space: offset {offset} + len {data_len} > {config_len}"
+            );
             return Err(io::Error::from_raw_os_error(libc::EINVAL));
         }
         config_slice[offset as usize..end as usize].copy_from_slice(data);
@@ -498,13 +548,20 @@ impl VhostUserBackendMut for VhostUserBlkBackend {
         Ok(())
     }
 
-    fn exit_event(&self, thread_index: usize) -> Option<(EventConsumer, EventNotifier)> {
+    fn exit_event(
+        &self,
+        thread_index: usize,
+    ) -> Option<(EventConsumer, EventNotifier)> {
         let kill_evt = &self.threads[thread_index].lock().unwrap().kill_evt;
         // SAFETY: kill_evt is a valid eventfd
         unsafe {
             Some((
-                EventConsumer::from_raw_fd(kill_evt.try_clone().unwrap().into_raw_fd()),
-                EventNotifier::from_raw_fd(kill_evt.try_clone().unwrap().into_raw_fd()),
+                EventConsumer::from_raw_fd(
+                    kill_evt.try_clone().unwrap().into_raw_fd(),
+                ),
+                EventNotifier::from_raw_fd(
+                    kill_evt.try_clone().unwrap().into_raw_fd(),
+                ),
             ))
         }
     }
@@ -574,7 +631,8 @@ impl VhostUserBlkBackendConfig {
             .convert("num_queues")
             .map_err(Error::FailedConfigParse)?
             .unwrap_or(1);
-        let socket = parser.get("socket").ok_or(Error::SocketParameterMissing)?;
+        let socket =
+            parser.get("socket").ok_or(Error::SocketParameterMissing)?;
         let poll_queue = parser
             .convert::<Toggle>("poll_queue")
             .map_err(Error::FailedConfigParse)?
@@ -605,8 +663,8 @@ pub fn start_block_backend(backend_command: &str) {
 }
 
 fn run_block_backend(backend_command: &str) -> result::Result<(), StartError> {
-    let backend_config =
-        VhostUserBlkBackendConfig::parse(backend_command).map_err(StartError::ParseParameters)?;
+    let backend_config = VhostUserBlkBackendConfig::parse(backend_command)
+        .map_err(StartError::ParseParameters)?;
 
     let mem = GuestMemoryAtomic::new(GuestMemoryMmap::new());
 
@@ -625,14 +683,17 @@ fn run_block_backend(backend_command: &str) -> result::Result<(), StartError> {
     debug!("blk_backend is created!\n");
 
     let mut listener =
-        Listener::new(&backend_config.socket, true).map_err(|e| StartError::Listen {
-            path: backend_config.socket.clone(),
-            source: e,
+        Listener::new(&backend_config.socket, true).map_err(|e| {
+            StartError::Listen {
+                path: backend_config.socket.clone(),
+                source: e,
+            }
         })?;
 
     let name = "vhost-user-blk-backend";
-    let mut blk_daemon = VhostUserDaemon::new(name.to_string(), Arc::clone(&blk_backend), mem)
-        .map_err(StartError::CreateDaemon)?;
+    let mut blk_daemon =
+        VhostUserDaemon::new(name.to_string(), Arc::clone(&blk_backend), mem)
+            .map_err(StartError::CreateDaemon)?;
 
     debug!("blk_daemon is created!\n");
 

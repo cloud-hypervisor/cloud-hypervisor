@@ -23,19 +23,27 @@ mod test_util;
 mod util;
 mod vec_cache;
 
+use std::fmt;
 use std::fs::File;
+use std::io;
 use std::os::unix::io::AsRawFd;
 #[cfg(any(test, feature = "test-utils"))]
 use std::path::Path;
 use std::sync::Arc;
-use std::{fmt, io};
 
-pub use parser::{
-    BackingFileConfig, CompressionType, Error, ImageType, IncompatFeatures, MissingFeatureError,
-    QcowHeader,
-};
+pub use parser::BackingFileConfig;
+pub use parser::CompressionType;
+pub use parser::Error;
+pub use parser::ImageType;
+pub use parser::IncompatFeatures;
+pub use parser::MissingFeatureError;
+pub use parser::QcowHeader;
 #[cfg(any(test, feature = "test-utils"))]
-use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
+use vm_memory::Bytes;
+#[cfg(any(test, feature = "test-utils"))]
+use vm_memory::GuestAddress;
+#[cfg(any(test, feature = "test-utils"))]
+use vm_memory::GuestMemoryMmap;
 #[cfg(any(test, feature = "test-utils"))]
 use vmm_sys_util::tempfile::TempFile;
 
@@ -43,17 +51,24 @@ use self::backing::shared_backing_from;
 use self::engine_sync::QcowSync;
 #[cfg(feature = "io_uring")]
 use self::engine_uring::QcowAsync;
-use self::metadata::{BackingRead, QcowMetadata};
-use self::parser::{MAX_NESTING_DEPTH, parse_qcow};
+use self::metadata::BackingRead;
+use self::metadata::QcowMetadata;
+use self::parser::MAX_NESTING_DEPTH;
+use self::parser::parse_qcow;
 use self::qcow_raw_file::QcowRawFile;
 use crate::aligned_file::AlignedFile;
+use crate::async_io::AsyncIo;
+use crate::async_io::BorrowedDiskFd;
+use crate::async_io::DiskFileError;
 #[cfg(any(test, feature = "test-utils"))]
 use crate::async_io::GuestMemoryTarget;
-use crate::async_io::{AsyncIo, BorrowedDiskFd, DiskFileError};
 use crate::disk_file;
 #[cfg(any(test, feature = "test-utils"))]
 use crate::disk_file::AsyncDiskFile;
-use crate::error::{BlockError, BlockErrorKind, BlockResult, ErrorOp};
+use crate::error::BlockError;
+use crate::error::BlockErrorKind;
+use crate::error::BlockResult;
+use crate::error::ErrorOp;
 
 /// Unified DiskFile wrapper for QCOW2 disk images.
 ///
@@ -103,13 +118,16 @@ impl QcowDisk {
             ));
         }
 
-        let max_nesting_depth = if backing_files { MAX_NESTING_DEPTH } else { 0 };
+        let max_nesting_depth =
+            if backing_files { MAX_NESTING_DEPTH } else { 0 };
         let raw_file = AlignedFile::new(file, direct_io);
-        let (inner, backing_file, sparse) = parse_qcow(raw_file, max_nesting_depth, sparse)
-            .map_err(|e| {
+        let (inner, backing_file, sparse) =
+            parse_qcow(raw_file, max_nesting_depth, sparse).map_err(|e| {
                 // Without backing files, the nesting depth is 0 and any
                 // backing file of the image overflows it.
-                let e = if !backing_files && matches!(e.kind(), BlockErrorKind::Overflow) {
+                let e = if !backing_files
+                    && matches!(e.kind(), BlockErrorKind::Overflow)
+                {
                     BlockError::new(
                         BlockErrorKind::UnsupportedFeature,
                         Error::BackingFilesDisabled,
@@ -133,8 +151,13 @@ impl QcowDisk {
     #[cfg(any(test, feature = "test-utils"))]
     pub fn write_all_at(&self, offset: u64, data: &[u8]) {
         let mut async_io = self.create_async_io(1).unwrap();
-        let mem =
-            Arc::new(GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), data.len())]).unwrap());
+        let mem = Arc::new(
+            GuestMemoryMmap::<()>::from_ranges(&[(
+                GuestAddress(0),
+                data.len(),
+            )])
+            .unwrap(),
+        );
         mem.write_slice(data, GuestAddress(0)).unwrap();
         let range = [(GuestAddress(0), data.len() as u32)];
         let target = GuestMemoryTarget::new(Arc::clone(&mem), &range).unwrap();
@@ -148,7 +171,10 @@ impl QcowDisk {
     #[cfg(test)]
     pub fn read_all_at(&self, offset: u64, len: usize) -> Vec<u8> {
         let mut async_io = self.create_async_io(1).unwrap();
-        let mem = Arc::new(GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), len)]).unwrap());
+        let mem = Arc::new(
+            GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), len)])
+                .unwrap(),
+        );
         let range = [(GuestAddress(0), len as u32)];
         let target = GuestMemoryTarget::new(Arc::clone(&mem), &range).unwrap();
         async_io
@@ -190,17 +216,22 @@ pub(crate) fn create_image_with_cluster_bits(
     cluster_bits: u32,
 ) -> BlockResult<()> {
     let path = backing_config.map(|cfg| cfg.path.as_str());
-    let mut header =
-        QcowHeader::create_for_size_path_and_cluster_bits(3, virtual_size, path, cluster_bits)
-            .map_err(|e| BlockError::new(BlockErrorKind::Io, e))?;
+    let mut header = QcowHeader::create_for_size_path_and_cluster_bits(
+        3,
+        virtual_size,
+        path,
+        cluster_bits,
+    )
+    .map_err(|e| BlockError::new(BlockErrorKind::Io, e))?;
     if let Some(cfg) = backing_config
         && let Some(backing_file) = &mut header.backing_file
     {
         backing_file.format = cfg.format;
     }
     let raw = AlignedFile::new(
-        file.try_clone()
-            .map_err(|e| BlockError::new(BlockErrorKind::Io, DiskFileError::Clone(e)))?,
+        file.try_clone().map_err(|e| {
+            BlockError::new(BlockErrorKind::Io, DiskFileError::Clone(e))
+        })?,
         false,
     );
     header
@@ -250,11 +281,15 @@ impl QcowTempDisk {
         cluster_bits: u32,
     ) -> BlockResult<Self> {
         let tmp = TempFile::new().map_err(io::Error::from)?;
-        create_image_with_cluster_bits(tmp.as_file(), virtual_size, backing_config, cluster_bits)?;
-        let file = tmp
-            .as_file()
-            .try_clone()
-            .map_err(|e| BlockError::new(BlockErrorKind::Io, DiskFileError::Clone(e)))?;
+        create_image_with_cluster_bits(
+            tmp.as_file(),
+            virtual_size,
+            backing_config,
+            cluster_bits,
+        )?;
+        let file = tmp.as_file().try_clone().map_err(|e| {
+            BlockError::new(BlockErrorKind::Io, DiskFileError::Clone(e))
+        })?;
         let disk = QcowDisk::new(
             file,
             direct_io,
@@ -333,9 +368,9 @@ impl disk_file::Resizable for QcowDisk {
 
 impl disk_file::MetadataSync for QcowDisk {
     fn sync_metadata(&self) -> BlockResult<()> {
-        self.metadata
-            .flush()
-            .map_err(|e| BlockError::new(BlockErrorKind::Io, DiskFileError::SyncMetadata(e)))
+        self.metadata.flush().map_err(|e| {
+            BlockError::new(BlockErrorKind::Io, DiskFileError::SyncMetadata(e))
+        })
     }
 }
 
@@ -352,7 +387,10 @@ impl disk_file::AsyncDiskFile for QcowDisk {
         }))
     }
 
-    fn create_async_io(&self, ring_depth: u32) -> BlockResult<Box<dyn AsyncIo>> {
+    fn create_async_io(
+        &self,
+        ring_depth: u32,
+    ) -> BlockResult<Box<dyn AsyncIo>> {
         if self.use_io_uring {
             #[cfg(feature = "io_uring")]
             {
@@ -365,13 +403,18 @@ impl disk_file::AsyncDiskFile for QcowDisk {
                         ring_depth,
                     )
                     .map_err(|e| {
-                        BlockError::new(BlockErrorKind::Io, DiskFileError::NewAsyncIo(e))
+                        BlockError::new(
+                            BlockErrorKind::Io,
+                            DiskFileError::NewAsyncIo(e),
+                        )
                     })?,
                 ));
             }
 
             #[cfg(not(feature = "io_uring"))]
-            unreachable!("use_io_uring is set but io_uring feature is not enabled");
+            unreachable!(
+                "use_io_uring is set but io_uring feature is not enabled"
+            );
         }
 
         let _ = ring_depth;
@@ -390,22 +433,30 @@ mod tests {
     use std::mem::forget;
     use std::os::unix::fs::FileExt;
 
-    use virtio_bindings::virtio_blk::{VIRTIO_BLK_T_FLUSH, VIRTIO_BLK_T_OUT};
+    use virtio_bindings::virtio_blk::VIRTIO_BLK_T_FLUSH;
+    use virtio_bindings::virtio_blk::VIRTIO_BLK_T_OUT;
     use vmm_sys_util::tempdir::TempDir;
 
     use super::header::DEFAULT_CLUSTER_BITS;
     use super::test_util::read_u64_at;
-    use super::util::{L1_TABLE_OFFSET_MASK, l2_entry_is_compressed};
+    use super::util::L1_TABLE_OFFSET_MASK;
+    use super::util::l2_entry_is_compressed;
     use super::*;
     use crate::ImageType as DiskImageType;
     use crate::async_io::AsyncIo;
-    use crate::disk_file::{AsyncDiskFile, DiskSize, PhysicalSize};
-    use crate::factory::{DiskOpenOptions, open_disk};
+    use crate::disk_file::AsyncDiskFile;
+    use crate::disk_file::DiskSize;
+    use crate::disk_file::PhysicalSize;
+    use crate::factory::DiskOpenOptions;
+    use crate::factory::open_disk;
+    use crate::test_util::IoMode;
+    use crate::test_util::check_aligned_io_4k;
+    use crate::test_util::check_direct_io_4k;
+    use crate::test_util::execute_virtio_blk_request;
+    use crate::test_util::read_disk_data;
+    use crate::test_util::run_test_subprocess;
     use crate::test_util::shared::QemuImgCommand;
-    use crate::test_util::{
-        IoMode, check_aligned_io_4k, check_direct_io_4k, execute_virtio_blk_request,
-        read_disk_data, run_test_subprocess, test_subprocess_arg,
-    };
+    use crate::test_util::test_subprocess_arg;
 
     const TEST_SIZE: u64 = 0x5566_7788;
     const CLUSTER_SIZE: usize = 1 << DEFAULT_CLUSTER_BITS;
@@ -418,7 +469,12 @@ mod tests {
 
     #[test]
     fn buffered_io_4k_qcow2() {
-        check_aligned_io_4k(DiskImageType::Qcow2, "qcow2", "", IoMode::Buffered);
+        check_aligned_io_4k(
+            DiskImageType::Qcow2,
+            "qcow2",
+            "",
+            IoMode::Buffered,
+        );
     }
 
     fn assert_compression_round_trip(compression: &str) {
@@ -431,7 +487,9 @@ mod tests {
             .convert(
                 "raw",
                 "qcow2",
-                &format!("cluster_size={CLUSTER_SIZE},compression_type={compression}"),
+                &format!(
+                    "cluster_size={CLUSTER_SIZE},compression_type={compression}"
+                ),
             )
             .args(&["-c", raw.to_str().unwrap(), image.to_str().unwrap()])
             .run("Failed to create compressed QCOW2 fixture");
@@ -445,11 +503,18 @@ mod tests {
 
     fn assert_compressed_clusters(image: &Path) {
         let fixture = File::open(image).unwrap();
-        let header =
-            QcowHeader::new(&AlignedFile::new(fixture.try_clone().unwrap(), false)).unwrap();
-        let l2_offset = read_u64_at(&fixture, header.l1_table_offset) & L1_TABLE_OFFSET_MASK;
+        let header = QcowHeader::new(&AlignedFile::new(
+            fixture.try_clone().unwrap(),
+            false,
+        ))
+        .unwrap();
+        let l2_offset = read_u64_at(&fixture, header.l1_table_offset)
+            & L1_TABLE_OFFSET_MASK;
         for cluster in 0..DISK_SIZE / CLUSTER_SIZE {
-            let entry = read_u64_at(&fixture, l2_offset + (cluster * size_of::<u64>()) as u64);
+            let entry = read_u64_at(
+                &fixture,
+                l2_offset + (cluster * size_of::<u64>()) as u64,
+            );
             assert!(
                 l2_entry_is_compressed(entry),
                 "Cluster {cluster} is not compressed"
@@ -457,7 +522,11 @@ mod tests {
         }
     }
 
-    fn assert_qcow2_round_trip(image: &Path, mut expected: Vec<u8>, backing_files: bool) {
+    fn assert_qcow2_round_trip(
+        image: &Path,
+        mut expected: Vec<u8>,
+        backing_files: bool,
+    ) {
         const DATA_ADDRESS: GuestAddress = GuestAddress(0x10000);
         const WRITE_SIZE: usize = 8192;
         const WRITE_OFFSET: usize = CLUSTER_SIZE - WRITE_SIZE / 2;
@@ -472,8 +541,10 @@ mod tests {
             disable_aio: false,
         };
         let mem_size = DATA_ADDRESS.0 as usize + DISK_SIZE;
-        let mem =
-            Arc::new(GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), mem_size)]).unwrap());
+        let mem = Arc::new(
+            GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), mem_size)])
+                .unwrap(),
+        );
         let disk = open_disk(&options, DiskImageType::Qcow2).unwrap();
         assert_eq!(disk.logical_size().unwrap(), DISK_SIZE as u64);
         let mut io = disk.create_async_io(1).unwrap();
@@ -617,7 +688,8 @@ mod tests {
     #[test]
     fn dirty_bit_survives_abrupt_exit() {
         if let Some(path) = test_subprocess_arg() {
-            let file = File::options().read(true).write(true).open(path).unwrap();
+            let file =
+                File::options().read(true).write(true).open(path).unwrap();
             let disk = QcowDisk::new(file, false, false, true, false).unwrap();
             forget(disk);
             return;
@@ -682,7 +754,8 @@ mod tests {
         drop(cloned);
 
         assert_ne!(
-            disk.metadata().header().incompatible_features & IncompatFeatures::DIRTY.bits(),
+            disk.metadata().header().incompatible_features
+                & IncompatFeatures::DIRTY.bits(),
             0
         );
     }

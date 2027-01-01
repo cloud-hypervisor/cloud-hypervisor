@@ -46,7 +46,8 @@ pub enum InterruptAllocError {
     #[error("Interrupt was not allocated: {0}")]
     AlreadyFree(u32 /* vector */),
 
-    /// Tried to free an interrupt that is not in range of the interrupt allocator.
+    /// Tried to free an interrupt that is not in range of the interrupt
+    /// allocator.
     #[error("Interrupt vector is out of range: {0} (range: [{1},{2}))")]
     OutOfRange(
         u32, /* vector */
@@ -227,7 +228,8 @@ impl GsiAllocator {
 
         let irqs = apics.iter().map(|apic| apic.irqs).sum();
 
-        let allocator_apics = apics.iter().map(|apic| (apic.base, apic.irqs)).collect();
+        let allocator_apics =
+            apics.iter().map(|apic| (apic.base, apic.irqs)).collect();
 
         let gsis = MAX_GUEST_IRQS - next_gsi;
 
@@ -290,7 +292,8 @@ mod tests {
         use super::*;
 
         #[test]
-        // Checks that the allocator can only allocate as many vectors as configured.
+        // Checks that the allocator can only allocate as many vectors as
+        // configured.
         fn test_allocator_respects_size() {
             for size in [1, 8, 16, 32, 63, 64, 65, 128] {
                 let mut allocator = InterruptAllocator::new(size, 0);
@@ -302,7 +305,8 @@ mod tests {
         }
 
         #[test]
-        // Checks that the allocator starts allocating vectors at the given offset.
+        // Checks that the allocator starts allocating vectors at the given
+        // offset.
         fn test_allocator_respects_offset() {
             for offset in [0, 1, 2, 3, 8, 16, 32, 64, 77, 128] {
                 let mut allocator = InterruptAllocator::new(8, offset);
@@ -338,11 +342,15 @@ mod tests {
         }
 
         #[test]
-        // Checks that freeing a vector that isn't allocated results in an error.
+        // Checks that freeing a vector that isn't allocated results in an
+        // error.
         fn test_can_only_free_allocated_vectors() {
             let mut allocator = InterruptAllocator::new(8, 0);
             // Never-allocated vector.
-            assert_eq!(allocator.free(0), Err(InterruptAllocError::AlreadyFree(0)));
+            assert_eq!(
+                allocator.free(0),
+                Err(InterruptAllocError::AlreadyFree(0))
+            );
             // Allocated then freed vector.
             let vec = allocator.alloc().unwrap();
             allocator.free(vec).unwrap();
@@ -353,8 +361,8 @@ mod tests {
         }
 
         #[test]
-        // Checks that freeing a vector that is not in range of the allocator results
-        // in an error.
+        // Checks that freeing a vector that is not in range of the allocator
+        // results in an error.
         fn test_can_only_free_vectors_in_range() {
             let size = 8;
             let offset = 16;

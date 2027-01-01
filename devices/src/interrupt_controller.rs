@@ -3,7 +3,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0 AND BSD-3-Clause
 
-use std::{io, result};
+use std::io;
+use std::result;
 
 #[cfg(target_arch = "aarch64")]
 use hypervisor::arch::aarch64::gic;

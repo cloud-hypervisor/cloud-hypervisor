@@ -4,34 +4,64 @@
 //
 
 use std::any::Any;
+use std::io;
 use std::num::TryFromIntError;
 use std::os::unix::prelude::AsRawFd;
-use std::sync::{Arc, Barrier, Mutex};
-use std::{io, process, result};
+use std::process;
+use std::result;
+use std::sync::Arc;
+use std::sync::Barrier;
+use std::sync::Mutex;
 
-use log::{error, info, warn};
+use log::error;
+use log::info;
+use log::warn;
 use thiserror::Error;
 use util::flatten_error_chain_to_string;
 use vfio_bindings::bindings::vfio::*;
 use vfio_ioctls::VfioIrq;
-use vfio_user::{Client, DmaMapFlags, Error as VfioUserError};
+use vfio_user::Client;
+use vfio_user::DmaMapFlags;
+use vfio_user::Error as VfioUserError;
+use vm_allocator::GuestMemoryNotification;
+use vm_allocator::GuestRegion;
+use vm_allocator::GuestRegionError;
+use vm_allocator::MemorySlotAllocator;
 use vm_allocator::page_size::get_page_size;
-use vm_allocator::{GuestMemoryNotification, GuestRegion, GuestRegionError, MemorySlotAllocator};
 use vm_device::Resource;
-use vm_device::dma_mapping::{DmaMappingPermissions, ExternalDmaMapping, ExternalDmaMappingError};
-use vm_device::interrupt::{InterruptManager, InterruptSourceGroup, MsiIrqGroupConfig};
-use vm_memory::{Address, GuestAddress, GuestAddressSpace, GuestMemoryBackend, GuestMemoryRegion};
-use vm_migration::{ComponentError, Migratable, Pausable, Snapshot, Snapshottable};
+use vm_device::dma_mapping::DmaMappingPermissions;
+use vm_device::dma_mapping::ExternalDmaMapping;
+use vm_device::dma_mapping::ExternalDmaMappingError;
+use vm_device::interrupt::InterruptManager;
+use vm_device::interrupt::InterruptSourceGroup;
+use vm_device::interrupt::MsiIrqGroupConfig;
+use vm_memory::Address;
+use vm_memory::GuestAddress;
+use vm_memory::GuestAddressSpace;
+use vm_memory::GuestMemoryBackend;
+use vm_memory::GuestMemoryRegion;
+use vm_migration::ComponentError;
+use vm_migration::Migratable;
+use vm_migration::Pausable;
+use vm_migration::Snapshot;
+use vm_migration::Snapshottable;
 use vmm_sys_util::eventfd::EventFd;
 
-use crate::vfio::{
-    VFIO_COMMON_ID, Vfio, VfioBarMemoryRegion, VfioCommon, VfioCommonConfig, VfioError,
-    find_alignment,
-};
-use crate::{
-    PciBarConfiguration, PciBarRegion, PciBdf, PciDevice, PciDeviceError, PciSubclass,
-    UNASSIGNED_BAR_ADDRESS, VfioPciError,
-};
+use crate::PciBarConfiguration;
+use crate::PciBarRegion;
+use crate::PciBdf;
+use crate::PciDevice;
+use crate::PciDeviceError;
+use crate::PciSubclass;
+use crate::UNASSIGNED_BAR_ADDRESS;
+use crate::VfioPciError;
+use crate::vfio::VFIO_COMMON_ID;
+use crate::vfio::Vfio;
+use crate::vfio::VfioBarMemoryRegion;
+use crate::vfio::VfioCommon;
+use crate::vfio::VfioCommonConfig;
+use crate::vfio::VfioError;
+use crate::vfio::find_alignment;
 
 pub struct VfioUserPciDevice {
     id: String,
@@ -62,7 +92,9 @@ pub enum VfioUserPciDeviceError {
     CreateVfioCommon(#[source] VfioPciError),
     #[error("File offset of a sparse mmap area in region {0} overflows")]
     FileOffsetOverflow(u32),
-    #[error("Sparse mmap area size {size:#x} in region {region} does not fit into usize")]
+    #[error(
+        "Sparse mmap area size {size:#x} in region {region} does not fit into usize"
+    )]
     SparseAreaTooLarge {
         region: u32,
         size: u64,
@@ -94,7 +126,9 @@ impl VfioUserPciDevice {
         id: String,
         vm: Arc<dyn hypervisor::Vm>,
         client: Arc<Mutex<Client>>,
-        msi_interrupt_manager: Arc<dyn InterruptManager<GroupConfig = MsiIrqGroupConfig>>,
+        msi_interrupt_manager: Arc<
+            dyn InterruptManager<GroupConfig = MsiIrqGroupConfig>,
+        >,
         legacy_interrupt_group: Option<Arc<dyn InterruptSourceGroup>>,
         bdf: PciBdf,
         memory_slot_allocator: Arc<MemorySlotAllocator>,
@@ -138,9 +172,9 @@ impl VfioUserPciDevice {
         for mmio_region in &mut self.common.bars {
             let (region_flags, region_size, file_offset, sparse_areas) = {
                 let client = self.client.lock().unwrap();
-                let region = client
-                    .region(mmio_region.index)
-                    .ok_or(VfioUserPciDeviceError::MissingRegion(mmio_region.index))?;
+                let region = client.region(mmio_region.index).ok_or(
+                    VfioUserPciDeviceError::MissingRegion(mmio_region.index),
+                )?;
                 (
                     region.flags,
                     region.size,
@@ -177,9 +211,9 @@ impl VfioUserPciDevice {
                     sparse_areas
                 };
 
-                let file_offset = file_offset
-                    .as_ref()
-                    .ok_or(VfioUserPciDeviceError::MissingRegionFd(mmio_region.index))?;
+                let file_offset = file_offset.as_ref().ok_or(
+                    VfioUserPciDeviceError::MissingRegionFd(mmio_region.index),
+                )?;
 
                 // MSI-X relocation can enlarge the guest BAR beyond the
                 // backend region. Both limits must constrain the mappings.
@@ -191,16 +225,21 @@ impl VfioUserPciDevice {
                         .checked_add(s.size)
                         .is_none_or(|end| end > mmap_limit)
                     {
-                        return Err(VfioUserPciDeviceError::SparseAreaOutsideRegion {
-                            offset: s.offset,
-                            size: s.size,
-                            region_size: mmap_limit,
-                        });
+                        return Err(
+                            VfioUserPciDeviceError::SparseAreaOutsideRegion {
+                                offset: s.offset,
+                                size: s.size,
+                                region_size: mmap_limit,
+                            },
+                        );
                     }
 
-                    let offset = file_offset.start().checked_add(s.offset).ok_or(
-                        VfioUserPciDeviceError::FileOffsetOverflow(mmio_region.index),
-                    )?;
+                    let offset = file_offset
+                        .start()
+                        .checked_add(s.offset)
+                        .ok_or(VfioUserPciDeviceError::FileOffsetOverflow(
+                            mmio_region.index,
+                        ))?;
                     let size = usize::try_from(s.size).map_err(|e| {
                         VfioUserPciDeviceError::SparseAreaTooLarge {
                             region: mmio_region.index,
@@ -209,8 +248,9 @@ impl VfioUserPciDevice {
                         }
                     })?;
 
-                    // mmap() and KVM_SET_USER_MEMORY_REGION require page-aligned
-                    // offsets and non-zero page-multiple sizes.
+                    // mmap() and KVM_SET_USER_MEMORY_REGION require
+                    // page-aligned offsets and non-zero
+                    // page-multiple sizes.
                     if !offset.is_multiple_of(page_size)
                         || !s.offset.is_multiple_of(page_size)
                         || s.size == 0
@@ -227,7 +267,10 @@ impl VfioUserPciDevice {
                     }
 
                     let mapping = GuestRegion::from_file(
-                        vm_memory::FileOffset::from_arc(Arc::clone(file_offset.arc()), offset),
+                        vm_memory::FileOffset::from_arc(
+                            Arc::clone(file_offset.arc()),
+                            offset,
+                        ),
                         size,
                         find_alignment(size),
                         GuestAddress(UNASSIGNED_BAR_ADDRESS),
@@ -235,14 +278,16 @@ impl VfioUserPciDevice {
                         Arc::clone(&self.vm),
                         Arc::clone(&self.memory_slot_allocator),
                     )
-                    .map_err(|e| VfioUserPciDeviceError::MapSparseArea {
-                        region: mmio_region.index,
-                        source: e,
+                    .map_err(|e| {
+                        VfioUserPciDeviceError::MapSparseArea {
+                            region: mmio_region.index,
+                            source: e,
+                        }
                     })?;
                     let bar_memory_region = VfioBarMemoryRegion {
-                        region: Arc::new(Mutex::new(PciBarRegion::with_bar_offset(
-                            mapping, s.offset,
-                        ))),
+                        region: Arc::new(Mutex::new(
+                            PciBarRegion::with_bar_offset(mapping, s.offset),
+                        )),
                         p2p_mapping: None,
                     };
 
@@ -311,7 +356,8 @@ impl Vfio for VfioUserClientWrapper {
             // Only requests carrying descriptors need the sendmsg() limit.
             let batch_size = if run[0].is_some() { 16 } else { run.len() };
             for chunk in run.chunks(batch_size) {
-                let fds: Vec<_> = chunk.iter().flatten().map(|fd| fd.as_raw_fd()).collect();
+                let fds: Vec<_> =
+                    chunk.iter().flatten().map(|fd| fd.as_raw_fd()).collect();
                 client
                     .set_irqs(
                         irq_index,
@@ -392,11 +438,20 @@ impl PciDevice for VfioUserPciDevice {
         self.common.read_bar(bar_idx, offset, data);
     }
 
-    fn write_bar(&mut self, bar_idx: usize, offset: u64, data: &[u8]) -> Option<Arc<Barrier>> {
+    fn write_bar(
+        &mut self,
+        bar_idx: usize,
+        offset: u64,
+        data: &[u8],
+    ) -> Option<Arc<Barrier>> {
         self.common.write_bar(bar_idx, offset, data)
     }
 
-    fn move_bar(&mut self, bar_idx: usize, new_base: u64) -> Result<(), io::Error> {
+    fn move_bar(
+        &mut self,
+        bar_idx: usize,
+        new_base: u64,
+    ) -> Result<(), io::Error> {
         info!("Moving BAR {bar_idx} -> 0x{new_base:x}");
         self.common
             .move_bar(bar_idx, new_base)
@@ -453,7 +508,8 @@ impl Snapshottable for VfioUserPciDevice {
         let mut vfio_pci_dev_snapshot = Snapshot::default();
 
         // Snapshot VfioCommon
-        vfio_pci_dev_snapshot.add_snapshot(self.common.id(), self.common.snapshot()?);
+        vfio_pci_dev_snapshot
+            .add_snapshot(self.common.id(), self.common.snapshot()?);
 
         Ok(vfio_pci_dev_snapshot)
     }
@@ -471,7 +527,8 @@ impl<M: GuestAddressSpace> VfioUserDmaMapping<M> {
     }
 }
 
-impl<M: GuestAddressSpace + Sync + Send> ExternalDmaMapping for VfioUserDmaMapping<M>
+impl<M: GuestAddressSpace + Sync + Send> ExternalDmaMapping
+    for VfioUserDmaMapping<M>
 where
     M::M: GuestMemoryBackend,
 {
@@ -486,7 +543,9 @@ where
             DmaMappingPermissions::None => return Ok(()),
             DmaMappingPermissions::Read => DmaMapFlags::READ,
             DmaMappingPermissions::Write => DmaMapFlags::WRITE,
-            DmaMappingPermissions::ReadWrite => DmaMapFlags::READ | DmaMapFlags::WRITE,
+            DmaMappingPermissions::ReadWrite => {
+                DmaMapFlags::READ | DmaMapFlags::WRITE
+            }
         };
 
         let mem = self.memory.memory();
@@ -503,7 +562,10 @@ where
             .checked_sub(region_offset)
             .ok_or(ExternalDmaMappingError::InvalidGuestRange { gpa, size })?;
         if size > region_remaining {
-            return Err(ExternalDmaMappingError::InvalidGuestRange { gpa, size });
+            return Err(ExternalDmaMappingError::InvalidGuestRange {
+                gpa,
+                size,
+            });
         }
 
         let file_offset = region
@@ -519,7 +581,13 @@ where
         self.client
             .lock()
             .unwrap()
-            .dma_map_with_flags(offset, iova, size, file_offset.file().as_raw_fd(), flags)
+            .dma_map_with_flags(
+                offset,
+                iova,
+                size,
+                file_offset.file().as_raw_fd(),
+                flags,
+            )
             .map_err(|e| ExternalDmaMappingError::Map {
                 iova,
                 gpa,
@@ -528,7 +596,11 @@ where
             })
     }
 
-    fn unmap(&self, iova: u64, size: u64) -> result::Result<(), ExternalDmaMappingError> {
+    fn unmap(
+        &self,
+        iova: u64,
+        size: u64,
+    ) -> result::Result<(), ExternalDmaMappingError> {
         self.client
             .lock()
             .unwrap()
@@ -541,15 +613,24 @@ where
     }
 }
 
-impl<M: GuestAddressSpace + Send + Sync> GuestMemoryNotification for VfioUserDmaMapping<M>
+impl<M: GuestAddressSpace + Send + Sync> GuestMemoryNotification
+    for VfioUserDmaMapping<M>
 where
     M::M: GuestMemoryBackend,
 {
     fn region_added(&self, region: &GuestRegion) {
         if region.file_offset().is_some() {
             let gpa = region.start_addr().raw_value();
-            if let Err(e) = self.map(gpa, gpa, region.len(), DmaMappingPermissions::ReadWrite) {
-                error!("FATAL: vfio-user: {}", flatten_error_chain_to_string(&e));
+            if let Err(e) = self.map(
+                gpa,
+                gpa,
+                region.len(),
+                DmaMappingPermissions::ReadWrite,
+            ) {
+                error!(
+                    "FATAL: vfio-user: {}",
+                    flatten_error_chain_to_string(&e)
+                );
                 process::exit(1);
             }
         }
@@ -557,7 +638,8 @@ where
 
     fn region_removed(&self, region: &GuestRegion) {
         if region.file_offset().is_some()
-            && let Err(e) = self.unmap(region.start_addr().raw_value(), region.len())
+            && let Err(e) =
+                self.unmap(region.start_addr().raw_value(), region.len())
         {
             error!("FATAL: vfio-user: {}", flatten_error_chain_to_string(&e));
             process::exit(1);
@@ -571,7 +653,10 @@ mod tests {
     use std::io::Write;
     use std::thread;
 
-    use vfio_user::{DmaUnmapFlags, IrqInfo, Server, ServerBackend};
+    use vfio_user::DmaUnmapFlags;
+    use vfio_user::IrqInfo;
+    use vfio_user::Server;
+    use vfio_user::ServerBackend;
     use vmm_sys_util::tempdir::TempDir;
 
     use super::*;
@@ -582,7 +667,12 @@ mod tests {
     }
 
     impl ServerBackend for IrqBackend {
-        fn region_read(&mut self, _: u32, _: u64, _: &mut [u8]) -> io::Result<()> {
+        fn region_read(
+            &mut self,
+            _: u32,
+            _: u64,
+            _: &mut [u8],
+        ) -> io::Result<()> {
             unreachable!()
         }
 
@@ -601,7 +691,12 @@ mod tests {
             unreachable!()
         }
 
-        fn dma_unmap(&mut self, _: DmaUnmapFlags, _: u64, _: u64) -> io::Result<()> {
+        fn dma_unmap(
+            &mut self,
+            _: DmaUnmapFlags,
+            _: u64,
+            _: u64,
+        ) -> io::Result<()> {
             unreachable!()
         }
 
@@ -624,7 +719,9 @@ mod tests {
             );
             self.requests.push((start, count, fds.len()));
             for (offset, mut fd) in fds.into_iter().enumerate() {
-                fd.write_all(&(u64::from(start) + offset as u64 + 1).to_ne_bytes())?;
+                fd.write_all(
+                    &(u64::from(start) + offset as u64 + 1).to_ne_bytes(),
+                )?;
             }
             Ok(())
         }

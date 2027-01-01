@@ -3,10 +3,14 @@
 // Copyright © 2025, Microsoft Corporation
 //
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
+use serde::Serialize;
 
 use crate::Vm;
-use crate::arch::aarch64::gic::{GicState, Result, Vgic, VgicConfig};
+use crate::arch::aarch64::gic::GicState;
+use crate::arch::aarch64::gic::Result;
+use crate::arch::aarch64::gic::Vgic;
+use crate::arch::aarch64::gic::VgicConfig;
 
 pub struct MshvGicV2M {
     /// GIC distributor address

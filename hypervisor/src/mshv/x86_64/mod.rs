@@ -9,28 +9,80 @@
 //
 use std::fmt;
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
+use serde::Serialize;
 
-use crate::arch::x86::{
-    CpuIdEntry, DescriptorTable, FpuState, LapicState, MsrEntry, SegmentRegister, SpecialRegisters,
-};
+use crate::arch::x86::CpuIdEntry;
+use crate::arch::x86::DescriptorTable;
+use crate::arch::x86::FpuState;
+use crate::arch::x86::LapicState;
+use crate::arch::x86::MsrEntry;
+use crate::arch::x86::SegmentRegister;
+use crate::arch::x86::SpecialRegisters;
 
 pub mod emulator;
 pub mod io_port;
 
-/// Export generically-named wrappers of mshv_bindings for Unix-based platforms
-pub use {
-    mshv_bindings::AllVpStateComponents, mshv_bindings::CpuId, mshv_bindings::DebugRegisters,
-    mshv_bindings::FloatingPointUnit, mshv_bindings::LapicState as MshvLapicState,
-    mshv_bindings::MiscRegs as MiscRegisters, mshv_bindings::MsrList,
-    mshv_bindings::Msrs as MsrEntries, mshv_bindings::Msrs,
-    mshv_bindings::SegmentRegister as MshvSegmentRegister,
-    mshv_bindings::SpecialRegisters as MshvSpecialRegisters,
-    mshv_bindings::StandardRegisters as MshvStandardRegisters, mshv_bindings::SuspendRegisters,
-    mshv_bindings::TableRegister, mshv_bindings::VcpuEvents, mshv_bindings::XSave as Xsave,
-    mshv_bindings::Xcrs as ExtendedControlRegisters, mshv_bindings::hv_cpuid_entry,
-    mshv_bindings::mshv_user_mem_region as MemoryRegion, mshv_bindings::msr_entry,
-};
+/// Export generically-named wrappers of mshv_bindings for Unix-based
+/// platforms
+pub use mshv_bindings::AllVpStateComponents;
+/// Export generically-named wrappers of mshv_bindings for Unix-based
+/// platforms
+pub use mshv_bindings::CpuId;
+/// Export generically-named wrappers of mshv_bindings for Unix-based
+/// platforms
+pub use mshv_bindings::DebugRegisters;
+/// Export generically-named wrappers of mshv_bindings for Unix-based
+/// platforms
+pub use mshv_bindings::FloatingPointUnit;
+/// Export generically-named wrappers of mshv_bindings for Unix-based
+/// platforms
+pub use mshv_bindings::LapicState as MshvLapicState;
+/// Export generically-named wrappers of mshv_bindings for Unix-based
+/// platforms
+pub use mshv_bindings::MiscRegs as MiscRegisters;
+/// Export generically-named wrappers of mshv_bindings for Unix-based
+/// platforms
+pub use mshv_bindings::MsrList;
+/// Export generically-named wrappers of mshv_bindings for Unix-based
+/// platforms
+pub use mshv_bindings::Msrs as MsrEntries;
+/// Export generically-named wrappers of mshv_bindings for Unix-based
+/// platforms
+pub use mshv_bindings::Msrs;
+/// Export generically-named wrappers of mshv_bindings for Unix-based
+/// platforms
+pub use mshv_bindings::SegmentRegister as MshvSegmentRegister;
+/// Export generically-named wrappers of mshv_bindings for Unix-based
+/// platforms
+pub use mshv_bindings::SpecialRegisters as MshvSpecialRegisters;
+/// Export generically-named wrappers of mshv_bindings for Unix-based
+/// platforms
+pub use mshv_bindings::StandardRegisters as MshvStandardRegisters;
+/// Export generically-named wrappers of mshv_bindings for Unix-based
+/// platforms
+pub use mshv_bindings::SuspendRegisters;
+/// Export generically-named wrappers of mshv_bindings for Unix-based
+/// platforms
+pub use mshv_bindings::TableRegister;
+/// Export generically-named wrappers of mshv_bindings for Unix-based
+/// platforms
+pub use mshv_bindings::VcpuEvents;
+/// Export generically-named wrappers of mshv_bindings for Unix-based
+/// platforms
+pub use mshv_bindings::XSave as Xsave;
+/// Export generically-named wrappers of mshv_bindings for Unix-based
+/// platforms
+pub use mshv_bindings::Xcrs as ExtendedControlRegisters;
+/// Export generically-named wrappers of mshv_bindings for Unix-based
+/// platforms
+pub use mshv_bindings::hv_cpuid_entry;
+/// Export generically-named wrappers of mshv_bindings for Unix-based
+/// platforms
+pub use mshv_bindings::mshv_user_mem_region as MemoryRegion;
+/// Export generically-named wrappers of mshv_bindings for Unix-based
+/// platforms
+pub use mshv_bindings::msr_entry;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct VcpuMshvState {
@@ -45,7 +97,9 @@ pub struct VcpuMshvState {
     pub vp_states: AllVpStateComponents,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
 pub struct MshvClockData {
     /// Partition reference time, in 100 ns units.
     pub ref_time: u64,
@@ -307,7 +361,8 @@ mod tests {
             ref_time: 1_000,
             host_realtime_ns: 5_000_000_000,
         };
-        // 300 s elapsed is 3_000_000_000 units of 100 ns; a sub-100 ns remainder is dropped.
+        // 300 s elapsed is 3_000_000_000 units of 100 ns; a sub-100 ns
+        // remainder is dropped.
         let advanced = clock.advanced_to(305_000_000_099);
         assert_eq!(advanced.ref_time, 1_000 + 3_000_000_000);
         assert_eq!(advanced.host_realtime_ns, clock.host_realtime_ns);
@@ -333,7 +388,8 @@ mod tests {
 
     #[test]
     fn test_clock_data_from_snapshot_without_host_realtime() {
-        let clock: MshvClockData = serde_json::from_str(r#"{"ref_time":42}"#).unwrap();
+        let clock: MshvClockData =
+            serde_json::from_str(r#"{"ref_time":42}"#).unwrap();
         assert_eq!(
             clock,
             MshvClockData {

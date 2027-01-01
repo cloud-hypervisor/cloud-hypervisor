@@ -4,32 +4,32 @@
 #![deny(missing_docs)]
 //! # Rate Limiter
 //!
-//! Provides a rate limiter written in Rust useful for IO operations that need to
-//! be throttled.
+//! Provides a rate limiter written in Rust useful for IO operations that need
+//! to be throttled.
 //!
 //! ## Behavior
 //!
 //! The rate limiter starts off as 'unblocked' with two token buckets configured
 //! with the values passed in the `RateLimiter::new()` constructor.
 //! All subsequent accounting is done independently for each token bucket based
-//! on the `TokenType` used. If any of the buckets runs out of budget, the limiter
-//! goes in the 'blocked' state. At this point an internal timer is set up which
-//! will later 'wake up' the user in order to retry sending data. The 'wake up'
-//! notification will be dispatched as an event on the FD provided by the `AsRawFD`
-//! trait implementation.
+//! on the `TokenType` used. If any of the buckets runs out of budget, the
+//! limiter goes in the 'blocked' state. At this point an internal timer is set
+//! up which will later 'wake up' the user in order to retry sending data. The
+//! 'wake up' notification will be dispatched as an event on the FD provided by
+//! the `AsRawFD` trait implementation.
 //!
-//! The contract is that the user shall also call the `event_handler()` method on
-//! receipt of such an event.
+//! The contract is that the user shall also call the `event_handler()` method
+//! on receipt of such an event.
 //!
 //! The token buckets are replenished every time a `consume()` is called, before
-//! actually trying to consume the requested amount of tokens. The amount of tokens
-//! replenished is automatically calculated to respect the `complete_refill_time`
-//! configuration parameter provided by the user. Plain token buckets never
-//! replenish above their respective `size`.
+//! actually trying to consume the requested amount of tokens. The amount of
+//! tokens replenished is automatically calculated to respect the
+//! `complete_refill_time` configuration parameter provided by the user. Plain
+//! token buckets never replenish above their respective `size`.
 //!
-//! Each token bucket can start off with a `one_time_burst` initial extra capacity
-//! on top of their `size`. This initial extra credit does not replenish and
-//! can be used for an initial burst of data.
+//! Each token bucket can start off with a `one_time_burst` initial extra
+//! capacity on top of their `size`. This initial extra credit does not
+//! replenish and can be used for an initial burst of data.
 //!
 //! Bounded bursts combine sustained credit with a peak-rate meter; see
 //! [`TokenBucket::new_with_burst`].
@@ -39,19 +39,23 @@
 //!
 //! ## Limitations
 //!
-//! This rate limiter implementation relies on the *Linux kernel's timerfd* so its
-//! usage is limited to Linux systems.
+//! This rate limiter implementation relies on the *Linux kernel's timerfd* so
+//! its usage is limited to Linux systems.
 //!
 //! Another particularity of this implementation is that it is not self-driving.
-//! It is meant to be used in an external event loop and thus implements the `AsRawFd`
-//! trait and provides an *event-handler* as part of its API. This *event-handler*
-//! needs to be called by the user on every event on the rate limiter's `AsRawFd` FD.
+//! It is meant to be used in an external event loop and thus implements the
+//! `AsRawFd` trait and provides an *event-handler* as part of its API. This
+//! *event-handler* needs to be called by the user on every event on the rate
+//! limiter's `AsRawFd` FD.
 
 use std::io;
-use std::os::unix::io::{AsRawFd, RawFd};
+use std::os::unix::io::AsRawFd;
+use std::os::unix::io::RawFd;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+use std::time::Instant;
 
 use log::error;
 use thiserror::Error;
@@ -73,11 +77,13 @@ pub enum Error {
 
 // Interval at which the refill timer will run when limiter is at capacity.
 const REFILL_TIMER_INTERVAL_MS: u64 = 100;
-const TIMER_REFILL_DUR: Duration = Duration::from_millis(REFILL_TIMER_INTERVAL_MS);
+const TIMER_REFILL_DUR: Duration =
+    Duration::from_millis(REFILL_TIMER_INTERVAL_MS);
 
 const NANOSEC_IN_ONE_MILLISEC: u64 = 1_000_000;
 
-// Euclid's two-thousand-year-old algorithm for finding the greatest common divisor.
+// Euclid's two-thousand-year-old algorithm for finding the greatest common
+// divisor.
 fn gcd(x: u64, y: u64) -> u64 {
     let mut x = x;
     let mut y = y;
@@ -96,7 +102,8 @@ pub enum BucketReduction {
     Failure,
     /// A part of the available tokens have been consumed.
     Success,
-    /// A number of tokens `inner` times larger than the bucket size have been consumed.
+    /// A number of tokens `inner` times larger than the bucket size have been
+    /// consumed.
     OverConsumption(f64),
 }
 
@@ -106,15 +113,17 @@ pub enum BucketReduction {
 pub struct TokenBucket {
     // Bucket defining traits.
     size: u64,
-    // Initial burst size (number of free initial tokens, that can be consumed at no cost)
+    // Initial burst size (number of free initial tokens, that can be consumed
+    // at no cost)
     one_time_burst: u64,
     // Complete refill time in milliseconds.
     refill_time: u64,
 
     // Internal state descriptors.
     budget: u64,
-    // Fractional tokens carried across refills in units of `1 / processed_refill_time`
-    // (always strictly less than `processed_refill_time`).
+    // Fractional tokens carried across refills in units of `1 /
+    // processed_refill_time` (always strictly less than
+    // `processed_refill_time`).
     remainder: u128,
     last_update: Instant,
 
@@ -127,8 +136,9 @@ pub struct TokenBucket {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Meter {
     capacity: u64,
-    // Exact level = level + remainder / processed_refill_time, with a nonnegative
-    // remainder smaller than the denominator. Splitting it avoids capacity * time overflow.
+    // Exact level = level + remainder / processed_refill_time, with a
+    // nonnegative remainder smaller than the denominator. Splitting it
+    // avoids capacity * time overflow.
     level: i128,
     remainder: u128,
     processed_capacity: u64,
@@ -138,7 +148,8 @@ struct Meter {
 impl Meter {
     fn new(capacity: u64, size: u64, refill_time_ns: u128) -> Self {
         // gcd(a, b) == gcd(a, b % a) keeps the GCD argument within u64.
-        let common_factor = gcd(size, (refill_time_ns % u128::from(size)) as u64);
+        let common_factor =
+            gcd(size, (refill_time_ns % u128::from(size)) as u64);
         Self {
             capacity,
             level: i128::from(capacity),
@@ -149,7 +160,8 @@ impl Meter {
     }
 
     fn refill(&mut self, elapsed_ns: u64) {
-        let refill = u128::from(elapsed_ns) * u128::from(self.processed_capacity);
+        let refill =
+            u128::from(elapsed_ns) * u128::from(self.processed_capacity);
         let whole = refill / self.processed_refill_time;
         let fraction = refill % self.processed_refill_time + self.remainder;
         let whole = whole + fraction / self.processed_refill_time;
@@ -172,7 +184,8 @@ impl Meter {
     }
 
     fn refill_with_spill(&mut self, elapsed_ns: u64, ceiling: u64) -> u64 {
-        // Round up the fill time so a fractional nanosecond never refills both meters.
+        // Round up the fill time so a fractional nanosecond never refills both
+        // meters.
         let needed = (i128::from(ceiling) - self.level).max(0) as u128;
         let fill_ns = needed
             .checked_mul(self.processed_refill_time)
@@ -185,7 +198,8 @@ impl Meter {
     }
 
     fn admits(&self, tokens: u64) -> bool {
-        i128::from(tokens) <= self.level || (tokens > self.capacity && self.level >= 0)
+        i128::from(tokens) <= self.level
+            || (tokens > self.capacity && self.level >= 0)
     }
 
     fn delay_ns(&self) -> f64 {
@@ -194,12 +208,16 @@ impl Meter {
         }
         let debt = (-self.level) as u128;
         let rate = u128::from(self.processed_capacity);
-        if let Some(scaled_debt) = debt.checked_mul(self.processed_refill_time) {
+        if let Some(scaled_debt) = debt.checked_mul(self.processed_refill_time)
+        {
             return (scaled_debt - self.remainder).div_ceil(rate) as f64;
         }
         // Only enormous configurations exceed u128; the public delay ratio is
-        // already floating point, and converting before multiplication avoids overflow.
-        ((debt as f64 * self.processed_refill_time as f64 - self.remainder as f64) / rate as f64)
+        // already floating point, and converting before multiplication avoids
+        // overflow.
+        ((debt as f64 * self.processed_refill_time as f64
+            - self.remainder as f64)
+            / rate as f64)
             .ceil()
     }
 
@@ -214,11 +232,13 @@ impl Meter {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Burst {
-    // Keep the total depth for oversized admission; refill applies the base ceiling.
+    // Keep the total depth for oversized admission; refill applies the base
+    // ceiling.
     sustained: Meter,
     peak: Meter,
     credit: Option<Meter>,
-    // MAX waits for the timer; finite values cover the retry grace after it fires.
+    // MAX waits for the timer; finite values cover the retry grace after it
+    // fires.
     starved_ns: Option<u64>,
 }
 
@@ -247,26 +267,31 @@ impl Burst {
         }
         let credit = self.credit.as_mut().unwrap();
         let base_capacity = self.sustained.capacity - credit.capacity;
-        let spill_ns = self.sustained.refill_with_spill(elapsed_ns, base_capacity);
+        let spill_ns =
+            self.sustained.refill_with_spill(elapsed_ns, base_capacity);
         credit.refill(spill_ns);
     }
 
     fn leave_starvation(&mut self) {
         if let Some(credit) = self.credit.as_mut() {
-            let base_capacity = i128::from(self.sustained.capacity - credit.capacity);
+            let base_capacity =
+                i128::from(self.sustained.capacity - credit.capacity);
             let whole_excess = self.sustained.level - base_capacity;
             let fractional_token = i128::from(self.sustained.remainder > 0);
             let transfer = (whole_excess + fractional_token).max(0) as u64;
             self.sustained.level -= i128::from(transfer);
-            // A fractional base level is below D-credit, so rounding the transfer
-            // up still fits Dc. Filling credit discards its old fraction as usual.
+            // A fractional base level is below D-credit, so rounding the
+            // transfer up still fits Dc. Filling credit discards
+            // its old fraction as usual.
             credit.replenish(transfer);
         }
         self.starved_ns = None;
     }
 
     fn budget(&self) -> u64 {
-        (self.sustained.level + self.credit.as_ref().map_or(0, |credit| credit.level)).max(0) as u64
+        (self.sustained.level
+            + self.credit.as_ref().map_or(0, |credit| credit.level))
+        .max(0) as u64
     }
 
     fn replenish(&mut self, mut tokens: u64) {
@@ -290,16 +315,23 @@ impl Burst {
         }
     }
 
-    fn reduce(&mut self, tokens: u64, elapsed_ns: u64, refill_time_ms: u64) -> BucketReduction {
+    fn reduce(
+        &mut self,
+        tokens: u64,
+        elapsed_ns: u64,
+        refill_time_ms: u64,
+    ) -> BucketReduction {
         self.refill(elapsed_ns);
         let admits = if self.credit.is_some() {
             tokens <= self.budget()
-                || (tokens > self.sustained.capacity && self.sustained.level >= 0)
+                || (tokens > self.sustained.capacity
+                    && self.sustained.level >= 0)
         } else {
             self.sustained.admits(tokens)
         };
         if !admits || !self.peak.admits(tokens) {
-            // Waiting demand must accrue only sustained-rate tokens, regardless of request size.
+            // Waiting demand must accrue only sustained-rate tokens, regardless
+            // of request size.
             self.starved_ns = self.credit.as_ref().map(|_| u64::MAX);
             return BucketReduction::Failure;
         }
@@ -308,7 +340,8 @@ impl Burst {
             self.sustained.level -= i128::from(base_tokens);
             let credit_tokens = (tokens - base_tokens).min(credit.level as u64);
             credit.level -= i128::from(credit_tokens);
-            self.sustained.level -= i128::from(tokens - base_tokens - credit_tokens);
+            self.sustained.level -=
+                i128::from(tokens - base_tokens - credit_tokens);
             if self.sustained.level < 0 {
                 credit.remainder = 0;
             }
@@ -320,7 +353,8 @@ impl Burst {
         if delay_ns > 0.0 {
             self.starved_ns = self.credit.as_ref().map(|_| u64::MAX);
             BucketReduction::OverConsumption(
-                delay_ns / (refill_time_ms as f64 * NANOSEC_IN_ONE_MILLISEC as f64),
+                delay_ns
+                    / (refill_time_ms as f64 * NANOSEC_IN_ONE_MILLISEC as f64),
             )
         } else {
             self.leave_starvation();
@@ -332,29 +366,42 @@ impl Burst {
 impl TokenBucket {
     /// Creates a `TokenBucket` wrapped in an `Option`.
     ///
-    /// TokenBucket created is of `size` total capacity and takes `complete_refill_time_ms`
-    /// milliseconds to go from zero tokens to total capacity. The `one_time_burst` is initial
-    /// extra credit on top of total capacity, that does not replenish and which can be used
-    /// for an initial burst of data.
+    /// TokenBucket created is of `size` total capacity and takes
+    /// `complete_refill_time_ms` milliseconds to go from zero tokens to
+    /// total capacity. The `one_time_burst` is initial extra credit on top
+    /// of total capacity, that does not replenish and which can be used for
+    /// an initial burst of data.
     ///
-    /// If the `size` or the `complete refill time` are zero, then `None` is returned.
-    pub fn new(size: u64, one_time_burst: u64, complete_refill_time_ms: u64) -> Option<Self> {
-        // If either token bucket capacity or refill time is 0, disable limiting.
+    /// If the `size` or the `complete refill time` are zero, then `None` is
+    /// returned.
+    pub fn new(
+        size: u64,
+        one_time_burst: u64,
+        complete_refill_time_ms: u64,
+    ) -> Option<Self> {
+        // If either token bucket capacity or refill time is 0, disable
+        // limiting.
         if size == 0 || complete_refill_time_ms == 0 {
             return None;
         }
         // Formula for computing current refill amount:
-        // refill_token_count = (delta_time * size) / (complete_refill_time_ms * 1_000_000)
-        // In order to avoid overflows, simplify the fractions by computing greatest common divisor.
+        // refill_token_count = (delta_time * size) / (complete_refill_time_ms *
+        // 1_000_000) In order to avoid overflows, simplify the
+        // fractions by computing greatest common divisor.
 
-        let complete_refill_time_ns =
-            u128::from(complete_refill_time_ms) * u128::from(NANOSEC_IN_ONE_MILLISEC);
-        // Get the greatest common factor between `size` and `complete_refill_time_ns`.
-        let common_factor = gcd(size, (complete_refill_time_ns % u128::from(size)) as u64);
-        // The division will be exact since `common_factor` is a factor of `size`.
+        let complete_refill_time_ns = u128::from(complete_refill_time_ms)
+            * u128::from(NANOSEC_IN_ONE_MILLISEC);
+        // Get the greatest common factor between `size` and
+        // `complete_refill_time_ns`.
+        let common_factor =
+            gcd(size, (complete_refill_time_ns % u128::from(size)) as u64);
+        // The division will be exact since `common_factor` is a factor of
+        // `size`.
         let processed_capacity: u64 = size / common_factor;
-        // The division will be exact since `common_factor` is a factor of `complete_refill_time_ns`.
-        let processed_refill_time = complete_refill_time_ns / u128::from(common_factor);
+        // The division will be exact since `common_factor` is a factor of
+        // `complete_refill_time_ns`.
+        let processed_refill_time =
+            complete_refill_time_ns / u128::from(common_factor);
 
         Some(TokenBucket {
             size,
@@ -383,11 +430,13 @@ impl TokenBucket {
     /// Nonzero `burst_recharge_seconds` selects idle recharge time, within one
     /// nanosecond per base-full transition. Blocked demand and the 100 ms retry
     /// grace after its timer fires refill only at the sustained rate.
-    /// Zero recharge, a period no longer than the base refill time, or no credit
-    /// beyond one second of sustained rate retains implicit recharge.
+    /// Zero recharge, a period no longer than the base refill time, or no
+    /// credit beyond one second of sustained rate retains implicit
+    /// recharge.
     ///
-    /// Returns `None` if `size` or the refill time is zero. A zero burst rate or
-    /// duration instead creates a plain bucket without one-time burst credit.
+    /// Returns `None` if `size` or the refill time is zero. A zero burst rate
+    /// or duration instead creates a plain bucket without one-time burst
+    /// credit.
     pub fn new_with_burst(
         size: u64,
         complete_refill_time_ms: u64,
@@ -402,15 +451,18 @@ impl TokenBucket {
             return Self::new(size, 0, complete_refill_time_ms);
         }
         let capacity = burst_rate.saturating_mul(burst_seconds);
-        let refill_ns = u128::from(complete_refill_time_ms) * u128::from(NANOSEC_IN_ONE_MILLISEC);
+        let refill_ns = u128::from(complete_refill_time_ms)
+            * u128::from(NANOSEC_IN_ONE_MILLISEC);
         let mut sustained = Meter::new(capacity, size, refill_ns);
         let credit = if burst_recharge_seconds == 0 {
             None
         } else {
             let base_capacity = (u128::from(size) * 1000)
                 .div_ceil(u128::from(complete_refill_time_ms))
-                .min(u128::from(capacity)) as u64;
-            let base_refill_ns = u128::from(base_capacity) * sustained.processed_refill_time
+                .min(u128::from(capacity))
+                as u64;
+            let base_refill_ns = u128::from(base_capacity)
+                * sustained.processed_refill_time
                 / u128::from(sustained.processed_capacity);
             (u128::from(burst_recharge_seconds) * 1_000_000_000)
                 .checked_sub(base_refill_ns)
@@ -439,9 +491,11 @@ impl TokenBucket {
         })
     }
 
-    /// Attempts to consume `tokens` from the bucket and returns whether the action succeeded.
-    // TODO (Issue #259): handle cases where a single request is larger than the full capacity
-    // for such cases we need to support partial fulfilment of requests
+    /// Attempts to consume `tokens` from the bucket and returns whether the
+    /// action succeeded.
+    // TODO (Issue #259): handle cases where a single request is larger than the
+    // full capacity for such cases we need to support partial fulfilment of
+    // requests
     pub fn reduce(&mut self, mut tokens: u64) -> BucketReduction {
         if let Some(burst) = self.burst.as_mut() {
             let now = Instant::now();
@@ -459,11 +513,13 @@ impl TokenBucket {
             if self.one_time_burst >= tokens {
                 self.one_time_burst -= tokens;
                 self.last_update = Instant::now();
-                // No need to continue to the refill process, we still have burst budget to consume from.
+                // No need to continue to the refill process, we still have
+                // burst budget to consume from.
                 return BucketReduction::Success;
             }
             // We still have burst budget for *some* of the tokens requests.
-            // The tokens left unfulfilled will be consumed from current `self.budget`.
+            // The tokens left unfulfilled will be consumed from current
+            // `self.budget`.
             tokens -= self.one_time_burst;
             self.one_time_burst = 0;
         }
@@ -478,12 +534,14 @@ impl TokenBucket {
         self.last_update = now;
 
         // At each 'time_delta' nanoseconds the bucket should refill with:
-        // refill_amount = (time_delta * size) / (complete_refill_time_ms * 1_000_000)
-        // `processed_capacity` and `processed_refill_time` are the result of simplifying above
-        // fraction formula with their greatest-common-factor.
-        // Carry fractional tokens in units of `1 / processed_refill_time` so short intervals
+        // refill_amount = (time_delta * size) / (complete_refill_time_ms *
+        // 1_000_000) `processed_capacity` and `processed_refill_time`
+        // are the result of simplifying above fraction formula with
+        // their greatest-common-factor. Carry fractional tokens in
+        // units of `1 / processed_refill_time` so short intervals
         // that accrue less than one whole token still accumulate across calls.
-        let refill = u128::from(time_delta) * u128::from(self.processed_capacity);
+        let refill =
+            u128::from(time_delta) * u128::from(self.processed_capacity);
         let whole = refill / self.processed_refill_time;
         let fraction = refill % self.processed_refill_time + self.remainder;
         let whole = whole + fraction / self.processed_refill_time;
@@ -507,7 +565,9 @@ impl TokenBucket {
                 // (remaining tokens / size) times larger than the bucket size
                 tokens -= self.budget;
                 self.budget = 0;
-                return BucketReduction::OverConsumption(tokens as f64 / self.size as f64);
+                return BucketReduction::OverConsumption(
+                    tokens as f64 / self.size as f64,
+                );
             }
             // If not enough tokens consume() fails, return false.
             return BucketReduction::Failure;
@@ -531,9 +591,10 @@ impl TokenBucket {
             return;
         }
         // This means we are still during the burst interval.
-        // Of course there is a very small chance  that the last reduce() also used up burst
-        // budget which should now be replenished, but for performance and code-complexity
-        // reasons we're just gonna let that slide since it's practically inconsequential.
+        // Of course there is a very small chance  that the last reduce() also
+        // used up burst budget which should now be replenished, but for
+        // performance and code-complexity reasons we're just gonna let
+        // that slide since it's practically inconsequential.
         if self.one_time_burst > 0 {
             self.one_time_burst += tokens;
             return;
@@ -555,19 +616,21 @@ impl TokenBucket {
                 .min(u128::from(u64::MAX)) as u64;
             self.last_update = now;
             burst.refill(elapsed_ns);
-            burst.starved_ns = Some(REFILL_TIMER_INTERVAL_MS * NANOSEC_IN_ONE_MILLISEC);
+            burst.starved_ns =
+                Some(REFILL_TIMER_INTERVAL_MS * NANOSEC_IN_ONE_MILLISEC);
         }
     }
 
-    /// Returns the sustained credit depth (`burst_rate * burst_seconds` in burst
-    /// mode), or the configured size of a plain bucket.
+    /// Returns the sustained credit depth (`burst_rate * burst_seconds` in
+    /// burst mode), or the configured size of a plain bucket.
     pub fn capacity(&self) -> u64 {
         self.burst
             .as_ref()
             .map_or(self.size, |b| b.sustained.capacity)
     }
 
-    /// Returns the remaining one-time burst budget (zero in bounded burst mode).
+    /// Returns the remaining one-time burst budget (zero in bounded burst
+    /// mode).
     pub fn one_time_burst(&self) -> u64 {
         self.one_time_burst
     }
@@ -577,8 +640,8 @@ impl TokenBucket {
         self.refill_time
     }
 
-    /// Returns whole sustained tokens available, excluding one-time burst credit.
-    /// Debt is reported as zero.
+    /// Returns whole sustained tokens available, excluding one-time burst
+    /// credit. Debt is reported as zero.
     pub fn budget(&self) -> u64 {
         self.burst.as_ref().map_or(self.budget, |b| b.budget())
     }
@@ -595,7 +658,8 @@ pub enum TokenType {
 
 /// Rate Limiter that works on both bandwidth and ops/s limiting.
 ///
-/// Bandwidth (bytes/s) and ops/s limiting can be used at the same time or individually.
+/// Bandwidth (bytes/s) and ops/s limiting can be used at the same time or
+/// individually.
 ///
 /// Implementation uses a single timer through TimerFd to refresh either or
 /// both token buckets.
@@ -605,9 +669,10 @@ pub enum TokenType {
 /// A timer is enabled and used to 'actively' replenish the token buckets when
 /// limiting is in effect and `consume()` operations are disabled.
 ///
-/// RateLimiters will generate events on the FDs provided by their `AsRawFd` trait
-/// implementation. These events are meant to be consumed by the user of this struct.
-/// On each such event, the user must call the `event_handler()` method.
+/// RateLimiters will generate events on the FDs provided by their `AsRawFd`
+/// trait implementation. These events are meant to be consumed by the user of
+/// this struct. On each such event, the user must call the `event_handler()`
+/// method.
 pub struct RateLimiter {
     inner: Mutex<RateLimiterInner>,
 
@@ -623,12 +688,14 @@ struct RateLimiterInner {
 }
 
 impl RateLimiterInner {
-    // Arm the timer of the rate limiter with the provided `Duration` (which will fire only once).
+    // Arm the timer of the rate limiter with the provided `Duration` (which
+    // will fire only once).
     fn activate_timer(&mut self, dur: Duration, flag: &AtomicBool) {
-        // Panic when failing to arm the timer (same handling in crate TimerFd::set_state())
-        self.timer_fd
-            .reset(dur, None)
-            .expect("Can't arm the timer (unexpected 'timerfd_settime' failure).");
+        // Panic when failing to arm the timer (same handling in crate
+        // TimerFd::set_state())
+        self.timer_fd.reset(dur, None).expect(
+            "Can't arm the timer (unexpected 'timerfd_settime' failure).",
+        );
         flag.store(true, Ordering::Relaxed);
     }
 }
@@ -638,16 +705,22 @@ impl RateLimiter {
     ///
     /// # Arguments
     ///
-    /// * `bytes_total_capacity` - the total capacity of the `TokenType::Bytes` token bucket.
-    /// * `bytes_one_time_burst` - initial extra credit on top of `bytes_total_capacity`,
-    ///   that does not replenish and which can be used for an initial burst of data.
-    /// * `bytes_complete_refill_time_ms` - number of milliseconds for the `TokenType::Bytes`
-    ///   token bucket to go from zero Bytes to `bytes_total_capacity` Bytes.
-    /// * `ops_total_capacity` - the total capacity of the `TokenType::Ops` token bucket.
-    /// * `ops_one_time_burst` - initial extra credit on top of `ops_total_capacity`,
-    ///   that does not replenish and which can be used for an initial burst of data.
-    /// * `ops_complete_refill_time_ms` - number of milliseconds for the `TokenType::Ops` token
-    ///   bucket to go from zero Ops to `ops_total_capacity` Ops.
+    /// * `bytes_total_capacity` - the total capacity of the `TokenType::Bytes`
+    ///   token bucket.
+    /// * `bytes_one_time_burst` - initial extra credit on top of
+    ///   `bytes_total_capacity`, that does not replenish and which can be used
+    ///   for an initial burst of data.
+    /// * `bytes_complete_refill_time_ms` - number of milliseconds for the
+    ///   `TokenType::Bytes` token bucket to go from zero Bytes to
+    ///   `bytes_total_capacity` Bytes.
+    /// * `ops_total_capacity` - the total capacity of the `TokenType::Ops`
+    ///   token bucket.
+    /// * `ops_one_time_burst` - initial extra credit on top of
+    ///   `ops_total_capacity`, that does not replenish and which can be used
+    ///   for an initial burst of data.
+    /// * `ops_complete_refill_time_ms` - number of milliseconds for the
+    ///   `TokenType::Ops` token bucket to go from zero Ops to
+    ///   `ops_total_capacity` Ops.
     ///
     /// If either bytes/ops *size* or *refill_time* are **zero**, the limiter
     /// is **disabled** for that respective token type.
@@ -689,12 +762,14 @@ impl RateLimiter {
         bandwidth: Option<TokenBucket>,
         ops: Option<TokenBucket>,
     ) -> io::Result<Self> {
-        // We'll need a timer_fd, even if our current config effectively disables rate limiting,
-        // because users always register it for polling.
+        // We'll need a timer_fd, even if our current config effectively
+        // disables rate limiting, because users always register it for
+        // polling.
         let timer_fd = TimerFd::new()?;
-        // Note: vmm_sys_util::TimerFd::new() open the fd w/o O_NONBLOCK. We manually add this flag
-        // so that `Self::event_handler` won't be blocked with `vmm_sys_util::TimerFd::wait()`.
-        // SAFETY: FFI calls.
+        // Note: vmm_sys_util::TimerFd::new() open the fd w/o O_NONBLOCK. We
+        // manually add this flag so that `Self::event_handler` won't be
+        // blocked with `vmm_sys_util::TimerFd::wait()`. SAFETY: FFI
+        // calls.
         let ret = unsafe {
             let fd = timer_fd.as_raw_fd();
             let mut flags = libc::fcntl(fd, libc::F_GETFL);
@@ -717,9 +792,11 @@ impl RateLimiter {
 
     /// Attempts to consume tokens and returns whether that is possible.
     ///
-    /// If rate limiting is disabled on provided `token_type`, this function will always succeed.
+    /// If rate limiting is disabled on provided `token_type`, this function
+    /// will always succeed.
     pub fn consume(&self, tokens: u64, token_type: TokenType) -> bool {
-        // If the timer is active, we can't consume tokens from any bucket and the function fails.
+        // If the timer is active, we can't consume tokens from any bucket and
+        // the function fails.
         if self.is_blocked() {
             return false;
         }
@@ -733,12 +810,16 @@ impl RateLimiter {
         if let Some(bucket) = token_bucket {
             let refill_time = bucket.refill_time_ms();
             match bucket.reduce(tokens) {
-                // When we report budget is over, there will be no further calls here,
-                // register a timer to replenish the bucket and resume processing;
-                // make sure there is only one running timer for this limiter.
+                // When we report budget is over, there will be no further calls
+                // here, register a timer to replenish the
+                // bucket and resume processing; make sure there
+                // is only one running timer for this limiter.
                 BucketReduction::Failure => {
                     if !self.is_blocked() {
-                        guard.activate_timer(TIMER_REFILL_DUR, &self.timer_active);
+                        guard.activate_timer(
+                            TIMER_REFILL_DUR,
+                            &self.timer_active,
+                        );
                     }
                     false
                 }
@@ -756,7 +837,9 @@ impl RateLimiter {
                     // Round up: a zero timerfd duration disarms it and would
                     // leave the limiter blocked forever on a sub-ms debt.
                     guard.activate_timer(
-                        Duration::from_millis((ratio * refill_time as f64).ceil() as u64),
+                        Duration::from_millis(
+                            (ratio * refill_time as f64).ceil() as u64,
+                        ),
                         &self.timer_active,
                     );
                     true
@@ -788,9 +871,10 @@ impl RateLimiter {
 
     /// Returns whether this rate limiter is blocked.
     ///
-    /// The limiter 'blocks' when a `consume()` operation fails because there was not enough
-    /// budget for it.
-    /// An event will be generated on the exported FD when the limiter 'unblocks'.
+    /// The limiter 'blocks' when a `consume()` operation fails because there
+    /// was not enough budget for it.
+    /// An event will be generated on the exported FD when the limiter
+    /// 'unblocks'.
     pub fn is_blocked(&self) -> bool {
         self.timer_active.load(Ordering::Relaxed)
     }
@@ -804,8 +888,9 @@ impl RateLimiter {
     pub fn event_handler(&self) -> Result<(), Error> {
         let mut guard = self.inner.lock().unwrap();
         loop {
-            // Note: As we manually added the `O_NONBLOCK` flag to the FD, the following
-            // `timer_fd::wait()` won't block (which is different from its default behavior.)
+            // Note: As we manually added the `O_NONBLOCK` flag to the FD, the
+            // following `timer_fd::wait()` won't block (which is
+            // different from its default behavior.)
             match guard.timer_fd.wait() {
                 Err(e) => {
                     let err: io::Error = e.into();
@@ -851,18 +936,21 @@ impl Default for RateLimiter {
     /// Default RateLimiter is a no-op limiter with infinite budget.
     fn default() -> Self {
         // Safe to unwrap since this will not attempt to create timer_fd.
-        RateLimiter::new(0, 0, 0, 0, 0, 0).expect("Failed to build default RateLimiter")
+        RateLimiter::new(0, 0, 0, 0, 0, 0)
+            .expect("Failed to build default RateLimiter")
     }
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::{assert_matches, thread};
+    use std::assert_matches;
+    use std::thread;
 
     use super::*;
 
     impl TokenBucket {
-        // Resets the token bucket: budget set to max capacity and last-updated set to now.
+        // Resets the token bucket: budget set to max capacity and last-updated
+        // set to now.
         fn reset(&mut self) {
             self.budget = self.size;
             self.remainder = 0;
@@ -898,7 +986,8 @@ pub(crate) mod tests {
         fn eq(&self, other: &RateLimiter) -> bool {
             let self_guard = self.inner.lock().unwrap();
             let other_guard = other.inner.lock().unwrap();
-            self_guard.bandwidth == other_guard.bandwidth && self_guard.ops == other_guard.ops
+            self_guard.bandwidth == other_guard.bandwidth
+                && self_guard.ops == other_guard.ops
         }
     }
 
@@ -930,7 +1019,9 @@ pub(crate) mod tests {
         );
 
         let thousand = 1000;
-        let tb = TokenBucket::new(3 * 7 * 11 * 19 * thousand, 0, 7 * 11 * 13 * 17).unwrap();
+        let tb =
+            TokenBucket::new(3 * 7 * 11 * 19 * thousand, 0, 7 * 11 * 13 * 17)
+                .unwrap();
         assert_eq!(tb.get_processed_capacity(), 3 * 19);
         assert_eq!(
             tb.get_processed_refill_time(),
@@ -957,7 +1048,8 @@ pub(crate) mod tests {
 
         // token bucket with capacity 1000 and refill time of 1000 milliseconds
         let mut tb = TokenBucket::new(1000, 1100, 1000).unwrap();
-        // safely assuming the thread can run these 3 commands in less than 500ms
+        // safely assuming the thread can run these 3 commands in less than
+        // 500ms
         assert_eq!(tb.reduce(1000), BucketReduction::Success);
         assert_eq!(tb.one_time_burst(), 100);
         assert_eq!(tb.reduce(500), BucketReduction::Success);
@@ -1196,7 +1288,8 @@ pub(crate) mod tests {
     fn test_rate_limiter_sub_millisecond_overconsumption() {
         let l = RateLimiter::new(20480, 0, 1000, 0, 0, 0).unwrap();
 
-        // A one-byte overconsumption creates a debt of less than one millisecond.
+        // A one-byte overconsumption creates a debt of less than one
+        // millisecond.
         assert!(l.consume(20481, TokenType::Bytes));
         assert!(l.is_blocked());
 
@@ -1236,7 +1329,8 @@ pub(crate) mod tests {
     fn test_token_bucket_fractional_refill() {
         let tick = Duration::from_millis(REFILL_TIMER_INTERVAL_MS);
 
-        // Low rates (< 10/s) and non-multiples must accumulate fractional tokens across 100 ms ticks.
+        // Low rates (< 10/s) and non-multiples must accumulate fractional
+        // tokens across 100 ms ticks.
         for (size, refill_ms, ticks, expected) in [
             (1, 1000, 100, 10),
             (3, 1000, 10, 3),
@@ -1265,8 +1359,8 @@ pub(crate) mod tests {
             assert_eq!(admitted, expected, "size={size} refill_ms={refill_ms}");
         }
 
-        // Refilling to full capacity must clear any fractional remainder so idle time cannot
-        // bank extra partial tokens beyond `size`.
+        // Refilling to full capacity must clear any fractional remainder so
+        // idle time cannot bank extra partial tokens beyond `size`.
         let mut tb = TokenBucket::new(5, 0, 1000).unwrap();
         assert_eq!(tb.reduce(5), BucketReduction::Success);
         tb.last_update -= tick;
@@ -1282,7 +1376,8 @@ pub(crate) mod tests {
         tb.last_update -= tick;
         assert_eq!(tb.reduce(1), BucketReduction::Success);
 
-        // Manual replenish reaching capacity must also clear any carried remainder and saturate.
+        // Manual replenish reaching capacity must also clear any carried
+        // remainder and saturate.
         let mut tb = TokenBucket::new(5, 0, 1000).unwrap();
         assert_eq!(tb.reduce(5), BucketReduction::Success);
         tb.last_update -= tick;
@@ -1292,8 +1387,11 @@ pub(crate) mod tests {
         assert_eq!(tb.budget(), 5);
         assert_eq!(tb.remainder, 0);
 
-        // Extreme configurations must not overflow during fractional refill arithmetic.
-        for (size, refill_ms) in [(1, u64::MAX), (u64::MAX, 1), (u64::MAX, u64::MAX)] {
+        // Extreme configurations must not overflow during fractional refill
+        // arithmetic.
+        for (size, refill_ms) in
+            [(1, u64::MAX), (u64::MAX, 1), (u64::MAX, u64::MAX)]
+        {
             let mut tb = TokenBucket::new(size, 0, refill_ms).unwrap();
             assert_eq!(tb.reduce(size), BucketReduction::Success);
             tb.last_update -= Duration::from_secs(1);
@@ -1301,7 +1399,11 @@ pub(crate) mod tests {
         }
     }
 
-    fn burst_reduce(bucket: &mut TokenBucket, tokens: u64, elapsed_ms: u64) -> BucketReduction {
+    fn burst_reduce(
+        bucket: &mut TokenBucket,
+        tokens: u64,
+        elapsed_ms: u64,
+    ) -> BucketReduction {
         bucket.burst.as_mut().unwrap().reduce(
             tokens,
             elapsed_ms * NANOSEC_IN_ONE_MILLISEC,
@@ -1311,12 +1413,16 @@ pub(crate) mod tests {
 
     #[test]
     fn test_burst_peak_cap() {
-        let mut bucket = TokenBucket::new_with_burst(10, 1000, 101, 2, 0).unwrap();
+        let mut bucket =
+            TokenBucket::new_with_burst(10, 1000, 101, 2, 0).unwrap();
         assert_eq!(bucket.capacity(), 202);
         assert_eq!(bucket.one_time_burst(), 0);
         assert_eq!(bucket.burst.as_ref().unwrap().peak.capacity, 101);
         for _ in 0..101 {
-            assert_eq!(burst_reduce(&mut bucket, 1, 0), BucketReduction::Success);
+            assert_eq!(
+                burst_reduce(&mut bucket, 1, 0),
+                BucketReduction::Success
+            );
         }
         let before = bucket.burst.clone();
         assert_eq!(burst_reduce(&mut bucket, 1, 0), BucketReduction::Failure);
@@ -1326,15 +1432,25 @@ pub(crate) mod tests {
 
     #[test]
     fn test_burst_exhaustion_and_idle_refill() {
-        let mut bucket = TokenBucket::new_with_burst(10, 1000, 100, 1, 0).unwrap();
+        let mut bucket =
+            TokenBucket::new_with_burst(10, 1000, 100, 1, 0).unwrap();
         assert_eq!(burst_reduce(&mut bucket, 100, 0), BucketReduction::Success);
         assert_eq!(bucket.budget(), 0);
         for _ in 0..20 {
-            assert_eq!(burst_reduce(&mut bucket, 10, 100), BucketReduction::Failure);
-            assert_eq!(burst_reduce(&mut bucket, 1, 0), BucketReduction::Success);
+            assert_eq!(
+                burst_reduce(&mut bucket, 10, 100),
+                BucketReduction::Failure
+            );
+            assert_eq!(
+                burst_reduce(&mut bucket, 1, 0),
+                BucketReduction::Success
+            );
             assert_eq!(bucket.budget(), 0);
         }
-        assert_eq!(burst_reduce(&mut bucket, 0, 1000), BucketReduction::Success);
+        assert_eq!(
+            burst_reduce(&mut bucket, 0, 1000),
+            BucketReduction::Success
+        );
         assert_eq!(bucket.budget(), 10);
         assert_eq!(bucket.burst.as_ref().unwrap().peak.level, 100);
         assert_eq!(
@@ -1347,10 +1463,12 @@ pub(crate) mod tests {
 
     #[test]
     fn test_burst_atomic_admission() {
-        let mut bucket = TokenBucket::new_with_burst(10, 1000, 100, 1, 0).unwrap();
+        let mut bucket =
+            TokenBucket::new_with_burst(10, 1000, 100, 1, 0).unwrap();
         // Peak FAIL / sustained OK, sustained FAIL / peak OK, and peak OVER /
         // sustained FAIL must never partially debit either meter.
-        for (sustained, peak, tokens) in [(100, 0, 1), (0, 100, 1), (-1, 100, 101), (100, -1, 101)]
+        for (sustained, peak, tokens) in
+            [(100, 0, 1), (0, 100, 1), (-1, 100, 101), (100, -1, 101)]
         {
             let burst = bucket.burst.as_mut().unwrap();
             burst.sustained.level = sustained;
@@ -1375,7 +1493,8 @@ pub(crate) mod tests {
         assert_eq!(burst.sustained.level, -1);
         assert_eq!(burst.peak.level, -101);
         assert_eq!(bucket.budget(), 0);
-        // The slower sustained meter, rather than the peak meter, can set the delay.
+        // The slower sustained meter, rather than the peak meter, can set the
+        // delay.
         bucket.burst.as_mut().unwrap().sustained.level = 0;
         bucket.burst.as_mut().unwrap().peak.level = 100;
         assert_eq!(
@@ -1386,7 +1505,8 @@ pub(crate) mod tests {
 
     #[test]
     fn test_burst_debt_retention() {
-        let mut bucket = TokenBucket::new_with_burst(100, 1000, 100, 10, 0).unwrap();
+        let mut bucket =
+            TokenBucket::new_with_burst(100, 1000, 100, 10, 0).unwrap();
         assert_eq!(
             burst_reduce(&mut bucket, 200, 0),
             BucketReduction::OverConsumption(1.0),
@@ -1418,7 +1538,8 @@ pub(crate) mod tests {
     #[test]
     fn test_burst_fractional_refill() {
         for rate in (1..10).chain([19]) {
-            let mut bucket = TokenBucket::new_with_burst(rate, 1000, rate, 2, 0).unwrap();
+            let mut bucket =
+                TokenBucket::new_with_burst(rate, 1000, rate, 2, 0).unwrap();
             let peak_capacity = bucket.burst.as_ref().unwrap().peak.capacity;
             assert_eq!(
                 burst_reduce(&mut bucket, peak_capacity, 0),
@@ -1429,16 +1550,23 @@ pub(crate) mod tests {
                 match burst_reduce(&mut bucket, 1, 1) {
                     BucketReduction::Success => admitted += 1,
                     BucketReduction::Failure => {}
-                    outcome => panic!("Unexpected fractional refill outcome: {outcome:?}"),
+                    outcome => panic!(
+                        "Unexpected fractional refill outcome: {outcome:?}"
+                    ),
                 }
             }
             assert_eq!(admitted, rate);
             assert_eq!(bucket.burst.as_ref().unwrap().peak.level, 0);
-            let mut bucket = TokenBucket::new_with_burst(rate, 1000, rate, 2, 0).unwrap();
-            assert_eq!(burst_reduce(&mut bucket, rate, 0), BucketReduction::Success);
+            let mut bucket =
+                TokenBucket::new_with_burst(rate, 1000, rate, 2, 0).unwrap();
+            assert_eq!(
+                burst_reduce(&mut bucket, rate, 0),
+                BucketReduction::Success
+            );
             let mut admitted = 0;
             for _ in 0..100 {
-                let mut outcome = burst_reduce(&mut bucket, 1, REFILL_TIMER_INTERVAL_MS);
+                let mut outcome =
+                    burst_reduce(&mut bucket, 1, REFILL_TIMER_INTERVAL_MS);
                 while outcome == BucketReduction::Success {
                     admitted += 1;
                     outcome = burst_reduce(&mut bucket, 1, 0);
@@ -1453,11 +1581,15 @@ pub(crate) mod tests {
     fn test_burst_byte_rate_with_fixed_probes() {
         let rate = 10_000_000;
         let request = 384 * 1024;
-        let mut bucket = TokenBucket::new_with_burst(rate, 1000, rate, 2, 0).unwrap();
-        while burst_reduce(&mut bucket, request, 0) == BucketReduction::Success {}
+        let mut bucket =
+            TokenBucket::new_with_burst(rate, 1000, rate, 2, 0).unwrap();
+        while burst_reduce(&mut bucket, request, 0) == BucketReduction::Success
+        {
+        }
         let mut admitted = 0;
         for _ in 0..100 {
-            let mut outcome = burst_reduce(&mut bucket, request, REFILL_TIMER_INTERVAL_MS);
+            let mut outcome =
+                burst_reduce(&mut bucket, request, REFILL_TIMER_INTERVAL_MS);
             while outcome == BucketReduction::Success {
                 admitted += request;
                 outcome = burst_reduce(&mut bucket, request, 0);
@@ -1469,7 +1601,8 @@ pub(crate) mod tests {
 
     #[test]
     fn test_burst_last_update_and_refund() {
-        let mut bucket = TokenBucket::new_with_burst(10, 1000, 100, 2, 0).unwrap();
+        let mut bucket =
+            TokenBucket::new_with_burst(10, 1000, 100, 2, 0).unwrap();
         assert_eq!(burst_reduce(&mut bucket, 10, 0), BucketReduction::Success);
         bucket.last_update = Instant::now() - Duration::from_millis(100);
         assert_eq!(bucket.reduce(1), BucketReduction::Success);
@@ -1486,7 +1619,8 @@ pub(crate) mod tests {
         assert_eq!(bucket.budget(), 200);
         assert_eq!(bucket.burst.as_ref().unwrap().peak.level, 100);
 
-        let mut bucket = TokenBucket::new_with_burst(10, 1000, 100, 2, 0).unwrap();
+        let mut bucket =
+            TokenBucket::new_with_burst(10, 1000, 100, 2, 0).unwrap();
         assert_eq!(
             burst_reduce(&mut bucket, 201, 0),
             BucketReduction::OverConsumption(1.01),
@@ -1515,13 +1649,17 @@ pub(crate) mod tests {
         assert!(TokenBucket::new_with_burst(0, 1000, 100, 1, 0).is_none());
         assert!(TokenBucket::new_with_burst(10, 0, 100, 1, 0).is_none());
         for (rate, seconds) in [(0, 1), (100, 0), (0, 0)] {
-            let mut bucket = TokenBucket::new_with_burst(10, 1000, rate, seconds, 0).unwrap();
+            let mut bucket =
+                TokenBucket::new_with_burst(10, 1000, rate, seconds, 0)
+                    .unwrap();
             let plain = TokenBucket::new(10, 0, 1000).unwrap();
             bucket.last_update = plain.last_update;
             assert_eq!(bucket, plain);
         }
         for (rate, seconds) in [(0, 1), (1, 0)] {
-            let mut bucket = TokenBucket::new_with_burst(1, 1 << 58, rate, seconds, 0).unwrap();
+            let mut bucket =
+                TokenBucket::new_with_burst(1, 1 << 58, rate, seconds, 0)
+                    .unwrap();
             assert_eq!(bucket.reduce(1), BucketReduction::Success);
             assert_eq!(bucket.reduce(1), BucketReduction::Failure);
         }
@@ -1532,12 +1670,15 @@ pub(crate) mod tests {
             (1, u64::MAX, 1, 1),
         ] {
             for recharge in [0, u64::MAX] {
-                let mut bucket =
-                    TokenBucket::new_with_burst(size, refill, rate, seconds, recharge).unwrap();
+                let mut bucket = TokenBucket::new_with_burst(
+                    size, refill, rate, seconds, recharge,
+                )
+                .unwrap();
                 assert_eq!(bucket.capacity(), rate.saturating_mul(seconds));
                 assert_matches!(
                     burst_reduce(&mut bucket, u64::MAX, 0),
-                    BucketReduction::Success | BucketReduction::OverConsumption(_)
+                    BucketReduction::Success
+                        | BucketReduction::OverConsumption(_)
                 );
                 bucket.burst.as_mut().unwrap().refill(u64::MAX);
                 bucket.replenish(u64::MAX);
@@ -1549,8 +1690,10 @@ pub(crate) mod tests {
     fn test_burst_recharge_timing_and_partial_credit() {
         for recharge in [20, 80] {
             for elapsed_ms in [500, 1000, 1500, 10_000, recharge * 1000 - 1] {
-                let mut bucket =
-                    TokenBucket::new_with_burst(5000, 1000, 20_000, 10, recharge).unwrap();
+                let mut bucket = TokenBucket::new_with_burst(
+                    5000, 1000, 20_000, 10, recharge,
+                )
+                .unwrap();
                 let burst = bucket.burst.as_mut().unwrap();
                 burst.sustained.level = 0;
                 burst.credit.as_mut().unwrap().level = 0;
@@ -1560,11 +1703,17 @@ pub(crate) mod tests {
                 );
                 let elapsed = elapsed_ms as f64 / 1000.0;
                 let expected = (5000.0 * elapsed).min(5000.0)
-                    + 195_000.0 * ((elapsed - 1.0) / (recharge as f64 - 1.0)).clamp(0.0, 1.0);
+                    + 195_000.0
+                        * ((elapsed - 1.0) / (recharge as f64 - 1.0))
+                            .clamp(0.0, 1.0);
                 assert!((bucket.budget() as f64 - expected).abs() <= 1.0);
                 assert!(bucket.budget() < bucket.capacity());
                 assert_eq!(
-                    burst_reduce(&mut bucket, 0, recharge * 1000 - elapsed_ms + 1),
+                    burst_reduce(
+                        &mut bucket,
+                        0,
+                        recharge * 1000 - elapsed_ms + 1
+                    ),
                     BucketReduction::Success
                 );
                 assert_eq!(bucket.budget(), 200_000);
@@ -1572,7 +1721,9 @@ pub(crate) mod tests {
                 assert_eq!(burst.sustained.remainder, 0);
                 assert_eq!(burst.credit.as_ref().unwrap().remainder, 0);
             }
-            let mut bucket = TokenBucket::new_with_burst(5000, 1000, 20_000, 10, recharge).unwrap();
+            let mut bucket =
+                TokenBucket::new_with_burst(5000, 1000, 20_000, 10, recharge)
+                    .unwrap();
             let burst = bucket.burst.as_mut().unwrap();
             burst.sustained.level = 0;
             burst.credit.as_mut().unwrap().level = 0;
@@ -1605,12 +1756,20 @@ pub(crate) mod tests {
     #[test]
     fn test_burst_recharge_saturated_requests() {
         for (rate, peak, request) in [(50, 200, 1), (5000, 20_000, 20_000)] {
-            let mut bucket = TokenBucket::new_with_burst(rate, 1000, peak, 10, 20).unwrap();
-            while burst_reduce(&mut bucket, request, 0) == BucketReduction::Success {}
+            let mut bucket =
+                TokenBucket::new_with_burst(rate, 1000, peak, 10, 20).unwrap();
+            while burst_reduce(&mut bucket, request, 0)
+                == BucketReduction::Success
+            {}
             let mut admitted = 0_u64;
-            // Discard the initial burst before measuring steady-state throughput.
+            // Discard the initial burst before measuring steady-state
+            // throughput.
             for probe in 0..5000 {
-                let mut outcome = burst_reduce(&mut bucket, request, REFILL_TIMER_INTERVAL_MS);
+                let mut outcome = burst_reduce(
+                    &mut bucket,
+                    request,
+                    REFILL_TIMER_INTERVAL_MS,
+                );
                 while outcome == BucketReduction::Success {
                     if probe >= 1000 {
                         admitted += request;
@@ -1620,14 +1779,16 @@ pub(crate) mod tests {
                 assert_eq!(outcome, BucketReduction::Failure);
             }
             assert!(admitted.abs_diff(rate * 400) < request);
-            let credit = bucket.burst.as_ref().unwrap().credit.as_ref().unwrap();
+            let credit =
+                bucket.burst.as_ref().unwrap().credit.as_ref().unwrap();
             assert_eq!(credit.level, 0);
         }
     }
 
     #[test]
     fn test_burst_recharge_full_depth_cycles() {
-        let mut bucket = TokenBucket::new_with_burst(5000, 1000, 20_000, 10, 20).unwrap();
+        let mut bucket =
+            TokenBucket::new_with_burst(5000, 1000, 20_000, 10, 20).unwrap();
         assert_eq!(
             burst_reduce(&mut bucket, 200_000, 0),
             BucketReduction::OverConsumption(9.0)
@@ -1647,15 +1808,21 @@ pub(crate) mod tests {
         burst.refill(1);
         assert_eq!(burst.budget(), 200_000);
 
-        // A debt wait is not idle: D-sized attempts every P need not attain D/P.
-        let mut bucket = TokenBucket::new_with_burst(5000, 1000, 20_000, 10, 20).unwrap();
+        // A debt wait is not idle: D-sized attempts every P need not attain
+        // D/P.
+        let mut bucket =
+            TokenBucket::new_with_burst(5000, 1000, 20_000, 10, 20).unwrap();
         let mut outcome = burst_reduce(&mut bucket, 200_000, 0);
         let mut admitted = 0_u64;
         for _ in 0..100 {
             let wait_ms = match outcome {
                 BucketReduction::Failure => REFILL_TIMER_INTERVAL_MS,
-                BucketReduction::OverConsumption(ratio) => (ratio * 1000.0).ceil() as u64,
-                BucketReduction::Success => panic!("Full-depth charge must owe peak debt"),
+                BucketReduction::OverConsumption(ratio) => {
+                    (ratio * 1000.0).ceil() as u64
+                }
+                BucketReduction::Success => {
+                    panic!("Full-depth charge must owe peak debt")
+                }
             };
             let burst = bucket.burst.as_mut().unwrap();
             burst.refill(wait_ms * NANOSEC_IN_ONE_MILLISEC);
@@ -1674,16 +1841,24 @@ pub(crate) mod tests {
         let peak = 200;
         let depth = 2000;
         let recharge = 20;
-        let mut bucket = TokenBucket::new_with_burst(rate, 1000, peak, 10, recharge).unwrap();
+        let mut bucket =
+            TokenBucket::new_with_burst(rate, 1000, peak, 10, recharge)
+                .unwrap();
         let mut admitted = 0_u64;
         let mut elapsed_ms = 0_u64;
         for _ in 0..20 {
             for _ in 0..peak {
-                assert_eq!(burst_reduce(&mut bucket, 1, 0), BucketReduction::Success);
+                assert_eq!(
+                    burst_reduce(&mut bucket, 1, 0),
+                    BucketReduction::Success
+                );
                 admitted += 1;
             }
             while bucket.budget() > 0 {
-                assert_eq!(burst_reduce(&mut bucket, 1, 5), BucketReduction::Success);
+                assert_eq!(
+                    burst_reduce(&mut bucket, 1, 5),
+                    BucketReduction::Success
+                );
                 admitted += 1;
                 elapsed_ms += 5;
             }
@@ -1695,15 +1870,16 @@ pub(crate) mod tests {
             assert_eq!(bucket.budget(), depth);
         }
         let average = admitted as f64 * 1000.0 / elapsed_ms as f64;
-        let bound =
-            (peak * (depth - rate)) as f64 / (depth - peak + recharge * (peak - rate)) as f64;
+        let bound = (peak * (depth - rate)) as f64
+            / (depth - peak + recharge * (peak - rate)) as f64;
         assert!(average <= bound);
         assert!(average > bound * 0.995);
     }
 
     #[test]
     fn test_burst_recharge_atomic_admission() {
-        let mut bucket = TokenBucket::new_with_burst(10, 1000, 100, 2, 5).unwrap();
+        let mut bucket =
+            TokenBucket::new_with_burst(10, 1000, 100, 2, 5).unwrap();
         for (base, credit, peak, tokens) in [
             (10, 190, 0, 1),
             (0, 0, 100, 1),
@@ -1749,7 +1925,8 @@ pub(crate) mod tests {
 
     #[test]
     fn test_burst_recharge_debt_and_credit_first_refund() {
-        let mut bucket = TokenBucket::new_with_burst(10, 1000, 100, 2, 5).unwrap();
+        let mut bucket =
+            TokenBucket::new_with_burst(10, 1000, 100, 2, 5).unwrap();
         assert_eq!(
             burst_reduce(&mut bucket, 400, 0),
             BucketReduction::OverConsumption(20.0)
@@ -1789,7 +1966,8 @@ pub(crate) mod tests {
 
     #[test]
     fn test_burst_recharge_starved_transition() {
-        let mut bucket = TokenBucket::new_with_burst(10, 1000, 100, 2, 5).unwrap();
+        let mut bucket =
+            TokenBucket::new_with_burst(10, 1000, 100, 2, 5).unwrap();
         let burst = bucket.burst.as_mut().unwrap();
         burst.sustained.level = 0;
         burst.credit.as_mut().unwrap().level = 0;
@@ -1821,7 +1999,9 @@ pub(crate) mod tests {
     #[test]
     fn test_burst_recharge_constructor_edges() {
         for recharge in [0, 1] {
-            let bucket = TokenBucket::new_with_burst(10, 1000, 100, 2, recharge).unwrap();
+            let bucket =
+                TokenBucket::new_with_burst(10, 1000, 100, 2, recharge)
+                    .unwrap();
             assert!(bucket.burst.as_ref().unwrap().credit.is_none());
             assert_eq!(bucket.budget(), 200);
         }
@@ -1831,8 +2011,14 @@ pub(crate) mod tests {
         assert!(bucket.burst.as_ref().unwrap().credit.is_none());
         assert_eq!(bucket.budget(), 10);
 
-        let mut bucket =
-            TokenBucket::new_with_burst(2_000_000_001, 4_000_000_000_000, 1, 10, 2).unwrap();
+        let mut bucket = TokenBucket::new_with_burst(
+            2_000_000_001,
+            4_000_000_000_000,
+            1,
+            10,
+            2,
+        )
+        .unwrap();
         let burst = bucket.burst.as_mut().unwrap();
         burst.sustained.level = 0;
         burst.credit.as_mut().unwrap().level = 0;
@@ -1844,15 +2030,20 @@ pub(crate) mod tests {
 
     #[test]
     fn test_burst_recharge_queued_peak_debt() {
-        let mut bucket = TokenBucket::new_with_burst(512, 1000, 1024, 4, 2).unwrap();
+        let mut bucket =
+            TokenBucket::new_with_burst(512, 1000, 1024, 4, 2).unwrap();
         let mut outcome = burst_reduce(&mut bucket, 4096, 0);
         let mut elapsed_ms = 0_u64;
         let mut admitted = 0_u64;
         while admitted < 4096 * 100 {
             let wait_ms = match outcome {
                 BucketReduction::Failure => REFILL_TIMER_INTERVAL_MS,
-                BucketReduction::OverConsumption(ratio) => (ratio * 1000.0).ceil() as u64,
-                BucketReduction::Success => panic!("Full-depth charge must owe peak debt"),
+                BucketReduction::OverConsumption(ratio) => {
+                    (ratio * 1000.0).ceil() as u64
+                }
+                BucketReduction::Success => {
+                    panic!("Full-depth charge must owe peak debt")
+                }
             };
             let burst = bucket.burst.as_mut().unwrap();
             assert_eq!(burst.starved_ns, Some(u64::MAX));
@@ -1870,7 +2061,8 @@ pub(crate) mod tests {
 
     #[test]
     fn test_burst_recharge_idle_after_debt_timer() {
-        let mut bucket = TokenBucket::new_with_burst(10, 1000, 100, 2, 5).unwrap();
+        let mut bucket =
+            TokenBucket::new_with_burst(10, 1000, 100, 2, 5).unwrap();
         assert_eq!(
             burst_reduce(&mut bucket, 200, 0),
             BucketReduction::OverConsumption(1.0)
@@ -1887,7 +2079,8 @@ pub(crate) mod tests {
 
     #[test]
     fn test_burst_recharge_failing_retry_within_grace() {
-        let mut bucket = TokenBucket::new_with_burst(10, 1000, 100, 2, 5).unwrap();
+        let mut bucket =
+            TokenBucket::new_with_burst(10, 1000, 100, 2, 5).unwrap();
         let burst = bucket.burst.as_mut().unwrap();
         burst.sustained.level = 0;
         burst.credit.as_mut().unwrap().level = 0;
@@ -1895,7 +2088,10 @@ pub(crate) mod tests {
         let burst = bucket.burst.as_mut().unwrap();
         burst.refill(100_000_000);
         burst.starved_ns = Some(100_000_000);
-        assert_eq!(burst_reduce(&mut bucket, 100, 50), BucketReduction::Failure);
+        assert_eq!(
+            burst_reduce(&mut bucket, 100, 50),
+            BucketReduction::Failure
+        );
         let burst = bucket.burst.as_mut().unwrap();
         assert_eq!(burst.starved_ns, Some(u64::MAX));
         burst.refill(10_000_000_000);
@@ -1910,10 +2106,14 @@ pub(crate) mod tests {
 
     #[test]
     fn test_burst_recharge_fractional_starved_transition() {
-        let mut bucket = TokenBucket::new_with_burst(3, 1000, 10, 1, 2).unwrap();
+        let mut bucket =
+            TokenBucket::new_with_burst(3, 1000, 10, 1, 2).unwrap();
         assert_eq!(burst_reduce(&mut bucket, 10, 0), BucketReduction::Success);
         assert_eq!(burst_reduce(&mut bucket, 10, 0), BucketReduction::Failure);
-        assert_eq!(burst_reduce(&mut bucket, 1, 1500), BucketReduction::Success);
+        assert_eq!(
+            burst_reduce(&mut bucket, 1, 1500),
+            BucketReduction::Success
+        );
         let burst = bucket.burst.as_ref().unwrap();
         assert_eq!(burst.starved_ns, None);
         assert_eq!(burst.budget(), 3);
@@ -1929,10 +2129,14 @@ pub(crate) mod tests {
     #[test]
     fn test_rate_limiter_recharge_timer_ends_starvation() {
         let bucket = TokenBucket::new_with_burst(10, 1000, 100, 2, 5).unwrap();
-        let mut limiter = RateLimiter::from_buckets(Some(bucket.clone()), Some(bucket)).unwrap();
+        let mut limiter =
+            RateLimiter::from_buckets(Some(bucket.clone()), Some(bucket))
+                .unwrap();
         {
             let guard = limiter.inner.get_mut().unwrap();
-            for bucket in [&mut guard.bandwidth, &mut guard.ops].into_iter().flatten() {
+            for bucket in
+                [&mut guard.bandwidth, &mut guard.ops].into_iter().flatten()
+            {
                 let burst = bucket.burst.as_mut().unwrap();
                 burst.sustained.level = 0;
                 burst.credit.as_mut().unwrap().level = 0;
@@ -1949,7 +2153,9 @@ pub(crate) mod tests {
         limiter.event_handler().unwrap();
         assert!(!limiter.is_blocked());
         let guard = limiter.inner.get_mut().unwrap();
-        for bucket in [&mut guard.bandwidth, &mut guard.ops].into_iter().flatten() {
+        for bucket in
+            [&mut guard.bandwidth, &mut guard.ops].into_iter().flatten()
+        {
             let burst = bucket.burst.as_mut().unwrap();
             assert_eq!(burst.starved_ns, Some(100_000_000));
             assert_eq!(burst.credit.as_ref().unwrap().level, 0);

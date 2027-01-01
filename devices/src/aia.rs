@@ -3,20 +3,28 @@
 //
 // SPDX-License-Identifier: Apache-2.0 AND BSD-3-Clause
 
-use std::sync::{Arc, Mutex};
-use std::{io, result};
+use std::io;
+use std::result;
+use std::sync::Arc;
+use std::sync::Mutex;
 
 use arch::layout;
-use hypervisor::arch::riscv64::aia::{Vaia, VaiaConfig};
-use vm_device::interrupt::{
-    InterruptIndex, InterruptManager, InterruptSourceConfig, InterruptSourceGroup,
-    LegacyIrqSourceConfig, MsiIrqGroupConfig,
-};
+use hypervisor::arch::riscv64::aia::Vaia;
+use hypervisor::arch::riscv64::aia::VaiaConfig;
+use vm_device::interrupt::InterruptIndex;
+use vm_device::interrupt::InterruptManager;
+use vm_device::interrupt::InterruptSourceConfig;
+use vm_device::interrupt::InterruptSourceGroup;
+use vm_device::interrupt::LegacyIrqSourceConfig;
+use vm_device::interrupt::MsiIrqGroupConfig;
 use vm_memory::address::Address;
-use vm_migration::{Migratable, Pausable, Snapshottable};
+use vm_migration::Migratable;
+use vm_migration::Pausable;
+use vm_migration::Snapshottable;
 use vmm_sys_util::eventfd::EventFd;
 
-use super::interrupt_controller::{Error, InterruptController};
+use super::interrupt_controller::Error;
+use super::interrupt_controller::InterruptController;
 
 type Result<T> = result::Result<T, Error>;
 
@@ -26,9 +34,9 @@ pub const IRQ_LEGACY_COUNT: usize = 32;
 // TODO: AIA snapshotting is not yet completed.
 pub const _AIA_SNAPSHOT_ID: &str = "";
 
-// Aia (Advance Interrupt Architecture) struct provides all the functionality of a
-// AIA device. It wraps a hypervisor-emulated AIA device (Vaia) provided by the
-// `hypervisor` crate.
+// Aia (Advance Interrupt Architecture) struct provides all the functionality of
+// a AIA device. It wraps a hypervisor-emulated AIA device (Vaia) provided by
+// the `hypervisor` crate.
 // Aia struct also implements InterruptController to provide interrupt delivery
 // service.
 pub struct Aia {
@@ -41,7 +49,9 @@ impl Aia {
     #[expect(clippy::needless_pass_by_value)]
     pub fn new(
         vcpu_count: u32,
-        interrupt_manager: Arc<dyn InterruptManager<GroupConfig = MsiIrqGroupConfig>>,
+        interrupt_manager: Arc<
+            dyn InterruptManager<GroupConfig = MsiIrqGroupConfig>,
+        >,
         vm: Arc<dyn hypervisor::Vm>,
     ) -> Result<Aia> {
         let interrupt_source_group = interrupt_manager

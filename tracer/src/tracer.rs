@@ -9,10 +9,13 @@ use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::Write;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use std::time::Instant;
 
 use log::warn;
 use serde::Serialize;
@@ -36,7 +39,8 @@ impl Tracer {
     fn end(&self) {
         let end = Instant::now();
         // SAFETY: FFI call
-        let path = format!("cloud-hypervisor-{}.trace", unsafe { libc::getpid() });
+        let path =
+            format!("cloud-hypervisor-{}.trace", unsafe { libc::getpid() });
         let mut file = File::create(&path).unwrap();
 
         #[derive(Serialize)]
@@ -112,8 +116,10 @@ struct TraceEvent {
 
 pub fn trace_point_log(event: &'static str) {
     let trace_event = TraceEvent {
-        // SAFETY: start has been initialised as part of initialising the value of TRACER
-        timestamp: Instant::now().duration_since(unsafe { TRACER.get().unwrap().start }),
+        // SAFETY: start has been initialised as part of initialising the value
+        // of TRACER
+        timestamp: Instant::now()
+            .duration_since(unsafe { TRACER.get().unwrap().start }),
         event,
         end_timestamp: None,
         // SAFETY: thread_depth accesses current thread only specific data
@@ -132,7 +138,8 @@ pub struct TraceBlock {
 
 impl TraceBlock {
     pub fn new(event: &'static str) -> Self {
-        // SAFETY: increase_thread_depth accesses current thread only specific data
+        // SAFETY: increase_thread_depth accesses current thread only specific
+        // data
         unsafe {
             TRACER.get_mut().unwrap().increase_thread_depth();
         }
@@ -145,16 +152,19 @@ impl TraceBlock {
 
 impl Drop for TraceBlock {
     fn drop(&mut self) {
-        // SAFETY: start has been initialised as part of initialising the value of TRACER
+        // SAFETY: start has been initialised as part of initialising the value
+        // of TRACER
         let start = unsafe { TRACER.get().unwrap().start };
         let trace_event = TraceEvent {
             timestamp: self.start.duration_since(start),
             event: self.event,
             end_timestamp: Some(Instant::now().duration_since(start)),
-            // SAFETY: thread_depth() returns a number local to the current thread
+            // SAFETY: thread_depth() returns a number local to the current
+            // thread
             depth: unsafe { TRACER.get().unwrap().thread_depth() },
         };
-        // SAFETY: add_event and decrease_thread_depth access current thread only specific data
+        // SAFETY: add_event and decrease_thread_depth access current thread
+        // only specific data
         unsafe {
             TRACER.get_mut().unwrap().add_event(trace_event);
             TRACER.get_mut().unwrap().decrease_thread_depth();

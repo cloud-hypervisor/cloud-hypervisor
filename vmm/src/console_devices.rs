@@ -10,24 +10,37 @@
 // SPDX-License-Identifier: Apache-2.0 AND BSD-3-Clause
 //
 
-use std::fs::{File, OpenOptions, read_link};
+use std::fs::File;
+use std::fs::OpenOptions;
+use std::fs::read_link;
+use std::io;
 use std::io::IsTerminal;
 use std::mem::zeroed;
-use std::net::{SocketAddr, TcpListener};
-use std::os::fd::{AsRawFd, FromRawFd, RawFd};
+use std::net::SocketAddr;
+use std::net::TcpListener;
+use std::os::fd::AsRawFd;
+use std::os::fd::FromRawFd;
+use std::os::fd::RawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
+use std::result;
 use std::sync::Arc;
-use std::{io, result};
 
-use libc::{TCSANOW, cfmakeraw, isatty, tcgetattr, tcsetattr, termios};
+use libc::TCSANOW;
+use libc::cfmakeraw;
+use libc::isatty;
+use libc::tcgetattr;
+use libc::tcsetattr;
+use libc::termios;
 use thiserror::Error;
 use vmm_sys_util::errno;
 
 use crate::Vmm;
-use crate::locked_unix_listener::{LockedUnixListener, LockedUnixListenerError};
+use crate::locked_unix_listener::LockedUnixListener;
+use crate::locked_unix_listener::LockedUnixListenerError;
 use crate::sigwinch_listener::listen_for_sigwinch_on_tty;
-use crate::vm_config::{ConsoleOutput, TcpConsoleConfig};
+use crate::vm_config::ConsoleOutput;
+use crate::vm_config::TcpConsoleConfig;
 
 const TIOCSPTLCK: libc::c_int = 0x4004_5431;
 const TIOCGPTPEER: libc::c_int = 0x5441;
@@ -60,11 +73,15 @@ pub enum ConsoleDeviceError {
     NoSocketOptionSupportForConsoleDevice,
 
     /// The serial socket is already in use by another running instance
-    #[error("Serial socket {0:?} is already in use by another running instance")]
+    #[error(
+        "Serial socket {0:?} is already in use by another running instance"
+    )]
     SerialSocketInUse(PathBuf),
 
     /// The console socket is already in use by another running instance
-    #[error("Console socket {0:?} is already in use by another running instance")]
+    #[error(
+        "Console socket {0:?} is already in use by another running instance"
+    )]
     ConsoleSocketInUse(PathBuf),
 
     #[error("TCP console address {0} is not loopback")]
@@ -155,8 +172,8 @@ fn modify_mode<F: FnOnce(&mut termios)>(
         return Ok(());
     }
 
-    // SAFETY: The following pair are safe because termios gets totally overwritten by tcgetattr
-    // and we check the return result.
+    // SAFETY: The following pair are safe because termios gets totally
+    // overwritten by tcgetattr and we check the return result.
     let mut termios: termios = unsafe { zeroed() };
     // SAFETY: see above
     let ret = unsafe { tcgetattr(fd, &raw mut termios) };
@@ -168,8 +185,8 @@ fn modify_mode<F: FnOnce(&mut termios)>(
     }
 
     f(&mut termios);
-    // SAFETY: Safe because the syscall will only read the extent of termios and we check
-    // the return result.
+    // SAFETY: Safe because the syscall will only read the extent of termios and
+    // we check the return result.
     let ret = unsafe { tcsetattr(fd, TCSANOW, &raw const termios) };
     if ret < 0 {
         return errno::errno_result();
@@ -184,7 +201,8 @@ fn set_raw_mode(
 ) -> ConsoleDeviceResult<()> {
     modify_mode(
         f.as_raw_fd(),
-        // SAFETY: FFI call. Variable t is guaranteed to be a valid termios from modify_mode.
+        // SAFETY: FFI call. Variable t is guaranteed to be a valid termios
+        // from modify_mode.
         |t| unsafe { cfmakeraw(t) },
         original_termios_opt,
     )
@@ -263,14 +281,17 @@ fn create_console_transport(
 ) -> ConsoleDeviceResult<ConsoleTransport> {
     match output {
         ConsoleOutput::File { file: path } => {
-            let file = File::create(&*path).map_err(|e| ConsoleDeviceError::CreateConsoleFile {
-                path: path.clone(),
-                source: e,
+            let file = File::create(&*path).map_err(|e| {
+                ConsoleDeviceError::CreateConsoleFile {
+                    path: path.clone(),
+                    source: e,
+                }
             })?;
             Ok(ConsoleTransport::File(Arc::new(file)))
         }
         ConsoleOutput::Pty { file } => {
-            let (main_fd, sub_fd, path) = create_pty().map_err(ConsoleDeviceError::CreatePty)?;
+            let (main_fd, sub_fd, path) =
+                create_pty().map_err(ConsoleDeviceError::CreatePty)?;
             set_raw_mode(&sub_fd.as_raw_fd(), original_termios_opt)?;
             *file = Some(path);
             if matches!(kind, ConsoleDeviceKind::Console) {
@@ -286,10 +307,15 @@ fn create_console_transport(
             // or reboot does not close FD 1 and allow it to be reused.
             let stdout = dup_stdout().map_err(ConsoleDeviceError::DupFd)?;
 
-            if matches!(kind, ConsoleDeviceKind::Console) && stdout.is_terminal() {
+            if matches!(kind, ConsoleDeviceKind::Console)
+                && stdout.is_terminal()
+            {
                 vmm.console_resize_pipe = Some(Arc::new(
-                    listen_for_sigwinch_on_tty(stdout.try_clone().unwrap(), &vmm.seccomp_action)
-                        .map_err(ConsoleDeviceError::StartSigwinchListener)?,
+                    listen_for_sigwinch_on_tty(
+                        stdout.try_clone().unwrap(),
+                        &vmm.seccomp_action,
+                    )
+                    .map_err(ConsoleDeviceError::StartSigwinchListener)?,
                 ));
             }
 
@@ -301,8 +327,12 @@ fn create_console_transport(
             socket: socket_path,
         } => {
             let stored = match kind {
-                ConsoleDeviceKind::Console => vmm.console_socket_listener.as_ref(),
-                ConsoleDeviceKind::Serial => vmm.serial_socket_listener.as_ref(),
+                ConsoleDeviceKind::Console => {
+                    vmm.console_socket_listener.as_ref()
+                }
+                ConsoleDeviceKind::Serial => {
+                    vmm.serial_socket_listener.as_ref()
+                }
                 #[cfg(target_arch = "x86_64")]
                 ConsoleDeviceKind::Debug => {
                     return Err(ConsoleDeviceError::NoSocketOptionSupportForConsoleDevice);
@@ -313,15 +343,22 @@ fn create_console_transport(
             {
                 Ok(ConsoleTransport::Socket(Arc::clone(listener)))
             } else {
-                let listener = LockedUnixListener::bind(socket_path).map_err(|e| match e {
-                    LockedUnixListenerError::InUse(path) => match kind {
-                        ConsoleDeviceKind::Console => ConsoleDeviceError::ConsoleSocketInUse(path),
-                        _ => ConsoleDeviceError::SerialSocketInUse(path),
+                let listener = LockedUnixListener::bind(socket_path).map_err(
+                    |e| match e {
+                        LockedUnixListenerError::InUse(path) => match kind {
+                            ConsoleDeviceKind::Console => {
+                                ConsoleDeviceError::ConsoleSocketInUse(path)
+                            }
+                            _ => ConsoleDeviceError::SerialSocketInUse(path),
+                        },
+                        LockedUnixListenerError::Io { path, source } => {
+                            ConsoleDeviceError::BindConsoleSocket {
+                                path,
+                                source,
+                            }
+                        }
                     },
-                    LockedUnixListenerError::Io { path, source } => {
-                        ConsoleDeviceError::BindConsoleSocket { path, source }
-                    }
-                })?;
+                )?;
                 Ok(ConsoleTransport::Socket(Arc::new(listener)))
             }
         }
@@ -338,7 +375,9 @@ fn create_console_transport(
         }
         ConsoleOutput::Null => Ok(ConsoleTransport::Null),
         ConsoleOutput::Off => Ok(ConsoleTransport::Off),
-        ConsoleOutput::Tee { .. } => Err(ConsoleDeviceError::UnsupportedTeeOutput(output.clone())),
+        ConsoleOutput::Tee { .. } => {
+            Err(ConsoleDeviceError::UnsupportedTeeOutput(output.clone()))
+        }
     }
 }
 
@@ -351,10 +390,14 @@ fn create_console_transport_with_tee(
     if let ConsoleOutput::Tee { tee } = output {
         let [first, second] = tee.as_mut();
         if matches!(first, ConsoleOutput::Off | ConsoleOutput::Tee { .. }) {
-            return Err(ConsoleDeviceError::UnsupportedTeeOutput(first.clone()));
+            return Err(ConsoleDeviceError::UnsupportedTeeOutput(
+                first.clone(),
+            ));
         }
         let ConsoleOutput::File { file: tee_path } = second else {
-            return Err(ConsoleDeviceError::UnsupportedTeeOutput(second.clone()));
+            return Err(ConsoleDeviceError::UnsupportedTeeOutput(
+                second.clone(),
+            ));
         };
         let tee_file = File::create(tee_path.as_path()).map_err(|e| {
             ConsoleDeviceError::CreateConsoleFile {
@@ -362,15 +405,19 @@ fn create_console_transport_with_tee(
                 source: e,
             }
         })?;
-        let primary = create_console_transport(first, kind, vmm, original_termios_opt)?;
+        let primary =
+            create_console_transport(first, kind, vmm, original_termios_opt)?;
         return Ok((primary, Some(Arc::new(tee_file))));
     }
 
-    let primary = create_console_transport(output, kind, vmm, original_termios_opt)?;
+    let primary =
+        create_console_transport(output, kind, vmm, original_termios_opt)?;
     Ok((primary, None))
 }
 
-pub(crate) fn pre_create_console_devices(vmm: &mut Vmm) -> ConsoleDeviceResult<ConsoleInfo> {
+pub(crate) fn pre_create_console_devices(
+    vmm: &mut Vmm,
+) -> ConsoleDeviceResult<ConsoleInfo> {
     // Drop the previous VM's console handles. The VMM serial socket listener
     // remains available for reuse across reboot and shutdown followed by boot.
     vmm.console_info = None;
@@ -472,7 +519,8 @@ mod tests {
             address: "127.0.0.1:0".parse().unwrap(),
             server: true,
         };
-        let ConsoleTransport::TcpListen(listener) = tcp_console_transport(&tcp, None).unwrap()
+        let ConsoleTransport::TcpListen(listener) =
+            tcp_console_transport(&tcp, None).unwrap()
         else {
             panic!("Expected TCP listener");
         };

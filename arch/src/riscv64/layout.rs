@@ -67,7 +67,8 @@ pub const APLIC_SIZE: u64 = 0x4000;
 pub const IMSIC_START: GuestAddress = GuestAddress(0x0400_0000);
 pub const IMSIC_SIZE: u64 = 0x1000;
 
-/// Below this address will reside the AIA, above this address will reside the MMIO devices.
+/// Below this address will reside the AIA, above this address will reside the
+/// MMIO devices.
 const MAPPED_IO_START: GuestAddress = GuestAddress(0x0800_0000);
 
 /// Space 0x0800_0000 ~ 0x1000_0000 is reserved for legacy devices.
@@ -77,7 +78,8 @@ pub const LEGACY_SERIAL_MAPPED_IO_START: GuestAddress = MAPPED_IO_START;
 pub const MEM_PCI_IO_START: GuestAddress = GuestAddress(0x0905_0000);
 pub const MEM_PCI_IO_SIZE: u64 = 0x1_0000;
 
-/// Starting from 0x1000_0000 (256MiB) to 0x3000_0000 (768MiB) is used for PCIE MMIO
+/// Starting from 0x1000_0000 (256MiB) to 0x3000_0000 (768MiB) is used for PCIE
+/// MMIO
 pub const MEM_32BIT_DEVICES_START: GuestAddress = GuestAddress(0x1000_0000);
 pub const MEM_32BIT_DEVICES_SIZE: u64 = 0x2000_0000;
 

@@ -84,7 +84,8 @@ pub const HIGH_RAM_START: GuestAddress = GuestAddress(0x100000);
 
 // ** 32-bit reserved area (start: 3GiB, length: 896MiB) **
 pub const MEM_32BIT_RESERVED_START: GuestAddress = GuestAddress(0xc000_0000);
-pub const MEM_32BIT_RESERVED_SIZE: u64 = PCI_MMCONFIG_SIZE + MEM_32BIT_DEVICES_SIZE;
+pub const MEM_32BIT_RESERVED_SIZE: u64 =
+    PCI_MMCONFIG_SIZE + MEM_32BIT_DEVICES_SIZE;
 
 // == Fixed constants within the "32-bit reserved" range ==
 
@@ -100,11 +101,13 @@ pub const PCI_MMCONFIG_SIZE: u64 = 256 << 20;
 pub const PCI_MMIO_CONFIG_SIZE_PER_SEGMENT: u64 = 4096 * 256;
 
 // TSS is 3 pages after the PCI MMCONFIG space
-pub const KVM_TSS_START: GuestAddress = GuestAddress(PCI_MMCONFIG_START.0 + PCI_MMCONFIG_SIZE);
+pub const KVM_TSS_START: GuestAddress =
+    GuestAddress(PCI_MMCONFIG_START.0 + PCI_MMCONFIG_SIZE);
 pub const KVM_TSS_SIZE: u64 = (3 * 4) << 10;
 
 // Identity map is a one page region after the TSS
-pub const KVM_IDENTITY_MAP_START: GuestAddress = GuestAddress(KVM_TSS_START.0 + KVM_TSS_SIZE);
+pub const KVM_IDENTITY_MAP_START: GuestAddress =
+    GuestAddress(KVM_TSS_START.0 + KVM_TSS_SIZE);
 pub const KVM_IDENTITY_MAP_SIZE: u64 = 4 << 10;
 
 /// TPM Address Range
@@ -125,7 +128,8 @@ pub const APIC_START: GuestAddress = GuestAddress(0xfee0_0000);
 pub const RAM_64BIT_START: GuestAddress = GuestAddress(0x1_0000_0000);
 
 // ** AMD HyperTransport range (start: 1012GiB, length: 12GiB) **
-pub const AMD_HYPER_TRANSPORT_HOLE_START: GuestAddress = GuestAddress(0xfd_0000_0000);
+pub const AMD_HYPER_TRANSPORT_HOLE_START: GuestAddress =
+    GuestAddress(0xfd_0000_0000);
 pub const AMD_HYPER_TRANSPORT_HOLE_SIZE: u64 = 0x3_0000_0000;
 
 // ** PCI I/O range (start: 0x1000, end: 0xffff) **

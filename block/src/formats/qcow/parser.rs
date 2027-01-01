@@ -4,36 +4,52 @@
 //
 // SPDX-License-Identifier: Apache-2.0 AND BSD-3-Clause
 
-use std::cmp::{max, min};
-use std::fmt::{Debug, Formatter, Result as FmtResult};
-use std::fs::{OpenOptions, read_link};
+use std::cmp::max;
+use std::cmp::min;
+use std::fmt::Debug;
+use std::fmt::Formatter;
+use std::fmt::Result as FmtResult;
+use std::fs::OpenOptions;
+use std::fs::read_link;
+use std::io;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{FileExt, OpenOptionsExt};
+use std::os::unix::fs::FileExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
-use std::{io, result, str};
+use std::result;
+use std::str;
 
 use log::warn;
 use thiserror::Error;
 
-pub use super::header::{
-    BackingFileConfig, CompressionType, ImageType, IncompatFeatures, MissingFeatureError,
-    QcowHeader,
-};
-use super::header::{
-    MAX_CLUSTER_BITS, MAX_QCOW_FILE_SIZE, MAX_RAM_POINTER_TABLE_SIZE, MIN_CLUSTER_BITS, QCOW_MAGIC,
-    offset_is_cluster_boundary,
-};
+pub use super::header::BackingFileConfig;
+pub use super::header::CompressionType;
+pub use super::header::ImageType;
+pub use super::header::IncompatFeatures;
+use super::header::MAX_CLUSTER_BITS;
+use super::header::MAX_QCOW_FILE_SIZE;
+use super::header::MAX_RAM_POINTER_TABLE_SIZE;
+use super::header::MIN_CLUSTER_BITS;
+pub use super::header::MissingFeatureError;
+use super::header::QCOW_MAGIC;
+pub use super::header::QcowHeader;
+use super::header::offset_is_cluster_boundary;
+use super::metadata;
 use super::qcow_raw_file::QcowRawFile;
+use super::refcount;
 use super::refcount::RefCount;
+use super::util::L1_TABLE_OFFSET_MASK;
 pub(crate) use super::util::MAX_NESTING_DEPTH;
-use super::util::{
-    L1_TABLE_OFFSET_MASK, compressed_cluster_range_is_valid, l2_entry_compressed_cluster_layout,
-    l2_entry_is_compressed, l2_entry_std_cluster_addr,
-};
-use super::vec_cache::{CacheMap, VecCache};
-use super::{metadata, refcount};
+use super::util::compressed_cluster_range_is_valid;
+use super::util::l2_entry_compressed_cluster_layout;
+use super::util::l2_entry_is_compressed;
+use super::util::l2_entry_std_cluster_addr;
+use super::vec_cache::CacheMap;
+use super::vec_cache::VecCache;
 use crate::aligned_file::AlignedFile;
-use crate::error::{BlockError, BlockErrorKind, BlockResult};
+use crate::error::BlockError;
+use crate::error::BlockErrorKind;
+use crate::error::BlockResult;
 use crate::query_device_size;
 
 #[derive(Debug, Error)]
@@ -48,7 +64,9 @@ pub enum Error {
         "Backing file name at offset {0:#x} length {1:#x} lies outside first cluster of {2:#x}"
     )]
     BackingFileOutsideFirstCluster(u64, u32, u64),
-    #[error("Backing file name at offset {0:#x} length {1:#x} overlaps header of size {2:#x}")]
+    #[error(
+        "Backing file name at offset {0:#x} length {1:#x} overlaps header of size {2:#x}"
+    )]
     BackingFileOverlapsHeader(u64, u32, u32),
     #[error("Backing file size {0:#x} with zero offset")]
     BackingFileSizeWithoutOffset(u32),
@@ -58,7 +76,9 @@ pub enum Error {
     BackingFilesDisabled,
     #[error("Failed to clone backing file")]
     CloneBackingFile(#[source] io::Error),
-    #[error("Image is marked corrupt and can only be opened with --disk readonly=on")]
+    #[error(
+        "Image is marked corrupt and can only be opened with --disk readonly=on"
+    )]
     CorruptImage,
     #[error("File larger than max of {MAX_QCOW_FILE_SIZE}: {0}")]
     FileTooBig(u64),
@@ -130,9 +150,13 @@ pub enum Error {
     UnsupportedCryptMethod(u32),
     #[error("Unsupported qcow2 feature(s)")]
     UnsupportedFeature(#[source] MissingFeatureError),
-    #[error("Unsupported refcount order {0}, the maximum is 6 (64-bit refcounts)")]
+    #[error(
+        "Unsupported refcount order {0}, the maximum is 6 (64-bit refcounts)"
+    )]
     UnsupportedRefcountOrder(u32),
-    #[error("Images with internal snapshots can only be opened with --disk readonly=on")]
+    #[error(
+        "Images with internal snapshots can only be opened with --disk readonly=on"
+    )]
     UnsupportedSnapshots,
     #[error("Unsupported version: {0}")]
     UnsupportedVersion(u32),
@@ -211,17 +235,23 @@ impl BackingFile {
             }
             ImageType::Qcow2 => {
                 let (inner, nested_backing, _sparse) =
-                    parse_qcow(raw_file, max_nesting_depth - 1, sparse).map_err(|e| {
-                        let kind = e.kind();
-                        let source = e
-                            .into_source()
-                            .and_then(|s| s.downcast::<Error>().ok())
-                            .map(|qcow_err| Error::BackingFileOpen(config.path.clone(), qcow_err));
-                        match source {
-                            Some(err) => BlockError::new(kind, err),
-                            None => BlockError::from_kind(kind),
-                        }
-                    })?;
+                    parse_qcow(raw_file, max_nesting_depth - 1, sparse)
+                        .map_err(|e| {
+                            let kind = e.kind();
+                            let source = e
+                                .into_source()
+                                .and_then(|s| s.downcast::<Error>().ok())
+                                .map(|qcow_err| {
+                                    Error::BackingFileOpen(
+                                        config.path.clone(),
+                                        qcow_err,
+                                    )
+                                });
+                            match source {
+                                Some(err) => BlockError::new(kind, err),
+                                None => BlockError::from_kind(kind),
+                            }
+                        })?;
                 let size = inner.header.size;
                 (
                     BackingKind::Qcow {
@@ -321,11 +351,13 @@ pub(crate) fn parse_qcow(
     let backing_file_config = header.backing_file.as_ref().map(|config| {
         let mut config = config.clone();
         if !Path::new(&config.path).is_absolute()
-            && let Ok(disk_path) = read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))
+            && let Ok(disk_path) =
+                read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))
             && disk_path.exists()
             && let Some(parent) = disk_path.parent()
         {
-            config.path = parent.join(&config.path).to_string_lossy().into_owned();
+            config.path =
+                parent.join(&config.path).to_string_lossy().into_owned();
         }
         config
     });
@@ -338,12 +370,13 @@ pub(crate) fn parse_qcow(
     )?;
 
     // Validate refcount order to be 0..6
-    let refcount_bits: u64 = 0x01u64.checked_shl(header.refcount_order).ok_or_else(|| {
-        BlockError::new(
-            BlockErrorKind::UnsupportedFeature,
-            Error::UnsupportedRefcountOrder(header.refcount_order),
-        )
-    })?;
+    let refcount_bits: u64 =
+        0x01u64.checked_shl(header.refcount_order).ok_or_else(|| {
+            BlockError::new(
+                BlockErrorKind::UnsupportedFeature,
+                Error::UnsupportedRefcountOrder(header.refcount_order),
+            )
+        })?;
     if refcount_bits > 64 {
         return Err(BlockError::new(
             BlockErrorKind::UnsupportedFeature,
@@ -362,9 +395,13 @@ pub(crate) fn parse_qcow(
         .map_err(|e| BlockError::new(BlockErrorKind::CorruptImage, e))?;
     offset_is_cluster_boundary(header.snapshots_offset, header.cluster_bits)
         .map_err(|e| BlockError::new(BlockErrorKind::CorruptImage, e))?;
-    // refcount table must be a cluster boundary, and within the file's virtual or actual size.
-    offset_is_cluster_boundary(header.refcount_table_offset, header.cluster_bits)
-        .map_err(|e| BlockError::new(BlockErrorKind::CorruptImage, e))?;
+    // refcount table must be a cluster boundary, and within the file's virtual
+    // or actual size.
+    offset_is_cluster_boundary(
+        header.refcount_table_offset,
+        header.cluster_bits,
+    )
+    .map_err(|e| BlockError::new(BlockErrorKind::CorruptImage, e))?;
     if !super::metadata::metadata_tables_are_disjoint(&header) {
         return Err(BlockError::new(
             BlockErrorKind::CorruptImage,
@@ -374,7 +411,8 @@ pub(crate) fn parse_qcow(
     let (l1_clusters, refcount_clusters) = header
         .validate_table_geometry(header.size, header.l1_size)
         .map_err(|e| BlockError::new(BlockErrorKind::InvalidFormat, e))?;
-    // Check that the given header doesn't have a suspiciously sized refcount table.
+    // Check that the given header doesn't have a suspiciously sized refcount
+    // table.
     if u64::from(header.refcount_table_clusters) > 2 * refcount_clusters {
         return Err(BlockError::new(
             BlockErrorKind::CorruptImage,
@@ -384,8 +422,9 @@ pub(crate) fn parse_qcow(
             },
         ));
     }
-    let declared_table_entries =
-        u64::from(header.refcount_table_clusters) * cluster_size / size_of::<u64>() as u64;
+    let declared_table_entries = u64::from(header.refcount_table_clusters)
+        * cluster_size
+        / size_of::<u64>() as u64;
     let refcount_table_entries = min(
         declared_table_entries,
         MAX_RAM_POINTER_TABLE_SIZE - l1_clusters,
@@ -393,7 +432,9 @@ pub(crate) fn parse_qcow(
 
     let file_size = file
         .metadata()
-        .map_err(|e| BlockError::new(BlockErrorKind::Io, Error::GettingFileSize(e)))?
+        .map_err(|e| {
+            BlockError::new(BlockErrorKind::Io, Error::GettingFileSize(e))
+        })?
         .len();
     let end = max(file_size, header.size);
     if header.refcount_table_offset > end {
@@ -411,18 +452,23 @@ pub(crate) fn parse_qcow(
     let mut refcount_rebuild_required = true;
     let mut first_refblock_bytes = [0u8; 8];
     file.read_exact_at(&mut first_refblock_bytes, header.refcount_table_offset)
-        .map_err(|e| BlockError::new(BlockErrorKind::Io, Error::ReadingHeader(e)))?;
+        .map_err(|e| {
+            BlockError::new(BlockErrorKind::Io, Error::ReadingHeader(e))
+        })?;
     let first_refblock_addr = u64::from_be_bytes(first_refblock_bytes);
-    let mut raw_file = QcowRawFile::from(file, cluster_size, refcount_bits).ok_or_else(|| {
-        BlockError::new(
-            BlockErrorKind::InvalidFormat,
-            Error::InvalidClusterSize(cluster_bits),
-        )
-    })?;
+    let mut raw_file = QcowRawFile::from(file, cluster_size, refcount_bits)
+        .ok_or_else(|| {
+            BlockError::new(
+                BlockErrorKind::InvalidFormat,
+                Error::InvalidClusterSize(cluster_bits),
+            )
+        })?;
     if first_refblock_addr != 0 {
         let first_cluster_refcount = raw_file
             .read_refcounts(first_refblock_addr, 1)
-            .map_err(|e| BlockError::new(BlockErrorKind::Io, Error::ReadingHeader(e)))?[0];
+            .map_err(|e| {
+                BlockError::new(BlockErrorKind::Io, Error::ReadingHeader(e))
+            })?[0];
         if first_cluster_refcount != 0 {
             refcount_rebuild_required = false;
         }
@@ -444,8 +490,12 @@ pub(crate) fn parse_qcow(
                 Error::CorruptImage,
             ));
         }
-        let path = read_link(format!("/proc/self/fd/{}", raw_file.file().as_raw_fd()))
-            .map_or_else(|_| "<unknown>".to_string(), |p| p.display().to_string());
+        let path =
+            read_link(format!("/proc/self/fd/{}", raw_file.file().as_raw_fd()))
+                .map_or_else(
+                    |_| "<unknown>".to_string(),
+                    |p| p.display().to_string(),
+                );
         warn!("QCOW2 image is marked corrupt, opening read-only: {path}");
     }
 
@@ -475,7 +525,9 @@ pub(crate) fn parse_qcow(
                 u64::from(header.l1_size),
                 Some(L1_TABLE_OFFSET_MASK),
             )
-            .map_err(|e| BlockError::new(BlockErrorKind::Io, Error::ReadingHeader(e)))?,
+            .map_err(|e| {
+                BlockError::new(BlockErrorKind::Io, Error::ReadingHeader(e))
+            })?,
     );
 
     let refcount_block_entries = cluster_size * 8 / refcount_bits;
@@ -487,7 +539,9 @@ pub(crate) fn parse_qcow(
         cluster_size,
         refcount_bits,
     )
-    .map_err(|e| BlockError::new(BlockErrorKind::Io, Error::ReadingRefCounts(e)))?;
+    .map_err(|e| {
+        BlockError::new(BlockErrorKind::Io, Error::ReadingRefCounts(e))
+    })?;
 
     let l2_entries = cluster_size / size_of::<u64>() as u64;
 
@@ -495,10 +549,13 @@ pub(crate) fn parse_qcow(
     let file_size = raw_file
         .file_mut()
         .metadata()
-        .map_err(|e| BlockError::new(BlockErrorKind::Io, Error::GettingFileSize(e)))?
+        .map_err(|e| {
+            BlockError::new(BlockErrorKind::Io, Error::GettingFileSize(e))
+        })?
         .len();
     let mut avail_clusters = Vec::new();
-    let l2_offsets = super::metadata::ClusterOffsets::new(l1_table.get_values());
+    let l2_offsets =
+        super::metadata::ClusterOffsets::new(l1_table.get_values());
     let layout = super::metadata::MetadataLayout::new(&header, &l2_offsets);
     for i in (0..file_size).step_by(cluster_size as usize) {
         let refcount = refcounts
@@ -542,10 +599,15 @@ pub(crate) fn parse_qcow(
     Ok((inner, backing_file, sparse))
 }
 
-fn rebuild_refcounts(raw_file: &mut QcowRawFile, mut header: QcowHeader) -> BlockResult<()> {
+fn rebuild_refcounts(
+    raw_file: &mut QcowRawFile,
+    mut header: QcowHeader,
+) -> BlockResult<()> {
     fn classify_error(err: Error) -> BlockError {
         let kind = match err {
-            Error::InvalidOffset(_) | Error::InvalidClusterIndex => BlockErrorKind::CorruptImage,
+            Error::InvalidOffset(_) | Error::InvalidClusterIndex => {
+                BlockErrorKind::CorruptImage
+            }
             _ => BlockErrorKind::Io,
         };
         BlockError::new(kind, err)
@@ -563,11 +625,13 @@ fn rebuild_refcounts(raw_file: &mut QcowRawFile, mut header: QcowHeader) -> Bloc
             return Err(Error::InvalidClusterIndex);
         }
         if refcounts[idx] >= max_refcount {
-            return Err(Error::RefcountOverflow(refcount::Error::RefcountOverflow {
-                value: refcounts[idx] + 1,
-                max: max_refcount,
-                refcount_bits,
-            }));
+            return Err(Error::RefcountOverflow(
+                refcount::Error::RefcountOverflow {
+                    value: refcounts[idx] + 1,
+                    max: max_refcount,
+                    refcount_bits,
+                },
+            ));
         }
         refcounts[idx] += 1;
         Ok(())
@@ -592,7 +656,8 @@ fn rebuild_refcounts(raw_file: &mut QcowRawFile, mut header: QcowHeader) -> Bloc
         refcount_bits: u64,
     ) -> Result<()> {
         let entries_per_cluster = cluster_size / size_of::<u64>() as u64;
-        let l1_clusters = u64::from(header.l1_size).div_ceil(entries_per_cluster);
+        let l1_clusters =
+            u64::from(header.l1_size).div_ceil(entries_per_cluster);
         let l1_table_offset = header.l1_table_offset;
         for i in 0..l1_clusters {
             add_ref(
@@ -623,7 +688,8 @@ fn rebuild_refcounts(raw_file: &mut QcowRawFile, mut header: QcowHeader) -> Bloc
             )
             .map_err(Error::ReadingPointers)?;
         for l1_index in 0..header.l1_size as usize {
-            let l2_addr_disk = *l1_table.get(l1_index).ok_or(Error::InvalidIndex)?;
+            let l2_addr_disk =
+                *l1_table.get(l1_index).ok_or(Error::InvalidIndex)?;
             if l2_addr_disk != 0 {
                 // Add a reference to the L2 table cluster itself.
                 add_ref(
@@ -636,14 +702,26 @@ fn rebuild_refcounts(raw_file: &mut QcowRawFile, mut header: QcowHeader) -> Bloc
 
                 // Read the L2 table and find all referenced data clusters.
                 let l2_table = raw_file
-                    .read_pointer_table(l2_addr_disk, cluster_size / size_of::<u64>() as u64, None)
+                    .read_pointer_table(
+                        l2_addr_disk,
+                        cluster_size / size_of::<u64>() as u64,
+                        None,
+                    )
                     .map_err(Error::ReadingPointers)?;
                 for entry in l2_table {
                     let (first, last) = if l2_entry_is_compressed(entry) {
-                        let (addr, size) =
-                            l2_entry_compressed_cluster_layout(entry, header.cluster_bits);
-                        let max_valid = (refcounts.len() as u64 - 1) * cluster_size;
-                        if !compressed_cluster_range_is_valid(addr, size, cluster_size, max_valid) {
+                        let (addr, size) = l2_entry_compressed_cluster_layout(
+                            entry,
+                            header.cluster_bits,
+                        );
+                        let max_valid =
+                            (refcounts.len() as u64 - 1) * cluster_size;
+                        if !compressed_cluster_range_is_valid(
+                            addr,
+                            size,
+                            cluster_size,
+                            max_valid,
+                        ) {
                             return Err(Error::InvalidOffset(addr));
                         }
                         (
@@ -658,7 +736,13 @@ fn rebuild_refcounts(raw_file: &mut QcowRawFile, mut header: QcowHeader) -> Bloc
                         (addr, addr)
                     };
                     for addr in (first..=last).step_by(cluster_size as usize) {
-                        add_ref(refcounts, cluster_size, addr, max_refcount, refcount_bits)?;
+                        add_ref(
+                            refcounts,
+                            cluster_size,
+                            addr,
+                            max_refcount,
+                            refcount_bits,
+                        )?;
                     }
                 }
             }
@@ -689,8 +773,8 @@ fn rebuild_refcounts(raw_file: &mut QcowRawFile, mut header: QcowHeader) -> Bloc
     }
 
     // Allocate clusters for refblocks.
-    // This needs to be done last so that we have the correct refcounts for all other
-    // clusters.
+    // This needs to be done last so that we have the correct refcounts for all
+    // other clusters.
     fn alloc_refblocks(
         refcounts: &mut [u64],
         cluster_size: u64,
@@ -714,7 +798,8 @@ fn rebuild_refcounts(raw_file: &mut QcowRawFile, mut header: QcowHeader) -> Bloc
             }
 
             // A new refblock may need another refblock to cover it.
-            let needed_blocks = first_free_cluster / (cluster_size * 8 / refcount_bits) + 1;
+            let needed_blocks =
+                first_free_cluster / (cluster_size * 8 / refcount_bits) + 1;
             if needed_blocks > declared_table_entries {
                 return Err(Error::NotEnoughSpaceForRefcounts);
             }
@@ -749,7 +834,8 @@ fn rebuild_refcounts(raw_file: &mut QcowRawFile, mut header: QcowHeader) -> Bloc
         refcount_block_entries: u64,
     ) -> Result<()> {
         for (i, refblock_addr) in ref_table.iter().enumerate() {
-            // Write a block of refcounts to the location indicated by refblock_addr.
+            // Write a block of refcounts to the location indicated by
+            // refblock_addr.
             let refblock_start = i * (refcount_block_entries as usize);
             let refblock_end = min(
                 refcounts.len(),
@@ -783,7 +869,9 @@ fn rebuild_refcounts(raw_file: &mut QcowRawFile, mut header: QcowHeader) -> Bloc
     let file_size = raw_file
         .file_mut()
         .metadata()
-        .map_err(|e| BlockError::new(BlockErrorKind::Io, Error::GettingFileSize(e)))?
+        .map_err(|e| {
+            BlockError::new(BlockErrorKind::Io, Error::GettingFileSize(e))
+        })?
         .len();
 
     let refcount_bits = 1u64 << header.refcount_order;
@@ -797,16 +885,21 @@ fn rebuild_refcounts(raw_file: &mut QcowRawFile, mut header: QcowHeader) -> Bloc
     let data_clusters = header.size.div_ceil(cluster_size);
     let l2_clusters = data_clusters.div_ceil(pointers_per_cluster);
     let l1_clusters = l2_clusters.div_ceil(pointers_per_cluster);
-    let header_clusters = (size_of::<QcowHeader>() as u64).div_ceil(cluster_size);
-    let max_clusters = data_clusters + l2_clusters + l1_clusters + header_clusters;
+    let header_clusters =
+        (size_of::<QcowHeader>() as u64).div_ceil(cluster_size);
+    let max_clusters =
+        data_clusters + l2_clusters + l1_clusters + header_clusters;
     // The file can end past what the virtual size needs.
-    let mut max_valid_cluster_index = max(max_clusters, file_size.div_ceil(cluster_size));
-    let refblock_clusters = max_valid_cluster_index.div_ceil(refcount_block_entries);
+    let mut max_valid_cluster_index =
+        max(max_clusters, file_size.div_ceil(cluster_size));
+    let refblock_clusters =
+        max_valid_cluster_index.div_ceil(refcount_block_entries);
     let reftable_clusters = refblock_clusters.div_ceil(pointers_per_cluster);
     // Account for refblocks and the ref table size needed to address them.
-    let refblocks_for_refs =
-        (refblock_clusters + reftable_clusters).div_ceil(refcount_block_entries);
-    let reftable_clusters_for_refs = refblocks_for_refs.div_ceil(refcount_block_entries);
+    let refblocks_for_refs = (refblock_clusters + reftable_clusters)
+        .div_ceil(refcount_block_entries);
+    let reftable_clusters_for_refs =
+        refblocks_for_refs.div_ceil(refcount_block_entries);
     max_valid_cluster_index += refblock_clusters + reftable_clusters;
     max_valid_cluster_index += refblocks_for_refs + reftable_clusters_for_refs;
 
@@ -825,15 +918,17 @@ fn rebuild_refcounts(raw_file: &mut QcowRawFile, mut header: QcowHeader) -> Bloc
         ));
     }
 
-    // Rebuilding only the refblocks that cover the file keeps the work proportional to the image
+    // Rebuilding only the refblocks that cover the file keeps the work
+    // proportional to the image
     let file_clusters = file_size.div_ceil(cluster_size);
     let used_refblocks = file_clusters
         .div_ceil(refcount_block_entries)
         .min(refblock_clusters);
 
     // The rebuilt table is written in place and has to fit the declared one.
-    let declared_table_entries =
-        u64::from(header.refcount_table_clusters) * cluster_size / size_of::<u64>() as u64;
+    let declared_table_entries = u64::from(header.refcount_table_clusters)
+        * cluster_size
+        / size_of::<u64>() as u64;
     if used_refblocks > declared_table_entries {
         return Err(BlockError::new(
             BlockErrorKind::CorruptImage,
@@ -844,8 +939,13 @@ fn rebuild_refcounts(raw_file: &mut QcowRawFile, mut header: QcowHeader) -> Bloc
     let mut refcounts = vec![0; max_valid_cluster_index as usize];
 
     // Find all references clusters and rebuild refcounts.
-    set_header_refcount(&mut refcounts, cluster_size, max_refcount, refcount_bits)
-        .map_err(classify_error)?;
+    set_header_refcount(
+        &mut refcounts,
+        cluster_size,
+        max_refcount,
+        refcount_bits,
+    )
+    .map_err(classify_error)?;
     set_l1_refcounts(
         &mut refcounts,
         &header,
@@ -899,8 +999,9 @@ fn rebuild_refcounts(raw_file: &mut QcowRawFile, mut header: QcowHeader) -> Bloc
 /// Detect the type of an image file by checking for a valid qcow2 header.
 fn detect_image_type(file: &mut AlignedFile) -> BlockResult<ImageType> {
     let mut magic_bytes = [0u8; 4];
-    file.read_exact_at(&mut magic_bytes, 0)
-        .map_err(|e| BlockError::new(BlockErrorKind::Io, Error::ReadingHeader(e)))?;
+    file.read_exact_at(&mut magic_bytes, 0).map_err(|e| {
+        BlockError::new(BlockErrorKind::Io, Error::ReadingHeader(e))
+    })?;
     let magic = u32::from_be_bytes(magic_bytes);
     let image_type = if magic == QCOW_MAGIC {
         ImageType::Qcow2
@@ -913,7 +1014,8 @@ fn detect_image_type(file: &mut AlignedFile) -> BlockResult<ImageType> {
 mod tests {
     use std::assert_matches;
     use std::error::Error as StdError;
-    use std::fs::{File, OpenOptions};
+    use std::fs::File;
+    use std::fs::OpenOptions;
     use std::io::Write;
     use std::os::unix::fs::FileExt;
     use std::path::Path;
@@ -921,37 +1023,56 @@ mod tests {
     use vmm_sys_util::tempdir::TempDir;
     use vmm_sys_util::tempfile::TempFile;
 
-    use super::super::header::{
-        DEFAULT_CLUSTER_BITS, DEFAULT_REFCOUNT_ORDER, HEADER_EXT_BACKING_FORMAT, HEADER_EXT_END,
-        MAX_CLUSTER_BITS, MIN_CLUSTER_BITS, V2_BARE_HEADER_SIZE, V3_BARE_HEADER_SIZE,
-    };
-    use super::super::test_util::{
-        DiskOptions, TestImage, check_corrupt_flag, compressed_l2_entry, header_field, patch_u32,
-        patch_u64, read_u64_at, set_corrupt_flag, write_u64_at,
-    };
-    use super::super::util::{self, ZERO_FLAG};
+    use super::super::header::DEFAULT_CLUSTER_BITS;
+    use super::super::header::DEFAULT_REFCOUNT_ORDER;
+    use super::super::header::HEADER_EXT_BACKING_FORMAT;
+    use super::super::header::HEADER_EXT_END;
+    use super::super::header::MAX_CLUSTER_BITS;
+    use super::super::header::MIN_CLUSTER_BITS;
+    use super::super::header::V2_BARE_HEADER_SIZE;
+    use super::super::header::V3_BARE_HEADER_SIZE;
+    use super::super::test_util::DiskOptions;
+    use super::super::test_util::TestImage;
+    use super::super::test_util::check_corrupt_flag;
+    use super::super::test_util::compressed_l2_entry;
+    use super::super::test_util::header_field;
+    use super::super::test_util::patch_u32;
+    use super::super::test_util::patch_u64;
+    use super::super::test_util::read_u64_at;
+    use super::super::test_util::set_corrupt_flag;
+    use super::super::test_util::write_u64_at;
+    use super::super::util::ZERO_FLAG;
+    use super::super::util::{self};
     use super::*;
-    use crate::formats::qcow::{QcowDisk, QcowTempDisk};
+    use crate::formats::qcow::QcowDisk;
+    use crate::formats::qcow::QcowTempDisk;
     use crate::test_util::require_direct_io;
 
     fn valid_header_v3() -> Vec<u8> {
         vec![
             0x51u8, 0x46, 0x49, 0xfb, // magic
             0x00, 0x00, 0x00, 0x03, // version
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // backing file offset
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, // backing file offset
             0x00, 0x00, 0x00, 0x00, // backing file size
             0x00, 0x00, 0x00, 0x10, // cluster_bits
             0x00, 0x00, 0x00, 0x20, 0x00, 0x00, 0x00, 0x00, // size
             0x00, 0x00, 0x00, 0x00, // crypt method
             0x00, 0x00, 0x01, 0x00, // L1 size
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, // L1 table offset
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, // refcount table offset
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00,
+            0x00, // L1 table offset
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00,
+            0x00, // refcount table offset
             0x00, 0x00, 0x00, 0x03, // refcount table clusters
             0x00, 0x00, 0x00, 0x00, // nb snapshots
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, // snapshots offset
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // incompatible_features
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // compatible_features
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // autoclear_features
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00,
+            0x00, // snapshots offset
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, // incompatible_features
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, // compatible_features
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, // autoclear_features
             0x00, 0x00, 0x00, 0x04, // refcount_order
             0x00, 0x00, 0x00, 0x68, // header_length
         ]
@@ -961,17 +1082,21 @@ mod tests {
         vec![
             0x51u8, 0x46, 0x49, 0xfb, // magic
             0x00, 0x00, 0x00, 0x02, // version
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // backing file offset
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, // backing file offset
             0x00, 0x00, 0x00, 0x00, // backing file size
             0x00, 0x00, 0x00, 0x10, // cluster_bits
             0x00, 0x00, 0x00, 0x20, 0x00, 0x00, 0x00, 0x00, // size
             0x00, 0x00, 0x00, 0x00, // crypt method
             0x00, 0x00, 0x01, 0x00, // L1 size
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, // L1 table offset
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, // refcount table offset
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00,
+            0x00, // L1 table offset
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00,
+            0x00, // refcount table offset
             0x00, 0x00, 0x00, 0x03, // refcount table clusters
             0x00, 0x00, 0x00, 0x00, // nb snapshots
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, // snapshots offset
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00,
+            0x00, // snapshots offset
         ]
     }
 
@@ -980,20 +1105,27 @@ mod tests {
         vec![
             0x51, 0x46, 0x49, 0xfb, // magic
             0x00, 0x00, 0x00, 0x03, // version
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // backing file offset
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, // backing file offset
             0x00, 0x00, 0x00, 0x00, // backing file size
             0x00, 0x00, 0x00, 0x09, // cluster_bits
             0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, // size
             0x00, 0x00, 0x00, 0x00, // crypt method
             0x00, 0x00, 0x01, 0x00, // L1 size
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, // L1 table offset
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, // refcount table offset
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00,
+            0x00, // L1 table offset
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00,
+            0x00, // refcount table offset
             0x00, 0x00, 0x00, 0x03, // refcount table clusters
             0x00, 0x00, 0x00, 0x00, // nb snapshots
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, // snapshots offset
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // incompatible_features
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // compatible_features
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // autoclear_features
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00,
+            0x00, // snapshots offset
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, // incompatible_features
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, // compatible_features
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, // autoclear_features
             0x00, 0x00, 0x00, 0x04, // refcount_order
             0x00, 0x00, 0x00, 0x68, // header_length
         ]
@@ -1013,7 +1145,10 @@ mod tests {
         image_with_header(header).open()
     }
 
-    fn try_open_qcow_header(header: &QcowHeader, backing_files: bool) -> BlockResult<QcowDisk> {
+    fn try_open_qcow_header(
+        header: &QcowHeader,
+        backing_files: bool,
+    ) -> BlockResult<QcowDisk> {
         TestImage::from_header(header).open_with(DiskOptions {
             backing_files,
             ..Default::default()
@@ -1023,14 +1158,21 @@ mod tests {
     #[test]
     fn header_creation_preserves_large_cluster_counts() {
         for size in [1u64 << 44, u64::from(u32::MAX) * 4096] {
-            let header =
-                QcowHeader::create_for_size_path_and_cluster_bits(3, size, None, 12).unwrap();
+            let header = QcowHeader::create_for_size_path_and_cluster_bits(
+                3, size, None, 12,
+            )
+            .unwrap();
             assert_eq!(header.l1_size, 1 << 23);
             assert_eq!(header.refcount_table_offset, (1 << 26) + 4096);
             assert_eq!(header.refcount_table_clusters, 4107);
         }
         assert_matches!(
-            QcowHeader::create_for_size_path_and_cluster_bits(3, u64::MAX, None, 9),
+            QcowHeader::create_for_size_path_and_cluster_bits(
+                3,
+                u64::MAX,
+                None,
+                9
+            ),
             Err(Error::TooManyL1Entries(_))
         );
     }
@@ -1061,7 +1203,9 @@ mod tests {
     fn refcount_geometry_is_rejected_before_header_updates() {
         let cluster_size = 1 << 16;
         for features in [0, IncompatFeatures::DIRTY.bits()] {
-            let mut header = QcowHeader::create_for_size_and_path(3, cluster_size, None).unwrap();
+            let mut header =
+                QcowHeader::create_for_size_and_path(3, cluster_size, None)
+                    .unwrap();
             header.refcount_table_offset = cluster_size;
             header.refcount_table_clusters = 5;
             header.l1_table_offset = 6 * cluster_size;
@@ -1085,7 +1229,8 @@ mod tests {
             let err = image.open().unwrap_err();
             assert_eq!(err.kind(), BlockErrorKind::CorruptImage);
             assert_matches!(
-                StdError::source(&err).and_then(|source| source.downcast_ref::<Error>()),
+                StdError::source(&err)
+                    .and_then(|source| source.downcast_ref::<Error>()),
                 Some(Error::RefcountTableTooLarge { .. })
             );
             before.assert_unchanged(&image);
@@ -1096,8 +1241,10 @@ mod tests {
     fn invalid_refcount_offsets_are_corrupt_images() {
         for addr in [1u64, 1 << 16, 2 << 16] {
             let temp = TestImage::new(1 << 16);
-            let table_offset =
-                read_u64_at(temp.as_file(), header_field::REFCOUNT_TABLE_OFFSET as u64);
+            let table_offset = read_u64_at(
+                temp.as_file(),
+                header_field::REFCOUNT_TABLE_OFFSET as u64,
+            );
             write_u64_at(temp.as_file(), table_offset, addr);
             let err = temp
                 .open_with(DiskOptions {
@@ -1124,11 +1271,12 @@ mod tests {
             patch_u64(&mut header, field, offset);
             let temp = image_with_header(&header);
             let before = temp.snapshot_range(0..header.len() as u64);
-            let err = temp
-                .open()
-                .expect_err("overlapping or overflowing metadata must be rejected");
+            let err = temp.open().expect_err(
+                "overlapping or overflowing metadata must be rejected",
+            );
             assert_matches!(
-                StdError::source(&err).and_then(|source| source.downcast_ref::<Error>()),
+                StdError::source(&err)
+                    .and_then(|source| source.downcast_ref::<Error>()),
                 Some(Error::OverlappingMetadata)
             );
             before.assert_unchanged(&temp);
@@ -1193,7 +1341,11 @@ mod tests {
             (112, IncompatFeatures::COMPRESSION.bits(), 1, true),
         ] {
             let mut header = valid_header_v3();
-            patch_u64(&mut header, header_field::INCOMPATIBLE_FEATURES, features);
+            patch_u64(
+                &mut header,
+                header_field::INCOMPATIBLE_FEATURES,
+                features,
+            );
             patch_u32(&mut header, header_field::HEADER_LENGTH, length);
             header.resize(112, 0);
             header[104] = compression;
@@ -1222,7 +1374,8 @@ mod tests {
     #[test]
     fn header_write_matches_qcow2_layout() {
         for expected in [valid_header_v2(), valid_header_v3()] {
-            let header = QcowHeader::new(&basic_file(&expected)).expect("Failed to read header.");
+            let header = QcowHeader::new(&basic_file(&expected))
+                .expect("Failed to read header.");
             let disk_file: AlignedFile =
                 AlignedFile::new(TempFile::new().unwrap().into_file(), false);
 
@@ -1250,8 +1403,10 @@ mod tests {
         expected.extend_from_slice(&HEADER_EXT_END.to_be_bytes());
         expected.extend_from_slice(&0u32.to_be_bytes());
 
-        let header = QcowHeader::new(&basic_file(&expected)).expect("Failed to read zstd header.");
-        let disk_file: AlignedFile = AlignedFile::new(TempFile::new().unwrap().into_file(), false);
+        let header = QcowHeader::new(&basic_file(&expected))
+            .expect("Failed to read zstd header.");
+        let disk_file: AlignedFile =
+            AlignedFile::new(TempFile::new().unwrap().into_file(), false);
         header
             .write_to(&disk_file)
             .expect("Failed to write header.");
@@ -1264,8 +1419,10 @@ mod tests {
     #[test]
     fn header_update_preserves_extensions_and_tables() {
         for version in [2, 3] {
-            let mut header =
-                QcowHeader::create_for_size_path_and_cluster_bits(version, 512, None, 9).unwrap();
+            let mut header = QcowHeader::create_for_size_path_and_cluster_bits(
+                version, 512, None, 9,
+            )
+            .unwrap();
             let image = TestImage::from_bytes(&[0xa5; 1536], 1536);
             let file = image.aligned_file();
             header.size = 1024;
@@ -1284,13 +1441,19 @@ mod tests {
 
     #[test]
     fn header_v2_with_backing() {
-        let header = QcowHeader::create_for_size_and_path(2, 0x10_0000, Some("/my/path/to/a/file"))
-            .expect("Failed to create header.");
-        let disk_file: AlignedFile = AlignedFile::new(TempFile::new().unwrap().into_file(), false);
+        let header = QcowHeader::create_for_size_and_path(
+            2,
+            0x10_0000,
+            Some("/my/path/to/a/file"),
+        )
+        .expect("Failed to create header.");
+        let disk_file: AlignedFile =
+            AlignedFile::new(TempFile::new().unwrap().into_file(), false);
         header
             .write_to(&disk_file)
             .expect("Failed to write header to shm.");
-        let read_header = QcowHeader::new(&disk_file).expect("Failed to create header.");
+        let read_header =
+            QcowHeader::new(&disk_file).expect("Failed to create header.");
         assert_eq!(
             header.backing_file.as_ref().map(|bf| bf.path.clone()),
             Some(String::from("/my/path/to/a/file"))
@@ -1303,13 +1466,19 @@ mod tests {
 
     #[test]
     fn header_v3_with_backing() {
-        let header = QcowHeader::create_for_size_and_path(3, 0x10_0000, Some("/my/path/to/a/file"))
-            .expect("Failed to create header.");
-        let disk_file: AlignedFile = AlignedFile::new(TempFile::new().unwrap().into_file(), false);
+        let header = QcowHeader::create_for_size_and_path(
+            3,
+            0x10_0000,
+            Some("/my/path/to/a/file"),
+        )
+        .expect("Failed to create header.");
+        let disk_file: AlignedFile =
+            AlignedFile::new(TempFile::new().unwrap().into_file(), false);
         header
             .write_to(&disk_file)
             .expect("Failed to write header to shm.");
-        let read_header = QcowHeader::new(&disk_file).expect("Failed to create header.");
+        let read_header =
+            QcowHeader::new(&disk_file).expect("Failed to create header.");
         assert_eq!(
             header.backing_file.as_ref().map(|bf| bf.path.clone()),
             Some(String::from("/my/path/to/a/file"))
@@ -1323,30 +1492,42 @@ mod tests {
     #[test]
     fn backing_format_extension_follows_each_header_layout() {
         for (version, header_size) in [(2, 72), (3, 104), (3, 112)] {
-            let mut header =
-                QcowHeader::create_for_size_and_path(version, 65536, Some("backing")).unwrap();
+            let mut header = QcowHeader::create_for_size_and_path(
+                version,
+                65536,
+                Some("backing"),
+            )
+            .unwrap();
             header.header_size = header_size;
             header.backing_file_offset = 256;
             let image = TestImage::from_header(&header);
             let file = image.aligned_file();
             let mut extension = [0; 24];
-            extension[..4].copy_from_slice(&HEADER_EXT_BACKING_FORMAT.to_be_bytes());
+            extension[..4]
+                .copy_from_slice(&HEADER_EXT_BACKING_FORMAT.to_be_bytes());
             extension[4..8].copy_from_slice(&3u32.to_be_bytes());
             extension[8..11].copy_from_slice(b"raw");
             file.write_all_at(&extension, u64::from(header_size))
                 .unwrap();
 
             let parsed = QcowHeader::new(&file).unwrap();
-            assert_eq!(parsed.backing_file.unwrap().format, Some(ImageType::Raw));
+            assert_eq!(
+                parsed.backing_file.unwrap().format,
+                Some(ImageType::Raw)
+            );
         }
     }
 
     /// Write a header to a fresh file with backing_file_offset and
     /// backing_file_size patched. Panics on setup failures, returns
     /// the parse result of the patched header.
-    fn read_header_with_patched_backing(offset: u64, size: u32) -> Result<QcowHeader> {
-        let mut header = QcowHeader::create_for_size_and_path(3, 0x10_0000, None)
-            .expect("Failed to create header.");
+    fn read_header_with_patched_backing(
+        offset: u64,
+        size: u32,
+    ) -> Result<QcowHeader> {
+        let mut header =
+            QcowHeader::create_for_size_and_path(3, 0x10_0000, None)
+                .expect("Failed to create header.");
         header.backing_file_offset = offset;
         header.backing_file_size = size;
         let disk_file: AlignedFile = AlignedFile::new(
@@ -1364,21 +1545,24 @@ mod tests {
     #[test]
     fn backing_file_offset_at_cluster_boundary() {
         let cluster_size = 1u64 << DEFAULT_CLUSTER_BITS;
-        let err = read_header_with_patched_backing(cluster_size, 1).unwrap_err();
+        let err =
+            read_header_with_patched_backing(cluster_size, 1).unwrap_err();
         assert_matches!(err, Error::BackingFileOutsideFirstCluster(_, _, _));
     }
 
     #[test]
     fn backing_file_offset_past_cluster() {
         let cluster_size = 1u64 << DEFAULT_CLUSTER_BITS;
-        let err = read_header_with_patched_backing(cluster_size + 4096, 16).unwrap_err();
+        let err = read_header_with_patched_backing(cluster_size + 4096, 16)
+            .unwrap_err();
         assert_matches!(err, Error::BackingFileOutsideFirstCluster(_, _, _));
     }
 
     #[test]
     fn backing_file_end_past_cluster() {
         let cluster_size = 1u64 << DEFAULT_CLUSTER_BITS;
-        let err = read_header_with_patched_backing(cluster_size - 4, 16).unwrap_err();
+        let err =
+            read_header_with_patched_backing(cluster_size - 4, 16).unwrap_err();
         assert_matches!(err, Error::BackingFileOutsideFirstCluster(_, _, _));
     }
 
@@ -1403,8 +1587,8 @@ mod tests {
     #[test]
     fn backing_file_fits_at_cluster_end() {
         let cluster_size = 1u64 << DEFAULT_CLUSTER_BITS;
-        let header =
-            read_header_with_patched_backing(cluster_size - 16, 16).expect("Header should parse.");
+        let header = read_header_with_patched_backing(cluster_size - 16, 16)
+            .expect("Header should parse.");
         assert_eq!(header.backing_file_offset, cluster_size - 16);
         assert_eq!(header.backing_file_size, 16);
     }
@@ -1434,11 +1618,15 @@ mod tests {
     }
 
     /// Helper to create a test file with header extensions
-    fn create_header_with_extension(ext_type: u32, ext_data: &[u8]) -> (AlignedFile, QcowHeader) {
+    fn create_header_with_extension(
+        ext_type: u32,
+        ext_data: &[u8],
+    ) -> (AlignedFile, QcowHeader) {
         let header = QcowHeader::create_for_size_and_path(3, 0x10_0000, None)
             .expect("Failed to create header.");
 
-        let disk_file: AlignedFile = AlignedFile::new(TempFile::new().unwrap().into_file(), false);
+        let disk_file: AlignedFile =
+            AlignedFile::new(TempFile::new().unwrap().into_file(), false);
         header.write_to(&disk_file).unwrap();
 
         // Build the extension area and write it positionally after the header.
@@ -1464,7 +1652,9 @@ mod tests {
     #[test]
     fn header_rejects_a_cluster_size_outside_the_format_limits() {
         for cluster_bits in [MIN_CLUSTER_BITS - 1, MAX_CLUSTER_BITS + 1, 40] {
-            let header = QcowHeader::create_for_size_and_path(3, 0x10_0000, None).unwrap();
+            let header =
+                QcowHeader::create_for_size_and_path(3, 0x10_0000, None)
+                    .unwrap();
             let disk_file: AlignedFile =
                 AlignedFile::new(TempFile::new().unwrap().into_file(), false);
             header.write_to(&disk_file).unwrap();
@@ -1475,8 +1665,9 @@ mod tests {
                 )
                 .unwrap();
 
-            let err = QcowHeader::new(&disk_file)
-                .expect_err("a cluster size outside the limits must be rejected");
+            let err = QcowHeader::new(&disk_file).expect_err(
+                "a cluster size outside the limits must be rejected",
+            );
             assert_matches!(
                 err,
                 Error::InvalidClusterSize(bits) if bits == cluster_bits,
@@ -1486,10 +1677,12 @@ mod tests {
     }
 
     // A header extension states its own length, and that length sizes the
-    // buffer read for it. The code should reject value that is not bounded correctly.
+    // buffer read for it. The code should reject value that is not bounded
+    // correctly.
     #[test]
     fn read_header_extensions_rejects_a_length_past_the_extension_area() {
-        let mut header = QcowHeader::create_for_size_and_path(3, 0x10_0000, None).unwrap();
+        let mut header =
+            QcowHeader::create_for_size_and_path(3, 0x10_0000, None).unwrap();
         let temp = TempFile::new().unwrap();
         temp.as_file().set_len(2 << 30).unwrap();
         let disk_file: AlignedFile = AlignedFile::new(temp.into_file(), false);
@@ -1514,8 +1707,11 @@ mod tests {
             .write_all_at(&ext, header.header_size as u64)
             .unwrap();
 
-        let err = QcowHeader::read_header_extensions(&disk_file, &mut header, None)
-            .expect_err("an extension past the extension area must be rejected");
+        let err =
+            QcowHeader::read_header_extensions(&disk_file, &mut header, None)
+                .expect_err(
+                    "an extension past the extension area must be rejected",
+                );
         assert_matches!(
             err,
             Error::HeaderExtensionTooLong(..),
@@ -1536,21 +1732,25 @@ mod tests {
             format: None,
         });
 
-        QcowHeader::read_header_extensions(&disk_file, &mut header, None).unwrap();
+        QcowHeader::read_header_extensions(&disk_file, &mut header, None)
+            .unwrap();
         assert_eq!(header.backing_file.as_ref().and_then(|bf| bf.format), None);
     }
 
     #[test]
     fn read_header_extensions_raw_format() {
-        let (disk_file, mut header) =
-            create_header_with_extension(HEADER_EXT_BACKING_FORMAT, "raw".as_bytes());
+        let (disk_file, mut header) = create_header_with_extension(
+            HEADER_EXT_BACKING_FORMAT,
+            "raw".as_bytes(),
+        );
 
         header.backing_file = Some(BackingFileConfig {
             path: "/test/backing".to_string(),
             format: None,
         });
 
-        QcowHeader::read_header_extensions(&disk_file, &mut header, None).unwrap();
+        QcowHeader::read_header_extensions(&disk_file, &mut header, None)
+            .unwrap();
         assert_eq!(
             header.backing_file.as_ref().and_then(|bf| bf.format),
             Some(ImageType::Raw)
@@ -1559,15 +1759,18 @@ mod tests {
 
     #[test]
     fn read_header_extensions_qcow2_format() {
-        let (disk_file, mut header) =
-            create_header_with_extension(HEADER_EXT_BACKING_FORMAT, "qcow2".as_bytes());
+        let (disk_file, mut header) = create_header_with_extension(
+            HEADER_EXT_BACKING_FORMAT,
+            "qcow2".as_bytes(),
+        );
 
         header.backing_file = Some(BackingFileConfig {
             path: "/test/backing".to_string(),
             format: None,
         });
 
-        QcowHeader::read_header_extensions(&disk_file, &mut header, None).unwrap();
+        QcowHeader::read_header_extensions(&disk_file, &mut header, None)
+            .unwrap();
         assert_eq!(
             header.backing_file.as_ref().and_then(|bf| bf.format),
             Some(ImageType::Qcow2)
@@ -1576,16 +1779,22 @@ mod tests {
 
     #[test]
     fn read_header_extensions_invalid_format() {
-        let (disk_file, mut header) =
-            create_header_with_extension(HEADER_EXT_BACKING_FORMAT, "vmdk".as_bytes());
+        let (disk_file, mut header) = create_header_with_extension(
+            HEADER_EXT_BACKING_FORMAT,
+            "vmdk".as_bytes(),
+        );
 
         header.backing_file = Some(BackingFileConfig {
             path: "/test/backing".to_string(),
             format: None,
         });
 
-        let result = QcowHeader::read_header_extensions(&disk_file, &mut header, None);
-        assert_matches!(result.unwrap_err(), Error::UnsupportedBackingFileFormat(_));
+        let result =
+            QcowHeader::read_header_extensions(&disk_file, &mut header, None);
+        assert_matches!(
+            result.unwrap_err(),
+            Error::UnsupportedBackingFileFormat(_)
+        );
     }
 
     #[test]
@@ -1595,18 +1804,23 @@ mod tests {
             &[0xFF, 0xFE, 0xFD], // invalid UTF-8
         );
 
-        let result = QcowHeader::read_header_extensions(&disk_file, &mut header, None);
+        let result =
+            QcowHeader::read_header_extensions(&disk_file, &mut header, None);
         // Should fail with InvalidBackingFileName error
         assert_matches!(result.unwrap_err(), Error::InvalidBackingFileName(_));
     }
 
     #[test]
     fn disable_backing_file() {
-        // Backing file is declared but backing_files=false disables it. QcowDisk
-        // maps Overflow -> BackingFilesDisabled when backing files are disabled.
-        let header =
-            QcowHeader::create_for_size_and_path(3, 0x10_0000, Some("/path/to/backing/file"))
-                .expect("Failed to create header.");
+        // Backing file is declared but backing_files=false disables it.
+        // QcowDisk maps Overflow -> BackingFilesDisabled when backing
+        // files are disabled.
+        let header = QcowHeader::create_for_size_and_path(
+            3,
+            0x10_0000,
+            Some("/path/to/backing/file"),
+        )
+        .expect("Failed to create header.");
         let err = try_open_qcow_header(&header, false).unwrap_err();
         assert_matches!(err.kind(), BlockErrorKind::UnsupportedFeature);
         let source = StdError::source(&err).unwrap();
@@ -1616,10 +1830,11 @@ mod tests {
 
     /// Create a qcow2 file with itself as its backing file.
     ///
-    /// Without configuration `max_nesting_depth`, this will cause infinite recursion when loading
-    /// the file until stack overflow.
+    /// Without configuration `max_nesting_depth`, this will cause infinite
+    /// recursion when loading the file until stack overflow.
     fn new_self_referential_qcow(path: &Path) -> Result<()> {
-        let header = QcowHeader::create_for_size_and_path(3, 0x10_0000, path.to_str())?;
+        let header =
+            QcowHeader::create_for_size_and_path(3, 0x10_0000, path.to_str())?;
         let disk_file = AlignedFile::new(
             File::create(path).expect("Failed to create image file."),
             false,
@@ -1636,19 +1851,26 @@ mod tests {
         new_self_referential_qcow(img_path.as_path()).unwrap();
 
         let err = QcowDisk::new(
-            File::open(img_path.as_path()).expect("Failed to open qcow image file"),
+            File::open(img_path.as_path())
+                .expect("Failed to open qcow image file"),
             false,
             true,
             true,
             false,
         )
-        .expect_err("Opening qcow file with itself as backing file should fail.");
+        .expect_err(
+            "Opening qcow file with itself as backing file should fail.",
+        );
 
-        // This type of error is complex. For comparing easily, we can check if it contains the
-        // type name after formatting.
-        assert!(format!("{err:?}").contains(&format!("{:?}", Error::MaxNestingDepthExceeded)));
-        // This should recursively call the function MAX_NESTING_DEPTH times before throwing the
-        // error, so `BackingFileOpen` should appear that many times.
+        // This type of error is complex. For comparing easily, we can check if
+        // it contains the type name after formatting.
+        assert!(
+            format!("{err:?}")
+                .contains(&format!("{:?}", Error::MaxNestingDepthExceeded))
+        );
+        // This should recursively call the function MAX_NESTING_DEPTH times
+        // before throwing the error, so `BackingFileOpen` should appear
+        // that many times.
         assert_eq!(
             format!("{err:?}")
                 .matches("BackingFileOpen")
@@ -1702,7 +1924,8 @@ mod tests {
     fn test_header_1_tb_file_min_cluster() {
         let mut header = test_huge_header();
         patch_u64(&mut header, header_field::SIZE, 1 << 40);
-        // 1 TB with the min cluster size makes the arrays too big, it should fail.
+        // 1 TB with the min cluster size makes the arrays too big, it should
+        // fail.
         try_open_header(&header).expect_err("Failed to create file.");
     }
 
@@ -1728,7 +1951,8 @@ mod tests {
             header_field::REFCOUNT_TABLE_CLUSTERS,
             0x200_e8ff,
         );
-        try_open_header(&header).expect_err("Created disk with crazy refcount clusters");
+        try_open_header(&header)
+            .expect_err("Created disk with crazy refcount clusters");
     }
 
     #[test]
@@ -1739,7 +1963,8 @@ mod tests {
             header_field::REFCOUNT_TABLE_OFFSET,
             0x900_0000_0200,
         );
-        try_open_header(&header).expect_err("Created disk with crazy refcount offset");
+        try_open_header(&header)
+            .expect_err("Created disk with crazy refcount offset");
     }
 
     #[test]
@@ -1748,7 +1973,8 @@ mod tests {
         let standard_entry: u64 = 0x1000;
         let zero_flag_entry: u64 = 0x1000 | ZERO_FLAG;
         let compressed_entry: u64 = util::COMPRESSED_FLAG;
-        let compressed_entry_with_low_bit: u64 = util::COMPRESSED_FLAG | ZERO_FLAG;
+        let compressed_entry_with_low_bit: u64 =
+            util::COMPRESSED_FLAG | ZERO_FLAG;
 
         assert!(util::l2_entry_is_empty(empty_entry));
         assert!(!util::l2_entry_is_empty(standard_entry));
@@ -1770,7 +1996,8 @@ mod tests {
         // A v3 header where the first refblock pointer is zero forces the
         // refcount rebuild path inside parse_qcow.
         let header = valid_header_v3();
-        let disk = try_open_header(&header).expect("Failed to open and rebuild refcounts");
+        let disk = try_open_header(&header)
+            .expect("Failed to open and rebuild refcounts");
         // After rebuild the first cluster (header) must have refcount > 0.
         let refcount = disk.metadata().cluster_refcount(0).unwrap();
         assert!(refcount > 0, "header cluster refcount should be set");
@@ -1779,7 +2006,9 @@ mod tests {
     #[test]
     fn rebuild_refcounts_sets_dirty_and_preserves_compatible_features() {
         let cluster_size = 1u64 << 16;
-        let mut header = QcowHeader::create_for_size_and_path(3, cluster_size, None).unwrap();
+        let mut header =
+            QcowHeader::create_for_size_and_path(3, cluster_size, None)
+                .unwrap();
         // Lazy refcounts and an unknown compatible feature.
         header.compatible_features = 1 | (1 << 42);
         let image = TestImage::from_header(&header);
@@ -1798,9 +2027,15 @@ mod tests {
         let cluster_size = 512;
         // Header, L1 table and refcount table occupy exactly 256 clusters.
         // The first refblock is therefore outside its own coverage.
-        let temp =
-            QcowTempDisk::new_with_cluster_bits(829000 * cluster_size, None, false, true, false, 9)
-                .unwrap();
+        let temp = QcowTempDisk::new_with_cluster_bits(
+            829000 * cluster_size,
+            None,
+            false,
+            true,
+            false,
+            9,
+        )
+        .unwrap();
         let header = temp.disk().metadata().header();
         let file = AlignedFile::new(temp.as_file().try_clone().unwrap(), false);
         let mut raw = QcowRawFile::from(file, cluster_size, 16).unwrap();
@@ -1809,15 +2044,23 @@ mod tests {
             .unwrap();
         assert_eq!(refblocks, [256 * cluster_size, 257 * cluster_size]);
         for addr in refblocks {
-            assert_eq!(temp.disk().metadata().cluster_refcount(addr).unwrap(), 1);
+            assert_eq!(
+                temp.disk().metadata().cluster_refcount(addr).unwrap(),
+                1
+            );
         }
     }
 
     #[test]
     fn rebuild_refcounts_can_use_the_full_declared_table() {
         let cluster_size = 512;
-        let header =
-            QcowHeader::create_for_size_path_and_cluster_bits(3, cluster_size, None, 9).unwrap();
+        let header = QcowHeader::create_for_size_path_and_cluster_bits(
+            3,
+            cluster_size,
+            None,
+            9,
+        )
+        .unwrap();
         assert_eq!(header.refcount_table_clusters, 1);
         let image = TestImage::from_header(&header);
         // All 64 refblocks fit in holes within the existing coverage.
@@ -1833,16 +2076,25 @@ mod tests {
     #[test]
     fn rebuild_refcounts_for_compressed_clusters() {
         let cluster_size = 1u64 << 16;
-        let header = QcowHeader::create_for_size_and_path(3, 2 * cluster_size, None).unwrap();
+        let header =
+            QcowHeader::create_for_size_and_path(3, 2 * cluster_size, None)
+                .unwrap();
         let image = TestImage::from_header(&header);
         image.as_file().set_len(8 * cluster_size).unwrap();
         let mut raw = image.qcow_raw(cluster_size, 16);
-        raw.write_pointer_table_direct(header.l1_table_offset, [4 * cluster_size].iter())
-            .unwrap();
+        raw.write_pointer_table_direct(
+            header.l1_table_offset,
+            [4 * cluster_size].iter(),
+        )
+        .unwrap();
         // One unaligned extent and one spanning two host clusters.
         let entries = [
             compressed_l2_entry(5 * cluster_size + 1, 512, header.cluster_bits),
-            compressed_l2_entry(7 * cluster_size - 512, 5 * 512, header.cluster_bits),
+            compressed_l2_entry(
+                7 * cluster_size - 512,
+                5 * 512,
+                header.cluster_bits,
+            ),
         ];
         raw.write_pointer_table_direct(4 * cluster_size, entries.iter())
             .unwrap();
@@ -1859,7 +2111,9 @@ mod tests {
     #[test]
     fn rebuild_rejects_invalid_cluster_references() {
         let cluster_size = 1u64 << 16;
-        let header = QcowHeader::create_for_size_and_path(3, cluster_size, None).unwrap();
+        let header =
+            QcowHeader::create_for_size_and_path(3, cluster_size, None)
+                .unwrap();
         for entry in [
             compressed_l2_entry(512, 512, header.cluster_bits),
             util::l2_entry_make_std(100 * cluster_size),
@@ -1867,13 +2121,17 @@ mod tests {
             let image = TestImage::from_header(&header);
             image.as_file().set_len(8 * cluster_size).unwrap();
             let mut raw = image.qcow_raw(cluster_size, 16);
-            raw.write_pointer_table_direct(header.l1_table_offset, [4 * cluster_size].iter())
-                .unwrap();
+            raw.write_pointer_table_direct(
+                header.l1_table_offset,
+                [4 * cluster_size].iter(),
+            )
+            .unwrap();
             raw.write_pointer_table_direct(4 * cluster_size, [entry].iter())
                 .unwrap();
             let before = image.snapshot();
 
-            let err = super::rebuild_refcounts(&mut raw, header.clone()).unwrap_err();
+            let err =
+                super::rebuild_refcounts(&mut raw, header.clone()).unwrap_err();
             assert_eq!(err.kind(), BlockErrorKind::CorruptImage);
             assert_matches!(
                 err.source().unwrap().downcast_ref::<Error>(),
@@ -1887,16 +2145,24 @@ mod tests {
     fn rebuild_refcounts_preserves_packed_tail() {
         let cluster_size = 512u64;
         for order in 0..=2 {
-            let mut header =
-                QcowHeader::create_for_size_path_and_cluster_bits(3, 4 * cluster_size, None, 9)
-                    .unwrap();
+            let mut header = QcowHeader::create_for_size_path_and_cluster_bits(
+                3,
+                4 * cluster_size,
+                None,
+                9,
+            )
+            .unwrap();
             header.refcount_order = order;
             let image = TestImage::from_header(&header);
             image.as_file().set_len(9 * cluster_size).unwrap();
             let mut raw = image.qcow_raw(cluster_size, 1 << order);
-            raw.write_pointer_table_direct(header.l1_table_offset, [4 * cluster_size].iter())
-                .unwrap();
-            let entries = [5, 6, 7, 8].map(|index| util::l2_entry_make_std(index * cluster_size));
+            raw.write_pointer_table_direct(
+                header.l1_table_offset,
+                [4 * cluster_size].iter(),
+            )
+            .unwrap();
+            let entries = [5, 6, 7, 8]
+                .map(|index| util::l2_entry_make_std(index * cluster_size));
             raw.write_pointer_table_direct(4 * cluster_size, entries.iter())
                 .unwrap();
             let refcount_table_offset = header.refcount_table_offset;
@@ -1923,9 +2189,13 @@ mod tests {
             (6, 0),
             (4, 1), // Clean image with lazy refcounts.
         ] {
-            let mut header =
-                QcowHeader::create_for_size_path_and_cluster_bits(3, cluster_size, None, 9)
-                    .unwrap();
+            let mut header = QcowHeader::create_for_size_path_and_cluster_bits(
+                3,
+                cluster_size,
+                None,
+                9,
+            )
+            .unwrap();
             header.refcount_order = order;
             header.compatible_features = compatible_features;
             let temp = TestImage::from_header(&header);
@@ -1936,7 +2206,8 @@ mod tests {
             );
             let refcount_bits = 1 << order;
             let mut raw = temp.qcow_raw(cluster_size, refcount_bits);
-            let mut counts = vec![0; (cluster_size * 8 / refcount_bits) as usize];
+            let mut counts =
+                vec![0; (cluster_size * 8 / refcount_bits) as usize];
             for index in [0, 1, 2, 4] {
                 counts[index] = 1;
             }
@@ -1958,7 +2229,11 @@ mod tests {
     fn refcount_all_orders() {
         for order in 0..=6u8 {
             let mut header = valid_header_v3();
-            patch_u32(&mut header, header_field::REFCOUNT_ORDER, u32::from(order));
+            patch_u32(
+                &mut header,
+                header_field::REFCOUNT_ORDER,
+                u32::from(order),
+            );
             try_open_header(&header).expect("refcount order should work");
         }
     }
@@ -1968,7 +2243,11 @@ mod tests {
     fn refcount_all_orders_write_read() {
         for order in 0..=6u8 {
             let mut header = valid_header_v3();
-            patch_u32(&mut header, header_field::REFCOUNT_ORDER, u32::from(order));
+            patch_u32(
+                &mut header,
+                header_field::REFCOUNT_ORDER,
+                u32::from(order),
+            );
             let disk = try_open_header(&header).unwrap();
             let test_data = b"test data for refcount";
 
@@ -1986,7 +2265,11 @@ mod tests {
     fn refcount_all_orders_overwrite() {
         for order in 0..=6u8 {
             let mut header = valid_header_v3();
-            patch_u32(&mut header, header_field::REFCOUNT_ORDER, u32::from(order));
+            patch_u32(
+                &mut header,
+                header_field::REFCOUNT_ORDER,
+                u32::from(order),
+            );
             let disk = try_open_header(&header).unwrap();
 
             // Write then overwrite at offset 0.
@@ -2001,7 +2284,10 @@ mod tests {
                 disk.write_all_at(i * cluster_size, b"cluster data");
             }
             for i in 1..4u64 {
-                assert_eq!(&disk.read_all_at(i * cluster_size, 12), b"cluster data");
+                assert_eq!(
+                    &disk.read_all_at(i * cluster_size, 12),
+                    b"cluster data"
+                );
             }
         }
     }
@@ -2011,10 +2297,15 @@ mod tests {
     fn refcount_all_orders_l2_eviction() {
         for order in 0..=6u8 {
             let mut header = valid_header_v3();
-            patch_u32(&mut header, header_field::REFCOUNT_ORDER, u32::from(order));
+            patch_u32(
+                &mut header,
+                header_field::REFCOUNT_ORDER,
+                u32::from(order),
+            );
             let disk = try_open_header(&header).unwrap();
 
-            // L2 cache has 100 entries. Write to >100 regions to force eviction.
+            // L2 cache has 100 entries. Write to >100 regions to force
+            // eviction.
             let cluster_size = 0x10000u64;
             let l2_coverage = cluster_size * (cluster_size / 8);
 
@@ -2024,7 +2315,10 @@ mod tests {
 
             // Verify evicted regions can be re-read
             for i in [0u64, 1, 50, 100, 109] {
-                assert_eq!(&disk.read_all_at(i * l2_coverage, 13), b"eviction test");
+                assert_eq!(
+                    &disk.read_all_at(i * l2_coverage, 13),
+                    b"eviction test"
+                );
             }
         }
     }
@@ -2038,16 +2332,24 @@ mod tests {
             let mut qcow_raw = image.qcow_raw(cluster_size, bits);
 
             let entries = (cluster_size * 8 / bits) as usize;
-            let mut table: Vec<u64> = (0..entries as u64).map(|i| i % (max_val + 1)).collect();
+            let mut table: Vec<u64> =
+                (0..entries as u64).map(|i| i % (max_val + 1)).collect();
             table[0] = max_val;
             table[entries - 1] = max_val;
 
             qcow_raw.write_refcount_block(cluster_size, &table).unwrap();
-            let read_table = qcow_raw.read_refcount_block(cluster_size).unwrap();
+            let read_table =
+                qcow_raw.read_refcount_block(cluster_size).unwrap();
 
             assert_eq!(read_table.len(), entries);
-            for (i, (&written, &read)) in table.iter().zip(read_table.iter()).enumerate() {
-                assert_eq!(read, written & max_val, "{bits}-bit entry {i} mismatch");
+            for (i, (&written, &read)) in
+                table.iter().zip(read_table.iter()).enumerate()
+            {
+                assert_eq!(
+                    read,
+                    written & max_val,
+                    "{bits}-bit entry {i} mismatch"
+                );
             }
         }
     }
@@ -2072,7 +2374,8 @@ mod tests {
             table[entries - 1] = test_val;
 
             qcow_raw.write_refcount_block(cluster_size, &table).unwrap();
-            let read_table = qcow_raw.read_refcount_block(cluster_size).unwrap();
+            let read_table =
+                qcow_raw.read_refcount_block(cluster_size).unwrap();
 
             assert_eq!(read_table[0], test_val);
             assert_eq!(read_table[1], 1);
@@ -2083,7 +2386,8 @@ mod tests {
     /// Test RefcountOverflow error when exceeding max refcount value.
     #[test]
     fn refcount_overflow_returns_error() {
-        use super::metadata::{ClusterOffsets, MetadataLayout};
+        use super::metadata::ClusterOffsets;
+        use super::metadata::MetadataLayout;
         use super::refcount::Error as RefcountError;
 
         let header = QcowHeader::create_for_size_and_path(3, 0, None).unwrap();
@@ -2100,7 +2404,10 @@ mod tests {
             let refcount_table_offset = cluster_size;
             qcow_raw
                 .file_mut()
-                .write_all_at(&(cluster_size * 2).to_be_bytes(), refcount_table_offset)
+                .write_all_at(
+                    &(cluster_size * 2).to_be_bytes(),
+                    refcount_table_offset,
+                )
                 .unwrap();
 
             let zeros = vec![0u64; refcount_block_entries as usize];
@@ -2119,7 +2426,13 @@ mod tests {
             .unwrap();
 
             // Overflow should fail
-            let result = refcount.set_cluster_refcount(&mut qcow_raw, 0, max_val + 1, None, layout);
+            let result = refcount.set_cluster_refcount(
+                &mut qcow_raw,
+                0,
+                max_val + 1,
+                None,
+                layout,
+            );
             assert_matches!(
                 result,
                 Err(RefcountError::RefcountOverflow { .. }),
@@ -2127,7 +2440,13 @@ mod tests {
             );
 
             // Max value should not overflow
-            let result = refcount.set_cluster_refcount(&mut qcow_raw, 0, max_val, None, layout);
+            let result = refcount.set_cluster_refcount(
+                &mut qcow_raw,
+                0,
+                max_val,
+                None,
+                layout,
+            );
             assert!(
                 !matches!(result, Err(RefcountError::RefcountOverflow { .. })),
                 "{refcount_bits}-bit: max value should not overflow"
@@ -2266,7 +2585,8 @@ mod tests {
 
     #[test]
     fn dirty_bit_set_on_open_cleared_on_close_v3() {
-        // Test that the dirty bit is set when a v3 image is opened and cleared when it's closed
+        // Test that the dirty bit is set when a v3 image is opened and cleared
+        // when it's closed
         let temp = image_with_header(&valid_header_v3());
         let path = temp.as_path().to_owned();
 
@@ -2295,11 +2615,13 @@ mod tests {
 
     #[test]
     fn dirty_bit_not_set_for_readonly_v3() {
-        // Test that read-only v3 files don't set the dirty bit (e.g., backing files)
+        // Test that read-only v3 files don't set the dirty bit (e.g., backing
+        // files)
         let temp = image_with_header(&valid_header_v3());
         let temp_path = temp.as_path().to_owned();
 
-        // Opening as a QcowDisk should not set the dirty bit for read-only files.
+        // Opening as a QcowDisk should not set the dirty bit for read-only
+        // files.
         let _disk = temp
             .open_with(DiskOptions {
                 read_only: true,
@@ -2316,7 +2638,9 @@ mod tests {
 
     #[test]
     fn autoclear_features_cleared_on_open() {
-        let temp = image_with_header(&header_v3_with_autoclear_features(0xFFFF_FFFF_FFFF_FFFF));
+        let temp = image_with_header(&header_v3_with_autoclear_features(
+            0xFFFF_FFFF_FFFF_FFFF,
+        ));
         let path = temp.as_path().to_owned();
 
         assert_eq!(
@@ -2338,7 +2662,9 @@ mod tests {
 
     #[test]
     fn autoclear_features_not_cleared_for_readonly() {
-        let temp = image_with_header(&header_v3_with_autoclear_features(0xFFFF_FFFF_FFFF_FFFF));
+        let temp = image_with_header(&header_v3_with_autoclear_features(
+            0xFFFF_FFFF_FFFF_FFFF,
+        ));
         let path = temp.as_path().to_owned();
 
         let _disk = temp
@@ -2406,7 +2732,8 @@ mod tests {
         use std::fs;
         use std::os::unix::fs::FileExt;
 
-        let temp = QcowTempDisk::new(1 << 40, None, false, true, false).unwrap();
+        let temp =
+            QcowTempDisk::new(1 << 40, None, false, true, false).unwrap();
         let path = temp.path().to_owned();
         let file = temp.into_tempfile();
         let header = QcowHeader::new(&AlignedFile::new(
@@ -2459,7 +2786,8 @@ mod tests {
         use std::os::unix::fs::FileExt;
         use std::time::Instant;
 
-        let temp = QcowTempDisk::new(1 << 40, None, false, true, false).unwrap();
+        let temp =
+            QcowTempDisk::new(1 << 40, None, false, true, false).unwrap();
         let file = temp.into_tempfile();
         let header = QcowHeader::new(&AlignedFile::new(
             file.as_file().try_clone().unwrap(),
@@ -2526,8 +2854,16 @@ mod tests {
             .unwrap();
         file.set_len(16 << 20).unwrap();
 
-        let err = QcowDisk::new(file.try_clone().unwrap(), false, false, true, false)
-            .expect_err("a file larger than the refcount table covers must be rejected");
+        let err = QcowDisk::new(
+            file.try_clone().unwrap(),
+            false,
+            false,
+            true,
+            false,
+        )
+        .expect_err(
+            "a file larger than the refcount table covers must be rejected",
+        );
         assert_matches!(err.kind(), BlockErrorKind::CorruptImage, "{err:?}");
     }
 
@@ -2535,7 +2871,8 @@ mod tests {
     fn rebuild_refcounts_zeroes_the_declared_table_tail() {
         use std::os::unix::fs::FileExt;
 
-        let temp = QcowTempDisk::new(64 << 30, None, false, true, false).unwrap();
+        let temp =
+            QcowTempDisk::new(64 << 30, None, false, true, false).unwrap();
         let file = temp.into_tempfile();
         let header = QcowHeader::new(&AlignedFile::new(
             file.as_file().try_clone().unwrap(),
@@ -2543,8 +2880,9 @@ mod tests {
         ))
         .unwrap();
         let cluster_size = 1u64 << header.cluster_bits;
-        let table_entries =
-            u64::from(header.refcount_table_clusters) * cluster_size / size_of::<u64>() as u64;
+        let table_entries = u64::from(header.refcount_table_clusters)
+            * cluster_size
+            / size_of::<u64>() as u64;
         assert!(table_entries > 128, "table too small to have a tail");
 
         // Seed stale pointers well past anything the rebuild will produce,
@@ -2573,7 +2911,8 @@ mod tests {
             .unwrap(),
         );
 
-        let mut table = vec![0u8; (table_entries * size_of::<u64>() as u64) as usize];
+        let mut table =
+            vec![0u8; (table_entries * size_of::<u64>() as u64) as usize];
         file.as_file()
             .read_exact_at(&mut table, header.refcount_table_offset)
             .unwrap();
@@ -2594,9 +2933,11 @@ mod tests {
 
     #[test]
     fn resize_grow_within_l1() {
-        use crate::disk_file::{DiskSize, Resizable};
+        use crate::disk_file::DiskSize;
+        use crate::disk_file::Resizable;
 
-        let temp = QcowTempDisk::new(0x10_0000, None, false, true, false).unwrap();
+        let temp =
+            QcowTempDisk::new(0x10_0000, None, false, true, false).unwrap();
         let mut disk = QcowDisk::new(
             temp.as_file().try_clone().unwrap(),
             false,
@@ -2616,12 +2957,14 @@ mod tests {
 
     #[test]
     fn resize_grow_with_l1_growth() {
-        use crate::disk_file::{DiskSize, Resizable};
+        use crate::disk_file::DiskSize;
+        use crate::disk_file::Resizable;
 
         let initial_size = 1024 * 1024; // 1 MB
         let new_size = 600 * 1024 * 1024; // 600 MB
 
-        let temp = QcowTempDisk::new(initial_size, None, false, true, false).unwrap();
+        let temp =
+            QcowTempDisk::new(initial_size, None, false, true, false).unwrap();
         let mut disk = QcowDisk::new(
             temp.as_file().try_clone().unwrap(),
             false,
@@ -2655,9 +2998,11 @@ mod tests {
     #[test]
     fn resize_shrink_fails() {
         use crate::async_io::DiskFileError;
-        use crate::disk_file::{DiskSize, Resizable};
+        use crate::disk_file::DiskSize;
+        use crate::disk_file::Resizable;
 
-        let temp = QcowTempDisk::new(0x10_0000, None, false, true, false).unwrap();
+        let temp =
+            QcowTempDisk::new(0x10_0000, None, false, true, false).unwrap();
         let mut disk = QcowDisk::new(
             temp.as_file().try_clone().unwrap(),
             false,
@@ -2685,19 +3030,27 @@ mod tests {
 
     #[test]
     fn resize_with_backing_file_fails() {
-        use crate::disk_file::{DiskSize, Resizable};
+        use crate::disk_file::DiskSize;
+        use crate::disk_file::Resizable;
 
         let backing_size = 1024 * 1024;
-        let backing = QcowTempDisk::new(backing_size, None, false, true, false).unwrap();
+        let backing =
+            QcowTempDisk::new(backing_size, None, false, true, false).unwrap();
         let backing_path = backing.path().to_str().unwrap().to_string();
 
         let backing_config = BackingFileConfig {
             path: backing_path,
             format: Some(ImageType::Qcow2),
         };
-        let overlay = QcowTempDisk::new(backing_size, Some(&backing_config), false, true, false)
-            .unwrap()
-            .into_tempfile();
+        let overlay = QcowTempDisk::new(
+            backing_size,
+            Some(&backing_config),
+            false,
+            true,
+            false,
+        )
+        .unwrap()
+        .into_tempfile();
 
         let mut disk = QcowDisk::new(
             overlay.as_file().try_clone().unwrap(),

@@ -12,16 +12,28 @@ mod performance_tests;
 pub mod test_utils;
 mod util;
 
-use std::process::{self, Command};
+use std::fmt;
+use std::fs;
+use std::io;
+use std::panic;
+use std::path;
+use std::process::Command;
+use std::process::{self};
+use std::str;
 use std::sync::Arc;
 use std::sync::mpsc::channel;
+use std::thread;
 use std::time::Duration;
-use std::{fmt, fs, io, panic, path, str, thread};
 
-use clap::{ArgAction, Parser, ValueEnum};
+use clap::ArgAction;
+use clap::Parser;
+use clap::ValueEnum;
 use performance_tests::*;
-use serde::{Deserialize, Serialize};
-use test_infra::{FioOps, GuestVmType, ProcessRegistry};
+use serde::Deserialize;
+use serde::Serialize;
+use test_infra::FioOps;
+use test_infra::GuestVmType;
+use test_infra::ProcessRegistry;
 use thiserror::Error;
 
 #[derive(Error, Debug)]
@@ -88,7 +100,9 @@ pub struct MetricsReport {
 impl Default for MetricsReport {
     fn default() -> Self {
         let mut git_human_readable = String::new();
-        if let Ok(git_out) = Command::new("git").args(["describe", "--dirty"]).output() {
+        if let Ok(git_out) =
+            Command::new("git").args(["describe", "--dirty"]).output()
+        {
             if git_out.status.success() {
                 git_human_readable = String::from_utf8(git_out.stdout)
                     .unwrap()
@@ -103,7 +117,9 @@ impl Default for MetricsReport {
         }
 
         let mut git_revision = String::new();
-        if let Ok(git_out) = Command::new("git").args(["rev-parse", "HEAD"]).output() {
+        if let Ok(git_out) =
+            Command::new("git").args(["rev-parse", "HEAD"]).output()
+        {
             if git_out.status.success() {
                 git_revision = String::from_utf8(git_out.stdout)
                     .unwrap()
@@ -182,12 +198,14 @@ impl fmt::Display for PerformanceTestOverrides {
         write!(
             f,
             "{}{}{}vm_type = {}",
-            self.test_iterations
-                .map_or_else(String::new, |v| format!("test_iterations = {v}, ")),
+            self.test_iterations.map_or_else(String::new, |v| format!(
+                "test_iterations = {v}, "
+            )),
             self.test_timeout
                 .map_or_else(String::new, |v| format!("test_timeout = {v}, ")),
-            self.test_image_format
-                .map_or_else(String::new, |v| format!("test_image_format = {v}, ")),
+            self.test_image_format.map_or_else(String::new, |v| format!(
+                "test_image_format = {v}, "
+            )),
             self.vm_type
         )
     }
@@ -207,7 +225,9 @@ pub struct PerformanceTestControl {
     warmup_iterations: u32,
     num_queues: Option<u16>,
     queue_size: Option<u32>,
-    net_control: Option<(bool, bool)>, // First bool is for RX(true)/TX(false), second bool is for bandwidth or PPS
+    net_control: Option<(bool, bool)>, /* First bool is for
+                                        * RX(true)/TX(false), second bool is
+                                        * for bandwidth or PPS */
     block_control: Option<BlockControl>,
     num_boot_vcpus: Option<u8>,
     num_ops: Option<u32>, // Workload size for micro benchmarks
@@ -276,7 +296,10 @@ struct PerformanceTest {
 }
 
 impl PerformanceTest {
-    pub(crate) fn run(&self, overrides: &PerformanceTestOverrides) -> PerformanceTestResult {
+    pub(crate) fn run(
+        &self,
+        overrides: &PerformanceTestOverrides,
+    ) -> PerformanceTestResult {
         if self.control.num_ops.is_some() && !self.name.starts_with("micro_") {
             eprintln!(
                 "Warning: num_ops is set on '{}' but has no effect on non micro benchmarks",
@@ -311,29 +334,38 @@ impl PerformanceTest {
 
         let mean = (self.unit_adjuster)(mean(&metrics).unwrap());
         let std_dev = (self.unit_adjuster)(std_deviation(&metrics).unwrap());
-        let max = (self.unit_adjuster)(metrics.clone().into_iter().reduce(f64::max).unwrap());
-        let min = (self.unit_adjuster)(metrics.clone().into_iter().reduce(f64::min).unwrap());
+        let max = (self.unit_adjuster)(
+            metrics.clone().into_iter().reduce(f64::max).unwrap(),
+        );
+        let min = (self.unit_adjuster)(
+            metrics.clone().into_iter().reduce(f64::min).unwrap(),
+        );
 
         PerformanceTestResult::passed(self.name, mean, std_dev, max, min)
     }
 
     // Calculate the timeout for each test
-    // Note: To cover the setup/cleanup time, 20s is added for each iteration of the test
-    // Confidential VMS can take up to DEFAULT_CVM_TCP_LISTENER_TIMEOUT
+    // Note: To cover the setup/cleanup time, 20s is added for each iteration of
+    // the test Confidential VMS can take up to
+    // DEFAULT_CVM_TCP_LISTENER_TIMEOUT
     fn calc_timeout(
         &self,
         test_iterations: &Option<u32>,
         test_timeout: &Option<u32>,
         vm_type: GuestVmType,
     ) -> u64 {
-        let total_iterations = test_iterations.unwrap_or(self.control.test_iterations)
+        let total_iterations = test_iterations
+            .unwrap_or(self.control.test_iterations)
             + self.control.warmup_iterations;
         let per_iter_overhead = match vm_type {
-            GuestVmType::Confidential => test_infra::DEFAULT_CVM_TCP_LISTENER_TIMEOUT,
+            GuestVmType::Confidential => {
+                test_infra::DEFAULT_CVM_TCP_LISTENER_TIMEOUT
+            }
             _ => 20,
         };
-        ((test_timeout.unwrap_or(self.control.test_timeout) + per_iter_overhead) * total_iterations)
-            as u64
+        ((test_timeout.unwrap_or(self.control.test_timeout)
+            + per_iter_overhead)
+            * total_iterations) as u64
     }
 }
 
@@ -1755,7 +1787,8 @@ fn run_test_with_timeout(
         })
         .unwrap();
 
-    let test_timeout = test.calc_timeout(&test_iterations, &test_timeout, vm_type);
+    let test_timeout =
+        test.calc_timeout(&test_iterations, &test_timeout, vm_type);
     let result = receiver
         .recv_timeout(Duration::from_secs(test_timeout))
         .map_err(|_| {
@@ -1808,7 +1841,10 @@ enum CliVmType {
     about = "Generate the performance metrics data for Cloud Hypervisor"
 )]
 struct Cli {
-    #[arg(long, help = "Continue running remaining tests after a test failure")]
+    #[arg(
+        long,
+        help = "Continue running remaining tests after a test failure"
+    )]
     continue_on_failure: bool,
     #[arg(long, help = "Override the image format used for block tests")]
     image_format: Option<ImageFormat>,
@@ -1848,17 +1884,24 @@ fn main() {
     // skipped on AArch64.
     let test_list: Vec<&PerformanceTest> = TEST_LIST
         .iter()
-        .filter(|t| !(cfg!(target_arch = "aarch64") && t.name == "virtio_net_latency_us"))
+        .filter(|t| {
+            !(cfg!(target_arch = "aarch64")
+                && t.name == "virtio_net_latency_us")
+        })
         .collect();
 
     let test_filter = cmd_arguments.test_filter.as_deref().unwrap_or_default();
 
-    let test_exclude = cmd_arguments.test_exclude.as_deref().unwrap_or_default();
+    let test_exclude =
+        cmd_arguments.test_exclude.as_deref().unwrap_or_default();
 
     // Determine which tests will actually run.
     let tests_to_run: Vec<&PerformanceTest> = test_list
         .into_iter()
-        .filter(|t| test_filter.is_empty() || test_filter.iter().any(|s| t.name.contains(s)))
+        .filter(|t| {
+            test_filter.is_empty()
+                || test_filter.iter().any(|s| t.name.contains(s))
+        })
         .filter(|t| !test_exclude.iter().any(|s| t.name.contains(s)))
         .collect();
 
@@ -1870,7 +1913,8 @@ fn main() {
         return;
     }
 
-    // Run performance tests sequentially and report results (in both readable/json format)
+    // Run performance tests sequentially and report results (in both
+    // readable/json format)
     let mut metrics_report: MetricsReport = Default::default();
 
     let overrides = Arc::new(PerformanceTestOverrides {
@@ -1886,13 +1930,16 @@ fn main() {
     #[cfg(target_arch = "aarch64")]
     {
         if overrides.vm_type == GuestVmType::Confidential {
-            eprintln!("FATAL: Confidential VM is currently not supported on Arm64");
+            eprintln!(
+                "FATAL: Confidential VM is currently not supported on Arm64"
+            );
             process::exit(1);
         }
     }
 
     // Skip heavy VM level init/cleanup when only micro benchmarks are selected.
-    let needs_vm_tests = tests_to_run.iter().any(|t| !t.name.starts_with("micro_"));
+    let needs_vm_tests =
+        tests_to_run.iter().any(|t| !t.name.starts_with("micro_"));
 
     if needs_vm_tests {
         init_tests(&overrides);
@@ -1908,7 +1955,10 @@ fn main() {
             }
             Err(e) => {
                 if cmd_arguments.continue_on_failure {
-                    eprintln!("Test '{}' failed: '{e}'. Continuing.", test.name);
+                    eprintln!(
+                        "Test '{}' failed: '{e}'. Continuing.",
+                        test.name
+                    );
                     has_failure = true;
                     metrics_report
                         .results
@@ -1925,19 +1975,20 @@ fn main() {
         cleanup_tests();
     }
 
-    let mut report_file: Box<dyn io::Write + Send> =
-        if let Some(file) = cmd_arguments.report_file.as_ref() {
-            Box::new(
-                fs::File::create(path::Path::new(file))
-                    .map_err(|e| {
-                        eprintln!("FATAL: Error opening report file: {file}: {e}");
-                        process::exit(1);
-                    })
-                    .unwrap(),
-            )
-        } else {
-            Box::new(io::stdout())
-        };
+    let mut report_file: Box<dyn io::Write + Send> = if let Some(file) =
+        cmd_arguments.report_file.as_ref()
+    {
+        Box::new(
+            fs::File::create(path::Path::new(file))
+                .map_err(|e| {
+                    eprintln!("FATAL: Error opening report file: {file}: {e}");
+                    process::exit(1);
+                })
+                .unwrap(),
+        )
+    } else {
+        Box::new(io::stdout())
+    };
 
     report_file
         .write_all(
@@ -2000,6 +2051,13 @@ mod tests {
             ])
             .is_err()
         );
-        assert!(Cli::try_parse_from(["performance-metrics", "--vm-type", "invalid"]).is_err());
+        assert!(
+            Cli::try_parse_from([
+                "performance-metrics",
+                "--vm-type",
+                "invalid"
+            ])
+            .is_err()
+        );
     }
 }

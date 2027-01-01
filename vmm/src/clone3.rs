@@ -1,7 +1,10 @@
 // Copyright 2021 Alyssa Ross <hi@alyssa.is>
 // SPDX-License-Identifier: Apache-2.0
 
-use libc::{SYS_clone3, c_long, size_t, syscall};
+use libc::SYS_clone3;
+use libc::c_long;
+use libc::size_t;
+use libc::syscall;
 
 pub(crate) const CLONE_CLEAR_SIGHAND: u64 = 0x100000000;
 

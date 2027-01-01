@@ -20,9 +20,11 @@
 
 use std::fs::File;
 use std::io;
-use std::os::unix::io::{AsRawFd, RawFd};
+use std::os::unix::io::AsRawFd;
+use std::os::unix::io::RawFd;
 
-use vmm_sys_util::write_zeroes::{PunchHole, WriteZeroesAt};
+use vmm_sys_util::write_zeroes::PunchHole;
+use vmm_sys_util::write_zeroes::WriteZeroesAt;
 
 // `_IO(0x12, 119)` — issue a discard request to a block device.
 pub const BLKDISCARD: libc::c_ulong = 0x1277;
@@ -32,7 +34,12 @@ pub const BLKDISCARD: libc::c_ulong = 0x1277;
 pub const BLKZEROOUT: libc::c_ulong = 0x127f;
 
 // Issue a `BLK*` range ioctl with proper `[start, len]` argument.
-fn blk_range_ioctl(fd: RawFd, request: libc::c_ulong, offset: u64, length: u64) -> io::Result<()> {
+fn blk_range_ioctl(
+    fd: RawFd,
+    request: libc::c_ulong,
+    offset: u64,
+    length: u64,
+) -> io::Result<()> {
     let range: [u64; 2] = [offset, length];
     // SAFETY: `fd` is a valid block-device fd owned by the caller; `&range`
     // is a 16-byte array matching the kernel's expected `__u64[2]` layout
@@ -47,14 +54,22 @@ fn blk_range_ioctl(fd: RawFd, request: libc::c_ulong, offset: u64, length: u64) 
 
 // Discard (TRIM/UNMAP) the byte range `[offset, offset + length)` on the
 // block device referenced by `fd`.
-pub(crate) fn blkdiscard(fd: RawFd, offset: u64, length: u64) -> io::Result<()> {
+pub(crate) fn blkdiscard(
+    fd: RawFd,
+    offset: u64,
+    length: u64,
+) -> io::Result<()> {
     blk_range_ioctl(fd, BLKDISCARD, offset, length)
 }
 
 // Zero the byte range `[offset, offset + length)` on the block device
 // referenced by `fd`. The kernel falls back to writing explicit zero pages
 // when the device has no hardware `WRITE_ZEROES`.
-pub(crate) fn blkzeroout(fd: RawFd, offset: u64, length: u64) -> io::Result<()> {
+pub(crate) fn blkzeroout(
+    fd: RawFd,
+    offset: u64,
+    length: u64,
+) -> io::Result<()> {
     blk_range_ioctl(fd, BLKZEROOUT, offset, length)
 }
 

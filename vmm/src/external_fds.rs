@@ -6,21 +6,32 @@
 //! External file descriptor handling.
 
 use std::collections::BTreeSet;
+use std::fmt;
 use std::fs::File;
+use std::mem;
 use std::str::FromStr;
-use std::{fmt, mem};
 
-use option_parser::{Tuple, TupleList};
-use serde::{Deserialize, Serialize};
+use option_parser::Tuple;
+use option_parser::TupleList;
+use serde::Deserialize;
+use serde::Serialize;
 use thiserror::Error;
 
 use crate::api::VmReceiveMigrationData;
 use crate::config;
-use crate::config::{RestoreConfig, RestoredNetConfig, RestoredVfioConfig};
-use crate::vm_config::{DeviceConfig, ExternalFd, NetConfig, PlatformConfig, VmConfig};
+use crate::config::RestoreConfig;
+use crate::config::RestoredNetConfig;
+use crate::config::RestoredVfioConfig;
+use crate::vm_config::DeviceConfig;
+use crate::vm_config::ExternalFd;
+use crate::vm_config::NetConfig;
+use crate::vm_config::PlatformConfig;
+use crate::vm_config::VmConfig;
 
 /// A resource that can be backed by one or more file descriptors.
-#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[derive(
+    Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize,
+)]
 pub enum Target {
     Net { id: String },
     Vfio { id: String },
@@ -95,10 +106,15 @@ struct Entry {
 impl Entry {
     /// Updates all file descriptors from the provided `files` list.
     ///
-    /// Consumes only as many file descriptors as necessary and leaves remaining file descriptors untouched.
-    fn update_from_scm_rights(&mut self, files: &mut Vec<File>) -> Result<(), ScmRightsError> {
+    /// Consumes only as many file descriptors as necessary and leaves remaining
+    /// file descriptors untouched.
+    fn update_from_scm_rights(
+        &mut self,
+        files: &mut Vec<File>,
+    ) -> Result<(), ScmRightsError> {
         if self.expected_fds <= files.len() {
-            self.received_fds = files.drain(..self.expected_fds).map(From::from).collect();
+            self.received_fds =
+                files.drain(..self.expected_fds).map(From::from).collect();
             Ok(())
         } else {
             Err(ScmRightsError::FdCountMismatch {
@@ -145,7 +161,8 @@ impl From<RestoredNetConfig> for Entry {
         Entry {
             target: Target::Net { id: value.id },
             expected_fds: value.num_fds,
-            // `RestoredNetConfig` may contain valid file descriptors if passed via CLI.
+            // `RestoredNetConfig` may contain valid file descriptors if passed
+            // via CLI.
             received_fds: value.fds,
         }
     }
@@ -157,7 +174,8 @@ impl From<RestoredVfioConfig> for Entry {
         Entry {
             target: Target::Vfio { id: value.id },
             expected_fds: 1,
-            // `RestoredVfioConfig` may contain valid file descriptors if passed via CLI.
+            // `RestoredVfioConfig` may contain valid file descriptors if passed
+            // via CLI.
             received_fds: Box::new([value.fd]),
         }
     }
@@ -192,7 +210,9 @@ impl ExternalFds {
     pub(crate) fn entries(&self) -> Vec<(&Target, usize, &[ExternalFd])> {
         self.external_fds
             .iter()
-            .map(|entry| (&entry.target, entry.expected_fds, &*entry.received_fds))
+            .map(|entry| {
+                (&entry.target, entry.expected_fds, &*entry.received_fds)
+            })
             .collect()
     }
 
@@ -249,12 +269,15 @@ impl ExternalFds {
         restored_vfio_configs: &mut Option<Box<[RestoredVfioConfig]>>,
     ) {
         if let Some(restored_vfio_configs) = mem::take(restored_vfio_configs) {
-            self.external_fds
-                .splice(0..0, restored_vfio_configs.into_iter().map(Into::into));
+            self.external_fds.splice(
+                0..0,
+                restored_vfio_configs.into_iter().map(Into::into),
+            );
         }
     }
 
-    // TODO(fd): Remove after `RestoreConfig::iommufd_fd` is deprecated and removed.
+    // TODO(fd): Remove after `RestoreConfig::iommufd_fd` is deprecated and
+    // removed.
     /// Imports [`RestoreConfig::iommufd_fd`] into `Self`.
     ///
     /// `required` reserves a slot for SCM_RIGHTS even when deserialization
@@ -277,7 +300,8 @@ impl ExternalFds {
 
     /// # Safety
     ///
-    /// A live fd must be exclusively owned by the caller, which transfers it here.
+    /// A live fd must be exclusively owned by the caller, which transfers it
+    /// here.
     pub(crate) unsafe fn from_cli(
         value: TupleList<Target, Box<[u64]>>,
     ) -> Result<Self, config::Error> {
@@ -289,7 +313,8 @@ impl ExternalFds {
                     let fds = fds
                         .into_iter()
                         .map(|fd| {
-                            // SAFETY: The caller transfers ownership of the inherited CLI descriptors.
+                            // SAFETY: The caller transfers ownership of the
+                            // inherited CLI descriptors.
                             unsafe { config::take_inherited_fd(fd) }
                         })
                         .collect::<Result<_, _>>()?;
@@ -311,7 +336,8 @@ impl From<Vec<(Target, Vec<ExternalFd>)>> for ExternalFds {
     }
 }
 
-/// Errors that can occur when processing `SCM_RIGHTS` provided file descriptors.
+/// Errors that can occur when processing `SCM_RIGHTS` provided file
+/// descriptors.
 #[derive(Error, Debug, Eq, PartialEq)]
 pub enum ScmRightsError {
     // TODO(fd): Remove after the deprecation period for the legacy FD fields.
@@ -339,11 +365,13 @@ pub struct FdCount {
 /// Trait to process file descriptors provided by `SCM_RIGHTS`.
 ///
 /// After deserialization in the API, internal file descriptors are invalid.
-/// The trait allows updating those stale file descriptors with valid ones provided by `SCM_RIGHTS`.
+/// The trait allows updating those stale file descriptors with valid ones
+/// provided by `SCM_RIGHTS`.
 ///
 /// ## Implementation note
 ///
-/// `ScmRights::take_fds` must provide file descriptors in the same order `ScmRights::consume_fds` expects them.
+/// `ScmRights::take_fds` must provide file descriptors in the same order
+/// `ScmRights::consume_fds` expects them.
 pub trait ScmRights {
     /// Consumes `files` and updates all internal file descriptors.
     fn consume_fds(&mut self, files: Vec<File>) -> Result<(), ScmRightsError>;
@@ -381,7 +409,8 @@ impl ScmRights for DeviceConfig {
                 },
             })
         } else {
-            self.fd = files.into_iter().map(From::from).next().unwrap_or_default();
+            self.fd =
+                files.into_iter().map(From::from).next().unwrap_or_default();
             Ok(())
         }
     }
@@ -392,13 +421,18 @@ impl ScmRights for DeviceConfig {
 
 impl ScmRights for VmReceiveMigrationData {
     fn consume_fds(&mut self, files: Vec<File>) -> Result<(), ScmRightsError> {
-        // TODO(fd): Remove after the deprecation period for the legacy FD fields.
-        if !self.external_fds.is_empty() && (self.vfio_fds.is_some() || self.iommufd_fd.is_some()) {
+        // TODO(fd): Remove after the deprecation period for the legacy FD
+        // fields.
+        if !self.external_fds.is_empty()
+            && (self.vfio_fds.is_some() || self.iommufd_fd.is_some())
+        {
             return Err(ScmRightsError::MixedFdFormats);
         }
         // TODO(fd): Remove after `vfio_fds` is deprecated and removed.
-        self.external_fds
-            .import_restored_iommufd_fd(&mut self.iommufd_fd, self.vfio_fds.is_some());
+        self.external_fds.import_restored_iommufd_fd(
+            &mut self.iommufd_fd,
+            self.vfio_fds.is_some(),
+        );
 
         // TODO(fd): Remove after `vfio_fds` is deprecated and removed.
         self.external_fds
@@ -414,15 +448,20 @@ impl ScmRights for VmReceiveMigrationData {
 
 impl ScmRights for RestoreConfig {
     fn consume_fds(&mut self, files: Vec<File>) -> Result<(), ScmRightsError> {
-        // TODO(fd): Remove after the deprecation period for the legacy FD fields.
+        // TODO(fd): Remove after the deprecation period for the legacy FD
+        // fields.
         if !self.external_fds.is_empty()
-            && (self.net_fds.is_some() || self.vfio_fds.is_some() || self.iommufd_fd.is_some())
+            && (self.net_fds.is_some()
+                || self.vfio_fds.is_some()
+                || self.iommufd_fd.is_some())
         {
             return Err(ScmRightsError::MixedFdFormats);
         }
         // TODO(fd): Remove after `iommufd_fd` is deprecated and removed.
-        self.external_fds
-            .import_restored_iommufd_fd(&mut self.iommufd_fd, self.vfio_fds.is_some());
+        self.external_fds.import_restored_iommufd_fd(
+            &mut self.iommufd_fd,
+            self.vfio_fds.is_some(),
+        );
 
         // TODO(fd): Remove after `vfio_fds` is deprecated and removed.
         self.external_fds
@@ -441,9 +480,13 @@ impl ScmRights for RestoreConfig {
 }
 
 impl ScmRights for ExternalFds {
-    fn consume_fds(&mut self, mut files: Vec<File>) -> Result<(), ScmRightsError> {
-        // Check supplied and expected FD amount match before applying to prevent partial updates.
-        // FDs are assigned by position, so a mismatch names all targets.
+    fn consume_fds(
+        &mut self,
+        mut files: Vec<File>,
+    ) -> Result<(), ScmRightsError> {
+        // Check supplied and expected FD amount match before applying to
+        // prevent partial updates. FDs are assigned by position, so a
+        // mismatch names all targets.
         let count = FdCount {
             expected: self.expected_fds(),
             actual: files.len(),
@@ -502,12 +545,17 @@ pub enum UpdateFdsError {
     #[error("IOMMU file descriptor requires VFIO file descriptors")]
     IommuFdWithoutVfioFds,
     /// `iommufd_fd` was provided without also enabling the iommufd backend.
-    #[error("IOMMU file descriptor was provided without enabling the iommufd backend")]
+    #[error(
+        "IOMMU file descriptor was provided without enabling the iommufd backend"
+    )]
     IommufdFdRequiresIommufdBackend,
 }
 
 impl VmConfig {
-    pub(crate) fn validate_fds(&self, external_fds: &ExternalFds) -> Result<(), UpdateFdsError> {
+    pub(crate) fn validate_fds(
+        &self,
+        external_fds: &ExternalFds,
+    ) -> Result<(), UpdateFdsError> {
         let mut to_validate = BTreeSet::new();
         external_fds.external_fds.iter().try_for_each(|entry| {
             if to_validate.insert(entry.target.clone()) {
@@ -522,9 +570,9 @@ impl VmConfig {
             .iter()
             .any(|target| matches!(target, Target::Vfio { .. }));
 
-        self.net
-            .iter()
-            .try_for_each(|net_config| net_config.validate_fds(external_fds, &mut to_validate))?;
+        self.net.iter().try_for_each(|net_config| {
+            net_config.validate_fds(external_fds, &mut to_validate)
+        })?;
 
         self.devices.iter().try_for_each(|device_config| {
             device_config.validate_fds(external_fds, &mut to_validate)
@@ -558,25 +606,27 @@ impl VmConfig {
         // Validate before updating to avoid TOCTOU issues.
         self.validate_fds(&external_fds)?;
 
-        self.net
-            .iter_mut()
-            .try_for_each(|net_config| net_config.update_fds(&mut external_fds))?;
+        self.net.iter_mut().try_for_each(|net_config| {
+            net_config.update_fds(&mut external_fds)
+        })?;
 
-        self.devices
-            .iter_mut()
-            .try_for_each(|device_config| device_config.update_fds(&mut external_fds))?;
+        self.devices.iter_mut().try_for_each(|device_config| {
+            device_config.update_fds(&mut external_fds)
+        })?;
 
-        self.platform
-            .iter_mut()
-            .try_for_each(|platform_config| platform_config.update_fds(&mut external_fds))
+        self.platform.iter_mut().try_for_each(|platform_config| {
+            platform_config.update_fds(&mut external_fds)
+        })
     }
 }
 
 /// Helper trait for updating file descriptors in [`VmConfig`].
 ///
-/// Should be implemented for members of [`VmConfig`] that carry file descriptors.
+/// Should be implemented for members of [`VmConfig`] that carry file
+/// descriptors.
 pub(crate) trait UpdateFdsComponent {
-    /// Checks whether all required file descriptors for this component are present and no more.
+    /// Checks whether all required file descriptors for this component are
+    /// present and no more.
     fn validate_fds(
         &self,
         external_fds: &ExternalFds,
@@ -584,7 +634,10 @@ pub(crate) trait UpdateFdsComponent {
     ) -> Result<(), UpdateFdsError>;
 
     /// Updates all file descriptors of this component.
-    fn update_fds(&mut self, external_fds: &mut ExternalFds) -> Result<(), UpdateFdsError>;
+    fn update_fds(
+        &mut self,
+        external_fds: &mut ExternalFds,
+    ) -> Result<(), UpdateFdsError>;
 }
 
 impl UpdateFdsComponent for NetConfig {
@@ -627,7 +680,10 @@ impl UpdateFdsComponent for NetConfig {
         Ok(())
     }
 
-    fn update_fds(&mut self, external_fds: &mut ExternalFds) -> Result<(), UpdateFdsError> {
+    fn update_fds(
+        &mut self,
+        external_fds: &mut ExternalFds,
+    ) -> Result<(), UpdateFdsError> {
         let Some(id) = self.pci_common.id.as_ref() else {
             if !self.fds.is_empty() {
                 return Err(UpdateFdsError::MissingId);
@@ -688,7 +744,10 @@ impl UpdateFdsComponent for DeviceConfig {
         Ok(())
     }
 
-    fn update_fds(&mut self, external_fds: &mut ExternalFds) -> Result<(), UpdateFdsError> {
+    fn update_fds(
+        &mut self,
+        external_fds: &mut ExternalFds,
+    ) -> Result<(), UpdateFdsError> {
         let Some(id) = self.pci_common.id.as_ref() else {
             if self.path.is_none() {
                 return Err(UpdateFdsError::MissingId);
@@ -744,8 +803,12 @@ impl UpdateFdsComponent for PlatformConfig {
         Ok(())
     }
 
-    fn update_fds(&mut self, external_fds: &mut ExternalFds) -> Result<(), UpdateFdsError> {
-        if let Some(mut received_fds) = external_fds.take_entry(&Target::Iommu) {
+    fn update_fds(
+        &mut self,
+        external_fds: &mut ExternalFds,
+    ) -> Result<(), UpdateFdsError> {
+        if let Some(mut received_fds) = external_fds.take_entry(&Target::Iommu)
+        {
             self.iommufd_fd = received_fds
                 .take_fds()
                 .into_iter()
@@ -759,26 +822,41 @@ impl UpdateFdsComponent for PlatformConfig {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::os::fd::{AsRawFd, IntoRawFd};
+    use std::assert_matches;
+    use std::os::fd::AsRawFd;
+    use std::os::fd::IntoRawFd;
+    use std::slice;
     use std::str::FromStr;
-    use std::{assert_matches, slice};
 
-    use option_parser::{OptionParser, TupleList};
-    use serde::{Deserialize, Serialize};
+    use option_parser::OptionParser;
+    use option_parser::TupleList;
+    use serde::Deserialize;
+    use serde::Serialize;
 
-    use crate::api::{VmReceiveMigrationConfigError, VmReceiveMigrationData};
-    use crate::config::tests::{net_fixture, platform_fixture};
-    use crate::config::{
-        Error as ConfigError, RestoreConfig, RestoredNetConfig, RestoredVfioConfig,
-    };
-    use crate::external_fds::{
-        Entry, ExternalFds, FdCount, ParseTargetError, ScmRights, ScmRightsError, Target,
-        UpdateFdsError,
-    };
-    use crate::tests::{create_dummy_vm_config, test_fd};
-    use crate::vm_config::{
-        DeviceConfig, ExternalFd, NetConfig, PciDeviceCommonConfig, PlatformConfig, VmConfig,
-    };
+    use crate::api::VmReceiveMigrationConfigError;
+    use crate::api::VmReceiveMigrationData;
+    use crate::config::Error as ConfigError;
+    use crate::config::RestoreConfig;
+    use crate::config::RestoredNetConfig;
+    use crate::config::RestoredVfioConfig;
+    use crate::config::tests::net_fixture;
+    use crate::config::tests::platform_fixture;
+    use crate::external_fds::Entry;
+    use crate::external_fds::ExternalFds;
+    use crate::external_fds::FdCount;
+    use crate::external_fds::ParseTargetError;
+    use crate::external_fds::ScmRights;
+    use crate::external_fds::ScmRightsError;
+    use crate::external_fds::Target;
+    use crate::external_fds::UpdateFdsError;
+    use crate::tests::create_dummy_vm_config;
+    use crate::tests::test_fd;
+    use crate::vm_config::DeviceConfig;
+    use crate::vm_config::ExternalFd;
+    use crate::vm_config::NetConfig;
+    use crate::vm_config::PciDeviceCommonConfig;
+    use crate::vm_config::PlatformConfig;
+    use crate::vm_config::VmConfig;
 
     pub(crate) fn net_target(id: &str) -> Target {
         Target::Net { id: id.to_owned() }
@@ -793,7 +871,10 @@ pub(crate) mod tests {
     const RESTORE_TARGETS: &str =
         "net(net1) x1, net(net2) x5, vfio(vfio1) x1, vfio(vfio2) x1, iommu x1";
 
-    fn vfio_vm_config(device_config_fd: ExternalFd, iommufd: bool) -> Box<VmConfig> {
+    fn vfio_vm_config(
+        device_config_fd: ExternalFd,
+        iommufd: bool,
+    ) -> Box<VmConfig> {
         let mut vm_config = create_dummy_vm_config();
         vm_config.devices = vec![DeviceConfig {
             pci_common: PciDeviceCommonConfig {
@@ -1001,7 +1082,8 @@ pub(crate) mod tests {
     fn external_fds_entry_lifecycle() {
         let target = net_target("net1");
         let fds: Vec<ExternalFd> = (0..3).map(|_| test_fd().into()).collect();
-        let mut external_fds: ExternalFds = vec![(target.clone(), fds.clone())].into();
+        let mut external_fds: ExternalFds =
+            vec![(target.clone(), fds.clone())].into();
 
         let expected = Entry {
             target: target.clone(),
@@ -1019,7 +1101,8 @@ pub(crate) mod tests {
 
     #[test]
     fn external_fds_take_fds() {
-        let trailing_fds: Vec<ExternalFd> = (0..3).map(|_| test_fd().into()).collect();
+        let trailing_fds: Vec<ExternalFd> =
+            (0..3).map(|_| test_fd().into()).collect();
         let target = net_target("net1");
         let fds: Vec<ExternalFd> = (0..3).map(|_| test_fd().into()).collect();
         let mut external_fds: ExternalFds = vec![
@@ -1096,7 +1179,11 @@ pub(crate) mod tests {
             external_fds: vec![
                 Entry::new(
                     net_target("net1"),
-                    Box::new([test_fd().into(), test_fd().into(), test_fd().into()]),
+                    Box::new([
+                        test_fd().into(),
+                        test_fd().into(),
+                        test_fd().into(),
+                    ]),
                 ),
                 Entry::new(net_target("net2"), Box::new([])),
                 Entry::new(
@@ -1133,7 +1220,10 @@ pub(crate) mod tests {
         );
 
         let mut external_fds = ExternalFds {
-            external_fds: vec![Entry::new(Target::Iommu, Box::new([test_fd().into()]))],
+            external_fds: vec![Entry::new(
+                Target::Iommu,
+                Box::new([test_fd().into()]),
+            )],
         };
         let files = vec![test_fd(), test_fd()];
         assert_eq!(
@@ -1168,7 +1258,8 @@ pub(crate) mod tests {
             num_fds: 10,
             fds: fds3.clone().into(),
         };
-        let fds4 = vec![ExternalFd::default(), test_fd().into(), test_fd().into()];
+        let fds4 =
+            vec![ExternalFd::default(), test_fd().into(), test_fd().into()];
         let restored_net_config4 = RestoredNetConfig {
             id: "net4".to_owned(),
             num_fds: 3,
@@ -1234,9 +1325,11 @@ pub(crate) mod tests {
     #[test]
     fn external_fds_import_restored_iommufd_fd() {
         let mut external_fds = ExternalFds::default();
-        external_fds.import_restored_iommufd_fd(&mut ExternalFd::default(), false);
+        external_fds
+            .import_restored_iommufd_fd(&mut ExternalFd::default(), false);
         assert!(external_fds.is_empty());
-        external_fds.import_restored_iommufd_fd(&mut ExternalFd::default(), true);
+        external_fds
+            .import_restored_iommufd_fd(&mut ExternalFd::default(), true);
         assert_eq!(
             external_fds.entries(),
             vec![(&Target::Iommu, 1, &[ExternalFd::default()][..])]
@@ -1247,7 +1340,10 @@ pub(crate) mod tests {
         let mut external_fds = ExternalFds::default();
         external_fds.import_restored_iommufd_fd(&mut imported_fd, false);
         assert!(imported_fd.is_none());
-        assert_eq!(external_fds.entries(), vec![(&Target::Iommu, 1, &[fd][..])]);
+        assert_eq!(
+            external_fds.entries(),
+            vec![(&Target::Iommu, 1, &[fd][..])]
+        );
     }
 
     #[test]
@@ -1274,7 +1370,8 @@ pub(crate) mod tests {
         {
             let mut net_config = net_config.clone();
             let files = vec![test_fd(), test_fd(), test_fd()];
-            let raw_fds: Vec<_> = files.iter().map(AsRawFd::as_raw_fd).collect();
+            let raw_fds: Vec<_> =
+                files.iter().map(AsRawFd::as_raw_fd).collect();
             net_config.consume_fds(files).unwrap();
             assert_eq!(
                 net_config
@@ -1306,9 +1403,13 @@ pub(crate) mod tests {
         {
             let mut device_config = device_config.clone();
             let files = vec![test_fd()];
-            let raw_fds: Vec<_> = files.iter().map(AsRawFd::as_raw_fd).collect();
+            let raw_fds: Vec<_> =
+                files.iter().map(AsRawFd::as_raw_fd).collect();
             device_config.consume_fds(files).unwrap();
-            assert_eq!(device_config.fd.as_ref().unwrap().as_raw_fd(), raw_fds[0]);
+            assert_eq!(
+                device_config.fd.as_ref().unwrap().as_raw_fd(),
+                raw_fds[0]
+            );
         }
         {
             let mut device_config = device_config.clone();
@@ -1345,21 +1446,29 @@ pub(crate) mod tests {
                     "vfio_fds" => format!("vfio_fds=[vfio0@{legacy_fd}]"),
                     _ => format!("iommufd_fd={legacy_fd}"),
                 };
-                let fields = format!("{legacy},external_fds=[iommu@[{new_fd}]]");
+                let fields =
+                    format!("{legacy},external_fds=[iommu@[{new_fd}]]");
                 if restore {
-                    // SAFETY: Each descriptor is exclusively transferred to the parser.
+                    // SAFETY: Each descriptor is exclusively transferred to the
+                    // parser.
                     let result = unsafe {
-                        RestoreConfig::parse(&format!("source_url=file:///tmp/snapshot,{fields}"))
+                        RestoreConfig::parse(&format!(
+                            "source_url=file:///tmp/snapshot,{fields}"
+                        ))
                     };
                     assert_matches!(result, Err(ConfigError::MixedFdFormats));
                 } else {
-                    // SAFETY: Each descriptor is exclusively transferred to the parser.
+                    // SAFETY: Each descriptor is exclusively transferred to the
+                    // parser.
                     let result = unsafe {
                         VmReceiveMigrationData::parse(&format!(
                             "receiver_url=unix:/tmp/migration,{fields}"
                         ))
                     };
-                    assert_matches!(result, Err(VmReceiveMigrationConfigError::MixedFdFormats));
+                    assert_matches!(
+                        result,
+                        Err(VmReceiveMigrationConfigError::MixedFdFormats)
+                    );
                 }
             }
         }
@@ -1371,8 +1480,9 @@ pub(crate) mod tests {
             r#""net_fds":[{"id":"net0","num_fds":1}]"#,
             r#""vfio_fds":[{"id":"vfio0"}]"#,
         ] {
-            let fields =
-                format!(r#"{legacy},"external_fds":[{{"target":"Iommu","expected_fds":1}}]"#);
+            let fields = format!(
+                r#"{legacy},"external_fds":[{{"target":"Iommu","expected_fds":1}}]"#
+            );
             let mut restore: RestoreConfig = serde_json::from_str(&format!(
                 r#"{{"source_url":"file:///tmp/snapshot",{fields}}}"#
             ))
@@ -1398,9 +1508,9 @@ pub(crate) mod tests {
             r#"{{"source_url":"file:///tmp/snapshot",{fields}}}"#
         ))
         .unwrap();
-        let mut receive: VmReceiveMigrationData = serde_json::from_str(&format!(
-            r#"{{"receiver_url":"unix:/tmp/migration",{fields}}}"#
-        ))
+        let mut receive: VmReceiveMigrationData = serde_json::from_str(
+            &format!(r#"{{"receiver_url":"unix:/tmp/migration",{fields}}}"#),
+        )
         .unwrap();
         for config in [&mut restore as &mut dyn ScmRights, &mut receive] {
             assert_eq!(
@@ -1428,11 +1538,14 @@ pub(crate) mod tests {
                 body["iommufd_fd"] = fd.into();
             }
 
-            let mut restore: RestoreConfig = serde_json::from_value(body.clone()).unwrap();
-            let mut receive: VmReceiveMigrationData = serde_json::from_value(body).unwrap();
+            let mut restore: RestoreConfig =
+                serde_json::from_value(body.clone()).unwrap();
+            let mut receive: VmReceiveMigrationData =
+                serde_json::from_value(body).unwrap();
             for config in [&mut restore as &mut dyn ScmRights, &mut receive] {
                 let files = vec![test_fd(), test_fd()];
-                let expected: Vec<_> = files.iter().map(AsRawFd::as_raw_fd).collect();
+                let expected: Vec<_> =
+                    files.iter().map(AsRawFd::as_raw_fd).collect();
                 config.consume_fds(files).unwrap();
                 let actual: Vec<_> = config
                     .take_fds()
@@ -1441,9 +1554,15 @@ pub(crate) mod tests {
                     .collect();
                 assert_eq!(actual, expected);
             }
-            assert_eq!(restore.external_fds.entries()[0].0, &vfio_target("vfio0"));
+            assert_eq!(
+                restore.external_fds.entries()[0].0,
+                &vfio_target("vfio0")
+            );
             assert_eq!(restore.external_fds.entries()[1].0, &Target::Iommu);
-            assert_eq!(receive.external_fds.entries()[0].0, &vfio_target("vfio0"));
+            assert_eq!(
+                receive.external_fds.entries()[0].0,
+                &vfio_target("vfio0")
+            );
             assert_eq!(receive.external_fds.entries()[1].0, &Target::Iommu);
         }
     }
@@ -1451,7 +1570,8 @@ pub(crate) mod tests {
     #[test]
     fn scm_rights_vm_receive_migration_data() {
         {
-            let mut vm_receive_migration_data = VmReceiveMigrationData::default();
+            let mut vm_receive_migration_data =
+                VmReceiveMigrationData::default();
             let files = vec![test_fd()];
             assert_eq!(
                 vm_receive_migration_data.consume_fds(files),
@@ -1481,7 +1601,8 @@ pub(crate) mod tests {
         };
 
         {
-            let mut vm_receive_migration_data = vm_receive_migration_data.clone();
+            let mut vm_receive_migration_data =
+                vm_receive_migration_data.clone();
             let files = vec![test_fd()];
             assert_eq!(
                 vm_receive_migration_data.consume_fds(files),
@@ -1496,9 +1617,11 @@ pub(crate) mod tests {
         }
 
         {
-            let mut vm_receive_migration_data = vm_receive_migration_data.clone();
+            let mut vm_receive_migration_data =
+                vm_receive_migration_data.clone();
             let files = vec![test_fd(), test_fd(), test_fd()];
-            let raw_fds: Vec<_> = files.iter().map(AsRawFd::as_raw_fd).collect();
+            let raw_fds: Vec<_> =
+                files.iter().map(AsRawFd::as_raw_fd).collect();
 
             vm_receive_migration_data.consume_fds(files).unwrap();
             assert_eq!(
@@ -1523,7 +1646,8 @@ pub(crate) mod tests {
         }
 
         {
-            let mut vm_receive_migration_data = vm_receive_migration_data.clone();
+            let mut vm_receive_migration_data =
+                vm_receive_migration_data.clone();
             let files = vec![
                 test_fd(),
                 test_fd(),
@@ -1618,7 +1742,8 @@ pub(crate) mod tests {
                 test_fd(),
                 test_fd(),
             ];
-            let raw_fds: Vec<_> = files.iter().map(AsRawFd::as_raw_fd).collect();
+            let raw_fds: Vec<_> =
+                files.iter().map(AsRawFd::as_raw_fd).collect();
 
             restore_config.consume_fds(files).unwrap();
             assert_eq!(
@@ -1639,7 +1764,10 @@ pub(crate) mod tests {
                     (
                         &net_target("net2"),
                         5,
-                        vec![raw_fds[1], raw_fds[2], raw_fds[3], raw_fds[4], raw_fds[5]]
+                        vec![
+                            raw_fds[1], raw_fds[2], raw_fds[3], raw_fds[4],
+                            raw_fds[5]
+                        ]
                     ),
                     (&vfio_target("vfio1"), 1, vec![raw_fds[6]]),
                     (&vfio_target("vfio2"), 1, vec![raw_fds[7]]),
@@ -1701,7 +1829,8 @@ pub(crate) mod tests {
                 ..net_fixture()
             }];
 
-            let external_fds = vec![(net_target("net1"), vec![fd1.clone()])].into();
+            let external_fds =
+                vec![(net_target("net1"), vec![fd1.clone()])].into();
             vm_config.update_fds(external_fds).unwrap();
             assert_eq!(
                 &*vm_config.net.first().as_ref().unwrap().fds,
@@ -1742,7 +1871,8 @@ pub(crate) mod tests {
                 ..net_fixture()
             }];
 
-            let external_fds = vec![(net_target("net1"), vec![fd1.clone()])].into();
+            let external_fds =
+                vec![(net_target("net1"), vec![fd1.clone()])].into();
             assert_eq!(
                 vm_config.update_fds(external_fds),
                 Err(UpdateFdsError::MissingId)
@@ -1760,7 +1890,8 @@ pub(crate) mod tests {
                 ..net_fixture()
             }];
 
-            let external_fds = vec![(net_target("net1"), vec![fd1.clone()])].into();
+            let external_fds =
+                vec![(net_target("net1"), vec![fd1.clone()])].into();
             assert_eq!(
                 vm_config.update_fds(external_fds),
                 Err(UpdateFdsError::UnexpectedFds(net_target("net1")))
@@ -1804,7 +1935,8 @@ pub(crate) mod tests {
             );
             assert_eq!(vm_config, vm_config_expected);
 
-            let external_fds = vec![(net_target("net1"), vec![fd1.clone()])].into();
+            let external_fds =
+                vec![(net_target("net1"), vec![fd1.clone()])].into();
             assert_eq!(
                 vm_config.update_fds(external_fds),
                 Err(UpdateFdsError::FdAmountMismatch {
@@ -1838,7 +1970,8 @@ pub(crate) mod tests {
 
         {
             let mut vm_config = create_dummy_vm_config();
-            let external_fds = vec![(net_target("net1"), vec![fd1.clone()])].into();
+            let external_fds =
+                vec![(net_target("net1"), vec![fd1.clone()])].into();
 
             assert_eq!(
                 vm_config.update_fds(external_fds),
@@ -1856,8 +1989,10 @@ pub(crate) mod tests {
             }
             // Exercise the deserialization and update used by HTTP VM creation
             // and snapshots with an internally opened IOMMU FD.
-            let mut vm_config: VmConfig =
-                serde_json::from_value(serde_json::to_value(vm_config).unwrap()).unwrap();
+            let mut vm_config: VmConfig = serde_json::from_value(
+                serde_json::to_value(vm_config).unwrap(),
+            )
+            .unwrap();
             let expected = vm_config.clone();
             vm_config.update_fds(ExternalFds::default()).unwrap();
             assert_eq!(vm_config, expected);
@@ -1870,7 +2005,8 @@ pub(crate) mod tests {
         let fd2: ExternalFd = test_fd().into();
         let fd3: ExternalFd = test_fd().into();
         {
-            // A pathless device requires an external FD with or without a saved FD.
+            // A pathless device requires an external FD with or without a saved
+            // FD.
             for saved_fd in [ExternalFd::default(), test_fd().into()] {
                 let mut vm_config = vfio_vm_config(saved_fd, true);
                 vm_config.devices[0].path = None;
@@ -1884,7 +2020,10 @@ pub(crate) mod tests {
                 let device_config = &vm_config.devices[0];
                 assert_eq!(device_config.fd, fd1);
                 assert_eq!(device_config.path, None);
-                assert_eq!(vm_config.platform.as_ref().unwrap().iommufd_fd, fd2);
+                assert_eq!(
+                    vm_config.platform.as_ref().unwrap().iommufd_fd,
+                    fd2
+                );
             }
         }
 
@@ -2027,7 +2166,8 @@ pub(crate) mod tests {
 
         {
             let mut vm_config = vfio_vm_config(test_fd().into(), true);
-            let external_fds = vec![(vfio_target("vfio1"), vec![fd1.clone()])].into();
+            let external_fds =
+                vec![(vfio_target("vfio1"), vec![fd1.clone()])].into();
             assert_eq!(
                 vm_config.update_fds(external_fds),
                 Err(UpdateFdsError::VfioFdsWithoutIommuFd)

@@ -3,24 +3,41 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 
+use std::cmp;
 use std::ops::Range;
 use std::path::Path;
-use std::sync::{Arc, Barrier};
-use std::time::{Duration, Instant};
-use std::{cmp, result, thread};
+use std::result;
+use std::sync::Arc;
+use std::sync::Barrier;
+use std::thread;
+use std::time::Duration;
+use std::time::Instant;
 
 #[cfg(target_arch = "aarch64")]
-use arch::aarch64::layout::{TPM_SIZE, TPM_START};
+use arch::aarch64::layout::TPM_SIZE;
+#[cfg(target_arch = "aarch64")]
+use arch::aarch64::layout::TPM_START;
 #[cfg(target_arch = "x86_64")]
-use arch::x86_64::layout::{TPM_SIZE, TPM_START};
-use log::{debug, error, warn};
-use serde::{Deserialize, Serialize};
+use arch::x86_64::layout::TPM_SIZE;
+#[cfg(target_arch = "x86_64")]
+use arch::x86_64::layout::TPM_START;
+use log::debug;
+use log::error;
+use log::warn;
+use serde::Deserialize;
+use serde::Serialize;
 use thiserror::Error;
 use tpm::TPM_CRB_BUFFER_MAX;
-use tpm::emulator::{self, Emulator, StateBlobs};
+use tpm::emulator::Emulator;
+use tpm::emulator::StateBlobs;
+use tpm::emulator::{self};
 use util::flatten_error_chain_to_string;
 use vm_device::BusDevice;
-use vm_migration::{ComponentError, Migratable, Pausable, Snapshot, Snapshottable};
+use vm_migration::ComponentError;
+use vm_migration::Migratable;
+use vm_migration::Pausable;
+use vm_migration::Snapshot;
+use vm_migration::Snapshottable;
 
 #[derive(Error, Debug)]
 pub enum Error {
@@ -211,10 +228,15 @@ const fn get_field(reg: CrbRegister) -> (u32, u32, u32) {
 }
 
 // Set a particular field in a Register
-fn set_reg_field(regs: &mut [u32; TPM_CRB_R_MAX], reg: CrbRegister, value: u32) {
+fn set_reg_field(
+    regs: &mut [u32; TPM_CRB_R_MAX],
+    reg: CrbRegister,
+    value: u32,
+) {
     let (base, offset, len) = get_field(reg);
     let mask = (!(0_u32) >> (32 - len)) << offset;
-    regs[base as usize] = (regs[base as usize] & !mask) | ((value << offset) & mask);
+    regs[base as usize] =
+        (regs[base as usize] & !mask) | ((value << offset) & mask);
 }
 
 // Get the value of a particular field in a Register
@@ -228,7 +250,11 @@ fn locality_from_addr(addr: u32) -> u8 {
     (addr >> 12) as u8
 }
 
-fn update_reg(regs: &mut [u32; TPM_CRB_R_MAX], offset: u32, data: &[u8]) -> u32 {
+fn update_reg(
+    regs: &mut [u32; TPM_CRB_R_MAX],
+    offset: u32,
+    data: &[u8],
+) -> u32 {
     let reg_offset = (offset & !0x3) as usize;
     let byte_offset = (offset & 0x3) as usize;
     let mut input = [0; 4];
@@ -237,7 +263,8 @@ fn update_reg(regs: &mut [u32; TPM_CRB_R_MAX], offset: u32, data: &[u8]) -> u32 
     let value = u32::from_le_bytes(input);
     let mask = (u32::MAX >> (32 - data.len() * 8)) << (byte_offset * 8);
 
-    regs[reg_offset] = (regs[reg_offset] & !mask) | ((value << (byte_offset * 8)) & mask);
+    regs[reg_offset] =
+        (regs[reg_offset] & !mask) | ((value << (byte_offset * 8)) & mask);
     regs[reg_offset]
 }
 
@@ -266,7 +293,11 @@ fn response_size(response: &[u8]) -> Option<usize> {
     Some(u32::from_be_bytes(*size) as usize)
 }
 
-fn data_buffer_range(offset: u32, len: usize, buffer_len: usize) -> Option<Range<usize>> {
+fn data_buffer_range(
+    offset: u32,
+    len: usize,
+    buffer_len: usize,
+) -> Option<Range<usize>> {
     let end_offset = offset.checked_add(len as u32)?;
     let buffer_end = CRB_DATA_BUFFER.checked_add(buffer_len as u32)?;
 
@@ -300,15 +331,18 @@ pub struct Tpm {
 }
 
 impl Tpm {
-    pub fn new(id: String, path: impl AsRef<Path>, state: Option<TpmState>) -> Result<Self> {
+    pub fn new(
+        id: String,
+        path: impl AsRef<Path>,
+        state: Option<TpmState>,
+    ) -> Result<Self> {
         if let Some(state) = &state
             && (state.regs.len() != TPM_CRB_R_MAX
                 || state.data_buff.len() != TPM_CRB_BUFFER_MAX
                 || state.data_buff_len > TPM_CRB_BUFFER_MAX
-                || state
-                    .backend
-                    .as_ref()
-                    .is_some_and(|b| b.permanent.data.is_empty() || b.volatile.data.is_empty()))
+                || state.backend.as_ref().is_some_and(|b| {
+                    b.permanent.data.is_empty() || b.volatile.data.is_empty()
+                }))
         {
             return Err(Error::InvalidState);
         }
@@ -369,18 +403,19 @@ impl Tpm {
         let Some(len) = self.response_len else {
             return;
         };
-        let len = match self.emulator.receive_response(&mut self.data_buff[len..]) {
-            Ok(n) => len + n,
-            Err(e) => {
-                error!(
-                    "Failed to receive TPM response: {}",
-                    flatten_error_chain_to_string(&e)
-                );
-                self.response_len = None;
-                self.request_completed(false);
-                return;
-            }
-        };
+        let len =
+            match self.emulator.receive_response(&mut self.data_buff[len..]) {
+                Ok(n) => len + n,
+                Err(e) => {
+                    error!(
+                        "Failed to receive TPM response: {}",
+                        flatten_error_chain_to_string(&e)
+                    );
+                    self.response_len = None;
+                    self.request_completed(false);
+                    return;
+                }
+            };
         match response_size(&self.data_buff[..len]) {
             Some(size) if len >= size.min(self.data_buff.len()) => {
                 self.response_len = None;
@@ -455,13 +490,17 @@ impl Tpm {
         );
 
         self.regs[CRB_CTRL_CMD_SIZE_REG as usize] = CRB_CTRL_CMD_SIZE as u32;
-        self.regs[CRB_CTRL_CMD_LADDR as usize] = TPM_CRB_ADDR_BASE + CRB_DATA_BUFFER;
+        self.regs[CRB_CTRL_CMD_LADDR as usize] =
+            TPM_CRB_ADDR_BASE + CRB_DATA_BUFFER;
         self.regs[CRB_CTRL_RSP_SIZE as usize] = CRB_CTRL_CMD_SIZE as u32;
-        self.regs[CRB_CTRL_RSP_ADDR as usize] = TPM_CRB_ADDR_BASE + CRB_DATA_BUFFER;
+        self.regs[CRB_CTRL_RSP_ADDR as usize] =
+            TPM_CRB_ADDR_BASE + CRB_DATA_BUFFER;
 
         self.backend_buff_size = cmp::min(cur_buff_size, TPM_CRB_BUFFER_MAX);
 
-        if let Err(e) = self.emulator.startup_tpm(self.backend_buff_size, backend) {
+        if let Err(e) =
+            self.emulator.startup_tpm(self.backend_buff_size, backend)
+        {
             return Err(Error::Init(e));
         }
         Ok(())
@@ -473,7 +512,9 @@ impl BusDevice for Tpm {
         let mut offset: u32 = offset as u32;
         let read_len: usize = data.len();
 
-        if let Some(range) = data_buffer_range(offset, read_len, self.data_buff.len()) {
+        if let Some(range) =
+            data_buffer_range(offset, read_len, self.data_buff.len())
+        {
             // Read from Data Buffer
             data[..].clone_from_slice(&self.data_buff[range]);
         } else {
@@ -485,9 +526,12 @@ impl BusDevice for Tpm {
                 let mut val = self.regs[reg_offset as usize];
 
                 // Per the TCG PC Client Platform TPM Profile (PTP) spec, bit 0
-                // of TPM_LOC_STATE_x is `tpmEstablished`. Reflect the live value
-                // from the backend rather than the (zero-initialised) shadow.
-                if reg_offset == CRB_LOC_STATE && self.emulator.get_established_bit() {
+                // of TPM_LOC_STATE_x is `tpmEstablished`. Reflect the live
+                // value from the backend rather than the
+                // (zero-initialised) shadow.
+                if reg_offset == CRB_LOC_STATE
+                    && self.emulator.get_established_bit()
+                {
                     val |= 0x1;
                 }
                 val = read_reg_value(val, offset);
@@ -509,7 +553,12 @@ impl BusDevice for Tpm {
         );
     }
 
-    fn write(&mut self, _base: u64, offset: u64, data: &[u8]) -> Option<Arc<Barrier>> {
+    fn write(
+        &mut self,
+        _base: u64,
+        offset: u64,
+        data: &[u8],
+    ) -> Option<Arc<Barrier>> {
         debug!(
             "MMIO Write: offset {:#X} len {:?} input data {:02X?}",
             offset,
@@ -523,7 +572,9 @@ impl BusDevice for Tpm {
         let locality = locality_from_addr(offset) as u32;
         let write_len = data.len();
 
-        if let Some(range) = data_buffer_range(offset, write_len, self.data_buff.len()) {
+        if let Some(range) =
+            data_buffer_range(offset, write_len, self.data_buff.len())
+        {
             let start = range.start;
             if start == 0 {
                 // If filling data_buff at index 0, reset length to 0
@@ -533,8 +584,9 @@ impl BusDevice for Tpm {
             self.data_buff[range].clone_from_slice(data);
             self.data_buff_len += data.len();
         } else {
-            // Ctrl Commands that take more than 4 bytes as input are not yet supported
-            // CTRL_RSP_ADDR usually gets 8 byte write request. Last 4 bytes are zeros.
+            // Ctrl Commands that take more than 4 bytes as input are not yet
+            // supported CTRL_RSP_ADDR usually gets 8 byte write
+            // request. Last 4 bytes are zeros.
             if write_len > 4 && offset != CRB_CTRL_RSP_ADDR {
                 error!(
                     "Invalid tpm write: offset {:#X}, data length {}",
@@ -553,19 +605,39 @@ impl BusDevice for Tpm {
 
             match offset {
                 CRB_CTRL_CMD_SIZE_REG => {
-                    update_reg(&mut self.regs, write_offset, &data[..reg_data_len]);
+                    update_reg(
+                        &mut self.regs,
+                        write_offset,
+                        &data[..reg_data_len],
+                    );
                 }
                 CRB_CTRL_CMD_LADDR => {
-                    update_reg(&mut self.regs, write_offset, &data[..reg_data_len]);
+                    update_reg(
+                        &mut self.regs,
+                        write_offset,
+                        &data[..reg_data_len],
+                    );
                 }
                 CRB_CTRL_CMD_HADDR => {
-                    update_reg(&mut self.regs, write_offset, &data[..reg_data_len]);
+                    update_reg(
+                        &mut self.regs,
+                        write_offset,
+                        &data[..reg_data_len],
+                    );
                 }
                 CRB_CTRL_RSP_SIZE => {
-                    update_reg(&mut self.regs, write_offset, &data[..reg_data_len]);
+                    update_reg(
+                        &mut self.regs,
+                        write_offset,
+                        &data[..reg_data_len],
+                    );
                 }
                 CRB_CTRL_RSP_ADDR => {
-                    update_reg(&mut self.regs, write_offset, &data[..reg_data_len]);
+                    update_reg(
+                        &mut self.regs,
+                        write_offset,
+                        &data[..reg_data_len],
+                    );
                 }
                 CRB_CTRL_REQ => match v {
                     CRB_CTRL_REQ_CMD_READY => {
@@ -589,7 +661,9 @@ impl BusDevice for Tpm {
                 },
                 CRB_CTRL_CANCEL => {
                     if v == CRB_CANCEL_INVOKE
-                        && (self.regs[CRB_CTRL_START as usize] & CRB_START_INVOKE != 0)
+                        && (self.regs[CRB_CTRL_START as usize]
+                            & CRB_START_INVOKE
+                            != 0)
                         && let Err(e) = self.emulator.cancel_cmd()
                     {
                         error!(
@@ -600,13 +674,17 @@ impl BusDevice for Tpm {
                 }
                 CRB_CTRL_START => {
                     if v == CRB_START_INVOKE
-                        && ((self.regs[CRB_CTRL_START as usize] & CRB_START_INVOKE) == 0)
+                        && ((self.regs[CRB_CTRL_START as usize]
+                            & CRB_START_INVOKE)
+                            == 0)
                         && self.get_active_locality() == locality
                     {
                         self.regs[CRB_CTRL_START as usize] |= CRB_START_INVOKE;
 
-                        let len = cmp::min(self.data_buff_len, TPM_CRB_BUFFER_MAX);
-                        match self.emulator.send_request(&self.data_buff[..len]) {
+                        let len =
+                            cmp::min(self.data_buff_len, TPM_CRB_BUFFER_MAX);
+                        match self.emulator.send_request(&self.data_buff[..len])
+                        {
                             Ok(()) => self.response_len = Some(0),
                             Err(e) => {
                                 error!(
@@ -619,13 +697,17 @@ impl BusDevice for Tpm {
                     }
                 }
                 CRB_LOC_CTRL => {
-                    debug!("CRB_LOC_CTRL locality to write = {locality:?} val = {v:?}");
+                    debug!(
+                        "CRB_LOC_CTRL locality to write = {locality:?} val = {v:?}"
+                    );
                     match v {
                         CRB_LOC_CTRL_RESET_ESTABLISHMENT_BIT => {}
                         CRB_LOC_CTRL_RELINQUISH => {
                             set_reg_field(
                                 &mut self.regs,
-                                CrbRegister::LocState(LocStateFields::LocAssigned),
+                                CrbRegister::LocState(
+                                    LocStateFields::LocAssigned,
+                                ),
                                 0,
                             );
                             set_reg_field(
@@ -647,12 +729,16 @@ impl BusDevice for Tpm {
                             );
                             set_reg_field(
                                 &mut self.regs,
-                                CrbRegister::LocState(LocStateFields::LocAssigned),
+                                CrbRegister::LocState(
+                                    LocStateFields::LocAssigned,
+                                ),
                                 1,
                             );
                         }
                         _ => {
-                            error!("Invalid value to write in CRB_LOC_CTRL {v:#X} ");
+                            error!(
+                                "Invalid value to write in CRB_LOC_CTRL {v:#X} "
+                            );
                         }
                     }
                 }
@@ -711,7 +797,9 @@ impl Snapshottable for Tpm {
             .get_state_blobs()
             .map_err(|e| ComponentError::Snapshot(e.into()))?;
         if state.backend.is_none() {
-            warn!("TPM backend cannot hand out its state, it is not part of the snapshot");
+            warn!(
+                "TPM backend cannot hand out its state, it is not part of the snapshot"
+            );
         }
         Snapshot::new_from_state(&state)
     }
@@ -736,7 +824,8 @@ mod tests {
             data_buff: vec![0; TPM_CRB_BUFFER_MAX],
             data_buff_len: 12,
         };
-        let state: TpmState = Snapshot::new_from_state(&old).unwrap().to_state().unwrap();
+        let state: TpmState =
+            Snapshot::new_from_state(&old).unwrap().to_state().unwrap();
         assert!(state.backend.is_none());
         assert_eq!(state.data_buff_len, 12);
     }

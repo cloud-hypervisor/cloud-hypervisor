@@ -9,7 +9,8 @@ use std::process::Command;
 fn main() {
     let mut version = "v".to_owned() + env!("CARGO_PKG_VERSION");
 
-    if let Ok(git_out) = Command::new("git").args(["describe", "--dirty"]).output()
+    if let Ok(git_out) =
+        Command::new("git").args(["describe", "--dirty"]).output()
         && git_out.status.success()
         && let Ok(git_out_str) = String::from_utf8(git_out.stdout)
     {

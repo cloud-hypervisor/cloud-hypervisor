@@ -3,12 +3,21 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 
-use std::io::{self, ErrorKind, Read, Write};
-use std::net::{Shutdown, TcpListener, TcpStream};
-use std::os::fd::{AsRawFd, RawFd};
-use std::os::unix::net::{UnixListener, UnixStream};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::io::ErrorKind;
+use std::io::Read;
+use std::io::Write;
+use std::io::{self};
+use std::net::Shutdown;
+use std::net::TcpListener;
+use std::net::TcpStream;
+use std::os::fd::AsRawFd;
+use std::os::fd::RawFd;
+use std::os::unix::net::UnixListener;
+use std::os::unix::net::UnixStream;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 
 use crate::SerialBuffer;
 
@@ -31,7 +40,9 @@ enum ClientStream {
 impl ClientStream {
     fn try_clone(&self) -> io::Result<ClientStream> {
         Ok(match self {
-            ClientStream::Unix(stream) => ClientStream::Unix(stream.try_clone()?),
+            ClientStream::Unix(stream) => {
+                ClientStream::Unix(stream.try_clone()?)
+            }
             ClientStream::Tcp(stream) => ClientStream::Tcp(stream.try_clone()?),
         })
     }
@@ -145,7 +156,9 @@ impl SocketConsole {
             Err(e)
                 if matches!(
                     e.kind(),
-                    ErrorKind::WouldBlock | ErrorKind::Interrupted | ErrorKind::ConnectionAborted
+                    ErrorKind::WouldBlock
+                        | ErrorKind::Interrupted
+                        | ErrorKind::ConnectionAborted
                 ) =>
             {
                 return Ok(false);
@@ -172,7 +185,8 @@ impl SocketConsole {
         buffer.flush()
     }
 
-    /// Stops writing output to the client. Output is buffered for the next client.
+    /// Stops writing output to the client. Output is buffered for the next
+    /// client.
     pub fn detach(&self) {
         self.write_out.store(false, Ordering::Release);
         self.buffer.lock().unwrap().set_out(Box::new(io::sink()));
@@ -201,9 +215,13 @@ impl Read for SocketConsole {
 
 #[cfg(test)]
 mod tests {
-    use std::io::{ErrorKind, Read, Write};
-    use std::net::{TcpListener, TcpStream};
-    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::io::ErrorKind;
+    use std::io::Read;
+    use std::io::Write;
+    use std::net::TcpListener;
+    use std::net::TcpStream;
+    use std::os::unix::net::UnixListener;
+    use std::os::unix::net::UnixStream;
     use std::thread;
     use std::time::Duration;
 
@@ -319,7 +337,9 @@ mod tests {
                 Ok(0) if console.client_fd().is_some() => {
                     thread::sleep(Duration::from_millis(1));
                 }
-                Ok(n) => panic!("expected a connection reset, got {n} readable byte(s)"),
+                Ok(n) => panic!(
+                    "expected a connection reset, got {n} readable byte(s)"
+                ),
                 Err(e) => {
                     reset = Some(e);
                     break;
@@ -412,7 +432,8 @@ mod tests {
         listener.set_nonblocking(true).unwrap();
         let mut console = SocketConsole::new();
         assert!(!console.accept_tcp(&listener).unwrap());
-        let _first = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let _first =
+            TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         assert!(console.accept_tcp(&listener).unwrap());
         let original_fd = console.client_fd();
         assert!(!console.accept_tcp(&listener).unwrap());

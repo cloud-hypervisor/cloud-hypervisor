@@ -4,22 +4,43 @@
 //
 
 use std::borrow::Borrow;
+use std::fmt;
+use std::io;
+use std::mem;
 use std::ops::Deref;
 use std::os::fd::AsFd;
-use std::sync::{Arc, Mutex, Weak};
-use std::{fmt, io, mem, process};
+use std::process;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::Weak;
 
-use log::{error, info, warn};
+use log::error;
+use log::info;
+use log::warn;
 use thiserror::Error;
 use util::flatten_error_chain_to_string;
-use vm_memory::bitmap::{AtomicBitmap, BS, NewBitmap};
-use vm_memory::mmap::{FromRangesError, MmapRegionBuilder, MmapRegionError};
-use vm_memory::{
-    Address, FileOffset, GuestAddress, GuestAddressSpace, GuestMemoryAtomic, GuestMemoryError,
-    GuestMemoryLoadGuard, GuestMemoryRegion, GuestMemoryRegionBytes, GuestRegionCollection,
-    GuestRegionCollectionError, GuestRegionMmap, GuestUsize, MemoryRegionAddress, MmapRegion,
-    VolatileSlice,
-};
+use vm_memory::Address;
+use vm_memory::FileOffset;
+use vm_memory::GuestAddress;
+use vm_memory::GuestAddressSpace;
+use vm_memory::GuestMemoryAtomic;
+use vm_memory::GuestMemoryError;
+use vm_memory::GuestMemoryLoadGuard;
+use vm_memory::GuestMemoryRegion;
+use vm_memory::GuestMemoryRegionBytes;
+use vm_memory::GuestRegionCollection;
+use vm_memory::GuestRegionCollectionError;
+use vm_memory::GuestRegionMmap;
+use vm_memory::GuestUsize;
+use vm_memory::MemoryRegionAddress;
+use vm_memory::MmapRegion;
+use vm_memory::VolatileSlice;
+use vm_memory::bitmap::AtomicBitmap;
+use vm_memory::bitmap::BS;
+use vm_memory::bitmap::NewBitmap;
+use vm_memory::mmap::FromRangesError;
+use vm_memory::mmap::MmapRegionBuilder;
+use vm_memory::mmap::MmapRegionError;
 
 use crate::MemorySlotAllocator;
 use crate::aligned_mapping::AlignedMapping;
@@ -138,12 +159,15 @@ impl GuestRegion {
         // SAFETY: backing owns the allocation and is retained until this region
         // is dropped. The non-owning mmap Arc cannot escape GuestRegion.
         let mapping = unsafe {
-            MmapRegionBuilder::new_with_bitmap(size, AtomicBitmap::with_len(size))
-                .with_raw_mmap_pointer(backing.addr())
-                .with_file_offset(file_offset)
-                .with_mmap_prot(prot)
-                .with_mmap_flags(libc::MAP_SHARED)
-                .build()
+            MmapRegionBuilder::new_with_bitmap(
+                size,
+                AtomicBitmap::with_len(size),
+            )
+            .with_raw_mmap_pointer(backing.addr())
+            .with_file_offset(file_offset)
+            .with_mmap_prot(prot)
+            .with_mmap_flags(libc::MAP_SHARED)
+            .build()
         }
         .map_err(Error::MmapRegion)?;
         let mut region = Self::from_mmap(
@@ -171,7 +195,8 @@ impl GuestRegion {
             if *registered {
                 return Err(Error::AlreadyRegistered);
             }
-            // SAFETY: the region keeps its mapping alive until after slot removal.
+            // SAFETY: the region keeps its mapping alive until after slot
+            // removal.
             unsafe {
                 vm.create_user_memory_region(
                     self.slot.unwrap(),
@@ -249,7 +274,8 @@ impl GuestRegion {
         Ok(())
     }
 
-    /// Stop hypervisor dirty logging without discarding the bitmap of VMM writes.
+    /// Stop hypervisor dirty logging without discarding the bitmap of VMM
+    /// writes.
     pub fn stop_dirty_log(&self) -> Result<(), hypervisor::HypervisorVmError> {
         if self.log_dirty_pages && *self.registered.lock().unwrap() {
             // SAFETY: This region owns the slot and its backing mapping.
@@ -310,9 +336,13 @@ impl GuestRegion {
     /// Unregistered regions remain unregistered. If removing a registered
     /// region fails, its old registration remains. If replacement fails,
     /// the slot stays reserved so the caller can restore the registration.
-    pub fn move_guest_address(&mut self, guest_addr: GuestAddress) -> Result<(), Error> {
-        let region = GuestRegionMmap::with_arc(self.region.get_mmap(), guest_addr)
-            .ok_or(Error::InvalidGuestAddress(guest_addr.raw_value()))?;
+    pub fn move_guest_address(
+        &mut self,
+        guest_addr: GuestAddress,
+    ) -> Result<(), Error> {
+        let region =
+            GuestRegionMmap::with_arc(self.region.get_mmap(), guest_addr)
+                .ok_or(Error::InvalidGuestAddress(guest_addr.raw_value()))?;
         if !*self.registered.get_mut().unwrap() {
             self.region = region;
             return Ok(());
@@ -356,7 +386,10 @@ impl GuestMemoryRegion for GuestRegion {
         self.region.bitmap()
     }
 
-    fn get_host_address(&self, addr: MemoryRegionAddress) -> Result<*mut u8, GuestMemoryError> {
+    fn get_host_address(
+        &self,
+        addr: MemoryRegionAddress,
+    ) -> Result<*mut u8, GuestMemoryError> {
         self.region.get_host_address(addr)
     }
 
@@ -475,7 +508,10 @@ impl GuestMemory {
 
     /// Adds a region and notifies all observers. Overlapping regions will be
     /// rejected.
-    pub fn add_region(&self, region: &Arc<GuestRegion>) -> Result<(), GuestRegionCollectionError> {
+    pub fn add_region(
+        &self,
+        region: &Arc<GuestRegion>,
+    ) -> Result<(), GuestRegionCollectionError> {
         let active: Vec<_>;
         {
             let mut notifiers = self.notifiers.lock().unwrap();
@@ -515,25 +551,37 @@ impl GuestMemory {
         Ok(region)
     }
 
-    /// Creates guest memory from non-overlapping regions sorted by guest address.
-    pub fn from_regions(regions: Vec<GuestRegion>) -> Result<Self, GuestRegionCollectionError> {
+    /// Creates guest memory from non-overlapping regions sorted by guest
+    /// address.
+    pub fn from_regions(
+        regions: Vec<GuestRegion>,
+    ) -> Result<Self, GuestRegionCollectionError> {
         GuestRegionCollection::from_regions(regions).map(Self::new)
     }
 
-    /// Creates guest memory from shared, non-overlapping regions sorted by guest address.
+    /// Creates guest memory from shared, non-overlapping regions sorted by
+    /// guest address.
     pub fn from_arc_regions(
         regions: Vec<Arc<GuestRegion>>,
     ) -> Result<Self, GuestRegionCollectionError> {
         GuestRegionCollection::from_arc_regions(regions).map(Self::new)
     }
 
-    /// Allocates anonymous regions from non-overlapping ranges sorted by guest address.
-    pub fn from_ranges(ranges: &[(GuestAddress, usize)]) -> Result<Self, FromRangesError> {
-        Self::from_ranges_with_files(ranges.iter().map(|&(addr, size)| (addr, size, None)))
+    /// Allocates anonymous regions from non-overlapping ranges sorted by guest
+    /// address.
+    pub fn from_ranges(
+        ranges: &[(GuestAddress, usize)],
+    ) -> Result<Self, FromRangesError> {
+        Self::from_ranges_with_files(
+            ranges.iter().map(|&(addr, size)| (addr, size, None)),
+        )
     }
 
-    /// Allocates regions from sorted, non-overlapping ranges with optional backing files.
-    pub fn from_ranges_with_files<A, T>(ranges: T) -> Result<Self, FromRangesError>
+    /// Allocates regions from sorted, non-overlapping ranges with optional
+    /// backing files.
+    pub fn from_ranges_with_files<A, T>(
+        ranges: T,
+    ) -> Result<Self, FromRangesError>
     where
         A: Borrow<(GuestAddress, usize, Option<FileOffset>)>,
         T: IntoIterator<Item = A>,
@@ -542,7 +590,8 @@ impl GuestMemory {
             .into_iter()
             .map(|range| {
                 let (addr, size, file) = range.borrow();
-                GuestRegionMmap::from_range(*addr, *size, file.clone()).map(GuestRegion::from)
+                GuestRegionMmap::from_range(*addr, *size, file.clone())
+                    .map(GuestRegion::from)
             })
             .collect::<Result<Vec<_>, _>>()?;
         Self::from_regions(regions).map_err(Into::into)

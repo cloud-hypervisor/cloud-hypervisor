@@ -3,38 +3,56 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::BTreeSet;
+use std::collections::HashMap;
+use std::collections::HashSet;
 #[cfg(feature = "ivshmem")]
 use std::fs;
+use std::io;
 use std::mem::discriminant;
 use std::num::NonZeroU32;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::AsRawFd;
+use std::os::fd::FromRawFd;
+use std::os::fd::OwnedFd;
+use std::os::fd::RawFd;
 use std::path::PathBuf;
+use std::result;
 use std::str::FromStr;
-use std::{io, result};
 
 use arch::CpuProfileConfig;
 #[cfg(target_arch = "x86_64")]
 use arch::CpuidOverride;
 use block::ImageType;
 use log::warn;
-use option_parser::{
-    ByteSized, IntegerList, OptionParser, OptionParserError, StringList, Toggle, Tuple, TupleList,
-    split_commas, try_dequote,
-};
+use option_parser::ByteSized;
+use option_parser::IntegerList;
+use option_parser::OptionParser;
+use option_parser::OptionParserError;
+use option_parser::StringList;
+use option_parser::Toggle;
+use option_parser::Tuple;
+use option_parser::TupleList;
+use option_parser::split_commas;
+use option_parser::try_dequote;
 use pci::NUM_DEVICE_IDS;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
+use serde::Serialize;
 use thiserror::Error;
 use util::MAX_HOST_CPUS;
 use virtio_bindings::virtio_blk::VIRTIO_BLK_ID_BYTES;
 use virtio_bindings::virtio_ids::*;
+use virtio_devices::RateLimiterConfig;
+use virtio_devices::TokenBucketConfig;
 use virtio_devices::block::MINIMUM_BLOCK_QUEUE_SIZE;
+use virtio_devices::net;
+use virtio_devices::vhost_user;
 use virtio_devices::vhost_user::VIRTIO_FS_TAG_LEN;
-use virtio_devices::{RateLimiterConfig, TokenBucketConfig, net, vhost_user};
 #[cfg(feature = "ivshmem")]
 use vm_allocator::page_size::get_page_size;
 
-use crate::external_fds::{ExternalFds, Target, UpdateFdsError};
+use crate::external_fds::ExternalFds;
+use crate::external_fds::Target;
+use crate::external_fds::UpdateFdsError;
 use crate::landlock::LandlockAccess;
 use crate::migration::transport::MAX_MIGRATION_CONNECTIONS;
 use crate::vm_config::*;
@@ -43,7 +61,8 @@ const MAX_NUM_PCI_SEGMENTS: u16 = 96;
 const MAX_IOMMU_ADDRESS_WIDTH_BITS: u8 = 64;
 const MIN_PHYS_BITS: u8 = 32;
 const MAX_PHYS_BITS: u8 = 64;
-pub(crate) const DEFAULT_RESTORE_PAGEFAULT_HANDLERS: NonZeroU32 = NonZeroU32::new(1).unwrap();
+pub(crate) const DEFAULT_RESTORE_PAGEFAULT_HANDLERS: NonZeroU32 =
+    NonZeroU32::new(1).unwrap();
 
 // Maximum queue size is largest power of 2 that fits into a u16
 const VIRTIO_MAX_QUEUE_SIZE: u16 = 32768;
@@ -52,7 +71,10 @@ const VIRTIO_MAX_QUEUE_SIZE: u16 = 32768;
 const MAX_SUPPORTED_CPUS: u32 = 8192;
 #[cfg(all(feature = "kvm", target_arch = "aarch64"))]
 const MAX_SUPPORTED_CPUS: u32 = 4096;
-#[cfg(not(all(feature = "kvm", any(target_arch = "x86_64", target_arch = "aarch64"))))]
+#[cfg(not(all(
+    feature = "kvm",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+)))]
 const MAX_SUPPORTED_CPUS: u32 = 255;
 
 /// Errors associated with VM configuration parameters.
@@ -166,7 +188,9 @@ pub enum Error {
         source: io::Error,
     },
     /// No mode given for console
-    #[error("No console mode given, expected a mode such as off, null, pty, tty, or file=<path>")]
+    #[error(
+        "No console mode given, expected a mode such as off, null, pty, tty, or file=<path>"
+    )]
     ParseConsoleInvalidModeGiven,
     /// Failed parsing device parameters
     #[error("Error parsing --device")]
@@ -265,7 +289,9 @@ pub enum ValidationError {
     #[error("More than one new output given for console {0}")]
     ConsoleOutputUpdateAmbiguous(String),
     /// A new console output must keep the mode of the current one
-    #[error("Cannot change console output {0:?} to {1:?} with a different mode")]
+    #[error(
+        "Cannot change console output {0:?} to {1:?} with a different mode"
+    )]
     ConsoleOutputUpdateModeMismatch(ConsoleOutput, ConsoleOutput),
     /// Boot has no vCPUs
     #[error("Number of boot vCPUs must be greater than 0")]
@@ -274,7 +300,9 @@ pub enum ValidationError {
     #[error("Max CPUs ({0}) lower than boot CPUs ({1})")]
     CpusMaxLowerThanBoot(u32 /* max vCPUs */, u32 /* boot vCPUs */),
     /// Too many CPUs.
-    #[error("Too many CPUs: specified {0} but {MAX_SUPPORTED_CPUS} is the limit")]
+    #[error(
+        "Too many CPUs: specified {0} but {MAX_SUPPORTED_CPUS} is the limit"
+    )]
     TooManyCpus(u32 /* specified CPUs */),
     /// Maximum physical address bits outside the supported range
     #[error(
@@ -283,7 +311,9 @@ pub enum ValidationError {
     InvalidMaxPhysBits(u8 /* specified bits */),
     #[cfg(target_arch = "aarch64")]
     /// The GICv3 layout does not fit this many CPUs.
-    #[error("Too many CPUs for the GICv3 layout: specified {0} but {1} is the limit")]
+    #[error(
+        "Too many CPUs for the GICv3 layout: specified {0} but {1} is the limit"
+    )]
     TooManyCpusForGic(u32 /* specified CPUs */, u64 /* limit */),
     /// Requested CPU affinity matches or exceeds the size the libc accepts.
     #[error("Requested CPU affinity {0} must be below {1}")]
@@ -333,7 +363,9 @@ pub enum ValidationError {
     #[error("Number of queues ({0}) to virtio_net must be even")]
     VnetQueueOdd(u16),
     /// The input queue number for virtio_net must match the number of input fds
-    #[error("Number of queues ({0}) to virtio_net does not match the number of FDs ({1})")]
+    #[error(
+        "Number of queues ({0}) to virtio_net does not match the number of FDs ({1})"
+    )]
     VnetQueueFdMismatch(u16 /* num of queues */, usize /* FD num */),
     /// Using reserved fd
     #[error("Reserved fd number (<= 2): {0}")]
@@ -354,16 +386,22 @@ pub enum ValidationError {
     #[error("Queue count ({0}) must not exceed boot vCPUs ({1})")]
     TooManyQueues(u16 /* queues */, usize /* vCPUs */),
     /// Queue size is not a power of 2 within the spec-permitted range
-    #[error("Queue size must be a power of 2 no greater than {VIRTIO_MAX_QUEUE_SIZE}: {0}")]
+    #[error(
+        "Queue size must be a power of 2 no greater than {VIRTIO_MAX_QUEUE_SIZE}: {0}"
+    )]
     InvalidQueueSize(u16),
     /// Block queue size too small to advertise a usable seg_max
-    #[error("Block queue size must be greater than {MINIMUM_BLOCK_QUEUE_SIZE}: {0}")]
+    #[error(
+        "Block queue size must be greater than {MINIMUM_BLOCK_QUEUE_SIZE}: {0}"
+    )]
     BlockQueueSizeTooSmall(u16),
     /// Disk queue affinity refers to a queue the disk does not have
     #[error("Queue affinity refers to queue {0}, but the disk has {1} queues")]
     InvalidQueueAffinity(u16 /* queue index */, u16 /* queues */),
     /// Disk guest_block_size is not a power of 2 within the supported range
-    #[error("Disk guest_block_size must be a power of 2 between 512 and 65536: {0}")]
+    #[error(
+        "Disk guest_block_size must be a power of 2 between 512 and 65536: {0}"
+    )]
     InvalidGuestBlockSize(u32),
     /// Need shared memory for vfio-user
     #[error(
@@ -377,10 +415,14 @@ pub enum ValidationError {
     #[error("Memory zone: {0} belongs to multiple NUMA nodes: {1} and {2}")]
     MemoryZoneReused(String, u32, u32),
     /// Invalid number of PCI segments
-    #[error("Number of PCI segments ({0}) not in range of 1 to {MAX_NUM_PCI_SEGMENTS}")]
+    #[error(
+        "Number of PCI segments ({0}) not in range of 1 to {MAX_NUM_PCI_SEGMENTS}"
+    )]
     InvalidNumPciSegments(u16),
     /// Invalid PCI segment id
-    #[error("PCI segment {pci_segment} does not exist, num_pci_segments is {num_pci_segments}")]
+    #[error(
+        "PCI segment {pci_segment} does not exist, num_pci_segments is {num_pci_segments}"
+    )]
     InvalidPciSegment {
         pci_segment: u16,
         num_pci_segments: u16,
@@ -411,7 +453,9 @@ pub enum ValidationError {
     #[error("Identifier {0} is not unique")]
     IdentifierNotUnique(String),
     /// Invalid identifier
-    #[error("Identifier {0} starts with __, which is reserved for internal devices")]
+    #[error(
+        "Identifier {0} starts with __, which is reserved for internal devices"
+    )]
     InvalidIdentifier(String),
     /// Placing the device behind a virtual IOMMU is not supported
     #[error("IOMMU is not supported for {0} devices")]
@@ -433,19 +477,27 @@ pub enum ValidationError {
     #[error("Platform `iommufd_fd=<fd>` requires `iommufd=on`")]
     IommufdFdRequiresIommufd,
     /// The SMMUv3 was requested on a build that cannot provide it.
-    #[error("`iommu=smmuv3` and `iommu=smmuv3_cmdqv` are only supported on aarch64 with KVM")]
+    #[error(
+        "`iommu=smmuv3` and `iommu=smmuv3_cmdqv` are only supported on aarch64 with KVM"
+    )]
     IommuSmmuv3NotSupported,
     /// The SMMUv3 was requested without the iommufd backend.
-    #[error("`iommu=smmuv3` and `iommu=smmuv3_cmdqv` require platform `iommufd=on`")]
+    #[error(
+        "`iommu=smmuv3` and `iommu=smmuv3_cmdqv` require platform `iommufd=on`"
+    )]
     IommuSmmuv3RequiresIommufd,
     /// The SMMUv3 was requested for a device that cannot sit behind it.
-    #[error("`iommu=smmuv3` and `iommu=smmuv3_cmdqv` are only supported for passthrough devices")]
+    #[error(
+        "`iommu=smmuv3` and `iommu=smmuv3_cmdqv` are only supported for passthrough devices"
+    )]
     IommuSmmuv3NotPassthrough,
     /// Devices asked for different types of virtual IOMMU.
     #[error("Devices cannot be attached to different types of virtual IOMMU")]
     MixedIommuTypes,
     /// Provided MTU is lower than what the VIRTIO specification expects
-    #[error("Provided MTU {0} is lower than 1280 (expected by VIRTIO specification)")]
+    #[error(
+        "Provided MTU {0} is lower than 1280 (expected by VIRTIO specification)"
+    )]
     InvalidMtu(u16),
     /// PCI segment is reused across NUMA nodes
     #[error("PCI segment: {0} belongs to multiple NUMA nodes {1} and {2}")]
@@ -469,22 +521,34 @@ pub enum ValidationError {
     #[error("Rate limiter burst duration {0} seconds requires a burst rate")]
     RateLimiterBurstSecondsWithoutRate(u64),
     /// Burst rate and duration must be positive
-    #[error("Rate limiter burst rate {0} and duration {1} seconds must be positive")]
+    #[error(
+        "Rate limiter burst rate {0} and duration {1} seconds must be positive"
+    )]
     RateLimiterBurstZero(u64, u64),
     /// A bounded burst cannot be combined with a one-time burst
-    #[error("Rate limiter burst rate {0} cannot be combined with one-time burst {1}")]
+    #[error(
+        "Rate limiter burst rate {0} cannot be combined with one-time burst {1}"
+    )]
     RateLimiterBurstWithOneTimeBurst(u64, u64),
     /// A bounded burst requires an enabled sustained bucket
-    #[error("Rate limiter burst rate {0} requires nonzero size {1} and refill time {2} ms")]
+    #[error(
+        "Rate limiter burst rate {0} requires nonzero size {1} and refill time {2} ms"
+    )]
     RateLimiterBurstDisabledBucket(u64, u64, u64),
     /// Burst rate cannot be below the sustained rate
-    #[error("Rate limiter burst rate {0} is below the sustained rate of {1} tokens per {2} ms")]
+    #[error(
+        "Rate limiter burst rate {0} is below the sustained rate of {1} tokens per {2} ms"
+    )]
     RateLimiterBurstBelowSustained(u64, u64, u64),
     /// Burst capacity must fit in a u64
-    #[error("Rate limiter burst rate {0} times duration {1} seconds overflows token capacity")]
+    #[error(
+        "Rate limiter burst rate {0} times duration {1} seconds overflows token capacity"
+    )]
     RateLimiterBurstCapacityOverflow(u64, u64),
     /// A recharge duration requires a bounded burst
-    #[error("Rate limiter burst recharge time {0} seconds requires a burst rate")]
+    #[error(
+        "Rate limiter burst recharge time {0} seconds requires a burst rate"
+    )]
     RateLimiterBurstRechargeWithoutRate(u64),
     /// Recharge must take longer than refilling the base meter
     #[error(
@@ -502,9 +566,12 @@ pub enum ValidationError {
     /// The vhost-user backend provides the virtio config space
     #[error("guest_block_size is not supported with vhost-user")]
     VhostUserGuestBlockSizeNotSupported,
-    /// The specified I/O port was invalid. It should be provided in hex, such as `0xe9`.
+    /// The specified I/O port was invalid. It should be provided in hex, such
+    /// as `0xe9`.
     #[cfg(target_arch = "x86_64")]
-    #[error("The IO port was not properly provided in hex or a `0x` prefix is missing: {0}")]
+    #[error(
+        "The IO port was not properly provided in hex or a `0x` prefix is missing: {0}"
+    )]
     InvalidIoPortHex(String),
     /// The debug console I/O port must be below the PCI I/O range.
     #[cfg(target_arch = "x86_64")]
@@ -524,7 +591,9 @@ pub enum ValidationError {
     #[error("SEV-SNP requires an IGVM payload (--igvm <path>)")]
     SevSnpRequiresIgvm,
     #[cfg(all(feature = "kvm", feature = "sev_snp"))]
-    #[error("SEV-SNP on KVM requires ACPI tables from --fw-cfg-config acpi_table=on")]
+    #[error(
+        "SEV-SNP on KVM requires ACPI tables from --fw-cfg-config acpi_table=on"
+    )]
     SevSnpRequiresFwCfgAcpi,
     /// Memory hotplug is not supported with SEV-SNP
     #[cfg(feature = "sev_snp")]
@@ -558,7 +627,9 @@ pub enum ValidationError {
     #[error("'prefault' requires 'memory_restore_mode=copy'")]
     InvalidRestorePrefaultWithOnDemand,
     /// Postcopy and on-demand restore are not supported with some devices
-    #[error("Postcopy and on-demand restore are not supported with {0} devices")]
+    #[error(
+        "Postcopy and on-demand restore are not supported with {0} devices"
+    )]
     PostcopyIncompatibleDevice(String),
     /// Pagefault handlers only apply to on-demand restore.
     #[error(
@@ -577,7 +648,9 @@ pub enum ValidationError {
     #[error("Invalid Landlock access {0:?}, expected r, w, or rw")]
     InvalidLandlockAccess(String),
     /// Invalid block device serial length
-    #[error("Block device serial length ({0}) exceeds maximum allowed length ({1})")]
+    #[error(
+        "Block device serial length ({0}) exceeds maximum allowed length ({1})"
+    )]
     InvalidSerialLength(usize, usize),
     /// Persistent memory device sets both readonly and discard_writes
     #[error("Persistent memory cannot set both readonly and discard_writes")]
@@ -607,7 +680,9 @@ pub enum ValidationError {
     InvalidNumaConfig(String),
     /// The supplied PCI ID was greater then the max. supported number
     /// of devices per Bus
-    #[error("Given PCI device ID ({0}) is out of the supported range of 0..{NUM_DEVICE_IDS}")]
+    #[error(
+        "Given PCI device ID ({0}) is out of the supported range of 0..{NUM_DEVICE_IDS}"
+    )]
     InvalidPciDeviceId(u8),
     /// The supplied PCI ID is reserved
     #[error("Given PCI device ID ({0}) is reserved")]
@@ -643,7 +718,10 @@ fn validate_gic_layout(max_vcpus: u32) -> ValidationResult<()> {
 
 /// Check that the PCI device supplied is neither out of range nor does
 /// it use any reserved device ID.
-fn validate_pci_device_id(device_id: u8, segment_id: u16) -> ValidationResult<()> {
+fn validate_pci_device_id(
+    device_id: u8,
+    segment_id: u16,
+) -> ValidationResult<()> {
     if device_id >= pci::NUM_DEVICE_IDS {
         // Check the given ID is not out of range
         return Err(ValidationError::InvalidPciDeviceId(device_id));
@@ -815,7 +893,9 @@ struct CpuidOverrides(Box<[CpuidOverride]>);
 pub enum CpuidOverrideParseError {
     #[error("Expected a bracketed list '[...]', got {0:?}")]
     MissingBrackets(String),
-    #[error("Expected a bracketed entry '[leaf,subleaf,eax,ebx,ecx,edx]', got {0:?}")]
+    #[error(
+        "Expected a bracketed entry '[leaf,subleaf,eax,ebx,ecx,edx]', got {0:?}"
+    )]
     MalformedEntry(String),
     #[error(
         "Expected 6 comma-separated fields (leaf,subleaf,eax,ebx,ecx,edx), got {count} in {entry:?}"
@@ -834,7 +914,9 @@ impl FromStr for CpuidOverrides {
             .trim()
             .strip_prefix('[')
             .and_then(|inner| inner.strip_suffix(']'))
-            .ok_or_else(|| CpuidOverrideParseError::MissingBrackets(s.to_owned()))?
+            .ok_or_else(|| {
+                CpuidOverrideParseError::MissingBrackets(s.to_owned())
+            })?
             .trim();
 
         if body.is_empty() {
@@ -842,7 +924,9 @@ impl FromStr for CpuidOverrides {
         }
 
         let overrides = split_commas(body)
-            .map_err(|_| CpuidOverrideParseError::MalformedEntry(body.to_owned()))?
+            .map_err(|_| {
+                CpuidOverrideParseError::MalformedEntry(body.to_owned())
+            })?
             .iter()
             .map(|entry| parse_cpuid_override_entry(entry.trim()))
             .collect::<result::Result<_, _>>()?;
@@ -858,14 +942,18 @@ fn parse_cpuid_override_entry(
     let values = entry
         .strip_prefix('[')
         .and_then(|inner| inner.strip_suffix(']'))
-        .ok_or_else(|| CpuidOverrideParseError::MalformedEntry(entry.to_owned()))?
+        .ok_or_else(|| {
+            CpuidOverrideParseError::MalformedEntry(entry.to_owned())
+        })?
         .split(',')
         .map(|field| {
             let field = field.trim();
             field
                 .strip_prefix("0x")
                 .and_then(|hex| u32::from_str_radix(hex, 16).ok())
-                .ok_or_else(|| CpuidOverrideParseError::InvalidValue(field.to_owned()))
+                .ok_or_else(|| {
+                    CpuidOverrideParseError::InvalidValue(field.to_owned())
+                })
         })
         .collect::<result::Result<Vec<_>, _>>()?;
 
@@ -1103,7 +1191,8 @@ macro_rules! platform_syntax {
 
 impl PlatformConfig {
     #[cfg(feature = "sev_snp")]
-    pub const SYNTAX: &'static str = platform_syntax!(",vm_type=default|sev_snp");
+    pub const SYNTAX: &'static str =
+        platform_syntax!(",vm_type=default|sev_snp");
     #[cfg(not(feature = "sev_snp"))]
     pub const SYNTAX: &'static str = platform_syntax!();
 
@@ -1132,7 +1221,9 @@ impl PlatformConfig {
             },
             StringField {
                 key: "system_serial_number",
-                apply: |config, value| config.system_serial_number = Some(value),
+                apply: |config, value| {
+                    config.system_serial_number = Some(value)
+                },
             },
             StringField {
                 key: "system_uuid",
@@ -1191,7 +1282,8 @@ impl PlatformConfig {
         let iommufd_fd = parser
             .convert::<RawFd>("iommufd_fd")
             .map_err(Error::ParsePlatform)?
-            // SAFETY: The caller transfers ownership of the inherited CLI descriptors.
+            // SAFETY: The caller transfers ownership of the inherited CLI
+            // descriptors.
             .map(|fd| unsafe { take_inherited_fd(fd) })
             .transpose()?
             .unwrap_or_default();
@@ -1213,7 +1305,9 @@ impl PlatformConfig {
             .0;
         #[cfg(feature = "sev_snp")]
         if parser.is_set("sev_snp") {
-            warn!("Warning: --platform sev_snp is deprecated. Use vm_type=sev_snp.");
+            warn!(
+                "Warning: --platform sev_snp is deprecated. Use vm_type=sev_snp."
+            );
         }
 
         #[cfg(feature = "sev_snp")]
@@ -1259,13 +1353,16 @@ impl PlatformConfig {
 
     pub fn validate(&mut self) -> ValidationResult<()> {
         // Remap the deprecated option to vm_type. Configs and snapshots keep
-        // working after it is removed. vm_type=default cannot be told from unset.
+        // working after it is removed. vm_type=default cannot be told from
+        // unset.
         #[cfg(feature = "sev_snp")]
         if self.sev_snp && self.vm_type == VmType::Default {
             self.vm_type = VmType::SevSnp;
         }
 
-        if self.num_pci_segments == 0 || self.num_pci_segments > MAX_NUM_PCI_SEGMENTS {
+        if self.num_pci_segments == 0
+            || self.num_pci_segments > MAX_NUM_PCI_SEGMENTS
+        {
             return Err(ValidationError::InvalidNumPciSegments(
                 self.num_pci_segments,
             ));
@@ -1304,7 +1401,10 @@ impl MemoryZoneConfig {
         hotplugged_size=<hotplugged_memory_size>,\
         prefault=on|off,reserve=on|off,snapshot_policy=auto|skip\"";
 
-    fn parse(memory_zone: &str, mergeable: bool /* global */) -> Result<Self> {
+    fn parse(
+        memory_zone: &str,
+        mergeable: bool, /* global */
+    ) -> Result<Self> {
         let mut parser = OptionParser::new();
         parser
             .add("id")
@@ -1492,7 +1592,9 @@ impl MemoryConfig {
     }
 
     pub fn total_size(&self) -> u64 {
-        self.size + self.zones.iter().map(|zone| zone.size).sum::<u64>() + self.hotplugged_size()
+        self.size
+            + self.zones.iter().map(|zone| zone.size).sum::<u64>()
+            + self.hotplugged_size()
     }
 
     pub fn hotplugged_size(&self) -> u64 {
@@ -1543,7 +1645,9 @@ fn parse_rate_limiter_config(
 ) -> result::Result<RateLimiterConfig, OptionParserError> {
     let bandwidth = TokenBucketConfig {
         size: parser.convert("bw_size")?.unwrap_or_default(),
-        one_time_burst: Some(parser.convert("bw_one_time_burst")?.unwrap_or_default()),
+        one_time_burst: Some(
+            parser.convert("bw_one_time_burst")?.unwrap_or_default(),
+        ),
         refill_time: parser.convert("bw_refill_time")?.unwrap_or_default(),
         burst_rate: parser.convert("bw_burst_rate")?,
         burst_seconds: parser.convert("bw_burst_seconds")?,
@@ -1551,7 +1655,9 @@ fn parse_rate_limiter_config(
     };
     let ops = TokenBucketConfig {
         size: parser.convert("ops_size")?.unwrap_or_default(),
-        one_time_burst: Some(parser.convert("ops_one_time_burst")?.unwrap_or_default()),
+        one_time_burst: Some(
+            parser.convert("ops_one_time_burst")?.unwrap_or_default(),
+        ),
         refill_time: parser.convert("ops_refill_time")?.unwrap_or_default(),
         burst_rate: parser.convert("ops_burst_rate")?,
         burst_seconds: parser.convert("ops_burst_seconds")?,
@@ -1567,16 +1673,24 @@ fn parse_rate_limiter_config(
     Ok(RateLimiterConfig { bandwidth, ops })
 }
 
-fn validate_rate_limiter_config(cfg: &RateLimiterConfig) -> ValidationResult<()> {
+fn validate_rate_limiter_config(
+    cfg: &RateLimiterConfig,
+) -> ValidationResult<()> {
     for bucket in [cfg.bandwidth, cfg.ops].into_iter().flatten() {
         let Some(rate) = bucket.burst_rate else {
             if let Some(seconds) = bucket.burst_seconds {
-                return Err(ValidationError::RateLimiterBurstSecondsWithoutRate(seconds));
+                return Err(
+                    ValidationError::RateLimiterBurstSecondsWithoutRate(
+                        seconds,
+                    ),
+                );
             }
             if let Some(recharge) = bucket.burst_recharge_seconds {
-                return Err(ValidationError::RateLimiterBurstRechargeWithoutRate(
-                    recharge,
-                ));
+                return Err(
+                    ValidationError::RateLimiterBurstRechargeWithoutRate(
+                        recharge,
+                    ),
+                );
             }
             continue;
         };
@@ -1598,7 +1712,9 @@ fn validate_rate_limiter_config(cfg: &RateLimiterConfig) -> ValidationResult<()>
                 bucket.refill_time,
             ));
         }
-        if u128::from(rate) * u128::from(bucket.refill_time) < u128::from(bucket.size) * 1000 {
+        if u128::from(rate) * u128::from(bucket.refill_time)
+            < u128::from(bucket.size) * 1000
+        {
             return Err(ValidationError::RateLimiterBurstBelowSustained(
                 rate,
                 bucket.size,
@@ -1617,9 +1733,11 @@ fn validate_rate_limiter_config(cfg: &RateLimiterConfig) -> ValidationResult<()>
             let base_refill_seconds = base_depth * refill_time / sustained;
             let capacity = rate * seconds;
             if u128::from(capacity) <= base_depth {
-                return Err(ValidationError::RateLimiterBurstRechargeWithoutCredit(
-                    recharge, capacity, base_depth,
-                ));
+                return Err(
+                    ValidationError::RateLimiterBurstRechargeWithoutCredit(
+                        recharge, capacity, base_depth,
+                    ),
+                );
             }
             if u128::from(recharge) <= base_refill_seconds {
                 return Err(ValidationError::RateLimiterBurstRechargeTooShort(
@@ -1662,7 +1780,9 @@ impl RateLimiterGroupConfig {
             return Err(ValidationError::RateLimiterGroupMissingId);
         }
 
-        if self.rate_limiter_config.bandwidth.is_none() && self.rate_limiter_config.ops.is_none() {
+        if self.rate_limiter_config.bandwidth.is_none()
+            && self.rate_limiter_config.ops.is_none()
+        {
             return Err(ValidationError::RateLimiterGroupWithoutLimits(
                 self.id.clone(),
             ));
@@ -1676,7 +1796,8 @@ impl RateLimiterGroupConfig {
 
 impl PciDeviceCommonConfig {
     const OPTIONS: &[&str] = &["id", "pci_segment", "pci_device_id"];
-    const OPTIONS_IOMMU: &[&str] = &["id", "iommu", "pci_segment", "pci_device_id"];
+    const OPTIONS_IOMMU: &[&str] =
+        &["id", "iommu", "pci_segment", "pci_device_id"];
 
     pub fn parse(input: &str) -> Result<Self> {
         let mut parser = OptionParser::new();
@@ -1708,7 +1829,11 @@ impl PciDeviceCommonConfig {
         })
     }
 
-    pub fn validate(&self, vm_config: &VmConfig, virtio_iommu_only: bool) -> ValidationResult<()> {
+    pub fn validate(
+        &self,
+        vm_config: &VmConfig,
+        virtio_iommu_only: bool,
+    ) -> ValidationResult<()> {
         if virtio_iommu_only && self.iommu.is_smmuv3() {
             return Err(ValidationError::IommuSmmuv3NotPassthrough);
         }
@@ -1821,7 +1946,8 @@ impl DiskConfig {
             .unwrap_or(Toggle(false))
             .0;
         let rate_limit_group = parser.get("rate_limit_group");
-        let rate_limiter_config = parse_rate_limiter_config(&parser).map_err(Error::ParseDisk)?;
+        let rate_limiter_config =
+            parse_rate_limiter_config(&parser).map_err(Error::ParseDisk)?;
         let serial = parser.get("serial");
         let queue_affinity = parser
             .convert::<TupleList<u16, Box<[usize]>>>("queue_affinity")
@@ -1898,7 +2024,9 @@ impl DiskConfig {
         self.pci_common.validate(vm_config, true)?;
 
         if self.num_queues == 0 {
-            return Err(ValidationError::InvalidNumQueues(self.num_queues.into()));
+            return Err(ValidationError::InvalidNumQueues(
+                self.num_queues.into(),
+            ));
         }
 
         if self.num_queues as u32 > vm_config.cpus.boot_vcpus {
@@ -1911,7 +2039,9 @@ impl DiskConfig {
         validate_queue_size(self.queue_size)?;
 
         if self.queue_size <= MINIMUM_BLOCK_QUEUE_SIZE {
-            return Err(ValidationError::BlockQueueSizeTooSmall(self.queue_size));
+            return Err(ValidationError::BlockQueueSizeTooSmall(
+                self.queue_size,
+            ));
         }
 
         if let Some(invalid) = self
@@ -1956,7 +2086,9 @@ impl DiskConfig {
         if self.rate_limiter_config.is_some()
             && let Some(group) = &self.rate_limit_group
         {
-            return Err(ValidationError::DiskRateLimiterWithGroup(group.clone()));
+            return Err(ValidationError::DiskRateLimiterWithGroup(
+                group.clone(),
+            ));
         }
 
         if let Some(cfg) = &self.rate_limiter_config {
@@ -1978,9 +2110,12 @@ impl DiskConfig {
         }
 
         if let Some(guest_block_size) = self.guest_block_size
-            && (!guest_block_size.is_power_of_two() || !(512..=65536).contains(&guest_block_size))
+            && (!guest_block_size.is_power_of_two()
+                || !(512..=65536).contains(&guest_block_size))
         {
-            return Err(ValidationError::InvalidGuestBlockSize(guest_block_size));
+            return Err(ValidationError::InvalidGuestBlockSize(
+                guest_block_size,
+            ));
         }
 
         Ok(())
@@ -2104,7 +2239,8 @@ impl NetConfig {
         let mask = parser.convert("mask").map_err(Error::ParseNetwork)?;
 
         let mac = parser.convert("mac").map_err(Error::ParseNetwork)?;
-        let host_mac = parser.convert("host_mac").map_err(Error::ParseNetwork)?;
+        let host_mac =
+            parser.convert("host_mac").map_err(Error::ParseNetwork)?;
         let offload_tso = parser
             .convert::<Toggle>("offload_tso")
             .map_err(Error::ParseNetwork)?
@@ -2144,7 +2280,8 @@ impl NetConfig {
             .map_err(Error::ParseNetwork)?
             .map(|v| {
                 v.0.into_iter()
-                    // SAFETY: The caller transfers ownership of the inherited CLI descriptors.
+                    // SAFETY: The caller transfers ownership of the inherited
+                    // CLI descriptors.
                     .map(|fd| unsafe { take_inherited_fd(fd) })
                     .collect::<Result<Box<[_]>>>()
             })
@@ -2427,9 +2564,17 @@ impl GenericVhostUserConfig {
             b"usb" => 49,
             [b'1'..=b'9', ..] => match device_type_str.parse() {
                 Ok(id) => id,
-                Err(_) => return Err(Error::ParseGenericVhostUserVirtioIdInvalid(device_type_str)),
+                Err(_) => {
+                    return Err(Error::ParseGenericVhostUserVirtioIdInvalid(
+                        device_type_str,
+                    ));
+                }
             },
-            _ => return Err(Error::ParseGenericVhostUserVirtioIdInvalid(device_type_str)),
+            _ => {
+                return Err(Error::ParseGenericVhostUserVirtioIdInvalid(
+                    device_type_str,
+                ));
+            }
         };
         match device_type {
             // vhost-user devices of these types definitely cannot work.
@@ -2455,7 +2600,9 @@ impl GenericVhostUserConfig {
 
     pub fn validate(&self, vm_config: &VmConfig) -> ValidationResult<()> {
         if self.pci_common.iommu.attached() {
-            return Err(ValidationError::IommuNotSupported("generic vhost-user"));
+            return Err(ValidationError::IommuNotSupported(
+                "generic vhost-user",
+            ));
         }
 
         for &queue_size in &self.queue_sizes {
@@ -2486,7 +2633,9 @@ impl FsConfig {
         if tag.len() > vhost_user::VIRTIO_FS_TAG_LEN {
             return Err(Error::ParseFsTagTooLong);
         }
-        let socket = PathBuf::from(parser.get("socket").ok_or(Error::ParseFsSockMissing)?);
+        let socket = PathBuf::from(
+            parser.get("socket").ok_or(Error::ParseFsSockMissing)?,
+        );
 
         let queue_size = parser
             .convert("queue_size")
@@ -2510,7 +2659,9 @@ impl FsConfig {
 
     pub fn validate(&self, vm_config: &VmConfig) -> ValidationResult<()> {
         if self.num_queues == 0 {
-            return Err(ValidationError::InvalidNumQueues(self.num_queues.into()));
+            return Err(ValidationError::InvalidNumQueues(
+                self.num_queues.into(),
+            ));
         }
 
         if self.num_queues as u32 > vm_config.cpus.boot_vcpus {
@@ -2584,7 +2735,10 @@ impl FwCfgConfig {
             items,
         })
     }
-    pub fn validate(&self, payload: &PayloadConfig) -> result::Result<(), PayloadConfigError> {
+    pub fn validate(
+        &self,
+        payload: &PayloadConfig,
+    ) -> result::Result<(), PayloadConfigError> {
         if self.kernel && payload.kernel.is_none() {
             return Err(PayloadConfigError::FwCfgMissingKernel);
         } else if self.cmdline && payload.cmdline.is_none() {
@@ -2595,7 +2749,9 @@ impl FwCfgConfig {
 
         for item in &self.items.item_list {
             if item.file.is_some() == item.string.is_some() {
-                return Err(PayloadConfigError::FwCfgInvalidItem(item.name.clone()));
+                return Err(PayloadConfigError::FwCfgInvalidItem(
+                    item.name.clone(),
+                ));
             }
         }
 
@@ -2610,12 +2766,11 @@ impl FwCfgItem {
         parser.add("name").add("file").add("string");
         parser.parse(fw_cfg).map_err(Error::ParseFwCfgItem)?;
 
-        let name =
-            parser
-                .get("name")
-                .ok_or(Error::ParseFwCfgItem(OptionParserError::InvalidValue(
-                    "missing FwCfgItem name".to_string(),
-                )))?;
+        let name = parser.get("name").ok_or(Error::ParseFwCfgItem(
+            OptionParserError::InvalidValue(
+                "missing FwCfgItem name".to_string(),
+            ),
+        ))?;
         let file = parser.get("file").map(PathBuf::from);
         let string = parser.get("string");
         Ok(FwCfgItem { name, file, string })
@@ -2639,7 +2794,9 @@ impl PmemConfig {
         parser.parse(pmem).map_err(Error::ParsePersistentMemory)?;
 
         let pci_common = PciDeviceCommonConfig::parse(pmem)?;
-        let file = PathBuf::from(parser.get("file").ok_or(Error::ParsePmemFileMissing)?);
+        let file = PathBuf::from(
+            parser.get("file").ok_or(Error::ParsePmemFileMissing)?,
+        );
         let size = parser
             .convert::<ByteSized>("size")
             .map_err(Error::ParsePersistentMemory)?
@@ -2675,9 +2832,13 @@ impl PmemConfig {
 impl ConsoleOutput {
     const VALUELESS_OPTIONS: &[&str] = &["off", "pty", "tty", "null"];
     const VALUE_OPTIONS: &[&str] = &["file", "socket", "tcp", "server", "tee"];
-    const MODES: &[&str] = &["off", "pty", "tty", "null", "file", "socket", "tcp", "tee"];
+    const MODES: &[&str] =
+        &["off", "pty", "tty", "null", "file", "socket", "tcp", "tee"];
 
-    fn parse(console: &str, map_err: fn(OptionParserError) -> Error) -> Result<Self> {
+    fn parse(
+        console: &str,
+        map_err: fn(OptionParserError) -> Error,
+    ) -> Result<Self> {
         let mut parser = OptionParser::new();
         parser
             .add_all_valueless(Self::VALUELESS_OPTIONS)
@@ -2687,8 +2848,12 @@ impl ConsoleOutput {
         Self::from_parser(&parser, map_err)
     }
 
-    fn from_parser(parser: &OptionParser, map_err: fn(OptionParserError) -> Error) -> Result<Self> {
-        let mut modes = Self::MODES.iter().copied().filter(|opt| parser.is_set(opt));
+    fn from_parser(
+        parser: &OptionParser,
+        map_err: fn(OptionParserError) -> Error,
+    ) -> Result<Self> {
+        let mut modes =
+            Self::MODES.iter().copied().filter(|opt| parser.is_set(opt));
         let mode = match (modes.next(), modes.next()) {
             (Some(mode), None) => mode,
             _ => return Err(Error::ParseConsoleInvalidModeGiven),
@@ -2700,25 +2865,25 @@ impl ConsoleOutput {
             "tty" => ConsoleOutput::Tty,
             "null" => ConsoleOutput::Null,
             "file" => {
-                let file = parser
-                    .get("file")
-                    .ok_or(Error::Validation(ValidationError::ConsoleFileMissing))?;
+                let file = parser.get("file").ok_or(Error::Validation(
+                    ValidationError::ConsoleFileMissing,
+                ))?;
                 ConsoleOutput::File {
                     file: PathBuf::from(file),
                 }
             }
             "socket" => {
-                let socket = parser
-                    .get("socket")
-                    .ok_or(Error::Validation(ValidationError::ConsoleSocketPathMissing))?;
+                let socket = parser.get("socket").ok_or(Error::Validation(
+                    ValidationError::ConsoleSocketPathMissing,
+                ))?;
                 ConsoleOutput::Socket {
                     socket: PathBuf::from(socket),
                 }
             }
             "tcp" => {
-                let address = parser
-                    .get("tcp")
-                    .ok_or(Error::Validation(ValidationError::ConsoleTcpAddressMissing))?;
+                let address = parser.get("tcp").ok_or(Error::Validation(
+                    ValidationError::ConsoleTcpAddressMissing,
+                ))?;
                 let server = parser
                     .convert::<Toggle>("server")
                     .map_err(map_err)?
@@ -2731,23 +2896,28 @@ impl ConsoleOutput {
                 }
                 ConsoleOutput::Tcp {
                     tcp: TcpConsoleConfig {
-                        address: parse_tcp_address(&address).map_err(|source| {
-                            Error::ResolveConsoleTcpAddress { address, source }
-                        })?,
+                        address: parse_tcp_address(&address).map_err(
+                            |source| Error::ResolveConsoleTcpAddress {
+                                address,
+                                source,
+                            },
+                        )?,
                         server,
                     },
                 }
             }
             "tee" => {
-                let raw = parser
-                    .get_raw("tee")
-                    .ok_or(Error::Validation(ValidationError::ConsoleTeeMissing))?;
+                let raw = parser.get_raw("tee").ok_or(Error::Validation(
+                    ValidationError::ConsoleTeeMissing,
+                ))?;
                 Self::parse_tee(raw, map_err)?
             }
             _ => unreachable!(),
         };
 
-        if parser.is_set("server") && !matches!(output, ConsoleOutput::Tcp { .. }) {
+        if parser.is_set("server")
+            && !matches!(output, ConsoleOutput::Tcp { .. })
+        {
             return Err(Error::Validation(
                 ValidationError::ConsoleTcpServerUnexpected,
             ));
@@ -2756,21 +2926,28 @@ impl ConsoleOutput {
         Ok(output)
     }
 
-    fn parse_tee(raw: &str, map_err: fn(OptionParserError) -> Error) -> Result<Self> {
+    fn parse_tee(
+        raw: &str,
+        map_err: fn(OptionParserError) -> Error,
+    ) -> Result<Self> {
         let body = raw
             .trim()
             .strip_prefix('[')
             .and_then(|s| s.strip_suffix(']'))
-            .ok_or_else(|| map_err(OptionParserError::InvalidSyntax(raw.to_owned())))?
+            .ok_or_else(|| {
+                map_err(OptionParserError::InvalidSyntax(raw.to_owned()))
+            })?
             .trim();
         if body.is_empty() {
-            return Err(Error::Validation(ValidationError::ConsoleTeeOutputCount(0)));
+            return Err(Error::Validation(
+                ValidationError::ConsoleTeeOutputCount(0),
+            ));
         }
         let items = split_commas(body).map_err(map_err)?;
         if items.len() != 2 {
-            return Err(Error::Validation(ValidationError::ConsoleTeeOutputCount(
-                items.len(),
-            )));
+            return Err(Error::Validation(
+                ValidationError::ConsoleTeeOutputCount(items.len()),
+            ));
         }
         let parse_item = |item: &str| -> Result<ConsoleOutput> {
             let trimmed = item.trim();
@@ -2799,15 +2976,22 @@ impl ConsoleOutput {
                 }
             }
             ConsoleOutput::Tee { tee } => {
-                if matches!(tee[0], ConsoleOutput::Off | ConsoleOutput::Tee { .. }) {
-                    return Err(ValidationError::ConsoleTeeUnsupportedFirstOutput(
-                        tee[0].clone(),
-                    ));
+                if matches!(
+                    tee[0],
+                    ConsoleOutput::Off | ConsoleOutput::Tee { .. }
+                ) {
+                    return Err(
+                        ValidationError::ConsoleTeeUnsupportedFirstOutput(
+                            tee[0].clone(),
+                        ),
+                    );
                 }
                 if !matches!(tee[1], ConsoleOutput::File { .. }) {
-                    return Err(ValidationError::ConsoleTeeUnsupportedSecondOutput(
-                        tee[1].clone(),
-                    ));
+                    return Err(
+                        ValidationError::ConsoleTeeUnsupportedSecondOutput(
+                            tee[1].clone(),
+                        ),
+                    );
                 }
                 tee[0].validate()?;
                 tee[1].validate()?;
@@ -2828,30 +3012,34 @@ impl ConsoleOutput {
         "serial_tee",
     ];
 
-    pub(crate) fn parse_update(parser: &OptionParser, component: &str) -> Result<Option<Self>> {
-        let get_if_set = |mode: &str, missing: ValidationError| -> Result<Option<String>> {
-            let option = format!("{component}_{mode}");
-            if !parser.is_set(&option) {
-                return Ok(None);
-            }
-            parser
-                .get(&option)
-                .map(Some)
-                .ok_or(Error::Validation(missing))
-        };
+    pub(crate) fn parse_update(
+        parser: &OptionParser,
+        component: &str,
+    ) -> Result<Option<Self>> {
+        let get_if_set =
+            |mode: &str, missing: ValidationError| -> Result<Option<String>> {
+                let option = format!("{component}_{mode}");
+                if !parser.is_set(&option) {
+                    return Ok(None);
+                }
+                parser
+                    .get(&option)
+                    .map(Some)
+                    .ok_or(Error::Validation(missing))
+            };
         let file = get_if_set("file", ValidationError::ConsoleFileMissing)?;
-        let socket = get_if_set("socket", ValidationError::ConsoleSocketPathMissing)?;
+        let socket =
+            get_if_set("socket", ValidationError::ConsoleSocketPathMissing)?;
         let tcp = get_if_set("tcp", ValidationError::ConsoleTcpAddressMissing)?;
         let tee_option = format!("{component}_tee");
-        let tee = if parser.is_set(&tee_option) {
-            Some(
-                parser
-                    .get_raw(&tee_option)
-                    .ok_or(Error::Validation(ValidationError::ConsoleTeeMissing))?,
-            )
-        } else {
-            None
-        };
+        let tee =
+            if parser.is_set(&tee_option) {
+                Some(parser.get_raw(&tee_option).ok_or(Error::Validation(
+                    ValidationError::ConsoleTeeMissing,
+                ))?)
+            } else {
+                None
+            };
 
         let output = match (file, socket, tcp, tee) {
             (None, None, None, None) => return Ok(None),
@@ -2863,8 +3051,9 @@ impl ConsoleOutput {
             },
             (None, None, Some(address), None) => Self::Tcp {
                 tcp: TcpConsoleConfig {
-                    address: parse_tcp_address(&address)
-                        .map_err(|source| Error::ResolveConsoleTcpAddress { address, source })?,
+                    address: parse_tcp_address(&address).map_err(|source| {
+                        Error::ResolveConsoleTcpAddress { address, source }
+                    })?,
                     server: true,
                 },
             },
@@ -2878,7 +3067,9 @@ impl ConsoleOutput {
             }
             _ => {
                 return Err(Error::Validation(
-                    ValidationError::ConsoleOutputUpdateAmbiguous(component.to_owned()),
+                    ValidationError::ConsoleOutputUpdateAmbiguous(
+                        component.to_owned(),
+                    ),
                 ));
             }
         };
@@ -2959,13 +3150,16 @@ impl DebugConsoleConfig {
             .parse(debug_console_ops)
             .map_err(Error::ParseDebugConsole)?;
 
-        let output = ConsoleOutput::from_parser(&parser, Error::ParseDebugConsole)?;
+        let output =
+            ConsoleOutput::from_parser(&parser, Error::ParseDebugConsole)?;
         if matches!(
             output.primary(),
             ConsoleOutput::Socket { .. } | ConsoleOutput::Tcp { .. }
         ) {
             return Err(Error::Validation(
-                ValidationError::DebugConsoleUnsupportedOutput(output.primary().clone()),
+                ValidationError::DebugConsoleUnsupportedOutput(
+                    output.primary().clone(),
+                ),
             ));
         }
         let mut iobase: Option<u16> = None;
@@ -2974,14 +3168,17 @@ impl DebugConsoleConfig {
             && let Some(iobase_opt) = parser.get("iobase")
         {
             if !iobase_opt.starts_with("0x") {
-                return Err(Error::Validation(ValidationError::InvalidIoPortHex(
-                    iobase_opt,
-                )));
+                return Err(Error::Validation(
+                    ValidationError::InvalidIoPortHex(iobase_opt),
+                ));
             }
-            iobase =
-                Some(u16::from_str_radix(&iobase_opt[2..], 16).map_err(|_| {
-                    Error::Validation(ValidationError::InvalidIoPortHex(iobase_opt))
-                })?);
+            iobase = Some(u16::from_str_radix(&iobase_opt[2..], 16).map_err(
+                |_| {
+                    Error::Validation(ValidationError::InvalidIoPortHex(
+                        iobase_opt,
+                    ))
+                },
+            )?);
         }
 
         Ok(Self { output, iobase })
@@ -2998,7 +3195,9 @@ impl DebugConsoleConfig {
             ConsoleOutput::Tee { tee }
                 if !matches!(
                     tee[0],
-                    ConsoleOutput::File { .. } | ConsoleOutput::Tty | ConsoleOutput::Null
+                    ConsoleOutput::File { .. }
+                        | ConsoleOutput::Tty
+                        | ConsoleOutput::Null
                 ) =>
             {
                 return Err(ValidationError::DebugConsoleUnsupportedOutput(
@@ -3038,7 +3237,8 @@ impl DeviceConfig {
         let fd = parser
             .convert::<RawFd>("fd")
             .map_err(Error::ParseDevice)?
-            // SAFETY: The caller transfers ownership of the inherited CLI descriptors.
+            // SAFETY: The caller transfers ownership of the inherited CLI
+            // descriptors.
             .map(|fd| unsafe { take_inherited_fd(fd) })
             .transpose()?
             .unwrap_or_default();
@@ -3075,8 +3275,12 @@ impl DeviceConfig {
         }
 
         match (&self.path, self.fd.as_ref()) {
-            (None, None) => return Err(ValidationError::VfioDeviceNeitherPathNorFd),
-            (Some(_), Some(_)) => return Err(ValidationError::VfioDeviceBothPathAndFd),
+            (None, None) => {
+                return Err(ValidationError::VfioDeviceNeitherPathNorFd);
+            }
+            (Some(_), Some(_)) => {
+                return Err(ValidationError::VfioDeviceBothPathAndFd);
+            }
             (None, Some(_)) => {
                 let iommufd_fd_set = vm_config
                     .platform
@@ -3090,13 +3294,15 @@ impl DeviceConfig {
         }
 
         if self.x_nv_gpudirect_clique.is_some() {
-            let vfio_p2p_dma = vm_config.platform.as_ref().is_none_or(|p| p.vfio_p2p_dma);
+            let vfio_p2p_dma =
+                vm_config.platform.as_ref().is_none_or(|p| p.vfio_p2p_dma);
             if !vfio_p2p_dma {
                 return Err(ValidationError::GpuDirectCliqueRequiresP2pDma);
             }
         }
 
-        // PCI devices expose six BARs, so only BAR indices 0 through 5 are valid here.
+        // PCI devices expose six BARs, so only BAR indices 0 through 5 are
+        // valid here.
         for bar in &self.x_exclude_mmap_bars {
             if *bar > 5 {
                 return Err(ValidationError::InvalidDeviceExcludeMmapBar(*bar));
@@ -3169,7 +3375,9 @@ impl VdpaConfig {
         self.pci_common.validate(vm_config, true)?;
 
         if self.num_queues == 0 {
-            return Err(ValidationError::InvalidNumQueues(self.num_queues.into()));
+            return Err(ValidationError::InvalidNumQueues(
+                self.num_queues.into(),
+            ));
         }
 
         Ok(())
@@ -3271,7 +3479,8 @@ impl NumaConfig {
             .map_err(Error::ParseNuma)?
             .map(|v| v.0.iter().map(|e| *e as u16).collect())
             .unwrap_or_default();
-        if device_id.is_some() && (!cpus.is_empty() || !memory_zones.is_empty()) {
+        if device_id.is_some() && (!cpus.is_empty() || !memory_zones.is_empty())
+        {
             return Err(Error::ParseNuma(OptionParserError::InvalidValue(
                 "device_id in numa config cannot be used with cpus or memory zones".to_string(),
             )));
@@ -3292,12 +3501,15 @@ impl NumaConfig {
 
     /// Validates NumaConfig
     pub fn validate(&self) -> result::Result<(), ValidationError> {
-        let has_cpus_or_memory = !self.cpus.is_empty() || !self.memory_zones.is_empty();
+        let has_cpus_or_memory =
+            !self.cpus.is_empty() || !self.memory_zones.is_empty();
         let error = match &self.device_id {
             Some(_) if has_cpus_or_memory => {
                 "device_id in numa config is mutually exclusive with cpus and memory_zones"
             }
-            Some(device_id) if device_id.is_empty() => "device_id in numa config cannot be empty",
+            Some(device_id) if device_id.is_empty() => {
+                "device_id in numa config cannot be empty"
+            }
             None if !has_cpus_or_memory => {
                 "numa config must specify either device_id or cpus/memory_zones"
             }
@@ -3318,7 +3530,9 @@ pub struct RestoredNetConfig {
     pub fds: Box<[ExternalFd]>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, Default)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, Default,
+)]
 pub enum MemoryRestoreMode {
     /// Restore by eagerly copying the snapshot into guest RAM before resume.
     #[default]
@@ -3347,7 +3561,9 @@ impl MemoryRestoreMode {
 }
 
 /// What a snapshot writes for guest memory.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, Default)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, Default,
+)]
 pub enum SnapshotMode {
     /// Write all guest memory.
     #[default]
@@ -3383,7 +3599,9 @@ impl FromStr for MemoryRestoreMode {
         MemoryRestoreMode::selectable()
             .find(|(n, _)| *n == name)
             .map(|(_, mode)| mode)
-            .ok_or_else(|| MemoryRestoreModeParseError::InvalidValue(s.to_owned()))
+            .ok_or_else(|| {
+                MemoryRestoreModeParseError::InvalidValue(s.to_owned())
+            })
     }
 }
 
@@ -3416,11 +3634,13 @@ pub struct RestoreConfig {
     #[serde(default)]
     pub num_ondemand_handlers: Option<NonZeroU32>,
     /// Deprecated: use `external_fds` with network targets instead.
-    // Optional on purpose: unlike a missing list, an empty one conflicts with `external_fds`.
+    // Optional on purpose: unlike a missing list, an empty one conflicts with
+    // `external_fds`.
     #[serde(default)]
     pub net_fds: Option<Box<[RestoredNetConfig]>>,
     /// Deprecated: use `external_fds` with VFIO targets instead.
-    // Optional on purpose: unlike a missing list, an empty one reserves the iommufd slot.
+    // Optional on purpose: unlike a missing list, an empty one reserves the
+    // iommufd slot.
     #[serde(default)]
     pub vfio_fds: Option<Box<[RestoredVfioConfig]>>,
     /// Deprecated: use `external_fds` with an IOMMU target instead.
@@ -3498,7 +3718,9 @@ impl RestoreConfig {
 
         for field in ["net_fds", "vfio_fds", "iommufd_fd"] {
             if parser.get(field).is_some() {
-                warn!("The '{field}' option is deprecated; use 'external_fds' instead");
+                warn!(
+                    "The '{field}' option is deprecated; use 'external_fds' instead"
+                );
             }
         }
 
@@ -3530,7 +3752,8 @@ impl RestoreConfig {
                             fds: fds
                                 .into_iter()
                                 .map(|fd| {
-                                    // SAFETY: The caller transfers the inherited descriptors.
+                                    // SAFETY: The caller transfers the
+                                    // inherited descriptors.
                                     unsafe { take_inherited_fd(fd) }
                                 })
                                 .collect::<Result<_>>()?,
@@ -3547,7 +3770,8 @@ impl RestoreConfig {
                     .map(|Tuple(id, fd)| {
                         Ok(RestoredVfioConfig {
                             id,
-                            // SAFETY: The caller transfers the inherited descriptor.
+                            // SAFETY: The caller transfers the inherited
+                            // descriptor.
                             fd: unsafe { take_inherited_fd(fd) }?,
                         })
                     })
@@ -3557,7 +3781,8 @@ impl RestoreConfig {
         let mut iommufd_fd = parser
             .convert::<RawFd>("iommufd_fd")
             .map_err(Error::ParseRestore)?
-            // SAFETY: The caller transfers ownership of the inherited CLI descriptors.
+            // SAFETY: The caller transfers ownership of the inherited CLI
+            // descriptors.
             .map(|fd| unsafe { take_inherited_fd(fd) })
             .transpose()?
             .unwrap_or_default();
@@ -3572,19 +3797,24 @@ impl RestoreConfig {
             .map_err(Error::ParseRestore)?
             .map_or(Box::default(), |v| {
                 v.0.into_iter()
-                    .map(|Tuple(id, host_numa_node)| VmMemoryZoneUpdateData { id, host_numa_node })
+                    .map(|Tuple(id, host_numa_node)| VmMemoryZoneUpdateData {
+                        id,
+                        host_numa_node,
+                    })
                     .collect()
             });
         let mut external_fds: ExternalFds = parser
             .convert::<TupleList<Target, Box<[u64]>>>("external_fds")
             .map_err(Error::ParseRestore)?
             .map(|v| {
-                // SAFETY: The caller transfers ownership of the inherited CLI descriptors.
+                // SAFETY: The caller transfers ownership of the inherited CLI
+                // descriptors.
                 unsafe { ExternalFds::from_cli(v) }
             })
             .transpose()?
             .unwrap_or_default();
-        // TODO(fd): Remove after the deprecation period for the legacy FD fields.
+        // TODO(fd): Remove after the deprecation period for the legacy FD
+        // fields.
         if !external_fds.is_empty()
             && (net_fds.is_some() || vfio_fds.is_some() || iommufd_fd.is_some())
         {
@@ -3618,17 +3848,21 @@ impl RestoreConfig {
     }
 
     pub fn validate(&self, vm_config: &VmConfig) -> ValidationResult<()> {
-        if self.memory_restore_mode != MemoryRestoreMode::Copy && self.prefault {
+        if self.memory_restore_mode != MemoryRestoreMode::Copy && self.prefault
+        {
             return Err(ValidationError::InvalidRestorePrefaultWithOnDemand);
         }
 
         if self.num_ondemand_handlers.is_some()
             && !matches!(
                 self.memory_restore_mode,
-                MemoryRestoreMode::OnDemand | MemoryRestoreMode::OnDemandNoBackgroundFetchPages
+                MemoryRestoreMode::OnDemand
+                    | MemoryRestoreMode::OnDemandNoBackgroundFetchPages
             )
         {
-            return Err(ValidationError::InvalidRestorePagefaultHandlersWithoutOnDemand);
+            return Err(
+                ValidationError::InvalidRestorePagefaultHandlersWithoutOnDemand,
+            );
         }
 
         if let Some(handlers) = self.num_ondemand_handlers
@@ -3641,7 +3875,8 @@ impl RestoreConfig {
 
         if matches!(
             self.memory_restore_mode,
-            MemoryRestoreMode::OnDemand | MemoryRestoreMode::OnDemandNoBackgroundFetchPages
+            MemoryRestoreMode::OnDemand
+                | MemoryRestoreMode::OnDemandNoBackgroundFetchPages
         ) {
             vm_config.check_postcopy_incompatible_device()?;
         }
@@ -3654,7 +3889,9 @@ impl RestoreConfig {
 
 /// Checks that every update names a memory zone and that no zone is updated
 /// twice.
-pub(crate) fn validate_zone_updates(updates: &[VmMemoryZoneUpdateData]) -> ValidationResult<()> {
+pub(crate) fn validate_zone_updates(
+    updates: &[VmMemoryZoneUpdateData],
+) -> ValidationResult<()> {
     let mut ids = HashSet::new();
     for update in updates {
         if update.id.is_empty() {
@@ -3706,9 +3943,9 @@ impl LandlockConfig {
             .ok_or(Error::ParseLandlockMissingFields)?;
 
         if access.chars().count() > 2 {
-            return Err(Error::ParseLandlockRules(OptionParserError::InvalidValue(
-                access.to_string(),
-            )));
+            return Err(Error::ParseLandlockRules(
+                OptionParserError::InvalidValue(access.to_string()),
+            ));
         }
 
         Ok(LandlockConfig { path, access })
@@ -3716,11 +3953,13 @@ impl LandlockConfig {
 
     pub fn validate(&self) -> ValidationResult<()> {
         if !self.path.exists() {
-            return Err(ValidationError::LandlockPathDoesNotExist(self.path.clone()));
+            return Err(ValidationError::LandlockPathDoesNotExist(
+                self.path.clone(),
+            ));
         }
-        self.access
-            .parse::<LandlockAccess>()
-            .map_err(|_| ValidationError::InvalidLandlockAccess(self.access.clone()))?;
+        self.access.parse::<LandlockAccess>().map_err(|_| {
+            ValidationError::InvalidLandlockAccess(self.access.clone())
+        })?;
         Ok(())
     }
 }
@@ -3844,14 +4083,17 @@ impl VmConfig {
         Ok(())
     }
 
-    /// Identify if an emulated SMMUv3 is required based on configuration from every device
+    /// Identify if an emulated SMMUv3 is required based on configuration from
+    /// every device
     pub fn smmuv3_attached(&self) -> bool {
         self.devices.iter().any(|d| d.pci_common.iommu.is_smmuv3())
     }
 
-    /// Identify if a virtio-iommu IOMMU is required based on configuration from every device
+    /// Identify if a virtio-iommu IOMMU is required based on configuration from
+    /// every device
     pub fn virtio_iommu_attached(&self) -> bool {
-        let attached = |common: &PciDeviceCommonConfig| common.iommu == IommuType::Virtio;
+        let attached =
+            |common: &PciDeviceCommonConfig| common.iommu == IommuType::Virtio;
 
         self.disks.iter().any(|d| attached(&d.pci_common))
             || self.net.iter().any(|n| attached(&n.pci_common))
@@ -3878,9 +4120,11 @@ impl VmConfig {
     pub fn validate(&mut self) -> ValidationResult<BTreeSet<String>> {
         let mut id_list = BTreeSet::new();
 
-        let iommu_used = |iommu| self.devices.iter().any(|d| d.pci_common.iommu == iommu);
+        let iommu_used =
+            |iommu| self.devices.iter().any(|d| d.pci_common.iommu == iommu);
         if (self.virtio_iommu_attached() && self.smmuv3_attached())
-            || (iommu_used(IommuType::Smmuv3) && iommu_used(IommuType::Smmuv3Cmdqv))
+            || (iommu_used(IommuType::Smmuv3)
+                && iommu_used(IommuType::Smmuv3Cmdqv))
         {
             return Err(ValidationError::MixedIommuTypes);
         }
@@ -3903,10 +4147,13 @@ impl VmConfig {
                 if let Some(host_data) = host_data_opt
                     && host_data.len() != 64
                 {
-                    return Err(ValidationError::InvalidHostData(host_data.clone()));
+                    return Err(ValidationError::InvalidHostData(
+                        host_data.clone(),
+                    ));
                 }
                 // KVM SEV-SNP requires an IGVM payload to initialise the VMSA.
-                // Without IGVM the vCPU register state is undefined and VM entry fails.
+                // Without IGVM the vCPU register state is undefined and VM
+                // entry fails.
                 #[cfg(feature = "igvm")]
                 if self
                     .payload
@@ -3935,7 +4182,9 @@ impl VmConfig {
                     }
                 }
 
-                if self.memory.hotplug_size() > 0 || self.memory.hotplugged_size() > 0 {
+                if self.memory.hotplug_size() > 0
+                    || self.memory.hotplugged_size() > 0
+                {
                     return Err(ValidationError::SevSnpNoMemoryHotplug);
                 }
 
@@ -3956,7 +4205,9 @@ impl VmConfig {
                     return Err(ValidationError::SevSnpNoPmem);
                 }
 
-                if !self.devices.is_empty() && !self.platform.as_ref().is_none_or(|p| p.iommufd) {
+                if !self.devices.is_empty()
+                    && !self.platform.as_ref().is_none_or(|p| p.iommufd)
+                {
                     return Err(ValidationError::SevSnpRequiresIommufd);
                 }
             }
@@ -3990,7 +4241,9 @@ impl VmConfig {
         if let Some(iobase) = self.debug_console.iobase
             && arch::layout::PCI_IO_RANGE.contains(&iobase)
         {
-            return Err(ValidationError::DebugConsoleIoPortInPciIoRange(iobase));
+            return Err(ValidationError::DebugConsoleIoPortInPciIoRange(
+                iobase,
+            ));
         }
 
         if self.cpus.boot_vcpus == 0 {
@@ -4010,13 +4263,16 @@ impl VmConfig {
         }
 
         if !(MIN_PHYS_BITS..=MAX_PHYS_BITS).contains(&self.cpus.max_phys_bits) {
-            return Err(ValidationError::InvalidMaxPhysBits(self.cpus.max_phys_bits));
+            return Err(ValidationError::InvalidMaxPhysBits(
+                self.cpus.max_phys_bits,
+            ));
         }
 
         if self.cpus.max_vcpus > MAX_SUPPORTED_CPUS {
-            // Note: historically, Cloud Hypervisor did not support more than 255(254 on x64)
-            // vCPUs: self.cpus.max_vcpus was of type u8, so 255 was the maximum;
-            // on x86_64, the legacy mptable/apic was limited to 254 CPUs.
+            // Note: historically, Cloud Hypervisor did not support more than
+            // 255(254 on x64) vCPUs: self.cpus.max_vcpus was of
+            // type u8, so 255 was the maximum; on x86_64, the
+            // legacy mptable/apic was limited to 254 CPUs.
             //
             // Now the limit is lifted on x86_64 and aarch64 with KVM. Other
             // targets/archs: TBD.
@@ -4047,7 +4303,10 @@ impl VmConfig {
         for rate_limit_group in &self.rate_limit_groups {
             rate_limit_group.validate(self)?;
 
-            Self::validate_identifier(&mut id_list, &Some(rate_limit_group.id.clone()))?;
+            Self::validate_identifier(
+                &mut id_list,
+                &Some(rate_limit_group.id.clone()),
+            )?;
         }
 
         for disk in &self.disks {
@@ -4061,7 +4320,8 @@ impl VmConfig {
                 return Err(ValidationError::VhostUserMissingSocket);
             }
             if disk.vhost_user
-                && (disk.rate_limiter_config.is_some() || disk.rate_limit_group.is_some())
+                && (disk.rate_limiter_config.is_some()
+                    || disk.rate_limit_group.is_some())
             {
                 return Err(ValidationError::VhostUserRateLimiterNotSupported);
             }
@@ -4105,13 +4365,18 @@ impl VmConfig {
             Self::validate_identifier(&mut id_list, &fs.pci_common.id)?;
         }
 
-        if !self.generic_vhost_user.is_empty() && !self.backed_by_shared_memory() {
+        if !self.generic_vhost_user.is_empty()
+            && !self.backed_by_shared_memory()
+        {
             return Err(ValidationError::VhostUserRequiresSharedMemory);
         }
         for generic_vhost_user_device in &self.generic_vhost_user {
             generic_vhost_user_device.validate(self)?;
 
-            Self::validate_identifier(&mut id_list, &generic_vhost_user_device.pci_common.id)?;
+            Self::validate_identifier(
+                &mut id_list,
+                &generic_vhost_user_device.pci_common.id,
+            )?;
         }
 
         for pmem in &self.pmem {
@@ -4186,7 +4451,9 @@ impl VmConfig {
                 return Err(ValidationError::HugePageSizeWithoutHugePages);
             }
             if !hugepage_size.is_power_of_two() {
-                return Err(ValidationError::InvalidHugePageSize(*hugepage_size));
+                return Err(ValidationError::InvalidHugePageSize(
+                    *hugepage_size,
+                ));
             }
         }
 
@@ -4204,7 +4471,9 @@ impl VmConfig {
                     return Err(ValidationError::HugePageSizeWithoutHugePages);
                 }
                 if !hugepage_size.is_power_of_two() {
-                    return Err(ValidationError::InvalidHugePageSize(*hugepage_size));
+                    return Err(ValidationError::InvalidHugePageSize(
+                        *hugepage_size,
+                    ));
                 }
             }
         }
@@ -4216,13 +4485,19 @@ impl VmConfig {
         for user_device in &self.user_devices {
             user_device.validate(self)?;
 
-            Self::validate_identifier(&mut id_list, &user_device.pci_common.id)?;
+            Self::validate_identifier(
+                &mut id_list,
+                &user_device.pci_common.id,
+            )?;
         }
 
         for vdpa_device in &self.vdpa {
             vdpa_device.validate(self)?;
 
-            Self::validate_identifier(&mut id_list, &vdpa_device.pci_common.id)?;
+            Self::validate_identifier(
+                &mut id_list,
+                &vdpa_device.pci_common.id,
+            )?;
         }
 
         if let Some(vsock) = &self.vsock
@@ -4274,7 +4549,9 @@ impl VmConfig {
         for numa_node in &self.numa {
             numa_node.validate()?;
             for memory_zone in &numa_node.memory_zones {
-                if let Some(previous_node) = used_numa_node_memory_zones.get(memory_zone) {
+                if let Some(previous_node) =
+                    used_numa_node_memory_zones.get(memory_zone)
+                {
                     return Err(ValidationError::MemoryZoneReused(
                         memory_zone.to_string(),
                         *previous_node,
@@ -4297,7 +4574,8 @@ impl VmConfig {
                         numa_node.guest_numa_id,
                     ));
                 }
-                if let Some(previous_node) = used_pci_segments.get(pci_segment) {
+                if let Some(previous_node) = used_pci_segments.get(pci_segment)
+                {
                     return Err(ValidationError::PciSegmentReused(
                         *pci_segment,
                         *previous_node,
@@ -4330,7 +4608,10 @@ impl VmConfig {
         #[cfg(feature = "ivshmem")]
         if let Some(ivshmem_config) = &self.ivshmem {
             ivshmem_config.validate(self)?;
-            Self::validate_identifier(&mut id_list, &ivshmem_config.pci_common.id)?;
+            Self::validate_identifier(
+                &mut id_list,
+                &ivshmem_config.pci_common.id,
+            )?;
         }
 
         Ok(id_list)
@@ -4362,16 +4643,18 @@ impl VmConfig {
         }
 
         #[cfg(feature = "fw_cfg")]
-        let fw_cfg_config = if let Some(fw_cfg_config_str) = vm_params.fw_cfg_config {
-            let fw_cfg_config = FwCfgConfig::parse(fw_cfg_config_str)?;
-            Some(fw_cfg_config)
-        } else {
-            None
-        };
+        let fw_cfg_config =
+            if let Some(fw_cfg_config_str) = vm_params.fw_cfg_config {
+                let fw_cfg_config = FwCfgConfig::parse(fw_cfg_config_str)?;
+                Some(fw_cfg_config)
+            } else {
+                None
+            };
 
         let mut net = Vec::new();
         for item in &vm_params.net {
-            // SAFETY: The caller transfers ownership of the inherited CLI descriptors.
+            // SAFETY: The caller transfers ownership of the inherited CLI
+            // descriptors.
             let net_config = unsafe { NetConfig::parse(item) }?;
             net.push(net_config);
         }
@@ -4416,7 +4699,8 @@ impl VmConfig {
 
         let mut devices = Vec::new();
         for item in &vm_params.devices {
-            // SAFETY: The caller transfers ownership of the inherited CLI descriptors.
+            // SAFETY: The caller transfers ownership of the inherited CLI
+            // descriptors.
             let device_config = unsafe { DeviceConfig::parse(item) }?;
             devices.push(device_config);
         }
@@ -4447,7 +4731,8 @@ impl VmConfig {
 
         let platform = vm_params
             .platform
-            // SAFETY: The caller transfers ownership of the inherited CLI descriptors.
+            // SAFETY: The caller transfers ownership of the inherited CLI
+            // descriptors.
             .map(|platform| unsafe { PlatformConfig::parse(platform) })
             .transpose()?;
 
@@ -4458,11 +4743,13 @@ impl VmConfig {
             .collect::<Result<_>>()?;
 
         #[cfg(not(feature = "igvm"))]
-        let payload_present = vm_params.kernel.is_some() || vm_params.firmware.is_some();
+        let payload_present =
+            vm_params.kernel.is_some() || vm_params.firmware.is_some();
 
         #[cfg(feature = "igvm")]
-        let payload_present =
-            vm_params.kernel.is_some() || vm_params.firmware.is_some() || vm_params.igvm.is_some();
+        let payload_present = vm_params.kernel.is_some()
+            || vm_params.firmware.is_some()
+            || vm_params.igvm.is_some();
 
         let payload = if payload_present {
             Some(PayloadConfig {
@@ -4508,7 +4795,10 @@ impl VmConfig {
 
         let mut config = VmConfig {
             cpus: CpusConfig::parse(vm_params.cpus)?,
-            memory: MemoryConfig::parse(vm_params.memory, vm_params.memory_zones)?,
+            memory: MemoryConfig::parse(
+                vm_params.memory,
+                vm_params.memory_zones,
+            )?,
             payload,
             rate_limit_groups,
             disks,
@@ -4619,10 +4909,12 @@ impl VmConfig {
 
 /// # Safety
 /// A live fd must be exclusively owned by the caller, which transfers it here.
-pub(crate) unsafe fn take_inherited_fd(fd: impl TryInto<RawFd>) -> Result<ExternalFd> {
-    let fd = fd
-        .try_into()
-        .map_err(|_| Error::InheritedFd(io::Error::from_raw_os_error(libc::EBADF)))?;
+pub(crate) unsafe fn take_inherited_fd(
+    fd: impl TryInto<RawFd>,
+) -> Result<ExternalFd> {
+    let fd = fd.try_into().map_err(|_| {
+        Error::InheritedFd(io::Error::from_raw_os_error(libc::EBADF))
+    })?;
     // SAFETY: F_GETFD takes no pointer arguments and rejects invalid FDs.
     if fd < 3 || unsafe { libc::fcntl(fd, libc::F_GETFD) } < 0 {
         return Err(Error::InheritedFd(io::Error::from_raw_os_error(
@@ -4635,7 +4927,9 @@ pub(crate) unsafe fn take_inherited_fd(fd: impl TryInto<RawFd>) -> Result<Extern
 
 // Check all references before taking ownership so repeated CLI FDs cannot
 // create two owners for the same FD.
-pub(crate) fn validate_inherited_fds<'a>(configs: impl IntoIterator<Item = &'a str>) -> Result<()> {
+pub(crate) fn validate_inherited_fds<'a>(
+    configs: impl IntoIterator<Item = &'a str>,
+) -> Result<()> {
     let mut seen = HashSet::new();
     for config in configs {
         let mut parser = OptionParser::new();
@@ -4700,15 +4994,18 @@ pub(crate) fn validate_inherited_fds<'a>(configs: impl IntoIterator<Item = &'a s
 #[cfg(test)]
 pub(crate) mod tests {
     use std::assert_matches;
+    #[cfg(target_arch = "x86_64")]
+    use std::env;
+    #[cfg(target_arch = "x86_64")]
+    use std::fs;
     use std::fs::File;
     use std::os::unix::io::AsRawFd;
-    #[cfg(target_arch = "x86_64")]
-    use std::{env, fs};
 
     use net_util::MacAddr;
 
     use super::*;
-    use crate::external_fds::tests::{net_target, vfio_target};
+    use crate::external_fds::tests::net_target;
+    use crate::external_fds::tests::vfio_target;
     use crate::tests::test_fd;
 
     #[test]
@@ -4740,7 +5037,8 @@ pub(crate) mod tests {
         }
         let fd = test_fd().into_raw_fd();
         assert_eq!(
-            // SAFETY: into_raw_fd transferred exclusive ownership of the descriptor.
+            // SAFETY: into_raw_fd transferred exclusive ownership of the
+            // descriptor.
             unsafe { take_inherited_fd(fd) }
                 .unwrap()
                 .as_ref()
@@ -4858,7 +5156,10 @@ pub(crate) mod tests {
                 .is_none()
         );
         assert_eq!(
-            serde_json::from_str::<CpusConfig>(r#"{"boot_vcpus":1,"max_vcpus":1}"#).unwrap(),
+            serde_json::from_str::<CpusConfig>(
+                r#"{"boot_vcpus":1,"max_vcpus":1}"#
+            )
+            .unwrap(),
             CpusConfig::default()
         );
     }
@@ -4878,7 +5179,8 @@ pub(crate) mod tests {
             "[[0x7,0x0,0x0,0x0,0x0,0x0]",
         ] {
             assert!(
-                CpusConfig::parse(&format!("x-cpuid-overrides={value}")).is_err(),
+                CpusConfig::parse(&format!("x-cpuid-overrides={value}"))
+                    .is_err(),
                 "{value}"
             );
         }
@@ -5066,7 +5368,10 @@ pub(crate) mod tests {
         );
         // mergeable=on
         assert_eq!(
-            MemoryConfig::parse("size=0", vec!["id=mem0,size=1G,mergeable=on"])?,
+            MemoryConfig::parse(
+                "size=0",
+                vec!["id=mem0,size=1G,mergeable=on"]
+            )?,
             MemoryConfig {
                 size: 0,
                 zones: Box::new([MemoryZoneConfig {
@@ -5080,7 +5385,10 @@ pub(crate) mod tests {
         );
         // mergeable=off is explicit false
         assert_eq!(
-            MemoryConfig::parse("size=0", vec!["id=mem0,size=1G,mergeable=off"])?,
+            MemoryConfig::parse(
+                "size=0",
+                vec!["id=mem0,size=1G,mergeable=off"]
+            )?,
             MemoryConfig {
                 size: 0,
                 zones: Box::new([MemoryZoneConfig {
@@ -5113,7 +5421,10 @@ pub(crate) mod tests {
         );
         // global mergeable=on inherited by zone with no explicit mergeable
         assert_eq!(
-            MemoryConfig::parse("size=0,mergeable=on", vec!["id=mem0,size=1G"])?,
+            MemoryConfig::parse(
+                "size=0,mergeable=on",
+                vec!["id=mem0,size=1G"]
+            )?,
             MemoryConfig {
                 size: 0,
                 mergeable: true,
@@ -5128,7 +5439,10 @@ pub(crate) mod tests {
         );
         // snapshot_policy=skip
         assert_eq!(
-            MemoryConfig::parse("size=0", vec!["id=mem0,size=1G,snapshot_policy=skip"])?,
+            MemoryConfig::parse(
+                "size=0",
+                vec!["id=mem0,size=1G,snapshot_policy=skip"]
+            )?,
             MemoryConfig {
                 size: 0,
                 zones: Box::new([MemoryZoneConfig {
@@ -5142,7 +5456,10 @@ pub(crate) mod tests {
         );
         // snapshot_policy=auto
         assert_eq!(
-            MemoryConfig::parse("size=0", vec!["id=mem0,size=1G,snapshot_policy=auto"])?,
+            MemoryConfig::parse(
+                "size=0",
+                vec!["id=mem0,size=1G,snapshot_policy=auto"]
+            )?,
             MemoryConfig {
                 size: 0,
                 zones: Box::new([MemoryZoneConfig {
@@ -5169,7 +5486,11 @@ pub(crate) mod tests {
             }
         );
         // invalid snapshot_policy
-        MemoryConfig::parse("size=0", vec!["id=mem0,size=1G,snapshot_policy=invalid"]).unwrap_err();
+        MemoryConfig::parse(
+            "size=0",
+            vec!["id=mem0,size=1G,snapshot_policy=invalid"],
+        )
+        .unwrap_err();
         // reserve=on on a zone
         assert_eq!(
             MemoryConfig::parse("size=0", vec!["id=mem0,size=1G,reserve=on"])?,
@@ -5227,7 +5548,10 @@ pub(crate) mod tests {
             }
         );
         assert_eq!(
-            MemoryConfig::parse("hotplug_method=acpi,hotplug_size=512M", vec![])?,
+            MemoryConfig::parse(
+                "hotplug_method=acpi,hotplug_size=512M",
+                vec![]
+            )?,
             MemoryConfig {
                 hotplug_method: HotplugMethod::Acpi,
                 hotplug_size: Some(512 << 20),
@@ -5235,7 +5559,10 @@ pub(crate) mod tests {
             }
         );
         assert_eq!(
-            MemoryConfig::parse("hotplug_method=virtio-mem,hotplug_size=512M", vec![])?,
+            MemoryConfig::parse(
+                "hotplug_method=virtio-mem,hotplug_size=512M",
+                vec![]
+            )?,
             MemoryConfig {
                 hotplug_size: Some(512 << 20),
                 hotplug_method: HotplugMethod::VirtioMem,
@@ -5243,7 +5570,10 @@ pub(crate) mod tests {
             }
         );
         assert_eq!(
-            MemoryConfig::parse("hugepages=on,size=1G,hugepage_size=2M", vec![])?,
+            MemoryConfig::parse(
+                "hugepages=on,size=1G,hugepage_size=2M",
+                vec![]
+            )?,
             MemoryConfig {
                 hugepage_size: Some(2 << 20),
                 size: 1 << 30,
@@ -5267,7 +5597,9 @@ pub(crate) mod tests {
     #[test]
     fn test_rate_limit_group_parsing() -> Result<()> {
         assert_eq!(
-            RateLimiterGroupConfig::parse("id=group0,bw_size=1000,bw_refill_time=100")?,
+            RateLimiterGroupConfig::parse(
+                "id=group0,bw_size=1000,bw_refill_time=100"
+            )?,
             RateLimiterGroupConfig {
                 id: "group0".to_string(),
                 rate_limiter_config: RateLimiterConfig {
@@ -5284,7 +5616,9 @@ pub(crate) mod tests {
             }
         );
         assert_eq!(
-            RateLimiterGroupConfig::parse("id=group0,ops_size=1000,ops_refill_time=100")?,
+            RateLimiterGroupConfig::parse(
+                "id=group0,ops_size=1000,ops_refill_time=100"
+            )?,
             RateLimiterGroupConfig {
                 id: "group0".to_string(),
                 rate_limiter_config: RateLimiterConfig {
@@ -5459,7 +5793,9 @@ pub(crate) mod tests {
         }
     }
 
-    fn rate_limiter_validation_results(cfg: RateLimiterConfig) -> [ValidationResult<()>; 3] {
+    fn rate_limiter_validation_results(
+        cfg: RateLimiterConfig,
+    ) -> [ValidationResult<()>; 3] {
         let vm_config: VmConfig = serde_json::from_str("{}").unwrap();
         let mut disk = raw_disk_fixture();
         disk.rate_limiter_config = Some(cfg);
@@ -5576,7 +5912,9 @@ pub(crate) mod tests {
                     burst_rate: Some(1000),
                     ..bucket
                 },
-                ValidationError::RateLimiterBurstBelowSustained(1000, 1001, 1000),
+                ValidationError::RateLimiterBurstBelowSustained(
+                    1000, 1001, 1000,
+                ),
             ),
             (
                 TokenBucketConfig {
@@ -5610,7 +5948,8 @@ pub(crate) mod tests {
                 burst_seconds: None,
                 ..bucket
             },
-            // Depth can be smaller than size: size/refill_time defines only the rate.
+            // Depth can be smaller than size: size/refill_time defines only
+            // the rate.
             TokenBucketConfig {
                 size: 10_000,
                 refill_time: 10_000,
@@ -5708,7 +6047,9 @@ pub(crate) mod tests {
                     burst_recharge_seconds: Some(10),
                     ..bucket
                 },
-                ValidationError::RateLimiterBurstRechargeWithoutCredit(10, 1, 1),
+                ValidationError::RateLimiterBurstRechargeWithoutCredit(
+                    10, 1, 1,
+                ),
             ),
         ];
         for (bucket, expected) in invalid {
@@ -5774,8 +6115,10 @@ pub(crate) mod tests {
         assert_eq!(plain.burst_seconds, None);
         assert_eq!(plain.burst_recharge_seconds, None);
         assert_eq!(serde_json::to_string(&plain).unwrap(), old_json);
-        let old_config_json = format!(r#"{{"bandwidth":{old_json},"ops":null}}"#);
-        let plain_config: RateLimiterConfig = serde_json::from_str(&old_config_json).unwrap();
+        let old_config_json =
+            format!(r#"{{"bandwidth":{old_json},"ops":null}}"#);
+        let plain_config: RateLimiterConfig =
+            serde_json::from_str(&old_config_json).unwrap();
         assert_eq!(plain_config.bandwidth, Some(plain));
         assert_eq!(
             serde_json::to_string(&plain_config).unwrap(),
@@ -5986,7 +6329,9 @@ pub(crate) mod tests {
             }
         );
         assert_eq!(
-            DiskConfig::parse("path=/path/to_file,iommu=on,queue_size=256,num_queues=4")?,
+            DiskConfig::parse(
+                "path=/path/to_file,iommu=on,queue_size=256,num_queues=4"
+            )?,
             DiskConfig {
                 pci_common: PciDeviceCommonConfig {
                     iommu: IommuType::Virtio,
@@ -6026,14 +6371,18 @@ pub(crate) mod tests {
             }
         );
         assert_eq!(
-            DiskConfig::parse("path=/path/to_file,lock_granularity=byte-range")?,
+            DiskConfig::parse(
+                "path=/path/to_file,lock_granularity=byte-range"
+            )?,
             DiskConfig {
                 lock_granularity: LockGranularityChoice::ByteRange,
                 ..disk_fixture()
             }
         );
         assert_eq!(
-            DiskConfig::parse("path=/path/to_file,queue_affinity=[0@[1],1@[2],2@[3,4],3@[5-8]]")?,
+            DiskConfig::parse(
+                "path=/path/to_file,queue_affinity=[0@[1],1@[2],2@[3,4],3@[5-8]]"
+            )?,
             DiskConfig {
                 queue_affinity: Box::new([
                     VirtQueueAffinity {
@@ -6063,7 +6412,8 @@ pub(crate) mod tests {
                 ..disk_fixture()
             }
         );
-        DiskConfig::parse("path=/path/to_file,guest_block_size=abc").unwrap_err();
+        DiskConfig::parse("path=/path/to_file,guest_block_size=abc")
+            .unwrap_err();
         Ok(())
     }
 
@@ -6095,14 +6445,20 @@ pub(crate) mod tests {
 
         assert_eq!(
             // SAFETY: This input contains no inherited descriptors.
-            unsafe { NetConfig::parse("mac=de:ad:be:ef:12:34,host_mac=12:34:de:ad:be:ef") }?,
+            unsafe {
+                NetConfig::parse(
+                    "mac=de:ad:be:ef:12:34,host_mac=12:34:de:ad:be:ef",
+                )
+            }?,
             net_fixture(),
         );
 
         assert_eq!(
             // SAFETY: This input contains no inherited descriptors.
             unsafe {
-                NetConfig::parse("mac=de:ad:be:ef:12:34,host_mac=12:34:de:ad:be:ef,id=mynet0")
+                NetConfig::parse(
+                    "mac=de:ad:be:ef:12:34,host_mac=12:34:de:ad:be:ef,id=mynet0",
+                )
             }?,
             NetConfig {
                 pci_common: PciDeviceCommonConfig {
@@ -6182,7 +6538,9 @@ pub(crate) mod tests {
 
         assert_eq!(
             // SAFETY: This input contains no inherited descriptors.
-            unsafe { NetConfig::parse("mac=de:ad:be:ef:12:34,mask=255.255.255.0") }?,
+            unsafe {
+                NetConfig::parse("mac=de:ad:be:ef:12:34,mask=255.255.255.0")
+            }?,
             NetConfig {
                 mask: Some("255.255.255.0".parse().unwrap()),
                 host_mac: None,
@@ -6204,7 +6562,9 @@ pub(crate) mod tests {
             }
         );
         assert_eq!(
-            RngConfig::parse("src=/dev/random,iommu=on,pci_segment=1,pci_device_id=7")?,
+            RngConfig::parse(
+                "src=/dev/random,iommu=on,pci_segment=1,pci_device_id=7"
+            )?,
             RngConfig {
                 src: PathBuf::from("/dev/random"),
                 pci_common: PciDeviceCommonConfig {
@@ -6268,7 +6628,9 @@ pub(crate) mod tests {
     #[cfg(feature = "ivshmem")]
     fn test_parse_ivshmem() -> Result<()> {
         assert_eq!(
-            IvshmemConfig::parse("path=/tmp/ivshmem.data,size=2M,pci_segment=1,pci_device_id=7")?,
+            IvshmemConfig::parse(
+                "path=/tmp/ivshmem.data,size=2M,pci_segment=1,pci_device_id=7"
+            )?,
             IvshmemConfig {
                 pci_common: PciDeviceCommonConfig {
                     pci_segment: 1,
@@ -6324,9 +6686,14 @@ pub(crate) mod tests {
         FsConfig::parse("").unwrap_err();
         FsConfig::parse("tag=mytag").unwrap_err();
         FsConfig::parse("socket=/tmp/sock").unwrap_err();
-        assert_eq!(FsConfig::parse("tag=mytag,socket=/tmp/sock")?, fs_fixture());
         assert_eq!(
-            FsConfig::parse("tag=mytag,socket=/tmp/sock,num_queues=4,queue_size=1024")?,
+            FsConfig::parse("tag=mytag,socket=/tmp/sock")?,
+            fs_fixture()
+        );
+        assert_eq!(
+            FsConfig::parse(
+                "tag=mytag,socket=/tmp/sock,num_queues=4,queue_size=1024"
+            )?,
             FsConfig {
                 num_queues: 4,
                 queue_size: 1024,
@@ -6467,7 +6834,9 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             }
         );
         assert_eq!(
-            PmemConfig::parse("file=/tmp/pmem,size=128M,iommu=on,discard_writes=on")?,
+            PmemConfig::parse(
+                "file=/tmp/pmem,size=128M,iommu=on,discard_writes=on"
+            )?,
             PmemConfig {
                 pci_common: PciDeviceCommonConfig {
                     iommu: IommuType::Virtio,
@@ -6633,7 +7002,10 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         );
 
         // Options of the other console must not leak into this one.
-        assert_eq!(parse("console_tcp=127.0.0.1:4444", "serial").unwrap(), None);
+        assert_eq!(
+            parse("console_tcp=127.0.0.1:4444", "serial").unwrap(),
+            None
+        );
         // Two outputs for different consoles are fine, two for one are not.
         parse("serial_file=/tmp/a,console_file=/tmp/b", "serial").unwrap();
         assert_matches!(
@@ -6665,7 +7037,8 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             Err(Error::Validation(ValidationError::ConsoleTeeMissing))
         );
         assert_eq!(
-            parse("serial_tee=[socket=/tmp/s.sock,file=/tmp/s.log]", "serial").unwrap(),
+            parse("serial_tee=[socket=/tmp/s.sock,file=/tmp/s.log]", "serial")
+                .unwrap(),
             Some(ConsoleOutput::Tee {
                 tee: Box::new([
                     ConsoleOutput::Socket {
@@ -6855,8 +7228,10 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
                 "mode": "Tcp",
                 "tcp": { "address": address }
             });
-            let serial: SerialConfig = serde_json::from_value(config.clone()).unwrap();
-            let console: ConsoleConfig = serde_json::from_value(config).unwrap();
+            let serial: SerialConfig =
+                serde_json::from_value(config.clone()).unwrap();
+            let console: ConsoleConfig =
+                serde_json::from_value(config).unwrap();
             assert_eq!(
                 serial.validate().unwrap_err(),
                 ValidationError::ConsoleTcpPortZero
@@ -6874,8 +7249,10 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             "mode": "Tcp",
             "tcp": { "address": "127.0.0.1:4444" }
         });
-        let serial: SerialConfig = serde_json::from_value(config.clone()).unwrap();
-        let console: ConsoleConfig = serde_json::from_value(config.clone()).unwrap();
+        let serial: SerialConfig =
+            serde_json::from_value(config.clone()).unwrap();
+        let console: ConsoleConfig =
+            serde_json::from_value(config.clone()).unwrap();
         let expected = ConsoleOutput::Tcp {
             tcp: TcpConsoleConfig {
                 address: "127.0.0.1:4444".parse().unwrap(),
@@ -6903,7 +7280,8 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             console
         );
         explicit["tcp"]["server"] = serde_json::json!(false);
-        let serial: SerialConfig = serde_json::from_value(explicit.clone()).unwrap();
+        let serial: SerialConfig =
+            serde_json::from_value(explicit.clone()).unwrap();
         let console: ConsoleConfig = serde_json::from_value(explicit).unwrap();
         assert_eq!(
             serial.validate().unwrap_err(),
@@ -7016,8 +7394,10 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         );
 
         for mode in ["File", "Socket", "Tcp", "Tee"] {
-            serde_json::from_value::<SerialConfig>(serde_json::json!({ "mode": mode }))
-                .unwrap_err();
+            serde_json::from_value::<SerialConfig>(
+                serde_json::json!({ "mode": mode }),
+            )
+            .unwrap_err();
         }
         serde_json::from_value::<SerialConfig>(serde_json::json!({
             "mode": "Tee",
@@ -7028,7 +7408,8 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
 
     #[test]
     fn test_console_tee_parsing_and_validation() {
-        let serial = SerialConfig::parse("tee=[pty,file=/tmp/serial.log]").unwrap();
+        let serial =
+            SerialConfig::parse("tee=[pty,file=/tmp/serial.log]").unwrap();
         assert_eq!(
             serial.output,
             ConsoleOutput::Tee {
@@ -7066,7 +7447,8 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         assert_eq!(console.pci_common.id.as_deref(), Some("con0"));
         console.output.validate().unwrap();
 
-        let ipv6 = SerialConfig::parse("tee=[tcp=[::1]:4444,file=/tmp/v6.log]").unwrap();
+        let ipv6 = SerialConfig::parse("tee=[tcp=[::1]:4444,file=/tmp/v6.log]")
+            .unwrap();
         assert_eq!(
             ipv6.output,
             ConsoleOutput::Tee {
@@ -7163,7 +7545,10 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         );
         assert_eq!(serde_json::to_value(&config).unwrap(), json);
 
-        let tee = DebugConsoleConfig::parse("tee=[tty,file=/tmp/debug.log],iobase=0xe9").unwrap();
+        let tee = DebugConsoleConfig::parse(
+            "tee=[tty,file=/tmp/debug.log],iobase=0xe9",
+        )
+        .unwrap();
         assert_eq!(
             tee,
             DebugConsoleConfig {
@@ -7264,7 +7649,11 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
 
         assert_eq!(
             // SAFETY: This input contains no inherited descriptors.
-            unsafe { DeviceConfig::parse("path=/path/to/device,iommu=on,id=mydevice0") }?,
+            unsafe {
+                DeviceConfig::parse(
+                    "path=/path/to/device,iommu=on,id=mydevice0",
+                )
+            }?,
             DeviceConfig {
                 pci_common: PciDeviceCommonConfig {
                     id: Some("mydevice0".to_owned()),
@@ -7277,7 +7666,11 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
 
         assert_eq!(
             // SAFETY: This input contains no inherited descriptors.
-            unsafe { DeviceConfig::parse("path=/path/to/device,x_exclude_mmap_bars=[2]") }?,
+            unsafe {
+                DeviceConfig::parse(
+                    "path=/path/to/device,x_exclude_mmap_bars=[2]",
+                )
+            }?,
             DeviceConfig {
                 x_exclude_mmap_bars: Box::new([2]),
                 ..device_fixture()
@@ -7286,7 +7679,11 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
 
         assert_eq!(
             // SAFETY: This input contains no inherited descriptors.
-            unsafe { DeviceConfig::parse("path=/path/to/device,x_exclude_mmap_bars=[0,2,5]") }?,
+            unsafe {
+                DeviceConfig::parse(
+                    "path=/path/to/device,x_exclude_mmap_bars=[0,2,5]",
+                )
+            }?,
             DeviceConfig {
                 x_exclude_mmap_bars: Box::new([0, 2, 5]),
                 ..device_fixture()
@@ -7295,7 +7692,11 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
 
         assert_eq!(
             // SAFETY: This input contains no inherited descriptors.
-            unsafe { DeviceConfig::parse("path=/path/to/device,x_exclude_mmap_bars=[6]") }?,
+            unsafe {
+                DeviceConfig::parse(
+                    "path=/path/to/device,x_exclude_mmap_bars=[6]",
+                )
+            }?,
             DeviceConfig {
                 x_exclude_mmap_bars: Box::new([6]),
                 ..device_fixture()
@@ -7318,7 +7719,9 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         );
         let fd = test_fd().into_raw_fd();
         // SAFETY: The file transferred exclusive ownership to us.
-        let config = unsafe { DeviceConfig::parse(&format!("path=/path/to/device,fd={fd}")) }?;
+        let config = unsafe {
+            DeviceConfig::parse(&format!("path=/path/to/device,fd={fd}"))
+        }?;
         assert_eq!(config.fd.as_ref().unwrap().as_raw_fd(), fd);
         assert_eq!(
             config,
@@ -7391,7 +7794,8 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         );
 
         for key in ["serial_number", "uuid"] {
-            for prefix in ["", "system_serial_number=serial,system_uuid=uuid,"] {
+            for prefix in ["", "system_serial_number=serial,system_uuid=uuid,"]
+            {
                 assert_matches!(
                     // SAFETY: This test input contains no inherited descriptors.
                     unsafe { PlatformConfig::parse(&format!("{prefix}{key}=legacy")) },
@@ -7401,9 +7805,12 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             }
         }
 
-        // Unrecognized JSON fields are ignored, as for other configuration options.
-        let legacy: PlatformConfig =
-            serde_json::from_str(r#"{"serial_number":"legacy","uuid":"legacy"}"#).unwrap();
+        // Unrecognized JSON fields are ignored, as for other configuration
+        // options.
+        let legacy: PlatformConfig = serde_json::from_str(
+            r#"{"serial_number":"legacy","uuid":"legacy"}"#,
+        )
+        .unwrap();
         assert_eq!(legacy.system_serial_number, None);
         assert_eq!(legacy.system_uuid, None);
 
@@ -7427,8 +7834,9 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             let file = test_fd();
             let fd = file.into_raw_fd();
             // SAFETY: The file transferred exclusive ownership to us.
-            let mut platform =
-                unsafe { PlatformConfig::parse(&format!("{prefix}iommufd_fd={fd}")) }?;
+            let mut platform = unsafe {
+                PlatformConfig::parse(&format!("{prefix}iommufd_fd={fd}"))
+            }?;
             assert!(platform.iommufd);
             assert_eq!(platform.iommufd_fd.as_ref().unwrap().as_raw_fd(), fd);
             platform.validate().unwrap();
@@ -7469,7 +7877,9 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         let mut config: VmConfig = serde_json::from_str("{}").unwrap();
         assert!(!config.remove_device("vsock0"));
 
-        config.vsock = Some(VsockConfig::parse("cid=3,socket=/tmp/vsock,id=vsock0").unwrap());
+        config.vsock = Some(
+            VsockConfig::parse("cid=3,socket=/tmp/vsock,id=vsock0").unwrap(),
+        );
         assert!(!config.remove_device("vsock1"));
         assert_eq!(
             config.vsock.as_ref().unwrap().pci_common.id.as_deref(),
@@ -7479,7 +7889,8 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         assert!(config.vsock.is_none());
         assert!(!config.remove_device("vsock0"));
 
-        config.vsock = Some(VsockConfig::parse("cid=3,socket=/tmp/vsock").unwrap());
+        config.vsock =
+            Some(VsockConfig::parse("cid=3,socket=/tmp/vsock").unwrap());
         assert!(!config.remove_device("vsock0"));
         assert!(config.vsock.is_some());
     }
@@ -7506,7 +7917,8 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         };
         assert_eq!(NumaConfig::parse(standard_input)?, expected_standard);
         // Successful generic initiator config parse
-        let gi_input = "guest_numa_id=2,device_id=vfio1,distances=[0@30],pci_segments=[1]";
+        let gi_input =
+            "guest_numa_id=2,device_id=vfio1,distances=[0@30],pci_segments=[1]";
         let expected_gi = NumaConfig {
             guest_numa_id: 2,
             cpus: Box::new([]),
@@ -7633,7 +8045,9 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         assert_matches!(
             // SAFETY: This input contains no inherited descriptors.
             unsafe {
-                RestoreConfig::parse("source_url=/path/to/snapshot,serial_file=/a,serial_socket=/b")
+                RestoreConfig::parse(
+                    "source_url=/path/to/snapshot,serial_file=/a,serial_socket=/b",
+                )
             },
             Err(Error::Validation(
                 ValidationError::ConsoleOutputUpdateAmbiguous(_)
@@ -7641,7 +8055,11 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         );
         assert_matches!(
             // SAFETY: This input contains no inherited descriptors.
-            unsafe { RestoreConfig::parse("source_url=/path/to/snapshot,console_tcp=localhost:1") },
+            unsafe {
+                RestoreConfig::parse(
+                    "source_url=/path/to/snapshot,console_tcp=localhost:1",
+                )
+            },
             Err(Error::ResolveConsoleTcpAddress { .. })
         );
         let files: [File; 6] = array::from_fn(|_| test_fd());
@@ -7675,7 +8093,9 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         assert_eq!(
             // SAFETY: This input contains no inherited descriptors.
             unsafe {
-                RestoreConfig::parse("source_url=/path/to/snapshot,memory_restore_mode=ondemand")
+                RestoreConfig::parse(
+                    "source_url=/path/to/snapshot,memory_restore_mode=ondemand",
+                )
             }?,
             RestoreConfig {
                 source_url: PathBuf::from("/path/to/snapshot"),
@@ -7692,7 +8112,8 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             }?,
             RestoreConfig {
                 source_url: PathBuf::from("/path/to/snapshot"),
-                memory_restore_mode: MemoryRestoreMode::OnDemandNoBackgroundFetchPages,
+                memory_restore_mode:
+                    MemoryRestoreMode::OnDemandNoBackgroundFetchPages,
                 ..Default::default()
             }
         );
@@ -7749,32 +8170,52 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         // SAFETY: This input contains no inherited descriptors.
         unsafe { RestoreConfig::parse("prefault=off") }.unwrap_err();
         // SAFETY: This input contains no inherited descriptors.
-        unsafe { RestoreConfig::parse("source_url=/path/to/snapshot,memory_restore_mode=bogus") }
-            .unwrap_err();
-        // SAFETY: This input contains no inherited descriptors.
-        unsafe { RestoreConfig::parse("source_url=/path/to/snapshot,resume=on,zone_updates=[@1]") }
-            .unwrap_err();
-        // SAFETY: This input contains no inherited descriptors.
-        unsafe { RestoreConfig::parse("source_url=/path/to/snapshot,resume=on,zone_updates=[@]") }
-            .unwrap_err();
-        // SAFETY: This input contains no inherited descriptors.
         unsafe {
-            RestoreConfig::parse("source_url=/path/to/snapshot,resume=on,zone_updates=[id1@]")
+            RestoreConfig::parse(
+                "source_url=/path/to/snapshot,memory_restore_mode=bogus",
+            )
         }
         .unwrap_err();
         // SAFETY: This input contains no inherited descriptors.
         unsafe {
-            RestoreConfig::parse("source_url=/path/to/snapshot,resume=on,zone_updates=[id1 1]")
+            RestoreConfig::parse(
+                "source_url=/path/to/snapshot,resume=on,zone_updates=[@1]",
+            )
         }
         .unwrap_err();
         // SAFETY: This input contains no inherited descriptors.
         unsafe {
-            RestoreConfig::parse("source_url=/path/to/snapshot,resume=on,zone_updates=[[id1@1]]")
+            RestoreConfig::parse(
+                "source_url=/path/to/snapshot,resume=on,zone_updates=[@]",
+            )
         }
         .unwrap_err();
         // SAFETY: This input contains no inherited descriptors.
         unsafe {
-            RestoreConfig::parse("source_url=/path/to/snapshot,resume=on,zone_updates=id1@1")
+            RestoreConfig::parse(
+                "source_url=/path/to/snapshot,resume=on,zone_updates=[id1@]",
+            )
+        }
+        .unwrap_err();
+        // SAFETY: This input contains no inherited descriptors.
+        unsafe {
+            RestoreConfig::parse(
+                "source_url=/path/to/snapshot,resume=on,zone_updates=[id1 1]",
+            )
+        }
+        .unwrap_err();
+        // SAFETY: This input contains no inherited descriptors.
+        unsafe {
+            RestoreConfig::parse(
+                "source_url=/path/to/snapshot,resume=on,zone_updates=[[id1@1]]",
+            )
+        }
+        .unwrap_err();
+        // SAFETY: This input contains no inherited descriptors.
+        unsafe {
+            RestoreConfig::parse(
+                "source_url=/path/to/snapshot,resume=on,zone_updates=id1@1",
+            )
         }
         .unwrap_err();
         Ok(())
@@ -7783,9 +8224,11 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
     #[test]
     fn test_restore_config_serde() {
         assert_eq!(
-            serde_json::from_str::<RestoreConfig>(r#"{"source_url":"/path/to/snapshot"}"#)
-                .unwrap()
-                .memory_restore_mode,
+            serde_json::from_str::<RestoreConfig>(
+                r#"{"source_url":"/path/to/snapshot"}"#
+            )
+            .unwrap()
+            .memory_restore_mode,
             MemoryRestoreMode::Copy
         );
         assert_eq!(
@@ -7962,7 +8405,8 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         valid_config.validate(&snapshot_vm_config).unwrap();
 
         let mut invalid_config = valid_config.clone();
-        invalid_config.external_fds = vec![(net_target("netx"), vec![fd.clone(); 4])].into();
+        invalid_config.external_fds =
+            vec![(net_target("netx"), vec![fd.clone(); 4])].into();
         assert_eq!(
             invalid_config.validate(&snapshot_vm_config),
             Err(ValidationError::Fd(UpdateFdsError::MissingFds(net_target(
@@ -7982,7 +8426,8 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             )))
         );
 
-        invalid_config.external_fds = vec![(net_target("net0"), vec![fd.clone(); 4])].into();
+        invalid_config.external_fds =
+            vec![(net_target("net0"), vec![fd.clone(); 4])].into();
         assert_eq!(
             invalid_config.validate(&snapshot_vm_config),
             Err(ValidationError::Fd(UpdateFdsError::MissingFds(net_target(
@@ -7990,7 +8435,8 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             ))))
         );
 
-        invalid_config.external_fds = vec![(net_target("net0"), vec![fd.clone(); 2])].into();
+        invalid_config.external_fds =
+            vec![(net_target("net0"), vec![fd.clone(); 2])].into();
         assert_eq!(
             invalid_config.validate(&snapshot_vm_config),
             Err(ValidationError::Fd(UpdateFdsError::FdAmountMismatch {
@@ -8050,12 +8496,14 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             ))
         );
 
-        // It is invalid to submit an update without referring to a memory zone by specifying an ID.
+        // It is invalid to submit an update without referring to a memory zone
+        // by specifying an ID.
         let mut invalid_config_zone_updates = another_valid_config.clone();
-        invalid_config_zone_updates.zone_updates = Box::new([VmMemoryZoneUpdateData {
-            id: String::new(),
-            host_numa_node: 0,
-        }]);
+        invalid_config_zone_updates.zone_updates =
+            Box::new([VmMemoryZoneUpdateData {
+                id: String::new(),
+                host_numa_node: 0,
+            }]);
         assert_eq!(
             invalid_config_zone_updates.validate(&snapshot_vm_config),
             Err(ValidationError::MemoryZoneUpdatesEmptyId)
@@ -8101,7 +8549,8 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
                     id: Some("vfio0".to_owned()),
                     ..Default::default()
                 },
-                // recv_vm_config removes source paths before restore validation.
+                // recv_vm_config removes source paths before restore
+                // validation.
                 path: None,
                 fd: Default::default(),
                 x_nv_gpudirect_clique: None,
@@ -8319,12 +8768,13 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         ] {
             // SAFETY: These test inputs contain no inherited descriptors.
             let from_cli = unsafe { PlatformConfig::parse(cli) }?;
-            let from_api = serde_json::from_value::<VmConfig>(serde_json::json!({
-                "platform": platform,
-            }))
-            .unwrap()
-            .platform
-            .unwrap();
+            let from_api =
+                serde_json::from_value::<VmConfig>(serde_json::json!({
+                    "platform": platform,
+                }))
+                .unwrap()
+                .platform
+                .unwrap();
 
             for mut config in [from_cli, from_api] {
                 config.validate().unwrap();
@@ -8356,13 +8806,14 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
 
         #[cfg(feature = "fw_cfg")]
         {
-            config.payload.as_mut().unwrap().fw_cfg_config = Some(FwCfgConfig {
-                kernel: false,
-                cmdline: false,
-                initramfs: false,
-                acpi_tables: false,
-                ..Default::default()
-            });
+            config.payload.as_mut().unwrap().fw_cfg_config =
+                Some(FwCfgConfig {
+                    kernel: false,
+                    cmdline: false,
+                    initramfs: false,
+                    acpi_tables: false,
+                    ..Default::default()
+                });
             assert_eq!(
                 config.validate(),
                 Err(ValidationError::SevSnpRequiresFwCfgAcpi)
@@ -8562,7 +9013,9 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             firmware_kernel_config.validate().unwrap();
 
             let mut firmware_kernel_without_fw_cfg = valid_config.clone();
-            if let Some(payload) = firmware_kernel_without_fw_cfg.payload.as_mut() {
+            if let Some(payload) =
+                firmware_kernel_without_fw_cfg.payload.as_mut()
+            {
                 payload.firmware = Some(PathBuf::from("/path/to/firmware"));
             }
             assert_eq!(
@@ -8603,7 +9056,9 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             assert_eq!(
                 invalid_config.validate(),
                 Err(ValidationError::PayloadError(
-                    PayloadConfigError::FwCfgInvalidItem("opt/org.test/invalid".to_string())
+                    PayloadConfigError::FwCfgInvalidItem(
+                        "opt/org.test/invalid".to_string()
+                    )
                 ))
             );
 
@@ -9158,7 +9613,10 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
 
         let mut invalid_config = valid_config.clone();
         invalid_config.platform = Some(PlatformConfig {
-            iommu_segments: Box::new([MAX_NUM_PCI_SEGMENTS + 1, MAX_NUM_PCI_SEGMENTS + 2]),
+            iommu_segments: Box::new([
+                MAX_NUM_PCI_SEGMENTS + 1,
+                MAX_NUM_PCI_SEGMENTS + 2,
+            ]),
             ..platform_fixture()
         });
         assert_eq!(
@@ -9618,7 +10076,8 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             Err(ValidationError::VfioFdRequiresIommufdFd)
         );
 
-        // iommufd_fd without iommufd=on is rejected at PlatformConfig::validate.
+        // iommufd_fd without iommufd=on is rejected at
+        // PlatformConfig::validate.
         let mut iommufd_fd_without_iommufd = valid_config.clone();
         iommufd_fd_without_iommufd.platform = Some(PlatformConfig {
             iommufd: false,
@@ -9652,7 +10111,10 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             neither_path_nor_fd.validate(),
             Err(ValidationError::VfioDeviceNeitherPathNorFd)
         );
-        #[cfg(all(feature = "sev_snp", any(not(feature = "kvm"), feature = "fw_cfg")))]
+        #[cfg(all(
+            feature = "sev_snp",
+            any(not(feature = "kvm"), feature = "fw_cfg")
+        ))]
         {
             let mut sev_snp_config = valid_config.clone();
             sev_snp_config.platform = Some(PlatformConfig {
@@ -9662,12 +10124,13 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
 
             #[cfg(all(feature = "kvm", feature = "fw_cfg"))]
             {
-                sev_snp_config.payload.as_mut().unwrap().fw_cfg_config = Some(FwCfgConfig {
-                    kernel: false,
-                    cmdline: false,
-                    initramfs: false,
-                    ..Default::default()
-                });
+                sev_snp_config.payload.as_mut().unwrap().fw_cfg_config =
+                    Some(FwCfgConfig {
+                        kernel: false,
+                        cmdline: false,
+                        initramfs: false,
+                        ..Default::default()
+                    });
             }
 
             // Payload with empty host data
@@ -9688,7 +10151,8 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
 
             // Payload with no host data provided
             let mut valid_config_with_no_host_data = sev_snp_config.clone();
-            let payload = valid_config_with_no_host_data.payload.as_mut().unwrap();
+            let payload =
+                valid_config_with_no_host_data.payload.as_mut().unwrap();
             payload.igvm = Some(PathBuf::from("/path/to/igvm"));
             payload.host_data = None;
             valid_config_with_no_host_data.validate().unwrap();
@@ -9892,7 +10356,8 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         }];
         still_valid_config.validate().unwrap();
 
-        // x_nv_gpudirect_clique with no platform config (default p2p_dma=on) should pass
+        // x_nv_gpudirect_clique with no platform config (default p2p_dma=on)
+        // should pass
         let mut still_valid_config = valid_config.clone();
         still_valid_config.devices = vec![DeviceConfig {
             x_nv_gpudirect_clique: Some(0),
@@ -9993,7 +10458,8 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
 
         // Invalid console BDF - Same ID as Root device
         let mut invalid_config = valid_config.clone();
-        invalid_config.console.pci_common.pci_device_id = Some(pci::PCI_ROOT_DEVICE_ID);
+        invalid_config.console.pci_common.pci_device_id =
+            Some(pci::PCI_ROOT_DEVICE_ID);
         assert_eq!(
             invalid_config.validate(),
             Err(ValidationError::ReservedPciDeviceId(
@@ -10002,7 +10468,8 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         );
         // Invalid console BDF - Out of range
         let mut invalid_config = valid_config.clone();
-        invalid_config.console.pci_common.pci_device_id = Some(pci::NUM_DEVICE_IDS + 1);
+        invalid_config.console.pci_common.pci_device_id =
+            Some(pci::NUM_DEVICE_IDS + 1);
         assert_eq!(
             invalid_config.validate(),
             Err(ValidationError::InvalidPciDeviceId(pci::NUM_DEVICE_IDS + 1))
@@ -10087,7 +10554,9 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         );
         // Single string Item (for OVMF MMIO64 config, GPU CC passthrough, etc.)
         assert_eq!(
-            FwCfgConfig::parse("items=[name=opt/ovmf/X-PciMmio64Mb,string=262144]")?,
+            FwCfgConfig::parse(
+                "items=[name=opt/ovmf/X-PciMmio64Mb,string=262144]"
+            )?,
             FwCfgConfig {
                 items: FwCfgItemList {
                     item_list: Box::new([FwCfgItem {
@@ -10124,12 +10593,15 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         );
         // Missing both file and string parses OK but fails validation
         let missing_content =
-            FwCfgConfig::parse("items=[name=opt/org.test/missing_content]").unwrap();
+            FwCfgConfig::parse("items=[name=opt/org.test/missing_content]")
+                .unwrap();
         assert_eq!(missing_content.items.item_list[0].file, None);
         assert_eq!(missing_content.items.item_list[0].string, None);
         // Both file and string parses OK but fails validation
-        let both = FwCfgConfig::parse("items=[name=opt/org.test/both,file=/tmp/test,string=test]")
-            .unwrap();
+        let both = FwCfgConfig::parse(
+            "items=[name=opt/org.test/both,file=/tmp/test,string=test]",
+        )
+        .unwrap();
         assert!(both.items.item_list[0].file.is_some());
         assert!(both.items.item_list[0].string.is_some());
         Ok(())

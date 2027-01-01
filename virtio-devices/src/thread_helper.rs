@@ -3,19 +3,29 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 
+use std::io;
+use std::panic;
 use std::panic::AssertUnwindSafe;
+use std::result;
+use std::sync::Arc;
+use std::sync::Condvar;
+use std::sync::Mutex;
 use std::sync::atomic::AtomicU8;
-use std::sync::{Arc, Condvar, Mutex};
-use std::thread::{self, JoinHandle};
-use std::{io, panic, result};
+use std::thread::JoinHandle;
+use std::thread::{self};
 
 use log::error;
-use seccompiler::{SeccompAction, apply_filter};
-use vmm_sys_util::eventfd::{EFD_NONBLOCK, EventFd};
+use seccompiler::SeccompAction;
+use seccompiler::apply_filter;
+use vmm_sys_util::eventfd::EFD_NONBLOCK;
+use vmm_sys_util::eventfd::EventFd;
 
+use crate::ActivateError;
+use crate::VirtioInterrupt;
 use crate::epoll_helper::EpollHelperError;
-use crate::seccomp_filters::{Thread, get_seccomp_filter};
-use crate::{ActivateError, VirtioInterrupt, mark_device_needs_reset};
+use crate::mark_device_needs_reset;
+use crate::seccomp_filters::Thread;
+use crate::seccomp_filters::get_seccomp_filter;
 
 #[derive(Default)]
 struct PauseState {
@@ -139,7 +149,8 @@ where
     let seccomp_filter = get_seccomp_filter(seccomp_action, thread_type)
         .map_err(ActivateError::CreateSeccompFilter)?;
 
-    let thread_exit_evt = exit_evt.try_clone().map_err(ActivateError::CloneEventFd)?;
+    let thread_exit_evt =
+        exit_evt.try_clone().map_err(ActivateError::CloneEventFd)?;
     let thread_name = name.to_string();
 
     thread::Builder::new()

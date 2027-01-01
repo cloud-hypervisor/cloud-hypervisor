@@ -4,22 +4,39 @@
 
 use std::collections::BTreeSet;
 use std::result;
-use std::sync::{Arc, Barrier};
+use std::sync::Arc;
+use std::sync::Barrier;
 
-use log::{debug, warn};
-use serde::{Deserialize, Serialize};
+use log::debug;
+use log::warn;
+use serde::Deserialize;
+use serde::Serialize;
 use thiserror::Error as ThisError;
 use vm_allocator::GuestMemory;
 use vm_device::BusDevice;
 use vm_device::interrupt::InterruptSourceGroup;
-use vm_memory::{Bytes, GuestAddress, GuestAddressSpace, GuestMemoryError};
-use vm_migration::{ComponentError, Migratable, Pausable, Snapshot, Snapshottable};
+use vm_memory::Bytes;
+use vm_memory::GuestAddress;
+use vm_memory::GuestAddressSpace;
+use vm_memory::GuestMemoryError;
+use vm_migration::ComponentError;
+use vm_migration::Migratable;
+use vm_migration::Pausable;
+use vm_migration::Snapshot;
+use vm_migration::Snapshottable;
 
-use crate::iommu::{Error as IommuError, HwInfo, Invalidation, PhysicalIommu, TableEntry};
-use crate::tegra241_cmdqv::{
-    TEGRA241_CMDQV_MMIO_SIZE, Tegra241Cmdqv, VINTF0_LVCMDQ_ERR_MAP_ENTRIES,
-};
-use crate::{read_le_u32, read_le_u64, write_le_u32, write_le_u64};
+use crate::iommu::Error as IommuError;
+use crate::iommu::HwInfo;
+use crate::iommu::Invalidation;
+use crate::iommu::PhysicalIommu;
+use crate::iommu::TableEntry;
+use crate::read_le_u32;
+use crate::read_le_u64;
+use crate::tegra241_cmdqv::TEGRA241_CMDQV_MMIO_SIZE;
+use crate::tegra241_cmdqv::Tegra241Cmdqv;
+use crate::tegra241_cmdqv::VINTF0_LVCMDQ_ERR_MAP_ENTRIES;
+use crate::write_le_u32;
+use crate::write_le_u64;
 
 // All constants below are based on the reference specification that
 // can be found at https://developer.arm.com/documentation/ihi0070/latest/
@@ -27,7 +44,8 @@ pub const SMMU_V3_MMIO_SIZE: u64 = 0x2_0000;
 // Registers are exposed through two 64KiB pages.
 pub const SMMU_V3_MMIO_PAGE_SIZE: u64 = 0x1_0000;
 pub(crate) const SMMU_V3_CMDQV_OFFSET: u64 = SMMU_V3_MMIO_SIZE;
-pub const SMMU_V3_WITH_CMDQV_MMIO_SIZE: u64 = SMMU_V3_CMDQV_OFFSET + TEGRA241_CMDQV_MMIO_SIZE;
+pub const SMMU_V3_WITH_CMDQV_MMIO_SIZE: u64 =
+    SMMU_V3_CMDQV_OFFSET + TEGRA241_CMDQV_MMIO_SIZE;
 
 const CMDQ_ENTRY_SIZE: u64 = 16;
 
@@ -95,7 +113,8 @@ const IDR0_MODEL_FEATURES: u32 =
 //   TTF:    Walk stage 1 tables in the AArch64 format.
 //   ASID16: ASIDs read from Context Descriptor are 16 bits.
 //   CD2L:   Walk two level Context Descriptor table.
-const IDR0_HOST_FEATURES_MASK: u32 = IDR0_COHACC | IDR0_TTF_AARCH64 | IDR0_ASID16 | IDR0_CD2L;
+const IDR0_HOST_FEATURES_MASK: u32 =
+    IDR0_COHACC | IDR0_TTF_AARCH64 | IDR0_ASID16 | IDR0_CD2L;
 
 // IDR1 fields
 const IDR1_SIDSIZE: u32 = 16;
@@ -182,7 +201,8 @@ const EVENTQ_CONS_WRITE_MASK: u32 = 0x800f_ffff;
 const Q_BASE_LOG2SIZE_MASK: u64 = 0x1f;
 const Q_BASE_ADDR_MASK: u64 = 0x000f_ffff_ffff_ffe0;
 const Q_BASE_RWA: u64 = 1 << 62;
-const Q_BASE_WRITE_MASK: u64 = Q_BASE_RWA | Q_BASE_ADDR_MASK | Q_BASE_LOG2SIZE_MASK;
+const Q_BASE_WRITE_MASK: u64 =
+    Q_BASE_RWA | Q_BASE_ADDR_MASK | Q_BASE_LOG2SIZE_MASK;
 /// Largest queue both IDR1.CMDQS and IDR1.EVENTQS advertise.
 const Q_MAX_LOG2SIZE: u32 = 19;
 
@@ -550,7 +570,8 @@ impl Smmuv3 {
             .max_cmdq_log2size()
             .min(host_log2size)
             .min(page_log2size);
-        self.idr1 = (self.idr1 & !IDR1_CMDQS_MASK) | (max_log2size << IDR1_CMDQS_SHIFT);
+        self.idr1 =
+            (self.idr1 & !IDR1_CMDQS_MASK) | (max_log2size << IDR1_CMDQS_SHIFT);
 
         // A guest sizes its VCMDQs from CMDQS too.
         let max_queue_size = CMDQ_ENTRY_SIZE << self.max_cmdq_log2size();
@@ -561,7 +582,11 @@ impl Smmuv3 {
         Ok(())
     }
 
-    fn set_host_id_regs(&mut self, idr: &[u32; 6], ats_supported: bool) -> Result<(), Error> {
+    fn set_host_id_regs(
+        &mut self,
+        idr: &[u32; 6],
+        ats_supported: bool,
+    ) -> Result<(), Error> {
         let (h0, h1, h3, h5) = (idr[0], idr[1], idr[3], idr[5]);
 
         self.idr0 = IDR0_MODEL_FEATURES | (h0 & IDR0_HOST_FEATURES_MASK);
@@ -578,7 +603,9 @@ impl Smmuv3 {
         if granules == 0 {
             return Err(Error::MissingHostGranules);
         }
-        let vax = if h5 & IDR5_VAX_MASK >= IDR5_VAX_52BIT && granules & IDR5_GRAN64K != 0 {
+        let vax = if h5 & IDR5_VAX_MASK >= IDR5_VAX_52BIT
+            && granules & IDR5_GRAN64K != 0
+        {
             IDR5_VAX_52BIT
         } else {
             0
@@ -616,7 +643,8 @@ impl Smmuv3 {
             IRQ_CTRLACK => self.irq_ctrlack as u64,
             GERROR => self.gerror as u64,
             GERRORN => self.gerrorn as u64,
-            GERROR_IRQ_CFG0 | GERROR_IRQ_CFG0_HI | GERROR_IRQ_CFG1 | GERROR_IRQ_CFG2 => 0,
+            GERROR_IRQ_CFG0 | GERROR_IRQ_CFG0_HI | GERROR_IRQ_CFG1
+            | GERROR_IRQ_CFG2 => 0,
             STRTAB_BASE => self.strtab_base,
             STRTAB_BASE_HI => self.strtab_base >> 32,
             STRTAB_BASE_CFG => self.strtab_base_cfg as u64,
@@ -626,7 +654,8 @@ impl Smmuv3 {
             CMDQ_CONS => self.cmdq_cons as u64,
             EVENTQ_BASE => self.eventq_base,
             EVENTQ_BASE_HI => self.eventq_base >> 32,
-            EVENTQ_IRQ_CFG0 | EVENTQ_IRQ_CFG0_HI | EVENTQ_IRQ_CFG1 | EVENTQ_IRQ_CFG2 => 0,
+            EVENTQ_IRQ_CFG0 | EVENTQ_IRQ_CFG0_HI | EVENTQ_IRQ_CFG1
+            | EVENTQ_IRQ_CFG2 => 0,
             EVENTQ_PROD => self.eventq_prod as u64,
             EVENTQ_CONS => self.eventq_cons as u64,
             _ => return Err(Error::UnknownOffset(offset)),
@@ -635,7 +664,12 @@ impl Smmuv3 {
         Ok(value)
     }
 
-    fn write_reg(&mut self, offset: u64, val: u64, len: usize) -> Result<(), Error> {
+    fn write_reg(
+        &mut self,
+        offset: u64,
+        val: u64,
+        len: usize,
+    ) -> Result<(), Error> {
         fn merge_low(cur: u64, val: u64, len: usize) -> u64 {
             if len == 8 {
                 return val;
@@ -686,25 +720,37 @@ impl Smmuv3 {
                 self.irq_ctrlack = self.irq_ctrl;
             }
             GERRORN => {
-                let pending = (self.gerror ^ self.gerrorn) & GERROR_CMDQ_ERR != 0;
+                let pending =
+                    (self.gerror ^ self.gerrorn) & GERROR_CMDQ_ERR != 0;
                 self.gerrorn = (val as u32) & GERRORN_WRITE_MASK;
 
-                if pending && (self.gerror ^ self.gerrorn) & GERROR_CMDQ_ERR == 0 {
+                if pending
+                    && (self.gerror ^ self.gerrorn) & GERROR_CMDQ_ERR == 0
+                {
                     self.cmdq_cons &= !CMDQ_CONS_ERR_MASK;
                     self.consume_cmdq()?;
                 }
             }
-            GERROR_IRQ_CFG0 | GERROR_IRQ_CFG0_HI | GERROR_IRQ_CFG1 | GERROR_IRQ_CFG2 => {}
+            GERROR_IRQ_CFG0 | GERROR_IRQ_CFG0_HI | GERROR_IRQ_CFG1
+            | GERROR_IRQ_CFG2 => {}
             STRTAB_BASE => {
-                self.strtab_base = merge_low(self.strtab_base, val, len) & STRTAB_BASE_WRITE_MASK;
+                self.strtab_base = merge_low(self.strtab_base, val, len)
+                    & STRTAB_BASE_WRITE_MASK;
             }
             STRTAB_BASE_HI => {
-                self.strtab_base = merge_high(self.strtab_base, val, len) & STRTAB_BASE_WRITE_MASK;
+                self.strtab_base = merge_high(self.strtab_base, val, len)
+                    & STRTAB_BASE_WRITE_MASK;
             }
-            STRTAB_BASE_CFG => self.strtab_base_cfg = (val as u32) & STRTAB_BASE_CFG_WRITE_MASK,
-            CMDQ_BASE => self.cmdq_base = merge_low(self.cmdq_base, val, len) & Q_BASE_WRITE_MASK,
+            STRTAB_BASE_CFG => {
+                self.strtab_base_cfg = (val as u32) & STRTAB_BASE_CFG_WRITE_MASK
+            }
+            CMDQ_BASE => {
+                self.cmdq_base =
+                    merge_low(self.cmdq_base, val, len) & Q_BASE_WRITE_MASK
+            }
             CMDQ_BASE_HI => {
-                self.cmdq_base = merge_high(self.cmdq_base, val, len) & Q_BASE_WRITE_MASK;
+                self.cmdq_base =
+                    merge_high(self.cmdq_base, val, len) & Q_BASE_WRITE_MASK;
             }
             CMDQ_PROD => {
                 self.cmdq_prod = (val as u32) & CMDQ_PROD_WRITE_MASK;
@@ -712,14 +758,21 @@ impl Smmuv3 {
             }
             CMDQ_CONS => self.cmdq_cons = (val as u32) & CMDQ_CONS_WRITE_MASK,
             EVENTQ_BASE => {
-                self.eventq_base = merge_low(self.eventq_base, val, len) & Q_BASE_WRITE_MASK;
+                self.eventq_base =
+                    merge_low(self.eventq_base, val, len) & Q_BASE_WRITE_MASK;
             }
             EVENTQ_BASE_HI => {
-                self.eventq_base = merge_high(self.eventq_base, val, len) & Q_BASE_WRITE_MASK;
+                self.eventq_base =
+                    merge_high(self.eventq_base, val, len) & Q_BASE_WRITE_MASK;
             }
-            EVENTQ_IRQ_CFG0 | EVENTQ_IRQ_CFG0_HI | EVENTQ_IRQ_CFG1 | EVENTQ_IRQ_CFG2 => {}
-            EVENTQ_PROD => self.eventq_prod = (val as u32) & EVENTQ_PROD_WRITE_MASK,
-            EVENTQ_CONS => self.eventq_cons = (val as u32) & EVENTQ_CONS_WRITE_MASK,
+            EVENTQ_IRQ_CFG0 | EVENTQ_IRQ_CFG0_HI | EVENTQ_IRQ_CFG1
+            | EVENTQ_IRQ_CFG2 => {}
+            EVENTQ_PROD => {
+                self.eventq_prod = (val as u32) & EVENTQ_PROD_WRITE_MASK
+            }
+            EVENTQ_CONS => {
+                self.eventq_cons = (val as u32) & EVENTQ_CONS_WRITE_MASK
+            }
             _ => return Err(Error::UnknownOffset(offset)),
         }
 
@@ -820,13 +873,15 @@ impl Smmuv3 {
             return Ok(Some(base + u64::from(sid) * STE_SIZE));
         }
 
-        let split = match (cfg >> STRTAB_CFG_SPLIT_SHIFT) & STRTAB_CFG_SPLIT_MASK {
-            8 => 8,
-            10 => 10,
-            _ => STRTAB_CFG_SPLIT_DEFAULT,
-        };
+        let split =
+            match (cfg >> STRTAB_CFG_SPLIT_SHIFT) & STRTAB_CFG_SPLIT_MASK {
+                8 => 8,
+                10 => 10,
+                _ => STRTAB_CFG_SPLIT_DEFAULT,
+            };
 
-        let base = align_down(base, (log2size.saturating_sub(split) + 3).max(6));
+        let base =
+            align_down(base, (log2size.saturating_sub(split) + 3).max(6));
 
         let l1_index = u64::from(sid >> split);
         let l2_index = u64::from(sid & ((1 << split) - 1));
@@ -879,7 +934,8 @@ impl Smmuv3 {
                 ..
             }) => self.backend.set_passthrough(sid),
             Some(SteConfig {
-                config: STE_CONFIG_S1_ONLY | STE_CONFIG_S2_ONLY | STE_CONFIG_NESTED,
+                config:
+                    STE_CONFIG_S1_ONLY | STE_CONFIG_S2_ONLY | STE_CONFIG_NESTED,
                 words,
             }) => self
                 .backend
@@ -925,10 +981,13 @@ impl Smmuv3 {
                 );
                 Ok(())
             }
-            CMD_ATC_INV if self.idr0 & IDR0_ATS == 0 => Err(Error::IllegalCommand(cmd.opcode)),
+            CMD_ATC_INV if self.idr0 & IDR0_ATS == 0 => {
+                Err(Error::IllegalCommand(cmd.opcode))
+            }
             CMD_ATC_INV if self.cr0 & CR0_SMMUEN == 0 => Ok(()),
-            CMD_CFGI_CD | CMD_CFGI_CD_ALL | CMD_TLBI_NH_ALL | CMD_TLBI_NH_ASID | CMD_TLBI_NH_VA
-            | CMD_TLBI_NH_VAA | CMD_TLBI_NSNH_ALL | CMD_ATC_INV => self
+            CMD_CFGI_CD | CMD_CFGI_CD_ALL | CMD_TLBI_NH_ALL
+            | CMD_TLBI_NH_ASID | CMD_TLBI_NH_VA | CMD_TLBI_NH_VAA
+            | CMD_TLBI_NSNH_ALL | CMD_ATC_INV => self
                 .backend
                 .invalidate(Invalidation::Smmuv3Cmd([cmd.word0, cmd.word1]))
                 .map_err(|e| Error::Backend(cmd.opcode, e)),
@@ -940,7 +999,9 @@ impl Smmuv3 {
 
     fn complete_sync(&mut self, cmd: &Command) -> Result<(), Error> {
         match cmd.word0 & CMD_SYNC_CS_MASK {
-            CMD_SYNC_CS_RESERVED => return Err(Error::IllegalCommand(cmd.opcode)),
+            CMD_SYNC_CS_RESERVED => {
+                return Err(Error::IllegalCommand(cmd.opcode));
+            }
             CMD_SYNC_CS_IRQ => {
                 if let Err(e) = self.interrupts.sync.trigger(0) {
                     warn!("SMMUv3 failed to raise CMD_SYNC interrupt: {e}");
@@ -953,7 +1014,8 @@ impl Smmuv3 {
     }
 
     fn set_cmdq_error(&mut self, cerror: u32) {
-        self.cmdq_cons = (self.cmdq_cons & !CMDQ_CONS_ERR_MASK) | (cerror << CMDQ_CONS_ERR_SHIFT);
+        self.cmdq_cons = (self.cmdq_cons & !CMDQ_CONS_ERR_MASK)
+            | (cerror << CMDQ_CONS_ERR_SHIFT);
         self.raise_gerror(GERROR_CMDQ_ERR);
     }
 
@@ -988,7 +1050,9 @@ impl Smmuv3 {
                     return;
                 };
                 if lost {
-                    cmdqv.report_vcmdq_errors([u64::MAX; VINTF0_LVCMDQ_ERR_MAP_ENTRIES]);
+                    cmdqv.report_vcmdq_errors(
+                        [u64::MAX; VINTF0_LVCMDQ_ERR_MAP_ENTRIES],
+                    );
                 } else if let Some(lvcmdq_err_map) = lvcmdq_err_map {
                     cmdqv.report_vcmdq_errors(lvcmdq_err_map);
                 }
@@ -1030,7 +1094,9 @@ impl Smmuv3 {
         let mem = self.mem.clone();
         let guard = mem.memory();
         for (i, word) in record.0.iter().enumerate() {
-            if let Err(e) = guard.write_obj::<u64>(*word, GuestAddress(addr + (i as u64) * 8)) {
+            if let Err(e) = guard
+                .write_obj::<u64>(*word, GuestAddress(addr + (i as u64) * 8))
+            {
                 self.raise_gerror(GERROR_EVENTQ_ABT_ERR);
                 return Err(Error::GuestMemory(e));
             }
@@ -1065,7 +1131,12 @@ impl BusDevice for Smmuv3 {
         }
     }
 
-    fn write(&mut self, _base: u64, offset: u64, data: &[u8]) -> Option<Arc<Barrier>> {
+    fn write(
+        &mut self,
+        _base: u64,
+        offset: u64,
+        data: &[u8],
+    ) -> Option<Arc<Barrier>> {
         let val = match data.len() {
             8 => read_le_u64(data),
             4 => read_le_u32(data) as u64,
@@ -1097,7 +1168,9 @@ impl Snapshottable for Smmuv3 {
 
     fn snapshot(&mut self) -> result::Result<Snapshot, ComponentError> {
         if self.cmdqv.is_some() {
-            return Err(ComponentError::Snapshot(Error::SnapshotWithCmdqv.into()));
+            return Err(ComponentError::Snapshot(
+                Error::SnapshotWithCmdqv.into(),
+            ));
         }
 
         Snapshot::new_from_state(&self.state())
@@ -1108,12 +1181,15 @@ impl Migratable for Smmuv3 {}
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+    use std::io;
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::{assert_matches, io};
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering;
 
     use vm_allocator::GuestMemory;
-    use vm_device::interrupt::{InterruptIndex, InterruptSourceConfig};
+    use vm_device::interrupt::InterruptIndex;
+    use vm_device::interrupt::InterruptSourceConfig;
     use vmm_sys_util::eventfd::EventFd;
 
     use super::*;
@@ -1129,7 +1205,10 @@ mod tests {
             Ok(())
         }
 
-        fn notifier(&self, _index: InterruptIndex) -> io::Result<Option<EventFd>> {
+        fn notifier(
+            &self,
+            _index: InterruptIndex,
+        ) -> io::Result<Option<EventFd>> {
             Ok(None)
         }
 
@@ -1174,14 +1253,19 @@ mod tests {
             Ok(())
         }
 
-        fn invalidate(&self, _invalidation: Invalidation) -> Result<(), IommuError> {
+        fn invalidate(
+            &self,
+            _invalidation: Invalidation,
+        ) -> Result<(), IommuError> {
             Ok(())
         }
     }
 
     fn smmuv3_with_cmdqv(cmdqv_error: Arc<dyn InterruptSourceGroup>) -> Smmuv3 {
-        let mem = GuestMemory::from_ranges(&[(GuestAddress(0), 0x1_0000)]).unwrap();
-        let group = || Arc::new(NoopInterrupts) as Arc<dyn InterruptSourceGroup>;
+        let mem =
+            GuestMemory::from_ranges(&[(GuestAddress(0), 0x1_0000)]).unwrap();
+        let group =
+            || Arc::new(NoopInterrupts) as Arc<dyn InterruptSourceGroup>;
         let cmdqv = Tegra241Cmdqv::new(
             Arc::new(NoopBackend),
             Arc::clone(&cmdqv_error),
@@ -1214,8 +1298,10 @@ mod tests {
     }
 
     fn test_smmuv3() -> Smmuv3 {
-        let mem = GuestMemory::from_ranges(&[(GuestAddress(0), 0x1_0000)]).unwrap();
-        let group = || Arc::new(NoopInterrupts) as Arc<dyn InterruptSourceGroup>;
+        let mem =
+            GuestMemory::from_ranges(&[(GuestAddress(0), 0x1_0000)]).unwrap();
+        let group =
+            || Arc::new(NoopInterrupts) as Arc<dyn InterruptSourceGroup>;
 
         Smmuv3::new(
             "smmuv3".to_string(),
@@ -1309,7 +1395,10 @@ mod tests {
             self.result()
         }
 
-        fn invalidate(&self, _invalidation: Invalidation) -> Result<(), IommuError> {
+        fn invalidate(
+            &self,
+            _invalidation: Invalidation,
+        ) -> Result<(), IommuError> {
             self.result()
         }
     }
@@ -1352,14 +1441,19 @@ mod tests {
             Ok(())
         }
 
-        fn invalidate(&self, _invalidation: Invalidation) -> Result<(), IommuError> {
+        fn invalidate(
+            &self,
+            _invalidation: Invalidation,
+        ) -> Result<(), IommuError> {
             Ok(())
         }
     }
 
     fn smmuv3_with_host_info(backend: &Arc<HostInfoBackend>) -> Smmuv3 {
-        let mem = GuestMemory::from_ranges(&[(GuestAddress(0), 0x1_0000)]).unwrap();
-        let group = || Arc::new(NoopInterrupts) as Arc<dyn InterruptSourceGroup>;
+        let mem =
+            GuestMemory::from_ranges(&[(GuestAddress(0), 0x1_0000)]).unwrap();
+        let group =
+            || Arc::new(NoopInterrupts) as Arc<dyn InterruptSourceGroup>;
 
         Smmuv3::new(
             "smmuv3".to_string(),
@@ -1383,7 +1477,8 @@ mod tests {
     }
 
     fn smmuv3_with_command(failing: &Arc<AtomicBool>, word0: u64) -> Smmuv3 {
-        let mem = GuestMemory::from_ranges(&[(GuestAddress(0), 0x1_0000)]).unwrap();
+        let mem =
+            GuestMemory::from_ranges(&[(GuestAddress(0), 0x1_0000)]).unwrap();
         mem.memory()
             .write_obj::<u64>(word0, GuestAddress(TEST_CMDQ_BASE))
             .unwrap();
@@ -1391,7 +1486,8 @@ mod tests {
             .write_obj::<u64>(0, GuestAddress(TEST_CMDQ_BASE + 8))
             .unwrap();
 
-        let group = || Arc::new(NoopInterrupts) as Arc<dyn InterruptSourceGroup>;
+        let group =
+            || Arc::new(NoopInterrupts) as Arc<dyn InterruptSourceGroup>;
         let mut smmuv3 = Smmuv3::new(
             "smmuv3".to_string(),
             mem,
@@ -1420,7 +1516,8 @@ mod tests {
     #[test]
     fn test_prefetch_command_is_a_nop() {
         let failing = Arc::new(AtomicBool::new(false));
-        let mut smmuv3 = smmuv3_with_command(&failing, u64::from(CMD_PREFETCH_CONFIG));
+        let mut smmuv3 =
+            smmuv3_with_command(&failing, u64::from(CMD_PREFETCH_CONFIG));
 
         smmuv3.write_reg(CMDQ_PROD, 1, 4).unwrap();
 
@@ -1443,7 +1540,8 @@ mod tests {
     #[test]
     fn test_secure_config_command_is_illegal() {
         let failing = Arc::new(AtomicBool::new(false));
-        let mut smmuv3 = smmuv3_with_command(&failing, u64::from(CMD_CFGI_STE) | CMD_SSEC);
+        let mut smmuv3 =
+            smmuv3_with_command(&failing, u64::from(CMD_CFGI_STE) | CMD_SSEC);
 
         let err = smmuv3.write_reg(CMDQ_PROD, 1, 4).unwrap_err();
 
@@ -1455,7 +1553,10 @@ mod tests {
     #[test]
     fn test_secure_bit_is_ignored_on_other_commands() {
         let failing = Arc::new(AtomicBool::new(false));
-        let mut smmuv3 = smmuv3_with_command(&failing, u64::from(CMD_TLBI_NH_ALL) | CMD_SSEC);
+        let mut smmuv3 = smmuv3_with_command(
+            &failing,
+            u64::from(CMD_TLBI_NH_ALL) | CMD_SSEC,
+        );
 
         smmuv3.write_reg(CMDQ_PROD, 1, 4).unwrap();
 
@@ -1750,7 +1851,10 @@ mod tests {
             Ok(())
         }
 
-        fn invalidate(&self, _invalidation: Invalidation) -> Result<(), IommuError> {
+        fn invalidate(
+            &self,
+            _invalidation: Invalidation,
+        ) -> Result<(), IommuError> {
             Ok(())
         }
     }
@@ -1758,8 +1862,10 @@ mod tests {
     #[test]
     fn test_unfetchable_ste_blocks_the_stream() {
         let backend = Arc::new(BlockingRecorder::default());
-        let mem = GuestMemory::from_ranges(&[(GuestAddress(0), 0x1_0000)]).unwrap();
-        let group = || Arc::new(NoopInterrupts) as Arc<dyn InterruptSourceGroup>;
+        let mem =
+            GuestMemory::from_ranges(&[(GuestAddress(0), 0x1_0000)]).unwrap();
+        let group =
+            || Arc::new(NoopInterrupts) as Arc<dyn InterruptSourceGroup>;
         let mut smmuv3 = Smmuv3::new(
             "smmuv3".to_string(),
             mem,

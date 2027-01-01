@@ -4,19 +4,29 @@
 
 //! ARM PrimeCell General Purpose Input/Output(PL061)
 //!
-//! This module implements an ARM PrimeCell General Purpose Input/Output(PL061) to support gracefully poweroff microvm from external.
+//! This module implements an ARM PrimeCell General Purpose Input/Output(PL061)
+//! to support gracefully poweroff microvm from external.
 
-use std::sync::{Arc, Barrier};
-use std::{io, result};
+use std::io;
+use std::result;
+use std::sync::Arc;
+use std::sync::Barrier;
 
-use log::{debug, warn};
-use serde::{Deserialize, Serialize};
+use log::debug;
+use log::warn;
+use serde::Deserialize;
+use serde::Serialize;
 use thiserror::Error;
 use vm_device::BusDevice;
 use vm_device::interrupt::InterruptSourceGroup;
-use vm_migration::{ComponentError, Migratable, Pausable, Snapshot, Snapshottable};
+use vm_migration::ComponentError;
+use vm_migration::Migratable;
+use vm_migration::Pausable;
+use vm_migration::Snapshot;
+use vm_migration::Snapshottable;
 
-use crate::{read_le_u32, write_le_u32};
+use crate::read_le_u32;
+use crate::write_le_u32;
 
 const OFS_DATA: u64 = 0x400; // Data Register
 const GPIODIR: u64 = 0x400; // Direction Register
@@ -29,9 +39,11 @@ const GPIOMIS: u64 = 0x418; // Masked Interrupt Status Register
 const GPIOIC: u64 = 0x41c; // Interrupt Clear Register
 const GPIOAFSEL: u64 = 0x420; // Mode Control Select Register
 // From 0x424 to 0xFDC => reserved space.
-// From 0xFE0 to 0xFFC => Peripheral and PrimeCell Identification Registers which are Read Only registers.
-// These registers can conceptually be treated as a 32-bit register, and PartNumber[11:0] is used to identify the peripheral.
-// We are putting the expected values (look at 'Reset value' column from above mentioned document) in an array.
+// From 0xFE0 to 0xFFC => Peripheral and PrimeCell Identification Registers
+// which are Read Only registers. These registers can conceptually be treated as
+// a 32-bit register, and PartNumber[11:0] is used to identify the peripheral.
+// We are putting the expected values (look at 'Reset value' column from above
+// mentioned document) in an array.
 const GPIO_ID: [u8; 8] = [0x61, 0x10, 0x14, 0x00, 0x0d, 0xf0, 0x05, 0xb1];
 // ID Margins
 const GPIO_ID_LOW: u64 = 0xfe0;
@@ -154,17 +166,22 @@ impl Gpio {
             for i in 0..N_GPIOS {
                 let mask = 1u32 << i;
                 if (changed & mask) > 0 {
-                    // Bits set high in GPIOIS(Interrupt sense register) configure the corresponding
+                    // Bits set high in GPIOIS(Interrupt sense register)
+                    // configure the corresponding
                     // pins to detect levels, otherwise, detect edges.
                     if (self.isense & mask) == 0 {
                         if (self.ibe & mask) > 0 {
-                            // Bits set high in GPIOIBE(Interrupt both-edges register) configure the corresponding
+                            // Bits set high in GPIOIBE(Interrupt both-edges
+                            // register) configure the corresponding
                             // pins to detect both falling and rising edges.
-                            // Clearing a bit configures the pin to be controlled by GPIOIEV.
+                            // Clearing a bit configures the pin to be
+                            // controlled by GPIOIEV.
                             self.istate |= mask;
                         } else {
-                            // Bits set to high in GPIOIEV(Interrupt event register) configure the
-                            // corresponding pin to detect rising edges, otherwise, detect falling edges.
+                            // Bits set to high in GPIOIEV(Interrupt event
+                            // register) configure the
+                            // corresponding pin to detect rising edges,
+                            // otherwise, detect falling edges.
                             self.istate |= !(self.data ^ self.iev) & mask;
                         }
                     }
@@ -178,8 +195,9 @@ impl Gpio {
 
     fn handle_write(&mut self, offset: u64, val: u32) -> Result<()> {
         if offset < OFS_DATA {
-            // In order to write to data register, the corresponding bits in the mask, resulting
-            // from the offsite[9:2], must be HIGH. otherwise the bit values remain unchanged.
+            // In order to write to data register, the corresponding bits in the
+            // mask, resulting from the offsite[9:2], must be HIGH.
+            // otherwise the bit values remain unchanged.
             let mask = (offset >> 2) as u32 & self.dir;
             self.data = (self.data & !mask) | (val & mask);
         } else {
@@ -224,8 +242,9 @@ impl Gpio {
         let mask = 1u32 << key;
         if (!self.dir & mask) > 0 {
             // emulate key event
-            // By default, Input Pin is configured to detect both rising and falling edges.
-            // So reverse the input pin data to generate a pulse.
+            // By default, Input Pin is configured to detect both rising and
+            // falling edges. So reverse the input pin data to
+            // generate a pulse.
             self.data |= !(self.data & mask) & mask;
             self.pl061_internal_update();
 
@@ -239,10 +258,13 @@ impl Gpio {
     }
 
     fn trigger_gpio_interrupt(&self) -> Result<()> {
-        // Bits set to high in GPIOIE(Interrupt mask register) allow the corresponding pins to
-        // trigger their individual interrupts and then the combined GPIOINTR line.
+        // Bits set to high in GPIOIE(Interrupt mask register) allow the
+        // corresponding pins to trigger their individual interrupts and
+        // then the combined GPIOINTR line.
         if (self.istate & self.im) == 0 {
-            warn!("Failed to trigger GPIO input interrupt (disabled by guest OS)");
+            warn!(
+                "Failed to trigger GPIO input interrupt (disabled by guest OS)"
+            );
             return Err(Error::GpioInterruptDisabled);
         }
         self.interrupt
@@ -289,7 +311,12 @@ impl BusDevice for Gpio {
         }
     }
 
-    fn write(&mut self, _base: u64, offset: u64, data: &[u8]) -> Option<Arc<Barrier>> {
+    fn write(
+        &mut self,
+        _base: u64,
+        offset: u64,
+        data: &[u8],
+    ) -> Option<Arc<Barrier>> {
         if data.len() <= 4 {
             let value = read_le_u32(data);
             if let Err(e) = self.handle_write(offset, value) {
@@ -322,7 +349,8 @@ impl Migratable for Gpio {}
 
 #[cfg(test)]
 mod tests {
-    use vm_device::interrupt::{InterruptIndex, InterruptSourceConfig};
+    use vm_device::interrupt::InterruptIndex;
+    use vm_device::interrupt::InterruptSourceConfig;
     use vmm_sys_util::eventfd::EventFd;
 
     use super::*;
@@ -353,7 +381,10 @@ mod tests {
             Ok(())
         }
 
-        fn notifier(&self, _index: InterruptIndex) -> io::Result<Option<EventFd>> {
+        fn notifier(
+            &self,
+            _index: InterruptIndex,
+        ) -> io::Result<Option<EventFd>> {
             self.event_fd.try_clone().map(Some)
         }
     }

@@ -9,13 +9,16 @@
 //! Supported platforms: x86_64, aarch64, riscv64.
 
 use std::collections::BTreeMap;
+use std::fmt;
+use std::result;
 use std::str::FromStr;
 use std::sync::Arc;
-use std::{fmt, result};
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
+use serde::Serialize;
 use thiserror::Error;
-use vm_allocator::{GuestMemory, GuestRegion};
+use vm_allocator::GuestMemory;
+use vm_allocator::GuestRegion;
 
 /// Type for returning error code.
 #[derive(Debug, Error)]
@@ -35,9 +38,13 @@ pub enum Error {
     MemmapTableSetup(#[source] vm_memory::GuestMemoryError),
     #[error("Error generating memory map table")]
     MemmapTableGeneration,
-    #[error("Unexpected layout of the first RAM region from {start:#x} to {end:#x}")]
+    #[error(
+        "Unexpected layout of the first RAM region from {start:#x} to {end:#x}"
+    )]
     MemmapFirstRegionLayout { start: u64, end: u64 },
-    #[error("The hvm_start_info structure extends past the end of guest memory")]
+    #[error(
+        "The hvm_start_info structure extends past the end of guest memory"
+    )]
     StartInfoPastRamEnd,
     #[error("Error writing hvm_start_info to guest memory")]
     StartInfoSetup(#[source] vm_memory::GuestMemoryError),
@@ -60,7 +67,16 @@ pub type Result<T> = result::Result<T, Error>;
 // Other architectures define it here with only the host profile available to
 // keep CPU profile selection architecture agnostic.
 #[cfg(not(target_arch = "x86_64"))]
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug,
+    Default,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    serde::Serialize,
+    serde::Deserialize,
+)]
 /// CPU profile selected in the VM configuration.
 pub enum CpuProfileConfig {
     #[default]
@@ -85,7 +101,9 @@ impl FromStr for CpuProfileConfig {
         }
 
         match s.split_once(':') {
-            Some((selector, path)) if selector.to_lowercase() == "path" && !path.is_empty() => {
+            Some((selector, path))
+                if selector.to_lowercase() == "path" && !path.is_empty() =>
+            {
                 #[cfg(target_arch = "x86_64")]
                 {
                     Ok(Self::File(path.into()))
@@ -123,40 +141,107 @@ pub enum RegionType {
 pub mod smbios;
 
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-pub use smbios::{SmbiosChassisConfig, SmbiosConfig, SmbiosSystem};
+pub use smbios::SmbiosChassisConfig;
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+pub use smbios::SmbiosConfig;
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+pub use smbios::SmbiosSystem;
 
 /// Module for aarch64 related functionality.
 #[cfg(target_arch = "aarch64")]
 pub mod aarch64;
 
 #[cfg(target_arch = "aarch64")]
-pub use aarch64::{
-    _NSIG, EntryPoint, arch_memory_regions, configure_system, configure_vcpu,
-    fdt::DeviceInfoForFdt, get_host_cpu_phys_bits, initramfs_load_addr, layout,
-    layout::CMDLINE_MAX_SIZE, layout::IRQ_BASE, uefi,
-};
+pub use aarch64::_NSIG;
+#[cfg(target_arch = "aarch64")]
+pub use aarch64::EntryPoint;
+#[cfg(target_arch = "aarch64")]
+pub use aarch64::arch_memory_regions;
+#[cfg(target_arch = "aarch64")]
+pub use aarch64::configure_system;
+#[cfg(target_arch = "aarch64")]
+pub use aarch64::configure_vcpu;
+#[cfg(target_arch = "aarch64")]
+pub use aarch64::fdt::DeviceInfoForFdt;
+#[cfg(target_arch = "aarch64")]
+pub use aarch64::get_host_cpu_phys_bits;
+#[cfg(target_arch = "aarch64")]
+pub use aarch64::initramfs_load_addr;
+#[cfg(target_arch = "aarch64")]
+pub use aarch64::layout;
+#[cfg(target_arch = "aarch64")]
+pub use aarch64::layout::CMDLINE_MAX_SIZE;
+#[cfg(target_arch = "aarch64")]
+pub use aarch64::layout::IRQ_BASE;
+#[cfg(target_arch = "aarch64")]
+pub use aarch64::uefi;
 
 /// Module for riscv64 related functionality.
 #[cfg(target_arch = "riscv64")]
 pub mod riscv64;
 
 #[cfg(target_arch = "riscv64")]
-pub use riscv64::{
-    _NSIG, EntryPoint, arch_memory_regions, configure_system, configure_vcpu,
-    fdt::DeviceInfoForFdt, get_host_cpu_phys_bits, initramfs_load_addr, layout,
-    layout::CMDLINE_MAX_SIZE, layout::IRQ_BASE, uefi,
-};
+pub use riscv64::_NSIG;
+#[cfg(target_arch = "riscv64")]
+pub use riscv64::EntryPoint;
+#[cfg(target_arch = "riscv64")]
+pub use riscv64::arch_memory_regions;
+#[cfg(target_arch = "riscv64")]
+pub use riscv64::configure_system;
+#[cfg(target_arch = "riscv64")]
+pub use riscv64::configure_vcpu;
+#[cfg(target_arch = "riscv64")]
+pub use riscv64::fdt::DeviceInfoForFdt;
+#[cfg(target_arch = "riscv64")]
+pub use riscv64::get_host_cpu_phys_bits;
+#[cfg(target_arch = "riscv64")]
+pub use riscv64::initramfs_load_addr;
+#[cfg(target_arch = "riscv64")]
+pub use riscv64::layout;
+#[cfg(target_arch = "riscv64")]
+pub use riscv64::layout::CMDLINE_MAX_SIZE;
+#[cfg(target_arch = "riscv64")]
+pub use riscv64::layout::IRQ_BASE;
+#[cfg(target_arch = "riscv64")]
+pub use riscv64::uefi;
 
 #[cfg(target_arch = "x86_64")]
 pub mod x86_64;
 
 #[cfg(target_arch = "x86_64")]
-pub use x86_64::{
-    _NSIG, CpuidConfig, CpuidFeatureEntry, CpuidOverride, EntryPoint, arch_memory_regions,
-    configure_system, configure_vcpu, cpu_profile::CpuProfileConfig, generate_common_cpuid,
-    generate_ram_ranges, get_host_cpu_phys_bits, initramfs_load_addr, layout,
-    layout::CMDLINE_MAX_SIZE, layout::CMDLINE_START, regs,
-};
+pub use x86_64::_NSIG;
+#[cfg(target_arch = "x86_64")]
+pub use x86_64::CpuidConfig;
+#[cfg(target_arch = "x86_64")]
+pub use x86_64::CpuidFeatureEntry;
+#[cfg(target_arch = "x86_64")]
+pub use x86_64::CpuidOverride;
+#[cfg(target_arch = "x86_64")]
+pub use x86_64::EntryPoint;
+#[cfg(target_arch = "x86_64")]
+pub use x86_64::arch_memory_regions;
+#[cfg(target_arch = "x86_64")]
+pub use x86_64::configure_system;
+#[cfg(target_arch = "x86_64")]
+pub use x86_64::configure_vcpu;
+#[cfg(target_arch = "x86_64")]
+pub use x86_64::cpu_profile::CpuProfileConfig;
+#[cfg(target_arch = "x86_64")]
+pub use x86_64::generate_common_cpuid;
+#[cfg(target_arch = "x86_64")]
+pub use x86_64::generate_ram_ranges;
+#[cfg(target_arch = "x86_64")]
+pub use x86_64::get_host_cpu_phys_bits;
+#[cfg(target_arch = "x86_64")]
+pub use x86_64::initramfs_load_addr;
+#[cfg(target_arch = "x86_64")]
+pub use x86_64::layout;
+#[cfg(target_arch = "x86_64")]
+pub use x86_64::layout::CMDLINE_MAX_SIZE;
+#[cfg(target_arch = "x86_64")]
+pub use x86_64::layout::CMDLINE_START;
+#[cfg(target_arch = "x86_64")]
+pub use x86_64::regs;
 
 /// Safe wrapper for `sysconf(_SC_PAGESIZE)`.
 #[cfg(target_arch = "x86_64")]
@@ -251,7 +336,8 @@ impl DeviceInfoForFdt for MmioDeviceInfo {
 mod tests {
     use std::assert_matches;
 
-    use super::{CpuProfileConfig, ParseCpuProfileError};
+    use super::CpuProfileConfig;
+    use super::ParseCpuProfileError;
 
     #[test]
     fn test_cpu_profile_parsing() {

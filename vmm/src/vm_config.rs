@@ -2,13 +2,21 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 //
-use std::net::{IpAddr, SocketAddr};
-use std::ops::{Deref, DerefMut};
-use std::os::fd::{AsRawFd, OwnedFd, RawFd};
-use std::path::{Path, PathBuf};
+use std::fmt;
+use std::fs;
+use std::io;
+use std::net::IpAddr;
+use std::net::SocketAddr;
+use std::ops::Deref;
+use std::ops::DerefMut;
+use std::os::fd::AsRawFd;
+use std::os::fd::OwnedFd;
+use std::os::fd::RawFd;
+use std::path::Path;
+use std::path::PathBuf;
+use std::result;
 use std::str::FromStr;
 use std::sync::Arc;
-use std::{fmt, fs, io, result};
 
 use arch::CpuProfileConfig;
 #[cfg(target_arch = "x86_64")]
@@ -21,8 +29,11 @@ pub use hypervisor::VmType;
 use landlock::AccessFs;
 use log::warn;
 use net_util::MacAddr;
-use serde::de::{Error as DeError, Visitor};
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::Deserialize;
+use serde::Deserializer;
+use serde::Serialize;
+use serde::de::Error as DeError;
+use serde::de::Visitor;
 use thiserror::Error;
 use virtio_devices::RateLimiterConfig;
 pub use virtio_devices::vsock::SocketType;
@@ -51,7 +62,9 @@ pub struct CpuFeatures {
     pub amx: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, Default)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, Default,
+)]
 pub enum CoreScheduling {
     #[default]
     Vm, // All vCPUs have the same cookie so can share a core
@@ -220,12 +233,11 @@ impl PlatformConfig {
             family: self.system_family.clone(),
         });
 
-        let chassis = self
-            .chassis_asset_tag
-            .clone()
-            .map(|asset_tag| arch::SmbiosChassisConfig {
+        let chassis = self.chassis_asset_tag.clone().map(|asset_tag| {
+            arch::SmbiosChassisConfig {
                 asset_tag: Some(asset_tag),
-            });
+            }
+        });
 
         let smbios = arch::SmbiosConfig {
             system,
@@ -253,7 +265,9 @@ pub struct PciSegmentConfig {
     pub mmio64_aperture_weight: u32,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize,
+)]
 pub enum MemoryZoneSnapshotPolicy {
     /// Prevent the memory zone from being snapshotted
     Skip,
@@ -320,7 +334,8 @@ impl ApplyLandlock for MemoryZoneConfig {
         }
         if let Some(node) = self.host_numa_node {
             // Prefault workers read this to pin. Absent falls back to unpinned.
-            let cpulist = format!("/sys/devices/system/node/node{node}/cpulist");
+            let cpulist =
+                format!("/sys/devices/system/node/node{node}/cpulist");
             if Path::new(&cpulist).exists() {
                 landlock.add_rule_with_access(Path::new(&cpulist), "r")?;
             }
@@ -329,7 +344,9 @@ impl ApplyLandlock for MemoryZoneConfig {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, Default)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, Default,
+)]
 pub enum HotplugMethod {
     Acpi,
     #[default]
@@ -542,7 +559,10 @@ pub struct DiskConfig {
 impl ApplyLandlock for DiskConfig {
     fn apply_landlock(&self, landlock: &mut Landlock) -> LandlockResult<()> {
         if let Some(path) = &self.path {
-            landlock.add_rule_with_access(path, if self.readonly { "r" } else { "rw" })?;
+            landlock.add_rule_with_access(
+                path,
+                if self.readonly { "r" } else { "rw" },
+            )?;
         }
         Ok(())
     }
@@ -584,14 +604,18 @@ impl DerefMut for ExternalFd {
 
 impl PartialEq for ExternalFd {
     fn eq(&self, other: &Self) -> bool {
-        self.0.as_ref().map(|fd| fd.as_raw_fd()) == other.0.as_ref().map(|fd| fd.as_raw_fd())
+        self.0.as_ref().map(|fd| fd.as_raw_fd())
+            == other.0.as_ref().map(|fd| fd.as_raw_fd())
     }
 }
 
 impl Eq for ExternalFd {}
 
 impl Serialize for ExternalFd {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
         self.0
             .as_ref()
             .map_or(-1, |fd| fd.as_raw_fd())
@@ -600,7 +624,9 @@ impl Serialize for ExternalFd {
 }
 
 impl<'de> Deserialize<'de> for ExternalFd {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Self, D::Error> {
         let _ = Option::<RawFd>::deserialize(deserializer)?;
         Ok(Self::default())
     }
@@ -879,8 +905,12 @@ impl ApplyLandlock for ConsoleOutput {
                     landlock.add_rule_with_access(file, "rw")?;
                 }
             }
-            ConsoleOutput::File { file } => landlock.add_rule_with_access(file, "rw")?,
-            ConsoleOutput::Socket { socket } => landlock.add_rule_with_access(socket, "rw")?,
+            ConsoleOutput::File { file } => {
+                landlock.add_rule_with_access(file, "rw")?
+            }
+            ConsoleOutput::Socket { socket } => {
+                landlock.add_rule_with_access(socket, "rw")?
+            }
             ConsoleOutput::Tee { tee } => {
                 for output in tee.iter() {
                     output.apply_landlock(landlock)?;
@@ -1006,14 +1036,18 @@ impl ApplyLandlock for DeviceConfig {
         };
         let iommu_group_link = path.join("iommu_group");
         let iommu_group_path =
-            fs::read_link(&iommu_group_link).map_err(|e| LandlockError::ReadLink {
-                path: iommu_group_link,
-                source: e,
+            fs::read_link(&iommu_group_link).map_err(|e| {
+                LandlockError::ReadLink {
+                    path: iommu_group_link,
+                    source: e,
+                }
             })?;
         let iommu_group_str = iommu_group_path
             .file_name()
             .and_then(|name| name.to_str())
-            .ok_or_else(|| LandlockError::InvalidPath(iommu_group_path.clone()))?;
+            .ok_or_else(|| {
+                LandlockError::InvalidPath(iommu_group_path.clone())
+            })?;
 
         let mut vfio_group_path = PathBuf::from("/dev/vfio");
         vfio_group_path.push(iommu_group_str);
@@ -1070,7 +1104,8 @@ pub struct VsockConfig {
 impl ApplyLandlock for VsockConfig {
     fn apply_landlock(&self, landlock: &mut Landlock) -> LandlockResult<()> {
         if let Some(parent) = self.socket.parent() {
-            landlock.add_rule(parent, AccessFs::MakeSock | AccessFs::RemoveFile)?;
+            landlock
+                .add_rule(parent, AccessFs::MakeSock | AccessFs::RemoveFile)?;
         }
 
         landlock.add_rule_with_access(&self.socket, "rw")?;
@@ -1135,14 +1170,19 @@ pub struct NumaConfig {
 pub enum PayloadConfigError {
     /// Specifying a kernel is not supported when a firmware is provided unless
     /// the kernel is delivered through fw_cfg.
-    #[error("Specifying both --firmware and --kernel requires --fw-cfg-config kernel=on")]
+    #[error(
+        "Specifying both --firmware and --kernel requires --fw-cfg-config kernel=on"
+    )]
     FirmwarePlusOtherPayloads,
     /// No bootitem provided: neither firmware nor kernel.
     #[error("No bootitem provided: neither firmware nor kernel")]
     MissingBootitem,
     #[cfg(feature = "igvm")]
-    /// Specifying a kernel or firmware is not supported when an igvm is provided.
-    #[error("Specifying a kernel or firmware is not supported when an igvm is provided")]
+    /// Specifying a kernel or firmware is not supported when an igvm is
+    /// provided.
+    #[error(
+        "Specifying a kernel or firmware is not supported when an igvm is provided"
+    )]
     IgvmPlusOtherPayloads,
     #[cfg(feature = "fw_cfg")]
     /// FwCfg missing kernel
@@ -1260,7 +1300,8 @@ impl FromStr for FwCfgItemList {
         let item_list = body
             .split(':')
             .map(|item| {
-                FwCfgItem::parse(item).map_err(|_| FwCfgItemError::InvalidValue(item.to_string()))
+                FwCfgItem::parse(item)
+                    .map_err(|_| FwCfgItemError::InvalidValue(item.to_string()))
             })
             .collect::<Result<_, _>>()?;
         Ok(FwCfgItemList { item_list })
@@ -1292,14 +1333,20 @@ impl PayloadConfig {
             {
                 Ok(())
             }
-            (Some(_firmware), Some(_kernel)) => Err(PayloadConfigError::FirmwarePlusOtherPayloads),
+            (Some(_firmware), Some(_kernel)) => {
+                Err(PayloadConfigError::FirmwarePlusOtherPayloads)
+            }
             (Some(_firmware), None) => {
                 if self.cmdline.is_some() {
-                    warn!("Ignoring cmdline parameter as firmware is provided as the payload");
+                    warn!(
+                        "Ignoring cmdline parameter as firmware is provided as the payload"
+                    );
                     self.cmdline = None;
                 }
                 if self.initramfs.is_some() {
-                    warn!("Ignoring initramfs parameter as firmware is provided as the payload");
+                    warn!(
+                        "Ignoring initramfs parameter as firmware is provided as the payload"
+                    );
                     self.initramfs = None;
                 }
                 Ok(())
@@ -1369,7 +1416,8 @@ pub struct LandlockConfig {
 
 impl ApplyLandlock for LandlockConfig {
     fn apply_landlock(&self, landlock: &mut Landlock) -> LandlockResult<()> {
-        landlock.add_rule_with_access(&self.path, self.access.clone().as_str())?;
+        landlock
+            .add_rule_with_access(&self.path, self.access.clone().as_str())?;
         Ok(())
     }
 }
@@ -1446,7 +1494,10 @@ impl VmConfig {
 
         #[cfg(target_arch = "aarch64")]
         {
-            landlock.add_rule_with_access(Path::new("/sys/devices/system/cpu/cpu0/cache"), "r")?;
+            landlock.add_rule_with_access(
+                Path::new("/sys/devices/system/cpu/cpu0/cache"),
+                "r",
+            )?;
         }
 
         #[cfg(target_arch = "x86_64")]

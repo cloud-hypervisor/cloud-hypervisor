@@ -6,14 +6,21 @@
 // found in the LICENSE-BSD-3-Clause file.
 
 use std::collections::VecDeque;
-use std::sync::{Arc, Barrier};
-use std::{io, result};
+use std::io;
+use std::result;
+use std::sync::Arc;
+use std::sync::Barrier;
 
 use log::error;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
+use serde::Serialize;
 use vm_device::BusDevice;
 use vm_device::interrupt::InterruptSourceGroup;
-use vm_migration::{ComponentError, Migratable, Pausable, Snapshot, Snapshottable};
+use vm_migration::ComponentError;
+use vm_migration::Migratable;
+use vm_migration::Pausable;
+use vm_migration::Snapshot;
+use vm_migration::Snapshottable;
 use vmm_sys_util::errno::Result;
 use vmm_sys_util::eventfd::EventFd;
 
@@ -55,10 +62,11 @@ const DEFAULT_MODEM_CONTROL: u8 = 0x8; // Auxiliary output 2
 const DEFAULT_MODEM_STATUS: u8 = 0x20 | 0x10 | 0x80; // data ready, clear to send, carrier detect
 const DEFAULT_BAUD_DIVISOR: u16 = 12; // 9600 bps
 
-/// Emulates serial COM ports commonly seen on x86 I/O ports 0x3f8/0x2f8/0x3e8/0x2e8.
+/// Emulates serial COM ports commonly seen on x86 I/O ports
+/// 0x3f8/0x2f8/0x3e8/0x2e8.
 ///
-/// This can optionally write the guest's output to a Write trait object. To send input to the
-/// guest, use `queue_input_bytes`.
+/// This can optionally write the guest's output to a Write trait object. To
+/// send input to the guest, use `queue_input_bytes`.
 pub struct Serial {
     id: String,
     interrupt_enable: u8,
@@ -179,8 +187,9 @@ impl Serial {
         FIFO_SIZE.saturating_sub(self.in_buffer.len())
     }
 
-    /// Queues raw bytes for the guest to read and signals the interrupt if the line status would
-    /// change. Bytes beyond `fifo_free_space()` are dropped.
+    /// Queues raw bytes for the guest to read and signals the interrupt if the
+    /// line status would change. Bytes beyond `fifo_free_space()` are
+    /// dropped.
     pub fn queue_input_bytes(&mut self, c: &[u8]) -> Result<()> {
         if !self.is_loop() {
             let count = c.len().min(self.fifo_free_space());
@@ -229,7 +238,9 @@ impl Serial {
         // Received data stays pending until the guest has read all of it.
         if self.is_recv_intr_enabled() && !self.in_buffer.is_empty() {
             IIR_RECV_BIT
-        } else if self.interrupt_identification & IIR_THR_BIT != 0 && self.is_thr_intr_enabled() {
+        } else if self.interrupt_identification & IIR_THR_BIT != 0
+            && self.is_thr_intr_enabled()
+        {
             IIR_THR_BIT
         } else {
             IIR_NONE_BIT
@@ -263,7 +274,8 @@ impl Serial {
                 self.baud_divisor = (self.baud_divisor & 0xff00) | u16::from(v);
             }
             DLAB_HIGH if self.is_dlab_set() => {
-                self.baud_divisor = (self.baud_divisor & 0x00ff) | ((u16::from(v)) << 8);
+                self.baud_divisor =
+                    (self.baud_divisor & 0x00ff) | ((u16::from(v)) << 8);
             }
             DATA => {
                 if self.is_loop() {
@@ -272,10 +284,10 @@ impl Serial {
                         self.recv_data()?;
                     }
                 } else {
-                    let output_result = self
-                        .out
-                        .as_mut()
-                        .map_or(Ok(()), |out| out.write_all(&[v]).and_then(|()| out.flush()));
+                    let output_result =
+                        self.out.as_mut().map_or(Ok(()), |out| {
+                            out.write_all(&[v]).and_then(|()| out.flush())
+                        });
                     let interrupt_result = self.raise_thr_empty_interrupt();
                     output_result?;
                     interrupt_result?;
@@ -285,7 +297,10 @@ impl Serial {
                 let recv_was_enabled = self.is_recv_intr_enabled();
                 let thr_was_enabled = self.is_thr_intr_enabled();
                 self.interrupt_enable = v & IER_FIFO_BITS;
-                if !recv_was_enabled && self.is_recv_intr_enabled() && !self.in_buffer.is_empty() {
+                if !recv_was_enabled
+                    && self.is_recv_intr_enabled()
+                    && !self.in_buffer.is_empty()
+                {
                     self.recv_data()?;
                 }
                 if !self.is_thr_intr_enabled() {
@@ -342,7 +357,8 @@ impl BusDevice for Serial {
             }
             IER => self.interrupt_enable,
             IIR => {
-                let highest_pending_interrupt = self.highest_pending_interrupt();
+                let highest_pending_interrupt =
+                    self.highest_pending_interrupt();
                 // Reading the IIR clears only THR empty, as on a 16550.
                 if highest_pending_interrupt == IIR_THR_BIT {
                     self.del_intr_bit(IIR_THR_BIT);
@@ -358,7 +374,12 @@ impl BusDevice for Serial {
         };
     }
 
-    fn write(&mut self, _base: u64, offset: u64, data: &[u8]) -> Option<Arc<Barrier>> {
+    fn write(
+        &mut self,
+        _base: u64,
+        offset: u64,
+        data: &[u8],
+    ) -> Option<Arc<Barrier>> {
         if data.len() != 1 {
             return None;
         }
@@ -386,8 +407,10 @@ impl Migratable for Serial {}
 mod tests {
     use std::sync::Mutex;
 
-    use vm_device::interrupt::{InterruptIndex, InterruptSourceConfig};
-    use vmm_sys_util::eventfd::{EFD_NONBLOCK, EventFd};
+    use vm_device::interrupt::InterruptIndex;
+    use vm_device::interrupt::InterruptSourceConfig;
+    use vmm_sys_util::eventfd::EFD_NONBLOCK;
+    use vmm_sys_util::eventfd::EventFd;
 
     use super::*;
 
@@ -413,7 +436,10 @@ mod tests {
         fn set_gsi(&self) -> io::Result<()> {
             Ok(())
         }
-        fn notifier(&self, _index: InterruptIndex) -> io::Result<Option<EventFd>> {
+        fn notifier(
+            &self,
+            _index: InterruptIndex,
+        ) -> io::Result<Option<EventFd>> {
             self.event_fd.try_clone().map(Some)
         }
     }
@@ -486,8 +512,8 @@ mod tests {
             None,
         );
 
-        // write 1 to the interrupt event fd, so that read doesn't block in case the event fd
-        // counter doesn't change (for 0 it blocks)
+        // write 1 to the interrupt event fd, so that read doesn't block in case
+        // the event fd counter doesn't change (for 0 it blocks)
         intr_evt.write(1).unwrap();
         serial.write(0, IER as u64, &[IER_RECV_BIT]);
         serial.queue_input_bytes(b"abc").unwrap();
@@ -592,8 +618,8 @@ mod tests {
             None,
         );
 
-        // write 1 to the interrupt event fd, so that read doesn't block in case the event fd
-        // counter doesn't change (for 0 it blocks)
+        // write 1 to the interrupt event fd, so that read doesn't block in case
+        // the event fd counter doesn't change (for 0 it blocks)
         intr_evt.write(1).unwrap();
         serial.write(0, IER as u64, &[IER_THR_BIT]);
         serial.write(0, DATA as u64, b"a");
