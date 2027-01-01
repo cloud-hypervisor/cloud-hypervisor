@@ -1513,7 +1513,9 @@ impl CpuManager {
 
                                 vcpu_paused.set(true);
                                 vcpu_run_interrupted.set(true);
-                                while vcpus_pause_signalled.load(Ordering::SeqCst) {
+                                while vcpus_pause_signalled.load(Ordering::SeqCst)
+                                    && !vcpu_kill.load(Ordering::SeqCst)
+                                {
                                     thread::park();
                                 }
                                 vcpu_run_interrupted.set(false);
@@ -3527,6 +3529,7 @@ impl AcpiCpuHotplugController {
     fn remove_vcpu(cpu_id: u32, state: &mut VcpuState) -> Result<()> {
         info!("Removing vCPU: cpu_id = {cpu_id}");
         state.kill.store(true, Ordering::SeqCst);
+        state.unpark_thread();
         state.signal_thread();
         state.wait_until_signal_acknowledged()?;
         state.join_thread()?;
