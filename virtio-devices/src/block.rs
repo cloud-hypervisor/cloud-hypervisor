@@ -1519,6 +1519,7 @@ mod tests {
                 backing_files: false,
                 disable_io_uring: true,
                 disable_aio: true,
+                lock: false,
             },
             image_type,
         )

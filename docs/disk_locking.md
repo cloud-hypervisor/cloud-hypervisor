@@ -18,6 +18,11 @@ rather than traditional POSIX locks (`F_SETLK`). OFD locks are only
 released when the last file descriptor referencing the open file
 description is closed, preventing accidental early release.
 
+Opening an image can already write to it, for example to repair a QCOW2
+image that was not closed cleanly. Cloud Hypervisor therefore locks the
+first byte of the image before it parses the image, and extends the lock to
+the configured granularity before the VM runs.
+
 ## Lock Granularity
 
 The `lock_granularity` parameter controls how the lock is placed on the

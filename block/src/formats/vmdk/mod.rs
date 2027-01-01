@@ -225,6 +225,7 @@ mod tests {
             backing_files: true,
             disable_io_uring: true,
             disable_aio: true,
+            lock: false,
         }
     }
 

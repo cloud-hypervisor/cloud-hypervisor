@@ -19,7 +19,8 @@ use log::{info, warn};
 #[cfg(feature = "io_uring")]
 use crate::block_io_uring_is_supported;
 use crate::disk_file::AsyncFullDiskFile;
-use crate::error::{BlockError, BlockErrorKind, BlockResult};
+use crate::error::{BlockError, BlockErrorKind, BlockResult, ErrorOp};
+use crate::fcntl::{LockError, LockGranularity, LockType, try_acquire_lock};
 use crate::formats::qcow::QcowDisk;
 use crate::formats::raw::{RawBackend, RawDisk};
 use crate::formats::vhd::VhdDisk;
@@ -38,6 +39,8 @@ pub struct DiskOpenOptions<'a> {
     pub backing_files: bool,
     pub disable_io_uring: bool,
     pub disable_aio: bool,
+    /// Lock the image before its backend is constructed.
+    pub lock: bool,
 }
 
 /// Returns true when io_uring is supported on the running kernel.
@@ -57,10 +60,33 @@ fn aio_supported() -> bool {
     *SUPPORTED.get_or_init(block_aio_is_supported)
 }
 
+/// Takes the advisory image lock before a backend is constructed, because
+/// constructing one can already write to the image.
+///
+/// Only the first byte is locked. Every lock that is placed on a disk image
+/// covers it, so this conflicts with each of them, and it is released
+/// together with the final lock on the same open file description.
+fn lock_image(file: &fs::File, readonly: bool) -> BlockResult<()> {
+    let lock_type = if readonly {
+        LockType::Read
+    } else {
+        LockType::Write
+    };
+    try_acquire_lock(file, lock_type, LockGranularity::ByteRange(0, 1)).map_err(|e| {
+        let kind = match e {
+            LockError::AlreadyLocked => BlockErrorKind::ImageLocked,
+            LockError::Io(_) => BlockErrorKind::Io,
+        };
+        BlockError::new(kind, e).with_op(ErrorOp::Open)
+    })
+}
+
 /// Open a disk image and construct the appropriate async backend.
 ///
 /// - Opens the file with the requested access mode and flags.
 /// - Checks specified format against detected format.
+/// - Locks the image if requested, so that an image in use is refused
+///   unmodified.
 /// - Probes io_uring and Linux AIO support on the running kernel.
 /// - Constructs the most capable backend available for the format,
 ///   preferring io_uring over AIO over synchronous fallback.
@@ -81,6 +107,10 @@ pub fn open_disk(
             specified: image_type,
         })
         .with_path(options.path));
+    }
+
+    if options.lock {
+        lock_image(&file, options.readonly).map_err(|e| e.with_path(options.path))?;
     }
 
     let disk: Box<dyn AsyncFullDiskFile> = match image_type {
@@ -231,6 +261,7 @@ mod tests {
     use vmm_sys_util::tempfile::TempFile;
 
     use super::*;
+    use crate::fcntl::clear_lock;
     use crate::formats::qcow;
 
     fn default_options(path: &Path) -> DiskOpenOptions<'_> {
@@ -242,6 +273,7 @@ mod tests {
             backing_files: false,
             disable_io_uring: true,
             disable_aio: true,
+            lock: false,
         }
     }
 
@@ -293,6 +325,38 @@ mod tests {
     }
 
     #[test]
+    fn readonly_opens_share_an_image() {
+        let tmp = TempFile::new().unwrap();
+        tmp.as_file().set_len(1 << 20).unwrap();
+        let mut options = default_options(tmp.as_path());
+        options.lock = true;
+        options.readonly = true;
+        let _first = open_disk(&options, ImageType::Raw).unwrap();
+        let _second = open_disk(&options, ImageType::Raw).unwrap();
+
+        options.readonly = false;
+        let error = open_disk(&options, ImageType::Raw).unwrap_err();
+        assert_eq!(error.kind(), BlockErrorKind::ImageLocked);
+    }
+
+    /// A migration source unlocks its images while it still has them open.
+    #[test]
+    fn unlocked_image_can_be_opened_again() {
+        let tmp = qcow::QcowTempDisk::new(100 * 1024 * 1024, None, false, true, false)
+            .unwrap()
+            .into_tempfile();
+        let mut options = default_options(tmp.as_path());
+        options.lock = true;
+        let source = open_disk(&options, ImageType::Qcow2).unwrap();
+        let granularity = LockGranularity::ByteRange(0, source.logical_size().unwrap());
+        try_acquire_lock(&source.fd(), LockType::Write, granularity).unwrap();
+        open_disk(&options, ImageType::Qcow2).unwrap_err();
+
+        clear_lock(&source.fd(), granularity).unwrap();
+        open_disk(&options, ImageType::Qcow2).unwrap();
+    }
+
+    #[test]
     fn sync_fallback_when_async_disabled() {
         let tmp = TempFile::new().unwrap();
         let size = 1u64 << 20;
@@ -306,6 +370,7 @@ mod tests {
             backing_files: false,
             disable_io_uring: true,
             disable_aio: true,
+            lock: false,
         };
         let disk = open_disk(&options, ImageType::Raw).unwrap();
         assert_eq!(disk.logical_size().unwrap(), size);
