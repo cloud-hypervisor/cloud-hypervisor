@@ -8,6 +8,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the THIRD-PARTY file.
 
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::os::unix::io::{AsRawFd, FromRawFd};
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
@@ -454,6 +455,7 @@ pub struct Vsock<B: VsockBackend> {
     cid: u64,
     backend: Arc<RwLock<B>>,
     path: PathBuf,
+    socket_id: Option<(u64, u64)>,
     seccomp_action: SeccompAction,
     exit_evt: EventFd,
 }
@@ -529,6 +531,15 @@ where
             (avail_features, 0, false)
         };
 
+        // Record the bound socket's (dev, ino) so shutdown() only removes the
+        // socket owned by this device. Use metadata() rather than
+        // symlink_metadata() to avoid lstat(), which the VMM thread's seccomp
+        // filter does not allow.
+        let socket_id = fs::metadata(&path)
+            .ok()
+            .filter(|m| m.file_type().is_socket())
+            .map(|m| (m.dev(), m.ino()));
+
         Ok(Vsock {
             common: VirtioCommon {
                 device_type: VirtioDeviceType::Vsock as u32,
@@ -542,6 +553,7 @@ where
             cid: cid.into(),
             backend: Arc::new(RwLock::new(backend)),
             path,
+            socket_id,
             seccomp_action,
             exit_evt,
         })
@@ -658,7 +670,18 @@ where
     }
 
     fn shutdown(&mut self) {
-        fs::remove_file(&self.path).ok();
+        let Some((dev, ino)) = self.socket_id.take() else {
+            return;
+        };
+
+        // Only unlink if the path still refers to our socket; after a
+        // same-host migration, the destination VMM may have bound a new socket
+        // at the same path while this device is still alive.
+        if fs::metadata(&self.path)
+            .is_ok_and(|m| m.file_type().is_socket() && m.dev() == dev && m.ino() == ino)
+        {
+            fs::remove_file(&self.path).ok();
+        }
     }
 
     fn set_access_platform(&mut self, access_platform: Arc<dyn AccessPlatform>) {
@@ -703,11 +726,13 @@ impl<B> Migratable for Vsock<B> where B: VsockBackend + Sync + 'static {}
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::net::{UnixListener, UnixStream};
     use std::sync::atomic::AtomicU8;
 
     use libc::EFD_NONBLOCK;
+    use vmm_sys_util::tempdir::TempDir;
 
-    use super::super::tests::{NoopVirtioInterrupt, TestContext};
+    use super::super::tests::{NoopVirtioInterrupt, TestBackend, TestContext};
     use super::super::*;
     use super::*;
     use crate::ActivateError;
@@ -1151,5 +1176,111 @@ mod tests {
         ctx.handler
             .handle_event(&mut epoll_helper, &event)
             .expect_err("handle_event() should have failed");
+    }
+
+    #[test]
+    fn test_shutdown_removes_own_socket() {
+        let tmp_dir = TempDir::new_with_prefix("/tmp/vsock-shutdown").unwrap();
+        for (name, socket_type) in [
+            ("stream.sock", SocketType::Stream),
+            ("seqpacket.sock", SocketType::SeqPacket),
+        ] {
+            let path = tmp_dir.as_path().join(name);
+            let backend =
+                VsockUnixBackend::new(3, path.to_str().unwrap().to_string(), socket_type).unwrap();
+            let mut device = Vsock::new(
+                String::from("vsock"),
+                3,
+                path.clone(),
+                backend,
+                false,
+                seccompiler::SeccompAction::Trap,
+                EventFd::new(EFD_NONBLOCK).unwrap(),
+                None,
+            )
+            .unwrap();
+
+            assert!(path.exists());
+            device.shutdown();
+            assert!(!path.exists());
+        }
+    }
+
+    #[test]
+    fn test_shutdown_preserves_replaced_socket() {
+        let tmp_dir = TempDir::new_with_prefix("/tmp/vsock-migrate").unwrap();
+        for (name, socket_type) in [
+            ("stream.sock", SocketType::Stream),
+            ("seqpacket.sock", SocketType::SeqPacket),
+        ] {
+            let path = tmp_dir.as_path().join(name);
+            let path_str = path.to_str().unwrap().to_string();
+
+            let src_backend = VsockUnixBackend::new(3, path_str.clone(), socket_type).unwrap();
+            let mut src_device = Vsock::new(
+                String::from("vsock"),
+                3,
+                path.clone(),
+                src_backend,
+                false,
+                seccompiler::SeccompAction::Trap,
+                EventFd::new(EFD_NONBLOCK).unwrap(),
+                None,
+            )
+            .unwrap();
+
+            // Simulate same-host migration: remove the source socket so the
+            // destination can bind the same path while the source is still alive.
+            fs::remove_file(&path).unwrap();
+
+            let dst_backend = VsockUnixBackend::new(3, path_str, socket_type).unwrap();
+            let mut dst_device = Vsock::new(
+                String::from("vsock"),
+                3,
+                path.clone(),
+                dst_backend,
+                false,
+                seccompiler::SeccompAction::Trap,
+                EventFd::new(EFD_NONBLOCK).unwrap(),
+                None,
+            )
+            .unwrap();
+
+            src_device.shutdown();
+            drop(src_device);
+
+            assert!(
+                path.exists(),
+                "source shutdown removed the destination's socket"
+            );
+            if socket_type == SocketType::Stream {
+                UnixStream::connect(&path).expect("destination vsock socket should stay reachable");
+            }
+
+            dst_device.shutdown();
+            assert!(!path.exists());
+        }
+    }
+
+    #[test]
+    fn test_shutdown_does_not_remove_unowned_path() {
+        let tmp_dir = TempDir::new_with_prefix("/tmp/vsock-unowned").unwrap();
+        let path = tmp_dir.as_path().join("later.sock");
+
+        let mut device = Vsock::new(
+            String::from("vsock"),
+            3,
+            path.clone(),
+            TestBackend::new(),
+            false,
+            seccompiler::SeccompAction::Trap,
+            EventFd::new(EFD_NONBLOCK).unwrap(),
+            None,
+        )
+        .unwrap();
+
+        let _listener = UnixListener::bind(&path).unwrap();
+        device.shutdown();
+        assert!(path.exists());
     }
 }
